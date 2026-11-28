@@ -196,7 +196,9 @@ limit); one that reports no usable credentials is skipped rather than started, a
 that fails or times out lets the agent run. Claude Code runs get `CLAUDE_CODE_OAUTH_TOKEN` when
 the app has one in its environment or, on macOS, in the Keychain item
 `t3code-repair-claude-token` (read at each run, passed only to that child, never logged); with
-a token the sign-in check is skipped, since it reports only the CLI's own login. An agent that is skipped, cannot start, or exits
+a token the sign-in check is skipped, since it reports only the CLI's own login. A token run
+that fails (a revoked or expired token exits at once) retries Claude Code on its own sign-in,
+with the variable removed from the child's environment, before the next agent. An agent that is skipped, cannot start, or exits
 non-zero hands over to the next, and the reason (with the last line of its output) is logged
 and listed in the sync result, so a fallback is never silent. A timeout stops the repair,
 since that agent was working.

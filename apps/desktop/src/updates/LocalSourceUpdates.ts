@@ -256,6 +256,14 @@ function trimOutput(result: CommandResult): string {
   return tailOutput(`${result.stdout}\n${result.stderr}`.replace(ANSI_PATTERN, "").trim());
 }
 
+interface RepairAgentAttempt {
+  readonly label: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly unsetEnv: ReadonlyArray<string>;
+  /** Asks the agent's own sign-in first; a token run skips it. */
+  readonly checkReady: boolean;
+}
+
 /** The last line an agent printed, which is where a CLI puts why it stopped. */
 function lastOutputLine(result: CommandResult): string {
   const line = trimOutput(result).split("\n").at(-1)?.trim() ?? "";
@@ -655,19 +663,23 @@ const make = Effect.gen(function* () {
     /** Characters of stdout kept (from the end). File reads pass Infinity. */
     readonly outputLimit?: number;
     readonly env?: Readonly<Record<string, string>>;
+    /** Inherited variables the child must not see. */
+    readonly unsetEnv?: ReadonlyArray<string>;
   }): Effect.fn.Return<CommandResult, LocalSourceUpdateError> {
     const outputLimit = input.outputLimit ?? COMMAND_OUTPUT_LIMIT;
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      ...input.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GCM_INTERACTIVE: "Never",
+    };
+    for (const name of input.unsetEnv ?? []) delete env[name];
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(
           ChildProcess.make(input.command, input.args, {
             cwd: input.cwd,
-            env: {
-              ...process.env,
-              ...input.env,
-              GIT_TERMINAL_PROMPT: "0",
-              GCM_INTERACTIVE: "Never",
-            },
+            env,
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",
@@ -1001,12 +1013,17 @@ const make = Effect.gen(function* () {
     );
 
   // A lapsed sign-in makes an agent exit at once; asking first names the reason it was skipped.
+  // Claude Code is asked about its own sign-in, so a token in the app's environment is hidden.
   const repairAgentUnready = (agent: RepairAgent, repo: string) =>
     runCommand({
       operation: "merge",
       ...(agent.agent === "pi"
         ? { command: "pi", args: ["auth", "check", "--model", agent.model, "--json"] }
-        : { command: "claude", args: ["auth", "status", "--json"] }),
+        : {
+            command: "claude",
+            args: ["auth", "status", "--json"],
+            unsetEnv: [CLAUDE_TOKEN_ENV],
+          }),
       cwd: repo,
     }).pipe(
       Effect.map((result) => repairAgentUnreadyReason(agent, result.stdout)),
@@ -1038,6 +1055,33 @@ const make = Effect.gen(function* () {
     const token = result?.exitCode === 0 ? result.stdout.trim() : "";
     return token ? { [CLAUDE_TOKEN_ENV]: token } : {};
   });
+
+  // A token run that fails (revoked, expired) retries Claude Code on its own sign-in before the
+  // next agent, with the token hidden so the CLI cannot pick it up from the app's environment.
+  const repairAgentAttempts = (
+    agent: RepairAgent,
+  ): Effect.Effect<ReadonlyArray<RepairAgentAttempt>> => {
+    const label = repairAgentLabel(agent);
+    if (agent.agent !== "claude") {
+      return Effect.succeed([{ label, env: {}, unsetEnv: [], checkReady: true }]);
+    }
+    const ownSignIn: RepairAgentAttempt = {
+      label,
+      env: {},
+      unsetEnv: [CLAUDE_TOKEN_ENV],
+      checkReady: true,
+    };
+    return claudeTokenEnv.pipe(
+      Effect.map((env) =>
+        Object.keys(env).length > 0
+          ? [
+              { label: `${label} with ${CLAUDE_TOKEN_ENV}`, env, unsetEnv: [], checkReady: false },
+              ownSignIn,
+            ]
+          : [ownSignIn],
+      ),
+    );
+  };
 
   const recordSkippedAgent = (label: string, reason: string) =>
     logSourceWarning("repair agent skipped", { agent: label, reason }).pipe(
@@ -1133,57 +1177,58 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const failures: Array<string> = [];
       for (const agent of agents) {
-        const label = repairAgentLabel(agent);
-        const env = agent.agent === "claude" ? yield* claudeTokenEnv : {};
-        // `auth status` reports the CLI's own sign-in; a bad token fails the run with a reason.
-        const unready = Object.keys(env).length > 0 ? null : yield* repairAgentUnready(agent, repo);
-        if (unready !== null) {
-          failures.push(`${label} skipped: ${unready}`);
-          yield* recordSkippedAgent(label, unready);
-          continue;
-        }
-        if (progress) yield* reportProgress({ ...progress, agent: label });
-        const result = yield* runCommand({
-          operation: "merge",
-          ...mergeAgentCommand(agent, prompt, phase),
-          cwd: repo,
-          env,
-          outputLimit: phase === "resolving" ? COMMAND_OUTPUT_LIMIT : MARKER_REPORT_OUTPUT_LIMIT,
-        }).pipe(
-          Effect.option,
-          Effect.timeoutOrElse({
-            duration: MERGE_AGENT_TIMEOUT,
-            orElse: () =>
-              Effect.annotateCurrentSpan({ timedOut: true, agent: label }).pipe(
-                Effect.andThen(
-                  makeError(
-                    "merge",
-                    `the merge agent (${label}) timed out after ${MERGE_AGENT_TIMEOUT} during ${phase}; no further agent pass will run`,
+        for (const { label, env, unsetEnv, checkReady } of yield* repairAgentAttempts(agent)) {
+          // `auth status` reports the CLI's own sign-in; a bad token fails its run with a reason.
+          const unready = checkReady ? yield* repairAgentUnready(agent, repo) : null;
+          if (unready !== null) {
+            failures.push(`${label} skipped: ${unready}`);
+            yield* recordSkippedAgent(label, unready);
+            continue;
+          }
+          if (progress) yield* reportProgress({ ...progress, agent: label });
+          const result = yield* runCommand({
+            operation: "merge",
+            ...mergeAgentCommand(agent, prompt, phase),
+            cwd: repo,
+            env,
+            unsetEnv,
+            outputLimit: phase === "resolving" ? COMMAND_OUTPUT_LIMIT : MARKER_REPORT_OUTPUT_LIMIT,
+          }).pipe(
+            Effect.option,
+            Effect.timeoutOrElse({
+              duration: MERGE_AGENT_TIMEOUT,
+              orElse: () =>
+                Effect.annotateCurrentSpan({ timedOut: true, agent: label }).pipe(
+                  Effect.andThen(
+                    makeError(
+                      "merge",
+                      `the merge agent (${label}) timed out after ${MERGE_AGENT_TIMEOUT} during ${phase}; no further agent pass will run`,
+                    ),
                   ),
                 ),
-              ),
-          }),
-        );
-        if (result._tag === "None") {
-          failures.push(`${label} could not be started`);
-          yield* recordSkippedAgent(label, "could not be started");
-          continue;
-        }
-        yield* Effect.annotateCurrentSpan({ exitCode: result.value.exitCode, agent: label });
-        if (result.value.exitCode !== 0) {
-          const output = lastOutputLine(result.value);
-          const reason = `exited with code ${result.value.exitCode}${output ? `: ${output}` : ""}`;
-          failures.push(`${label} ${reason}`);
-          yield* recordSkippedAgent(label, reason);
-          continue;
-        }
-        if (phase !== "resolving" && result.value.stdoutTruncated) {
-          return yield* makeError(
-            "merge",
-            "the merge agent's disposition report was too large to read",
+            }),
           );
+          if (result._tag === "None") {
+            failures.push(`${label} could not be started`);
+            yield* recordSkippedAgent(label, "could not be started");
+            continue;
+          }
+          yield* Effect.annotateCurrentSpan({ exitCode: result.value.exitCode, agent: label });
+          if (result.value.exitCode !== 0) {
+            const output = lastOutputLine(result.value);
+            const reason = `exited with code ${result.value.exitCode}${output ? `: ${output}` : ""}`;
+            failures.push(`${label} ${reason}`);
+            yield* recordSkippedAgent(label, reason);
+            continue;
+          }
+          if (phase !== "resolving" && result.value.stdoutTruncated) {
+            return yield* makeError(
+              "merge",
+              "the merge agent's disposition report was too large to read",
+            );
+          }
+          return result.value.stdout;
         }
-        return result.value.stdout;
       }
       return yield* makeError(
         "merge",
