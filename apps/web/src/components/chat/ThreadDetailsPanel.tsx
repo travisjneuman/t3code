@@ -13,18 +13,16 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
-import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window"; // Fork add-on(session-details)
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
-import ProjectScriptsControl, {
-  type NewProjectScriptInput,
-  type ProjectScriptActionResult,
-} from "../ProjectScriptsControl";
-import { T, useGT, Var } from "gt-react"; // Fork add-on(hermes)
+import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
+import { T, useGT } from "gt-react";
+import { Var } from "gt-react"; // Fork add-on(hermes)
 import { useState, type ComponentProps } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
+import { ThreadDetailsMachineLoad } from "./ThreadDetailsMachineLoad";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
@@ -36,6 +34,8 @@ import {
   ThreadDetailsUsage,
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
+import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
+import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
 import { resolveThreadDetailsVisibility, THREAD_DETAILS_ITEMS } from "./threadDetailsItems";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -92,25 +92,16 @@ interface ThreadDetailsPanelProps extends Pick<
   onComposerFocusRequest: () => void;
   onOpenChanges?: () => void;
   onRunProjectScript: (script: ProjectScript) => void;
-  onAddProjectScript: (input: NewProjectScriptInput) => Promise<ProjectScriptActionResult>;
-  onUpdateProjectScript: (
-    scriptId: string,
-    input: NewProjectScriptInput,
-  ) => Promise<ProjectScriptActionResult>;
+  onAddProjectScript: ComponentProps<typeof ProjectScriptsControl>["onAddScript"];
+  onUpdateProjectScript: ComponentProps<typeof ProjectScriptsControl>["onUpdateScript"];
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
-  contextWindow?: ContextWindowSnapshot | null; // Fork add-on(session-details)
-  /** Fork add-on(session-details): Present when the provider can compact on request; the button follows the composer's. */
-  onCompactContext?: () => void; // Fork add-on(session-details)
+  taskList: TaskListPlan | null;
+  onCompactContext?: () => void; // Fork add-on(session-details): Present when the provider can compact on request; the button follows the composer's.
   compactDisabled?: boolean; // Fork add-on(session-details)
   compactDisabledReason?: string | null; // Fork add-on(session-details)
   onOpenTurnDiff?: (runId: RunId, filePath?: string) => void; // Fork add-on(session-details)
-  /** Fork add-on(hermes)
-   * Set for a Hermes thread: the machine Hermes works on. Hermes never uses
-   * the project's folder, so the workspace and version control controls give
-   * way to that machine's name.
-   */
-  hermesMachine?: string; // Fork add-on(hermes)
+  hermesMachine?: string; // Fork add-on(hermes): Hermes works on this machine, not in the project's workspace.
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -129,7 +120,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
-    props.isServerThread && props.worktreePath !== null
+    localWorkspace && props.isServerThread && props.worktreePath !== null // Fork add-on(hermes): Hermes has no T3 task folder.
       ? filesystemEnvironment.taskFolder({
           environmentId: props.environmentId,
           input: { worktreePath: props.worktreePath },
@@ -353,7 +344,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   environmentId={props.environmentId} // Fork add-on(session-details)
                   threadId={props.threadId} // Fork add-on(session-details)
                   workspaceRoot={props.gitCwd ?? undefined} // Fork add-on(session-details)
-                  contextWindow={props.contextWindow ?? null} // Fork add-on(session-details)
+                  contextWindow={props.usage.contextWindow} // Fork add-on(session-details)
                   onCompactContext={props.onCompactContext} // Fork add-on(session-details)
                   compactDisabled={props.compactDisabled ?? true} // Fork add-on(session-details)
                   compactDisabledReason={props.compactDisabledReason ?? null} // Fork add-on(session-details)
@@ -370,10 +361,20 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 />
               ) : null}
 
-              {visible.usage ? <ThreadDetailsUsage {...props.usage} /> : null}
+              {visible.tasks && props.taskList ? (
+                <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
+              ) : null}
+
+              {visible.usage ? (
+                <ThreadDetailsUsage {...props.usage} environmentId={props.environmentId} />
+              ) : null}
 
               {visible.context && props.usage.contextWindow ? (
                 <ThreadDetailsContext usage={props.usage.contextWindow} />
+              ) : null}
+
+              {visible.machineLoad ? (
+                <ThreadDetailsMachineLoad environmentId={props.environmentId} />
               ) : null}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}

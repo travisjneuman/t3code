@@ -11,6 +11,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { getModelSelectionBooleanOptionValue } from "@t3tools/shared/model";
+import { useMessages } from "gt-react";
 import { memo } from "react";
 
 import { FORK_OWN_WORKSPACE_DRIVERS } from "../../forkOwnWorkspaceDrivers";
@@ -20,7 +21,7 @@ import { formatProviderDriverKindLabel } from "../../providerModels";
 import { useEnvironmentProviders } from "../../state/environments";
 import { useSessionInsights, useThreadSessionSummary } from "../../state/sessionInsights";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
-import { runtimeModeConfig } from "./runtimeModeConfig";
+import { resolveRuntimeModeOption } from "./runtimeModeConfig";
 import {
   labelSessionRecordSettings,
   mergeSessionRecord,
@@ -138,6 +139,7 @@ function ThreadSessionSummarySection(props: {
   readonly record: SessionRecord | null;
 }) {
   const { record, contextWindow } = props;
+  const messages = useMessages();
   const summary = useThreadSessionSummary(props.threadRef);
   const providers = useEnvironmentProviders().get(props.threadRef.environmentId);
   if (summary === null) return null;
@@ -166,8 +168,10 @@ function ThreadSessionSummarySection(props: {
     (summary.sessionStatus === null || summary.sessionStatus === "stopped")
       ? RECORD_STATUS_PRESENTATION[record.status]
       : SESSION_STATUS_PRESENTATION[summary.sessionStatus ?? "none"];
-  // Fork add-on(openbot): OpenBot sets access per agent, so T3's runtime mode would mislabel it.
-  const runtimeMode = driverKind === OPENBOT_DRIVER ? null : runtimeModeConfig[summary.runtimeMode];
+  const runtimeMode =
+    driverKind === OPENBOT_DRIVER // Fork add-on(openbot): Access is set per agent, not by T3.
+      ? null
+      : resolveRuntimeModeOption(summary.runtimeMode, messages);
   // The provider's record wins; T3's own readings fill in what it leaves out.
   const facts = mergeSessionRecord(
     record === null ? null : labelSessionRecordSettings(record),
@@ -191,10 +195,10 @@ function ThreadSessionSummarySection(props: {
         />
       ),
     name: providerName,
-    model: resolveSubagentMetadata({
-      model: summary.modelSelection.model,
-      provider: entry?.snapshot,
-    }).modelLabel,
+    model: resolveSubagentMetadata(
+      { model: summary.modelSelection.model, provider: entry?.snapshot },
+      messages,
+    ).modelLabel,
     traits,
     statusLabel: status.label,
     statusDotClassName: status.dotClassName,

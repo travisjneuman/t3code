@@ -28,8 +28,8 @@ export function resolveHermesChatPresentation(
 }
 
 /** Hermes threads run on Hermes's own machine, so no local workspace control applies to them. */
-export function applyHermesWorkspaceVisibility(
-  show: Record<"environment" | "openIn" | "scripts" | "branch" | "pullRequests" | "git", boolean>,
+export function applyHermesWorkspaceVisibility<Row extends string>(
+  show: Record<Row, boolean>,
   localWorkspace: boolean,
 ): void {
   if (localWorkspace) return;
