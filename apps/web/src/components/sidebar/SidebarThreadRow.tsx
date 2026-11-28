@@ -1833,7 +1833,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               prBadge={prBadge}
               diff={diff}
               providerStack={
-                <SidebarProviderStack
+                <SidebarProviderIcon // Fork add-on(core)
                   thread={thread}
                   providerEntryByInstanceId={props.providerEntryByInstanceId}
                 />
