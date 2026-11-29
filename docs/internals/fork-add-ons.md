@@ -256,8 +256,9 @@ add-on out brings back upstream's block unchanged.
   dialog by, from usage-by-model's
   [`UsageModelBreakdown.tsx`](../../apps/web/src/components/usage/UsageModelBreakdown.tsx).
 - `threadCardMeta`: the sidebar card's meta line, from compact-cards'
-  [`ThreadCardMeta.tsx`](../../apps/web/src/fork-sidebar/ThreadCardMeta.tsx). The card always
-  names its machine, so `metaLineEmpty` is false for cards while the slot is filled.
+  [`ThreadCardMeta.tsx`](../../apps/web/src/fork-sidebar/ThreadCardMeta.tsx). A filled slot
+  replaces the card's bottom line even when that line has nothing on it, so the card always
+  names its machine. A layout that puts the title on the bottom line keeps upstream's line.
 
 The kept block is upstream's code, so upstream changes to it merge without conflict. Port each one
 into the add-on's component in the same sync, or the fork's version drifts from upstream's.

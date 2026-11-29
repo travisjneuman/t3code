@@ -1,4 +1,3 @@
-import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import type { EnvironmentMachineKind } from "@t3tools/contracts";
 import { FolderGit2Icon } from "lucide-react";
 import type { ReactNode } from "react";
@@ -18,7 +17,6 @@ export function ThreadCardMeta(props: {
   environmentMachine: EnvironmentMachineKind;
   terminalStatusIcon: ReactNode;
   prBadge: ReactNode;
-  diff: { insertions: number; deletions: number } | null;
   providerStack: ReactNode;
 }) {
   const showsMachine = props.environmentLabel !== null;
@@ -56,16 +54,6 @@ export function ThreadCardMeta(props: {
       <span className="flex min-w-0 items-center justify-end gap-1.5">
         {props.terminalStatusIcon}
         {props.prBadge}
-        {props.diff ? (
-          <span className="shrink-0 font-mono">
-            <span className="text-diff-addition-foreground">
-              +{formatDiffCount(props.diff.insertions)}
-            </span>{" "}
-            <span className="text-diff-deletion-foreground">
-              −{formatDiffCount(props.diff.deletions)}
-            </span>
-          </span>
-        ) : null}
         <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
           <ContinuedThreadMarker threadId={props.thread.id} />
           {props.providerStack}

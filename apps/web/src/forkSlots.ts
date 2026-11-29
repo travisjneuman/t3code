@@ -34,7 +34,6 @@ interface ForkSlots {
     readonly environmentMachine: EnvironmentMachineKind;
     readonly terminalStatusIcon: ReactNode;
     readonly prBadge: ReactNode;
-    readonly diff: { insertions: number; deletions: number } | null;
     readonly providerStack: ReactNode;
   }>;
 }
