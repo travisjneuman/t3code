@@ -164,6 +164,8 @@ export async function reopenClosedView(
     case "linked-thread":
       panels.openLinkedThread(ref, surface);
       break;
+    case "workflow-run":
+      return false;
     case "remote-app": // Fork add-on(web-apps)
       return reopenRemoteAppPanelTab(ref, surface); // Fork add-on(web-apps)
     default:

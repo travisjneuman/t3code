@@ -71,6 +71,7 @@ import { Toggle, ToggleGroup } from "./ui/toggle-group";
 interface AddProjectToMachineRequest {
   readonly projectRef: ScopedProjectRef;
   readonly targetEnvironmentId: EnvironmentId | null;
+  readonly onReady?: (target: ScopedProjectRef) => void;
 }
 
 const GIT_CLONE_LABEL = "git clone"; // Fork add-on(existing-checkout): a git command name, kept English.
@@ -113,7 +114,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const handleNewThread = useNewThreadHandler();
   const { draftId: routeDraftId } = useParams({ strict: false });
   const { environments } = useEnvironments();
-  const targets = useAddProjectTargets(project, useLogicalProjectEnvironments(project, false));
+  const logicalEnvironments = useLogicalProjectEnvironments(project, false);
+  const availableTargets = useAddProjectTargets(project, logicalEnvironments);
+  const targets = request.onReady
+    ? availableTargets.filter((target) => target.environmentId === request.targetEnvironmentId)
+    : availableTargets;
   const [targetId, setTargetId] = useState(request.targetEnvironmentId);
   const target = targets.find((t) => t.environmentId === targetId) ?? targets[0] ?? null;
   const source = environments.find((env) => env.environmentId === request.projectRef.environmentId);
@@ -285,26 +290,32 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
         }); // Fork add-on(existing-checkout)
       } else {
         // Fork add-on(existing-checkout)
-        projectId = await addProjectToMachine({
+        projectId = await addProjectToMachine(
           // Fork add-on(existing-checkout): assigns the outer id.
-          source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
-          subdirectory: projectSubdirectory(
-            project.repositoryIdentity?.rootPath,
-            project.workspaceRoot,
-          ),
-          target: { environmentId: target.environmentId, label: target.label },
-          projectId: requestedId,
-          title: project.title,
-          remoteUrl,
-          destinationPath: folderPath.trim(), // Fork add-on(existing-checkout)
-          files: [...selectedFiles.keys()],
-        });
+          {
+            source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
+            subdirectory: projectSubdirectory(
+              project.repositoryIdentity?.rootPath,
+              project.workspaceRoot,
+            ),
+            target: { environmentId: target.environmentId, label: target.label },
+            projectId: requestedId,
+            title: project.title,
+            remoteUrl,
+            destinationPath: folderPath.trim(), // Fork add-on(existing-checkout)
+            files: [...selectedFiles.keys()],
+          },
+          request.onReady ? { waitUntilReady: true } : undefined,
+        );
       } // Fork add-on(existing-checkout)
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);
-        silenceProjectCloneToasts(targetRef);
         close();
-        openClonedProject(targetRef);
+        if (request.onReady) request.onReady(targetRef);
+        else {
+          silenceProjectCloneToasts(targetRef);
+          openClonedProject(targetRef);
+        }
       }
     } catch (cause) {
       const fallback = addExisting
@@ -397,8 +408,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   <Select
                     value={target?.environmentId ?? null}
                     onValueChange={(value) => {
-                      if (!value) return; // Fork add-on(existing-checkout)
+                      if (!value) return;
                       setTargetId(value);
+                      setError(null);
                       setCloneInstead(false); // Fork add-on(existing-checkout)
                       setUseOwnFolder(false); // Fork add-on(existing-checkout)
                       setExistingPathOverride(null); // Fork add-on(existing-checkout)
@@ -448,7 +460,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                       value={protocol ? [protocol] : []}
                       onValueChange={(next) => {
                         const value = next[0];
-                        if (value === "ssh" || value === "https") setProtocol(value);
+                        if (value !== "ssh" && value !== "https") return;
+                        setProtocol(value);
+                        setError(null);
                       }}
                     >
                       <Toggle value="ssh">SSH</Toggle>
@@ -473,11 +487,15 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <Input
                 id={`${id}-path`}
                 value={folderPath} // Fork add-on(existing-checkout)
-                onChange={(event) =>
-                  addExisting // Fork add-on(existing-checkout)
-                    ? setExistingPathOverride(resolvePastedPath(existingPath, event.target.value)) // Fork add-on(existing-checkout)
-                    : setPathOverride(resolvePastedPath(destinationPath, event.target.value))
-                }
+                onChange={(event) => {
+                  if (addExisting) {
+                    // Fork add-on(existing-checkout)
+                    setExistingPathOverride(resolvePastedPath(existingPath, event.target.value)); // Fork add-on(existing-checkout)
+                  } else {
+                    setPathOverride(resolvePastedPath(destinationPath, event.target.value));
+                  } // Fork add-on(existing-checkout)
+                  setError(null);
+                }}
                 spellCheck={false}
                 autoComplete="off"
               />
