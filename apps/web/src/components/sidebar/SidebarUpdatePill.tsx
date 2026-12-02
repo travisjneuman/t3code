@@ -258,6 +258,12 @@ function SidebarUpdateControl() {
   const hostCheckNotice = hostReleaseCheckFailureNotice(useHostReleaseCheck(), messages); // Fork add-on(host-releases): release check states.
   const checkProviderUpdates = useCheckProviderUpdates();
   const runsEverything = everything.hasUpdates && !isDownloading;
+  // A local update alone still confirms through the dialog when it would leave servers behind.
+  const confirmsEverything =
+    runsEverything ||
+    (localUpdateVersion !== null &&
+      !isDownloading &&
+      everything.rows.some((row) => row.skipped !== null));
   const run = useUpdateEverythingRun();
   const isRunningEverything = run !== null;
   const showCheckIcon = shouldShowDesktopUpdateCheckIcon({
@@ -314,13 +320,13 @@ function SidebarUpdateControl() {
     // Fork add-on(host-releases): a source build's Update is the whole fleet release, so it skips the dialog.
     if (runsEverything && state?.sourceUpdate === true) { // Fork add-on(host-releases)
       setProviderCheck("button"); // Fork add-on(host-releases)
-      void checkProviderUpdates({ quiet: true }).finally(() => {
+      void checkProviderUpdates({ quiet: true }).finally(() => { // Fork add-on(host-releases)
         setProviderCheck(null); // Fork add-on(host-releases)
         setRunRequest((request) => request + 1); // Fork add-on(host-releases)
       }); // Fork add-on(host-releases)
       return; // Fork add-on(host-releases)
     } // Fork add-on(host-releases)
-    if (runsEverything) {
+    if (confirmsEverything) {
       setIsConfirmingEverything(true);
       // Machines that still cache an older latest version add their rows while the dialog is open.
       setProviderCheck("dialog");
