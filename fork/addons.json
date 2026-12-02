@@ -1196,11 +1196,11 @@
         "packages/shared/src/usageModelIdentity.ts"
       ],
       "hooks": [
+        "apps/server/src/usage/grokTranscriptUsage.ts",
         "apps/server/src/usage/usagePricing.ts",
         "apps/web/src/components/usage/UsageModelDialog.tsx",
         "apps/web/src/components/usage/UsagePriceOverrides.tsx",
         "apps/web/src/state/usage.ts",
-        "packages/provider-grok/src/server/usage.ts",
         "packages/shared/package.json"
       ],
       "unmarkedUpstreamEdits": {
@@ -1511,7 +1511,7 @@
       "dependsOn": [],
       "surfaces": ["server"],
       "files": [],
-      "hooks": ["packages/provider-grok/src/server/usageLimits.ts"]
+      "hooks": ["apps/server/src/usage/cliproxyApi.ts"]
     },
     {
       "id": "limit-bar-contrast",

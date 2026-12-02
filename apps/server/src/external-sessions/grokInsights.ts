@@ -14,9 +14,9 @@ import type {
   SessionMcpServer,
 } from "@t3tools/contracts";
 import { tokenCount } from "@t3tools/provider-core/server/usage";
-import { GROK_COST_USD_TICKS_PER_DOLLAR } from "@t3tools/provider-grok/server/usage";
 import * as Effect from "effect/Effect";
 
+import { GROK_COST_USD_TICKS_PER_DOLLAR } from "../usage/grokTranscriptUsage.ts";
 import {
   addModelUsage,
   type ForwardScans,
