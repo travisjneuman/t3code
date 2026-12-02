@@ -9,6 +9,7 @@ import {
 import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
+  ForwardCompatibleOptional, // Fork add-on(fleet-sign-in)
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -73,6 +74,7 @@ export const ServerProviderAuth = Schema.Struct({
   workspaceId: Schema.optional(TrimmedNonEmptyString),
   /** Origin of the custom endpoint the instance sends its requests to. */
   endpoint: Schema.optional(TrimmedNonEmptyString),
+  loginExpiresAt: ForwardCompatibleOptional(IsoDateTime), // Fork add-on(fleet-sign-in): when the sign-in itself ends; refreshing can't extend it.
 });
 export type ServerProviderAuth = typeof ServerProviderAuth.Type;
 

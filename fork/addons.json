@@ -8,7 +8,7 @@
     "distribution": "How the fork is built, named, signed, installed and updated.",
     "personal": "The owner's own tooling and instructions; skip when adopting add-ons."
   },
-  "mobile": "No add-on changes the mobile app. Fork wire additions are optional fields that upstream clients ignore.",
+  "mobile": "No add-on changes the mobile app's code. Fork wire additions are optional fields that upstream clients ignore. fleet-sign-in makes Claude report in-app sign-in, so the mobile app offers its Sign in for Claude too.",
   "extensionPoints": [
     {
       "name": "contracts exports",
@@ -1158,6 +1158,25 @@
           "why": "project ids are resolved per environment by projectIdsOn"
         }
       ]
+    },
+    {
+      "id": "fleet-sign-in",
+      "tier": "feature",
+      "title": "Claude Code sign-in from Settings on every machine",
+      "summary": "Claude Code gets an in-app sign-in (link plus pasted code, old login kept until the new one lands, running threads untouched), reports when its login ends, and All environments lists every machine's sign-in with its own Sign in button and Sign in again everywhere.",
+      "upstream": "No in-app Claude Code sign-in; the page says to run claude auth login on that machine.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["all-environments-providers"],
+      "surfaces": ["server", "web"],
+      "files": ["apps/server/src/provider/ClaudeAuth.ts"],
+      "hooks": [
+        "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+        "packages/provider-core/src/server/providerAuthFlow.ts",
+        "packages/contracts/src/server.ts"
+      ],
+      "data": {
+        "wire": ["optional loginExpiresAt on provider auth status"]
+      }
     },
     {
       "id": "remote-pairing",

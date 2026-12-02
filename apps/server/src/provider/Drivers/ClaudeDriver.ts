@@ -64,11 +64,13 @@ import {
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
+  makeClaudeEnvironment, // Fork add-on(fleet-sign-in)
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
+import { makeClaudeSignIn } from "../ClaudeAuth.ts"; // Fork add-on(fleet-sign-in)
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -294,6 +296,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((result) => result.capabilities),
     );
 
+    // Fork add-on(fleet-sign-in): sign-in runs with the sessions' exact environment and login store.
+    const claudeSignIn = yield* makeClaudeSignIn({
+      instanceId,
+      binaryPath: effectiveConfig.binaryPath,
+      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      configDir,
+      cwd: homeDirectory,
+      usageAccess,
+      onSignedIn: Effect.suspend(() =>
+        Cache.invalidateAll(capabilitiesProbeCache).pipe(Effect.andThen(snapshot.refresh)),
+      ).pipe(Effect.ignore),
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+
     const checkProvider = catalogService.refreshInBackground.pipe(
       Effect.andThen(
         modelCatalog.pipe(
@@ -325,6 +340,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               : Effect.void,
           ),
           Effect.map(stampIdentity),
+          Effect.flatMap(claudeSignIn.decorate), // Fork add-on(fleet-sign-in)
         ),
       ),
       // Disabled, failed version checks and interruption never reach the probe.
@@ -554,6 +570,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       orchestrationAdapter,
       textGeneration,
       consumeResetCredit,
+      auth: claudeSignIn.controller, // Fork add-on(fleet-sign-in)
     } satisfies ProviderInstance;
   }),
 };

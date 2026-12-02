@@ -40,8 +40,10 @@ import {
 } from "../ProviderUpdateLaunchNotification.logic";
 import { providerInstallStateAtom } from "../providerRuntimeUpdates";
 import { isRuntimeInstallActive, runtimeNeedsInstall } from "../providerRuntimeUpdates.logic";
+import { ensureLocalApi } from "../../localApi";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { getProviderVersionLabel } from "./providerStatus";
 import { backgroundActivityOverrideSettings } from "./SettingsPanels.logic";
 import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
@@ -528,12 +530,56 @@ export function modelPreferencesScopeNote(mirrored: boolean): string {
     : "Model preferences and custom models are saved on the selected environment. Choose All environments above to change them everywhere.";
 }
 
+// Fork add-on(fleet-sign-in): sign-in state per environment, so lapses show before a session fails.
+interface SignInStatus {
+  readonly state: "in" | "out" | "unknown";
+  readonly canSignIn: boolean;
+  readonly endsInDays: number | null;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RENEW_WITHIN_DAYS = 7;
+
+function signInStatusOf(live: ServerProvider | undefined, enabled: boolean): SignInStatus | null {
+  if (!live || !enabled || !live.installed) return null;
+  const endsAt = live.auth.loginExpiresAt ? Date.parse(live.auth.loginExpiresAt) : Number.NaN;
+  return {
+    state:
+      live.auth.status === "authenticated"
+        ? "in"
+        : live.auth.status === "unauthenticated"
+          ? "out"
+          : "unknown",
+    canSignIn: live.setup?.canAuthenticate === true,
+    endsInDays: Number.isFinite(endsAt)
+      ? Math.max(0, Math.ceil((endsAt - Date.now()) / DAY_MS))
+      : null,
+  };
+}
+
+function signInLapsing(signIn: SignInStatus | null): boolean {
+  return (
+    signIn !== null &&
+    (signIn.state === "out" ||
+      (signIn.endsInDays !== null && signIn.endsInDays <= RENEW_WITHIN_DAYS))
+  );
+}
+
+function describeSignIn(signIn: SignInStatus | null): string | null {
+  if (signIn?.state === "out") return "signed out";
+  if (signIn?.state !== "in" || signIn.endsInDays === null) return null;
+  if (signIn.endsInDays === 0) return "sign-in ends today";
+  return `sign-in ends in ${signIn.endsInDays} ${signIn.endsInDays === 1 ? "day" : "days"}`;
+}
+
 interface EnvironmentStatus {
+  readonly environmentId: EnvironmentId;
   readonly label: string;
   readonly enabled: boolean;
   readonly version: string | null;
   readonly update: "available" | "running" | null;
   readonly differs: readonly string[];
+  readonly signIn: SignInStatus | null;
 }
 
 // One derived string per editor keeps status pushes that restamp checkedAt from re-rendering.
@@ -583,11 +629,13 @@ const providerStatusesAtom = Atom.family((key: string) => {
                 : []),
             ];
       return {
+        environmentId,
         label,
         enabled,
         version: install?.installedVersion ?? live?.version ?? null,
         update: running ? "running" : available ? "available" : null,
         differs,
+        signIn: signInStatusOf(live, enabled),
       };
     };
     const statuses = [
@@ -613,6 +661,7 @@ function describeStatus(status: EnvironmentStatus): string {
         ? "update available"
         : null,
     status.differs.length > 0 ? `${status.differs.join(" and ")} differ` : null,
+    describeSignIn(status.signIn),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -633,6 +682,10 @@ export function AllEnvironmentsProviderSummary({
   readonly onUpdateLead: (() => void) | undefined;
 }) {
   const leadLabel = mirror.leadLabel;
+  const startSignIn = useAtomCommand(serverEnvironment.startProviderAuth, {
+    reportFailure: false,
+    reportDefect: false,
+  });
   const key = JSON.stringify({
     leadId: mirror.leadId,
     leadLabel,
@@ -650,47 +703,131 @@ export function AllEnvironmentsProviderSummary({
   }
   const drift = statuses.some((status) => status.differs.length > 0);
   const updatable = statuses.some((status) => status.update === "available");
+  const renewable = statuses.filter(
+    (status) => status.signIn?.canSignIn === true && signInLapsing(status.signIn),
+  );
+  const renewSignIns = async () => {
+    const labels = renewable.map((status) => status.label).join(", ");
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      `Start sign-in on ${labels}? Each one shows a link and a code box on this page. Running threads keep going, and the current sign-in stays until the new one finishes.`,
+    );
+    if (!confirmed) return;
+    const results = await Promise.all(
+      renewable.map((status) =>
+        startSignIn({ environmentId: status.environmentId, input: { instanceId } }).then(
+          (result) =>
+            result._tag === "Success" || isAtomCommandInterrupted(result) ? [] : [status.label],
+          () => [status.label],
+        ),
+      ),
+    );
+    const failed = results.flat();
+    if (failed.length > 0)
+      toastManager.add({
+        type: "warning",
+        title: "Sign-in did not start everywhere",
+        description: `Could not start sign-in on ${failed.join(", ")}. Use that environment's Sign in button below.`,
+      });
+  };
   return (
-    <SettingsRow
-      title="All environments"
-      description={`Changes here apply on every environment listed. Paths, launch arguments, keys and sign-in stay per machine. Values shown are from ${leadLabel}.`}
-      status={
-        <ul className="space-y-0.5 text-xs text-muted-foreground">
-          {statuses.map((status) => (
-            <li
-              key={status.label}
-              className={status.differs.length > 0 ? "text-warning" : undefined}
-            >
-              <span className="text-foreground">{status.label}</span>: {describeStatus(status)}
-            </li>
-          ))}
-        </ul>
-      }
-      control={
-        readOnly ? undefined : (
-          <div className="flex shrink-0 flex-col gap-2">
-            {drift ? (
-              <Button size="xs" variant="outline" onClick={() => mirror.align(instanceId, driver)}>
-                Match {leadLabel} everywhere
-              </Button>
-            ) : null}
-            {updatable ? (
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => {
-                  if (driver === "antigravity") mirror.runtimeInstall(instanceId, driver, true);
-                  // The lead's own update already mirrors to the other environments.
-                  if (onUpdateLead) onUpdateLead();
-                  else mirror.providerUpdate(instanceId, driver);
-                }}
+    <>
+      <SettingsRow
+        title="All environments"
+        description={`Changes here apply on every environment listed. Paths, launch arguments, keys and sign-in stay per machine. Values shown are from ${leadLabel}.`}
+        status={
+          <ul className="space-y-0.5 text-xs text-muted-foreground">
+            {statuses.map((status) => (
+              <li
+                key={status.label}
+                className={
+                  status.differs.length > 0 || signInLapsing(status.signIn)
+                    ? "text-warning"
+                    : undefined
+                }
               >
-                Update everywhere
-              </Button>
-            ) : null}
-          </div>
-        )
-      }
-    />
+                <span className="text-foreground">{status.label}</span>: {describeStatus(status)}
+              </li>
+            ))}
+          </ul>
+        }
+        control={
+          readOnly ? undefined : (
+            <div className="flex shrink-0 flex-col gap-2">
+              {drift ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => mirror.align(instanceId, driver)}
+                >
+                  Match {leadLabel} everywhere
+                </Button>
+              ) : null}
+              {updatable ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    if (driver === "antigravity") mirror.runtimeInstall(instanceId, driver, true);
+                    // The lead's own update already mirrors to the other environments.
+                    if (onUpdateLead) onUpdateLead();
+                    else mirror.providerUpdate(instanceId, driver);
+                  }}
+                >
+                  Update everywhere
+                </Button>
+              ) : null}
+              {renewable.length > 0 ? (
+                <Button size="xs" variant="outline" onClick={() => void renewSignIns()}>
+                  {renewable.length === statuses.length
+                    ? "Sign in again everywhere"
+                    : "Sign in again where needed"}
+                </Button>
+              ) : null}
+            </div>
+          )
+        }
+      />
+      {/* The lead's own sign-in is in the editor below. */}
+      {statuses.slice(1).map((status) =>
+        status.signIn?.canSignIn ? (
+          <EnvironmentSignIn
+            key={status.environmentId}
+            environmentId={status.environmentId}
+            label={status.label}
+            instanceId={instanceId}
+            readOnly={readOnly || !mayUse(status.environmentId, AuthProvidersManageScope)}
+          />
+        ) : null,
+      )}
+    </>
+  );
+}
+
+function EnvironmentSignIn({
+  environmentId,
+  label,
+  instanceId,
+  readOnly,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly readOnly: boolean;
+}) {
+  const provider = useAtomValue(serverEnvironment.providersValueAtom(environmentId))?.find(
+    (candidate) => candidate.instanceId === instanceId,
+  );
+  if (!provider?.setup?.canAuthenticate) return null;
+  return (
+    <div className="space-y-1">
+      <p className="text-xs font-medium text-muted-foreground">{label}</p>
+      <ProviderAuthenticationSection
+        environmentId={environmentId}
+        environmentLabel={label}
+        instanceId={instanceId}
+        provider={provider}
+        readOnly={readOnly}
+      />
+    </div>
   );
 }

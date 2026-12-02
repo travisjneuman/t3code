@@ -321,6 +321,25 @@ reconnects. Adding a provider, usage limits, web apps and text generators are sa
 shown machine, and removing a registry provider uninstalls its runtime only there. The mobile app
 changes one machine at a time. Pick a single machine at the top of the page to change only that one.
 
+## Sign in to Claude Code from Settings
+
+Claude Code sign-ins end on a fixed date about a month after you sign in, and refreshing can't
+extend them. Each machine signed in on a different day lapses on a different day.
+
+**Settings → Providers → Claude** now has a **Sign in** button. It shows a link: open it in any
+browser, sign in, and paste the code Claude shows back into the box. The machine's current sign-in
+keeps working until the new one finishes, and running threads keep going. Sign out stays in a
+terminal (`claude auth logout`), because it also signs out the machine's own `claude` command.
+The button is hidden when an API key, `CLAUDE_CODE_OAUTH_TOKEN`, Bedrock or Vertex supplies the
+login instead.
+
+With **All environments** selected, each machine's line shows whether it is signed in and, for
+Claude, how many days its sign-in has left. Every other machine gets its own sign-in row below, and
+**Sign in again everywhere** (or **where needed**) starts sign-in on every machine that is signed
+out or ends within a week. Each machine needs its own link and code, because a code only works for
+the machine that asked for it. Renewing them together lines up their end dates, so it becomes one
+sitting a month. The mobile app shows the same Sign in for Claude.
+
 ## Wrapper scripts can name the install they run
 
 If a provider's command is your own script that wraps a package-manager install, for example to set

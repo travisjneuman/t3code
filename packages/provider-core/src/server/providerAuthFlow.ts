@@ -71,6 +71,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   readonly logout: Effect.Effect<void | string, ProviderSetupError>;
   readonly removeMethod?: (methodId: string) => Effect.Effect<void, ProviderSetupError>;
   readonly timeoutMs?: number;
+  readonly keepSessionsDuringSignIn?: boolean; // Fork add-on(fleet-sign-in): old login stays valid until the new one lands.
 }) {
   const scope = yield* Scope.Scope;
   const random = yield* SecureRandom.SecureRandom;
@@ -89,6 +90,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: empty });
   let active: Flow | undefined;
   let operation: "idle" | "auth" | "stopping" | "closed" = "idle";
+  const blocksSessions = () => operation !== "idle" && !(options.keepSessionsDuringSignIn && operation === "auth"); // Fork add-on(fleet-sign-in)
   const sessions = new Set<Scope.Closeable>();
   const stopOwnedSessions = Effect.suspend(() =>
     Effect.forEach(Array.from(sessions), (session) => Scope.close(session, Exit.void), {
@@ -213,14 +215,14 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
         });
       }),
     ),
-    isChangingCredentials: Effect.sync(() => operation !== "idle"),
+    isChangingCredentials: Effect.sync(blocksSessions), // Fork add-on(fleet-sign-in)
     withAccess: (task) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const parent = yield* Scope.Scope;
           const child = yield* lock.withPermit(
             Effect.gen(function* () {
-              if (operation !== "idle")
+              if (blocksSessions()) // Fork add-on(fleet-sign-in)
                 return yield* new ProviderSetupError({
                   instanceId: options.instanceId,
                   operation: "session",
@@ -297,7 +299,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                 operation: "start",
                 detail: "The provider did not advertise this sign-in method.",
               });
-            yield* stopSessions.pipe(Effect.ensuring(stopOwnedSessions));
+            if (!options.keepSessionsDuringSignIn) yield* stopSessions.pipe(Effect.ensuring(stopOwnedSessions)); // Fork add-on(fleet-sign-in)
             yield* options.authenticate(methodId, {
               flowId: id,
               expiresAt: flow.expiresAt,
