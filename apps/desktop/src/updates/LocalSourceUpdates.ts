@@ -166,6 +166,8 @@ export interface LocalSourceSyncResult {
   readonly push: ForkPushResult | null;
   /** Repair agents passed over for the next one, each with its label and reason. */
   readonly skippedAgents?: ReadonlyArray<string>;
+  /** Repairs that succeeded on Claude Code's own sign-in after the repair token was rejected. */
+  readonly rejectedTokens?: ReadonlyArray<string>;
 }
 
 export class LocalSourceUpdates extends Context.Service<
@@ -262,6 +264,8 @@ interface RepairAgentAttempt {
   readonly unsetEnv: ReadonlyArray<string>;
   /** Asks the agent's own sign-in first; a token run skips it. */
   readonly checkReady: boolean;
+  /** A failed token run is reported only if the own-sign-in retry after it fails too. */
+  readonly usesToken: boolean;
 }
 
 /** The last line an agent printed, which is where a CLI puts why it stopped. */
@@ -569,8 +573,10 @@ const make = Effect.gen(function* () {
   // Per run: files that appeared while a repair agent ran, and agents skipped for the next one.
   const agentCreatedRef = yield* Ref.make<ReadonlySet<string>>(new Set());
   const skippedAgentsRef = yield* Ref.make<ReadonlyArray<string>>([]);
+  const rejectedTokensRef = yield* Ref.make<ReadonlyArray<string>>([]);
   const startRun = Ref.set(agentCreatedRef, new Set()).pipe(
     Effect.andThen(Ref.set(skippedAgentsRef, [])),
+    Effect.andThen(Ref.set(rejectedTokensRef, [])),
   );
   const buildCommits = yield* PubSub.unbounded<string>();
 
@@ -1063,19 +1069,26 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ReadonlyArray<RepairAgentAttempt>> => {
     const label = repairAgentLabel(agent);
     if (agent.agent !== "claude") {
-      return Effect.succeed([{ label, env: {}, unsetEnv: [], checkReady: true }]);
+      return Effect.succeed([{ label, env: {}, unsetEnv: [], checkReady: true, usesToken: false }]);
     }
     const ownSignIn: RepairAgentAttempt = {
       label,
       env: {},
       unsetEnv: [CLAUDE_TOKEN_ENV],
       checkReady: true,
+      usesToken: false,
     };
     return claudeTokenEnv.pipe(
       Effect.map((env) =>
         Object.keys(env).length > 0
           ? [
-              { label: `${label} with ${CLAUDE_TOKEN_ENV}`, env, unsetEnv: [], checkReady: false },
+              {
+                label: `${label} with ${CLAUDE_TOKEN_ENV}`,
+                env,
+                unsetEnv: [],
+                checkReady: false,
+                usesToken: true,
+              },
               ownSignIn,
             ]
           : [ownSignIn],
@@ -1092,6 +1105,13 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+
+  const recordRejectedToken = (label: string, reason: string) =>
+    Ref.update(rejectedTokensRef, (rejected) => {
+      const why = reason.replace(/\.$/, "");
+      const entry = `${label} ran on its own sign-in because the repair token was rejected (${why})`;
+      return rejected.includes(entry) ? rejected : [...rejected, entry];
+    });
 
   // Conflict/build repair uses file tools only: no git, shell, or network.
   // Load repo settings only; user hooks could commit repairs and the version
@@ -1177,12 +1197,28 @@ const make = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const failures: Array<string> = [];
       for (const agent of agents) {
-        for (const { label, env, unsetEnv, checkReady } of yield* repairAgentAttempts(agent)) {
+        const pending: { token: { readonly label: string; readonly reason: string } | null } = {
+          token: null,
+        };
+        const passOver = (label: string, reason: string, usesToken: boolean) => {
+          if (usesToken) {
+            pending.token = { label, reason };
+            return logSourceWarning("repair token rejected", { agent: label, reason });
+          }
+          const token = pending.token;
+          pending.token = null;
+          return (token ? recordSkippedAgent(token.label, token.reason) : Effect.void).pipe(
+            Effect.andThen(recordSkippedAgent(label, reason)),
+          );
+        };
+        for (const { label, env, unsetEnv, checkReady, usesToken } of yield* repairAgentAttempts(
+          agent,
+        )) {
           // `auth status` reports the CLI's own sign-in; a bad token fails its run with a reason.
           const unready = checkReady ? yield* repairAgentUnready(agent, repo) : null;
           if (unready !== null) {
             failures.push(`${label} skipped: ${unready}`);
-            yield* recordSkippedAgent(label, unready);
+            yield* passOver(label, unready, usesToken);
             continue;
           }
           if (progress) yield* reportProgress({ ...progress, agent: label });
@@ -1210,7 +1246,7 @@ const make = Effect.gen(function* () {
           );
           if (result._tag === "None") {
             failures.push(`${label} could not be started`);
-            yield* recordSkippedAgent(label, "could not be started");
+            yield* passOver(label, "could not be started", usesToken);
             continue;
           }
           yield* Effect.annotateCurrentSpan({ exitCode: result.value.exitCode, agent: label });
@@ -1218,7 +1254,7 @@ const make = Effect.gen(function* () {
             const output = lastOutputLine(result.value);
             const reason = `exited with code ${result.value.exitCode}${output ? `: ${output}` : ""}`;
             failures.push(`${label} ${reason}`);
-            yield* recordSkippedAgent(label, reason);
+            yield* passOver(label, reason, usesToken);
             continue;
           }
           if (phase !== "resolving" && result.value.stdoutTruncated) {
@@ -1227,6 +1263,7 @@ const make = Effect.gen(function* () {
               "the merge agent's disposition report was too large to read",
             );
           }
+          if (pending.token) yield* recordRejectedToken(label, pending.token.reason);
           return result.value.stdout;
         }
       }
@@ -2213,6 +2250,7 @@ const make = Effect.gen(function* () {
         upstreamTag: inspection.upstreamTag,
         push: yield* pushFork(repo, false),
         skippedAgents: yield* Ref.get(skippedAgentsRef),
+        rejectedTokens: yield* Ref.get(rejectedTokensRef),
       } satisfies LocalSourceSyncResult;
     }, repositoryLock.withPermits(1))();
 

@@ -111,7 +111,9 @@ security add-generic-password -U -a "$USER" -s t3code-repair-claude-token -w
 
 Repairs read it each time they run Claude Code, so a new token takes effect without a restart.
 If the token stops working (revoked or expired), the repair tries Claude Code again on its own
-sign-in before moving to the next agent, and the sync result lists the token run as skipped.
+sign-in before moving to the next agent. When that retry works, the sync result says Claude Code
+ran on its own sign-in because the token was rejected; the token run is listed as skipped only if
+the retry fails too.
 Remove it with `security delete-generic-password -s t3code-repair-claude-token`, and revoke the
 token itself in your Claude account's Claude Code settings. Pi's repair sessions
 are saved like any other Pi session, named `t3 repair` and the step, so they show under Other

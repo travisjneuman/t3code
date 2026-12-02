@@ -590,7 +590,10 @@ function describeSourceSync(result: LocalSourceUpdates.LocalSourceSyncResult): s
       ? `Merged ${pluralCommits(result.merged)} and pushed the fork.`
       : `Merged ${pluralCommits(result.merged)}. The push to origin was skipped: ${result.push.reason}`;
   const skipped = result.skippedAgents ?? [];
-  return skipped.length > 0 ? `${merged} Repair agents skipped: ${skipped.join("; ")}.` : merged;
+  const rejected = (result.rejectedTokens ?? []).map((entry) => ` ${entry}.`).join("");
+  const withSkips =
+    skipped.length > 0 ? `${merged} Repair agents skipped: ${skipped.join("; ")}.` : merged;
+  return `${withSkips}${rejected}`;
 }
 
 /**
