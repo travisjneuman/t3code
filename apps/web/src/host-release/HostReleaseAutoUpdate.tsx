@@ -66,10 +66,7 @@ function reportFailure(
     type: "error",
     title: m(msg("Local fork hosts were not staged")),
     description: m(
-      msg("{detail} Log: {logPath}", {
-        detail: status.detail ?? m(msg("The local host build failed.")),
-        logPath: status.logPath,
-      }),
+      msg`${{ detail: status.detail ?? m(msg("The local host build failed.")) }} Log: ${{ logPath: status.logPath }}`,
     ),
     timeout: 0,
     actionProps: {

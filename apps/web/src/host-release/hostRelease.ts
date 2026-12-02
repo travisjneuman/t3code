@@ -114,7 +114,7 @@ export function useHostReleaseCheck(): HostReleaseCheck {
 }
 
 const checkFailure = (reason: string, resolve: MessageResolver) =>
-  resolve(msg("Local host build failed ({reason})", { reason }));
+  resolve(msg`Local host build failed (${{ reason }})`);
 
 /** The muted line Connections shows above its hosts, including when a local build is required. */
 export function hostReleaseCheckFailureNotice(
@@ -129,7 +129,7 @@ export function hostReleaseCheckFailureNotice(
   if (check.status === "building")
     return resolve(msg("Building and staging the local fork version…"));
   return check.status === "failed"
-    ? resolve(msg("Local host build failed ({reason})", { reason: check.reason }))
+    ? resolve(msg`Local host build failed (${{ reason: check.reason }})`)
     : null;
 }
 
@@ -166,11 +166,9 @@ export function describeHostReleaseState(
     case "local-build-required":
       return resolve(msg("Local host build required. Press Update in the source desktop app."));
     case "update":
-      return resolve(
-        msg("Update to {version}", { version: describeRuntimeVersion(state.version) }),
-      );
+      return resolve(msg`Update to ${{ version: describeRuntimeVersion(state.version) }}`);
     case "failed":
-      return resolve(msg("Local host build failed ({reason})", { reason: state.reason }));
+      return resolve(msg`Local host build failed (${{ reason: state.reason }})`);
   }
 }
 
