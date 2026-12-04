@@ -360,12 +360,14 @@ OpenAI keeps some models out of the Codex picker, such as older or long-context 
 them in the model picker too, turn on **Show hidden models** in the Codex provider's settings, under
 **Settings → Providers**. It is off by default, so the picker matches the Codex app.
 
-## Usage counts finished Codex subagents
+## Codex subagents stay unarchived in Codex
 
-When a Codex subagent finishes and its thread has the result, T3 archives the subagent in Codex so
-it stays out of the Codex app's recent list. Codex then moves its session file to
-`archived_sessions`. Usage reads that folder as well as `sessions`, so those subagents' tokens stay
-on the chart after they finish.
+T3 Code archives a finished Codex subagent in Codex once its thread has the result, so it stays out
+of the Codex app's recent list. The fork doesn't: a subagent keeps its parent's state in Codex, and
+T3 doesn't archive the parent there either.
+
+Usage also reads Codex's `archived_sessions` folder as well as `sessions`, so subagents archived
+before this change, or sessions archived in Codex itself, still count on the usage chart.
 
 ## Pi model names match the vendor's
 

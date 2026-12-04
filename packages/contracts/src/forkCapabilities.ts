@@ -70,6 +70,7 @@ export const FORK_ADDONS = [
   "bootstrap-retry",
   "clipboard-focus",
   "route-crash-escape",
+  "codex-child-archive",
   "codex-archived-usage",
   "grok-zero-usage",
   "limit-bar-contrast",

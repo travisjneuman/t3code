@@ -1521,10 +1521,22 @@
       "hooks": ["apps/web/src/routes/__root.tsx"]
     },
     {
+      "id": "codex-child-archive",
+      "tier": "fix",
+      "title": "Codex subagents stay unarchived",
+      "summary": "A finished delegated Codex subagent keeps its parent's state in Codex instead of being archived there.",
+      "upstream": "Upstream archives a delegated child in Codex once its parent has the result.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/orchestration-v2/forkDelegatedChildArchive.ts"],
+      "hooks": ["apps/server/src/orchestration-v2/ProviderSessionManager.ts"]
+    },
+    {
       "id": "codex-archived-usage",
       "tier": "fix",
       "title": "Archived Codex usage",
-      "summary": "Usage also reads Codex's archived_sessions, so finished subagents that T3 archives in Codex stay counted.",
+      "summary": "Usage also reads Codex's archived_sessions, so sessions archived in Codex, including subagents archived before codex-child-archive, stay counted.",
       "upstream": "Not fixed upstream.",
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],

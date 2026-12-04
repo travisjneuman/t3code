@@ -84,6 +84,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { rememberForkAgentThread } from "@t3tools/provider-core/server/forkAgentInstructions"; // Fork add-on(agent-instructions)
+import { archivesDeliveredChildren } from "./forkDelegatedChildArchive.ts"; // Fork add-on(codex-child-archive)
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -2296,6 +2297,7 @@ export const layerWithOptions = (
       // finished one is archived once its parent has the result.
       const delegatedChildArchive = Effect.fn("ProviderSessionManager.delegatedChildArchive")(
         function* (threadId: ThreadId) {
+          if (!archivesDeliveredChildren) return undefined; // Fork add-on(codex-child-archive)
           const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
             runStatuses: [],
             includeLatestRun: true,
@@ -3524,13 +3526,15 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
-              const forkProjectId /* Fork add-on(agent-instructions) */ = yield* projectionStore
-                .getThread(input.threadId) // Fork add-on(agent-instructions)
-                /* Fork add-on(agent-instructions) */ .pipe(
-                  Effect.tap((thread) => Effect.sync(() => rememberForkAgentThread(thread))), // Fork add-on(agent-instructions)
-                  Effect.map((thread) => thread.projectId), // Fork add-on(agent-instructions)
-                  Effect.orElseSucceed(() => undefined), // Fork add-on(agent-instructions)
-                ); // Fork add-on(agent-instructions)
+              const forkProjectId /* Fork add-on(agent-instructions) */ = yield* (
+                projectionStore
+                  .getThread(input.threadId) // Fork add-on(agent-instructions)
+                  /* Fork add-on(agent-instructions) */ .pipe(
+                    Effect.tap((thread) => Effect.sync(() => rememberForkAgentThread(thread))), // Fork add-on(agent-instructions)
+                    Effect.map((thread) => thread.projectId), // Fork add-on(agent-instructions)
+                    Effect.orElseSucceed(() => undefined), // Fork add-on(agent-instructions)
+                  )
+              ); // Fork add-on(agent-instructions)
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
