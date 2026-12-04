@@ -1521,6 +1521,18 @@
       "hooks": ["apps/web/src/routes/__root.tsx"]
     },
     {
+      "id": "codex-archived-usage",
+      "tier": "fix",
+      "title": "Archived Codex usage",
+      "summary": "Usage also reads Codex's archived_sessions, so finished subagents that T3 archives in Codex stay counted.",
+      "upstream": "Not fixed upstream.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": [],
+      "hooks": ["apps/server/src/provider/Drivers/codexUsage.ts"]
+    },
+    {
       "id": "grok-zero-usage",
       "tier": "fix",
       "title": "Grok zero usage",

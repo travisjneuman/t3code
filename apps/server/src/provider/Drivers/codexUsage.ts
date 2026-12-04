@@ -566,6 +566,7 @@ export const codexUsageReader: ProviderUsageReader<
         ? { ...config, homePath: environmentHome }
         : config,
     );
-    return [{ dir: path.resolve(layout.sharedHomePath, "sessions") }];
+    const archived = path.resolve(layout.sharedHomePath, "archived_sessions"); // Fork add-on(codex-archived-usage): T3 archives delivered subagents, and Codex moves their rollouts here.
+    return [{ dir: path.resolve(layout.sharedHomePath, "sessions") }, { dir: archived }]; // Fork add-on(codex-archived-usage)
   }),
 };

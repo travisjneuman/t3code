@@ -360,6 +360,13 @@ OpenAI keeps some models out of the Codex picker, such as older or long-context 
 them in the model picker too, turn on **Show hidden models** in the Codex provider's settings, under
 **Settings → Providers**. It is off by default, so the picker matches the Codex app.
 
+## Usage counts finished Codex subagents
+
+When a Codex subagent finishes and its thread has the result, T3 archives the subagent in Codex so
+it stays out of the Codex app's recent list. Codex then moves its session file to
+`archived_sessions`. Usage reads that folder as well as `sessions`, so those subagents' tokens stay
+on the chart after they finish.
+
 ## Pi model names match the vendor's
 
 Providers and models use their vendors' names. Pi's provider groups show brand names, such as
