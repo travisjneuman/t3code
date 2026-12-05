@@ -53,10 +53,15 @@ export function isHostedByThisApp(
 
 export type ReportLocalUpdateError = (title: string, description: string) => void;
 
-/** `channelSwitch` makes the run move the fleet to that release's track instead of updating it. */
+/**
+ * `channelSwitch` makes the run move the fleet to that release's track instead of updating it.
+ * `lookUpNewest` asks the registry for the newest release while the confirm dialog is open, so
+ * servers get the build this app's download will resolve, not the one its last check found.
+ */
 export function useUpdateEverything(
   localUpdateVersion: string | null,
   channelSwitch?: ChannelSwitchRelease,
+  _lookUpNewest = false, // Fork add-on(host-releases): the staged host build is the target, not the registry.
 ) {
   const targetVersion = useHostUpdateTarget(); // Fork add-on(host-releases)
   const hostReleaseCheck = useHostReleaseCheck(); // Fork add-on(host-releases): release check states.
