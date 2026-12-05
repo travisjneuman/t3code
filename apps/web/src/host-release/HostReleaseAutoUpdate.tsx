@@ -1,7 +1,7 @@
 /**
  * The source-built Mac app queues idle boot-service hosts to update to a locally staged target
  * once this app itself runs that target, so a build that breaks here stops here. A failed build
- * offers Retry for the same requested commit. Other clients render nothing.
+ * offers Retry, which rebuilds the checkout's pushed head. Other clients render nothing.
  * Fork add-on: local host builds.
  */
 import { useAtomValue } from "@effect/atom-react";

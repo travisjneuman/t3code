@@ -361,7 +361,13 @@ const make = Effect.gen(function* () {
     if (status?.state === "running") return status;
     const record = yield* readRecord;
     if (status?.state !== "failed" || record === undefined || record.commit.length === 0) return status;
-    yield* launch(record.queuedCommit ?? record.commit);
+    // origin/main may have moved past the failed commit (Update's build fix, an agent's push);
+    // the host tool refuses anything but the pushed head, so rebuild the checkout's head.
+    const head = yield* localSourceUpdates.inspect.pipe(
+      Effect.map((inspection) => inspection.currentCommit),
+      Effect.orElseSucceed(() => undefined),
+    );
+    yield* launch(head ?? record.queuedCommit ?? record.commit);
     yield* watch.pipe(Effect.forkIn(scope));
     return yield* refresh;
   }).pipe(Effect.withSpan("desktop.hostRelease.retry"));

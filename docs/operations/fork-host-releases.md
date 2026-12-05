@@ -76,8 +76,10 @@ may remain ignored so a later build can reuse them.
 
 The coordinator attempts every configured host even if another host is unavailable. It names hosts
 that are offline or fail to build or stage. Any such failure exits unsuccessfully and leaves no success
-result file, even if other hosts completed. **Retry** repeats the host build for the same expected
-SHA, or for the fix commit queued behind it; it does not choose any other commit. Only once every configured host has staged the target does
+result file, even if other hosts completed. **Retry** builds the checkout's current commit, normally
+the pushed origin/main, so a failed commit that origin/main has since moved past is not repeated
+(the coordinator refuses any SHA but the pushed head). Hosts still activate only once the Mac app
+runs that target. Only once every configured host has staged the target does
 the coordinator write `host-fleet-build-result.json`, with the full `commit` SHA and
 `targetVersion`. The desktop accepts it only when the commit matches the saved build request and
 the target version ends with `+` and that commit's 12-character prefix.

@@ -83,7 +83,7 @@ export type HostReleaseCheck =
   | { readonly status: "known"; readonly target: string | null }
   | { readonly status: "building" }
   | { readonly status: "local-build-required" }
-  /** `retryable`: a recorded build failed, so the desktop bridge can rebuild its commit. */
+  /** `retryable`: a recorded build failed, so the desktop bridge can rebuild at the pushed head. */
   | { readonly status: "failed"; readonly reason: string; readonly retryable?: true };
 
 const CHECKING: HostReleaseCheck = { status: "checking" };
@@ -263,7 +263,7 @@ export const toastHostBuildError = (title: string, description: string) => {
 };
 
 /**
- * Rebuilds the recorded failed host build at its commit. It returns once the build starts;
+ * Rebuilds a failed host build at the checkout's pushed head. It returns once the build starts;
  * HostReleaseAutoUpdate queues the hosts when it stages them, and reports a new failure itself.
  */
 export async function retryHostBuild(
