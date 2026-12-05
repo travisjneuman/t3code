@@ -5,11 +5,15 @@ import type {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Base64 from "effect/encoding/Base64";
+import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -58,6 +62,11 @@ const UsageOutput = Schema.Struct({
   }),
 });
 const decodeUsageOutput = Schema.decodeUnknownOption(Schema.fromJsonString(UsageOutput));
+
+const SignInRecord = Schema.Struct({ id_token_email: Schema.optional(Schema.String) });
+const decodeSignInRecord = Schema.decodeUnknownOption(Schema.fromJsonString(SignInRecord));
+/** go-keyring stores agy's macOS Keychain entry (service gemini, account antigravity) this way. */
+const KEYCHAIN_VALUE_PREFIX = "go-keyring-base64:";
 
 const WINDOWS: Record<
   string,
@@ -127,10 +136,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const caBundlePath = yield* resolveAntigravityCaBundle(
-    yield* HostProcess.Platform,
-    input.environment,
-  );
+  const digest = yield* Digest.Digest;
+  const platform = yield* HostProcess.Platform;
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.environment);
   const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   const usageHome = path.join(input.profileDirectory, "usage-home");
   const usageTokenPath = path.join(
@@ -138,6 +146,45 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     ".gemini",
     "antigravity-cli",
     "antigravity-oauth-token",
+  );
+
+  const keychainRecord = Effect.gen(function* () {
+    const child = yield* spawner.spawn(
+      ChildProcess.make(
+        "/usr/bin/security",
+        ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+        { shell: false, stdin: "ignore" },
+      ),
+    );
+    const [stdout, exitCode] = yield* Effect.all(
+      [collectUint8StreamText({ stream: child.stdout, maxBytes: 64 * 1024 }), child.exitCode],
+      { concurrency: "unbounded" },
+    );
+    const value = stdout.text.trim();
+    if (Number(exitCode) !== 0 || !value.startsWith(KEYCHAIN_VALUE_PREFIX)) return undefined;
+    return Result.getOrUndefined(Base64.decodeString(value.slice(KEYCHAIN_VALUE_PREFIX.length)));
+  });
+
+  // Instances on one Google account report one fingerprint, so every environment shares one bar.
+  const accountFingerprint = Effect.fn("AntigravityUsage.accountFingerprint")(
+    function* (ownToken: boolean) {
+      const record = ownToken
+        ? yield* fs.readFileString(tokenPath)
+        : platform === "darwin"
+          ? yield* keychainRecord
+          : undefined;
+      const email = Option.getOrUndefined(
+        Option.flatMap(Option.fromNullishOr(record), decodeSignInRecord),
+      )
+        ?.id_token_email?.trim()
+        .toLowerCase();
+      if (!email) return undefined;
+      return Hex.encode(
+        yield* digest.digest(Digest.sha256, new TextEncoder().encode(`antigravity\0${email}`)),
+      );
+    },
+    Effect.scoped,
+    Effect.orElseSucceed(() => undefined),
   );
 
   const read = Effect.gen(function* () {
@@ -185,7 +232,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
+    if (Number(exitCode) === 0) {
+      const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
+      const credentialFingerprint = limits.unavailable
+        ? undefined
+        : yield* accountFingerprint(ownToken);
+      return credentialFingerprint ? { ...limits, credentialFingerprint } : limits;
+    }
     if (/please sign in/i.test(stderr.text)) {
       return makeUnavailableUsageLimits({
         checkedAt,
