@@ -43,8 +43,10 @@ The desktop's **Sync & Build** commits and pushes the upstream merge, then start
 remote host coordinator in parallel for the same full commit SHA
 ([local source updates](../internals/local-source-updates.md#merge-push-then-build)). Only a push
 that succeeded starts host builds. If the Mac build needs a fix commit, its push queues one more host
-run for that commit, started when the current run ends. Starting the app only observes a run that an
-earlier **Sync & Build** left; it never starts one. The coordinator runs detached from the app, so quitting
+run for that commit, started when the current run ends. The queued commit is saved with the run's
+record, because the Mac app usually relaunches to install itself before that run ends. Starting the
+app only observes a run that an earlier **Sync & Build** left, and the commit it queued; it never
+starts one of its own. The coordinator runs detached from the app, so quitting
 the app does not stop it; its log and exit code are kept in the app's state directory, and a run
 with no exit code after six hours is no longer counted as running:
 
@@ -75,7 +77,7 @@ may remain ignored so a later build can reuse them.
 The coordinator attempts every configured host even if another host is unavailable. It names hosts
 that are offline or fail to build or stage. Any such failure exits unsuccessfully and leaves no success
 result file, even if other hosts completed. **Retry** repeats the host build for the same expected
-SHA; it does not choose a newer commit. Only once every configured host has staged the target does
+SHA, or for the fix commit queued behind it; it does not choose any other commit. Only once every configured host has staged the target does
 the coordinator write `host-fleet-build-result.json`, with the full `commit` SHA and
 `targetVersion`. The desktop accepts it only when the commit matches the saved build request and
 the target version ends with `+` and that commit's 12-character prefix.

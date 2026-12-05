@@ -54,6 +54,8 @@ const BuildRecord = Schema.fromJsonString(
     operation: Schema.optionalKey(Schema.Literal("build-local")),
     /** Set when the build was not started; the reason shown to the user. */
     refusal: Schema.NullOr(Schema.String),
+    /** A newer commit Update requested during this run, kept across the Mac app's install relaunch. */
+    queuedCommit: Schema.optionalKey(Schema.String),
   }),
 );
 type BuildRecord = typeof BuildRecord.Type;
@@ -306,8 +308,8 @@ const make = Effect.gen(function* () {
   // Runs while a host build is running, then stages a newer commit only if Update requested it.
   const watch: Effect.Effect<void> = Effect.gen(function* () {
     while ((yield* announce(true))?.state === "running") yield* Effect.sleep(WATCH_INTERVAL);
-    const queued = yield* Ref.getAndSet(queuedCommitRef, null);
     const record = yield* readRecord;
+    const queued = (yield* Ref.getAndSet(queuedCommitRef, null)) ?? record?.queuedCommit ?? null;
     if (queued === null || queued === record?.commit) {
       yield* refresh;
       return;
@@ -328,6 +330,15 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if ((yield* refresh)?.state === "running") {
         yield* Ref.set(queuedCommitRef, commit);
+        // Update's build-fix commit arrives just before the app relaunches to install itself.
+        const running = yield* readRecord;
+        if (running !== undefined) {
+          yield* writeRecord({ ...running, queuedCommit: commit }).pipe(
+            Effect.catchCause((cause) =>
+              logWarning("could not persist the queued host build", { cause: Cause.pretty(cause) }),
+            ),
+          );
+        }
         return;
       }
       if (yield* builtOrBuilding(commit)) return;
@@ -350,7 +361,7 @@ const make = Effect.gen(function* () {
     if (status?.state === "running") return status;
     const record = yield* readRecord;
     if (status?.state !== "failed" || record === undefined || record.commit.length === 0) return status;
-    yield* launch(record.commit);
+    yield* launch(record.queuedCommit ?? record.commit);
     yield* watch.pipe(Effect.forkIn(scope));
     return yield* refresh;
   }).pipe(Effect.withSpan("desktop.hostRelease.retry"));
