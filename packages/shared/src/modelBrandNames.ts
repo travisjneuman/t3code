@@ -6,7 +6,7 @@
  *
  * @module modelBrandNames
  */
-import { formatCodexModelName } from "./model.ts";
+import { formatModelSlugName } from "./model.ts";
 
 /**
  * Gateway provider ids by the name T3 shows elsewhere. A subscription sign-in
@@ -96,8 +96,8 @@ function formatWords(words: ReadonlyArray<string>): string {
 function formatGptName(id: string): string {
   const context = /^(.*)-(\d+k)$/i.exec(id);
   return context
-    ? `${formatCodexModelName(context[1]!)} (${context[2]!.toUpperCase()})`
-    : formatCodexModelName(id);
+    ? `${formatModelSlugName(context[1]!)} (${context[2]!.toUpperCase()})`
+    : formatModelSlugName(id);
 }
 
 function formatBareModel(id: string): string {
