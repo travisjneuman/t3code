@@ -244,12 +244,12 @@ export function compareExactServiceVersions(left: string, right: string): number
 }
 
 // Fork add-on(host-releases): another fork build of the same nightly (`<version>+<build>`) is an update too.
-export const isServiceUpdateTarget = (target: string, from: string): boolean => {
-  const order = compareExactServiceVersions(target, from);
-  return order > 0 || (order === 0 && target !== from);
-};
+export const isServiceUpdateTarget = (target: string, from: string): boolean => { // Fork add-on(host-releases)
+  const order = compareExactServiceVersions(target, from); // Fork add-on(host-releases)
+  return order > 0 || (order === 0 && target !== from); // Fork add-on(host-releases)
+}; // Fork add-on(host-releases)
 
-export function decodeServiceState(value: unknown): ServiceState | undefined {
+function decodeServiceState(value: unknown): ServiceState | undefined {
   if (!isRecord(value)) return undefined;
   const update = value.update === undefined ? undefined : decodeServiceUpdate(value.update);
   if (

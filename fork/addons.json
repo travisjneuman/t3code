@@ -1358,7 +1358,6 @@
       "surfaces": ["web"],
       "files": [],
       "hooks": [
-        "apps/web/src/components/Sidebar.logic.test.ts",
         "apps/web/src/components/Sidebar.logic.ts",
         "apps/web/src/components/chat/ProviderInstanceIcon.tsx",
         "apps/web/src/components/chat/ThreadAutomationsPanel.tsx",
