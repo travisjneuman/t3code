@@ -64,13 +64,14 @@ import {
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
-  makeClaudeEnvironment, // Fork add-on(fleet-sign-in)
+  makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
+import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
-import { makeClaudeSignIn } from "../ClaudeAuth.ts"; // Fork add-on(fleet-sign-in)
+import { makeClaudeLoginExpiry } from "../ClaudeLoginExpiry.ts"; // Fork add-on(fleet-sign-in)
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -160,12 +161,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ? configDir
         : undefined,
     );
-    const stampIdentity = withInstanceIdentity({
+    const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER_KIND,
       displayName,
       accentColor,
       continuationGroupKey,
+    });
+    // The vendor install script puts `claude` where the default binary path finds it.
+    const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
+      ...stampInstanceIdentity(provider),
+      setup: { canAuthenticate: true, canInstall },
     });
 
     const scopedLimitNames = yield* makeClaudeScopedLimitNames;
@@ -296,18 +303,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((result) => result.capabilities),
     );
 
-    // Fork add-on(fleet-sign-in): sign-in runs with the sessions' exact environment and login store.
-    const claudeSignIn = yield* makeClaudeSignIn({
-      instanceId,
-      binaryPath: effectiveConfig.binaryPath,
-      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
-      configDir,
-      cwd: homeDirectory,
-      usageAccess,
-      onSignedIn: Effect.suspend(() =>
-        Cache.invalidateAll(capabilitiesProbeCache).pipe(Effect.andThen(snapshot.refresh)),
-      ).pipe(Effect.ignore),
-    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const loginExpiry = yield* makeClaudeLoginExpiry({ binaryPath: effectiveConfig.binaryPath, environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv), cwd: homeDirectory, usageAccess }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)); // Fork add-on(fleet-sign-in): login end read with the sessions' exact environment and login store.
 
     const checkProvider = catalogService.refreshInBackground.pipe(
       Effect.andThen(
@@ -340,7 +336,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               : Effect.void,
           ),
           Effect.map(stampIdentity),
-          Effect.flatMap(claudeSignIn.decorate), // Fork add-on(fleet-sign-in)
+          Effect.flatMap(loginExpiry.decorate), // Fork add-on(fleet-sign-in)
         ),
       ),
       // Disabled, failed version checks and interruption never reach the probe.
@@ -461,6 +457,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     );
     readCurrentSnapshot = snapshot.getSnapshot;
 
+    const auth = yield* makeClaudeAuth({
+      instanceId,
+      credentialKey: continuationGroupKey,
+      binaryPath: effectiveConfig.binaryPath,
+      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+        Effect.andThen(loginExpiry.reset), // Fork add-on(fleet-sign-in)
+        Effect.andThen(snapshot.refresh),
+        Effect.ignore,
+      ),
+    });
+
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
     // limit is an answer), then a re-probe.
@@ -571,7 +579,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       orchestrationAdapter,
       textGeneration,
       consumeResetCredit,
-      auth: claudeSignIn.controller, // Fork add-on(fleet-sign-in)
+      auth,
     } satisfies ProviderInstance;
   }),
 };

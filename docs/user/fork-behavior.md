@@ -326,12 +326,8 @@ changes one machine at a time. Pick a single machine at the top of the page to c
 Claude Code sign-ins end on a fixed date about a month after you sign in, and refreshing can't
 extend them. Each machine signed in on a different day lapses on a different day.
 
-**Settings → Providers → Claude** now has a **Sign in** button. It shows a link: open it in any
-browser, sign in, and paste the code Claude shows back into the box. The machine's current sign-in
-keeps working until the new one finishes, and running threads keep going. Sign out stays in a
-terminal (`claude auth logout`), because it also signs out the machine's own `claude` command.
-The button is hidden when an API key, `CLAUDE_CODE_OAUTH_TOKEN`, Bedrock or Vertex supplies the
-login instead.
+When you use **Sign in** under **Settings → Providers → Claude**, the machine's current sign-in
+keeps working until the new one finishes, and running threads keep going.
 
 With **All environments** selected, each machine's line shows whether it is signed in and, for
 Claude, how many days its sign-in has left. Every other machine gets its own sign-in row below, and
