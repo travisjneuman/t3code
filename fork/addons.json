@@ -606,6 +606,7 @@
         "apps/server/package.json",
         "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
         "apps/server/src/provider/builtInDrivers.ts",
+        "apps/server/src/usage/UsageService.ts",
         "apps/web/src/components/ChatView.tsx",
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/components/chat/ComposerControlsBar.tsx",
@@ -618,6 +619,7 @@
         "packages/contracts/src/model.ts",
         "packages/contracts/src/settings.ts",
         "packages/contracts/src/usage.ts",
+        "packages/provider-core/src/server/usage.ts",
         "pnpm-lock.yaml"
       ],
       "unmarkedUpstreamEdits": {

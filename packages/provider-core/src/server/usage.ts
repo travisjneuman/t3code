@@ -152,4 +152,6 @@ export type ProviderUsageReader<Config, R> =
       ) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError, R>;
       /** Flushes any debounced disk cache associated with this scan reader. */
       readonly awaitPersisted?: (stateDir: string) => Effect.Effect<void, never, R>;
+      /** Fork add-on(openbot): also scan disabled instances the user allowed; history counts. */
+      readonly readsDisabledInstances?: true; // Fork add-on(openbot)
     });

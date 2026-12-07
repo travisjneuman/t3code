@@ -695,10 +695,15 @@ export const make = Effect.gen(function* () {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
+    // Fork add-on(openbot): a reader may count disabled instances' history; never asks access.
+    const readsDisabled = // Fork add-on(openbot)
+      access === "allowed" && // Fork add-on(openbot)
+      driver.usage?.kind === "scan" && // Fork add-on(openbot)
+      driver.usage.readsDisabledInstances === true; // Fork add-on(openbot)
     return yield* Effect.forEach(
       entries.filter(
         ([, instance]) =>
-          resolveProviderInstanceEnabled(instance) &&
+          (resolveProviderInstanceEnabled(instance) || readsDisabled) && // Fork add-on(openbot)
           (access === "allowed"
             ? instance.usageAccess === "allowed"
             : instance.usageAccess === undefined),

@@ -90,7 +90,11 @@ OpenBot records each turn's tokens and its own list-price estimate per model in 
 the Usage page reads those rows, through the same local or SSH path, and each refresh reads only
 rows added since the last one
 ([`usage.ts`](../../packages/provider-openbot/src/server/usage.ts)). A zero or missing cost means
-OpenBot had no rate for the model, so shared pricing estimates it.
+OpenBot had no rate for the model, so shared pricing estimates it. The reader sets
+`readsDisabledInstances`, so `UsageService` also hands it disabled OpenBot instances the user allowed
+usage for: a retired OpenBot's history keeps counting from its read-only database while health
+checks, the sidebar, sends and model listing stay off. A missing or unreachable database is a source
+status, read again no sooner than a minute later on the next Usage scan.
 
 ## Known gaps
 

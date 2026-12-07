@@ -1,9 +1,8 @@
 /**
- * OpenBot usage for the Usage page. OpenBot records each turn's tokens and its
- * own list-price estimate per model in openbot.db; a refresh reads only rows
- * added since the last one, in one batched query.
+ * OpenBot usage from openbot.db (tokens and list-price estimate per turn); a refresh
+ * reads only new rows in one batched query. Disabled instances are still read so a
+ * retired OpenBot's history counts; an unreachable database waits for the next scan.
  */
-import { resolveProviderInstanceEnabled } from "@t3tools/contracts";
 import {
   tokenCount,
   totalTokens,
@@ -52,7 +51,8 @@ const recordOf = (row: Record<string, unknown>): UsageRecord | null => {
   };
   const cost = row.cost;
   // Zero or missing means OpenBot had no rate for the model; let shared pricing estimate.
-  const reportedCostUsd = typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : null;
+  const reportedCostUsd =
+    typeof cost === "number" && Number.isFinite(cost) && cost > 0 ? cost : null;
   if (totalTokens(totals) === 0 && reportedCostUsd === null) return null;
   return {
     provider: "openbot",
@@ -201,6 +201,8 @@ const scanSource = Effect.fn("openBotUsageReader.scanSource")(function* (
 export const openBotUsageReader: ProviderUsageReader<OpenBotSettings, never> = {
   kind: "scan",
   provider: "openbot",
+  // A disabled instance still counts its past usage: read-only database reads, nothing else runs.
+  readsDisabledInstances: true,
   scan: Effect.fn("openBotUsageReader.scan")(function* ({
     instances,
     settings,
@@ -214,7 +216,7 @@ export const openBotUsageReader: ProviderUsageReader<OpenBotSettings, never> = {
       const entry = settings.providerInstances[instanceId];
       if (!configured || entry === undefined || config === undefined) continue;
       const key = `${config.sshHost}\u0000${config.configDir}`;
-      if (resolveProviderInstanceEnabled(entry) && !locations.has(key))
+      if (!locations.has(key))
         locations.set(key, { sshHost: config.sshHost, configDir: config.configDir });
     }
     return yield* Effect.forEach(

@@ -23,7 +23,9 @@ The provider shows **Authenticated** once it has read OpenBot's agents. OpenBot 
 token each time it starts; T3 reads it on OpenBot's machine for every request and never copies it,
 stores it or sends it to a client.
 
-The **Usage** page shows the tokens and cost OpenBot records for each turn, by model.
+The **Usage** page shows the tokens and cost OpenBot records for each turn, by model. It keeps
+counting them after you turn the provider off, as long as T3 can still read `openbot.db` (OpenBot
+itself need not be running).
 
 ## Find and open conversations
 
