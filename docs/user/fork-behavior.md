@@ -442,6 +442,12 @@ A server whose `usageHistoryRetentionDays` in `<T3 home>/userdata/settings.json`
 still prunes after that many days; remove the key or set it to `"unlimited"`. The phone apps still
 offer up to 90 days.
 
+Grok CLI sessions count too. Grok Build runs as an ACP agent, so upstream reads Grok's
+`~/.grok/sessions` only for a retired **Grok** provider that was switched on. The fork asks for
+Grok usage access on any machine that has Grok history and no answer yet; allowing it saves the
+answer on a retired **Grok** entry in **Settings → Providers**, which stays switched off and only
+records the answer.
+
 ## Small fixes
 
 - **Leave a crashing page.** When a page of the app crashes, **Go back** sits beside **Try again**

@@ -1575,6 +1575,18 @@
       "hooks": ["apps/server/src/provider/Drivers/codexUsage.ts"]
     },
     {
+      "id": "grok-history-usage",
+      "tier": "fix",
+      "title": "Grok CLI usage",
+      "summary": "Usage asks to read Grok CLI history whenever a machine has some, and a usage grant alone makes it count.",
+      "upstream": "Not fixed upstream: Grok usage is read only for a retired grok instance that was switched on before retirement.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/usage/forkGrokHistoryUsage.ts"],
+      "hooks": ["apps/server/src/usage/UsageService.ts"]
+    },
+    {
       "id": "grok-zero-usage",
       "tier": "fix",
       "title": "Grok zero usage",

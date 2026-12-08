@@ -48,6 +48,7 @@ import type {
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
+import { grokHistoryAccess } from "./forkGrokHistoryUsage.ts"; // Fork add-on(grok-history-usage)
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -168,13 +169,13 @@ const CachedSource = Schema.Struct({ dir: Schema.String, volumeId: Schema.String
 
 // The retired Grok driver always resolves as disabled, so its usage follows the saved flags instead.
 function grokInstanceEnabled(
-  instance: Pick<ProviderInstanceConfig, "enabled" | "config">,
+  instance: Pick<ProviderInstanceConfig, "enabled" | "config" | "usageAccess">, // Fork add-on(grok-history-usage)
 ): boolean {
   const configEnabled = providerInstanceConfigEnabledFlag(instance.config);
   return (
     instance.enabled !== false &&
     configEnabled !== false &&
-    (instance.enabled === true || configEnabled === true)
+    (instance.enabled === true || configEnabled === true || instance.usageAccess === "allowed") // Fork add-on(grok-history-usage): a usage grant alone counts.
   );
 }
 
@@ -746,6 +747,7 @@ export const make = Effect.gen(function* () {
         });
       }
     }
+    requests.push(...(yield* grokHistoryAccess(settings, hostEnvironment, fileSystem, path))); // Fork add-on(grok-history-usage)
     return requests;
   });
 

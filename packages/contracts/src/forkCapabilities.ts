@@ -73,6 +73,7 @@ export const FORK_ADDONS = [
   "route-crash-escape",
   "codex-child-archive",
   "codex-archived-usage",
+  "grok-history-usage",
   "grok-zero-usage",
   "limit-bar-contrast",
   "update-wrappers",
