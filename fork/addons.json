@@ -401,7 +401,6 @@
         "apps/desktop/src/window/DesktopApplicationMenu.ts",
         "apps/desktop/src/window/DesktopWindow.ts",
         "apps/web/src/AppRoot.tsx",
-        "apps/web/src/browser/BrowserSurfaceSlot.tsx",
         "apps/web/src/closedViewStore.ts",
         "apps/web/src/components/AppSidebarLayout.tsx",
         "apps/web/src/components/ChatView.tsx",

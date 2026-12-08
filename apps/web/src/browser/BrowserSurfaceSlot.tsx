@@ -46,7 +46,6 @@ export function BrowserSurfaceSlot(props: {
     if (sheet?.parentElement && minZIndex > 0) {
       setLifted({ zIndex: minZIndex, container: sheet.parentElement });
     }
-    const sheetPopup = element.closest('[data-slot="sheet-popup"]'); // Fork add-on(web-apps): web pages in the narrow-window panel sheet.
     const update = () => {
       const rect = element.getBoundingClientRect();
       const presentation = presentationRef.current;
@@ -87,17 +86,13 @@ export function BrowserSurfaceSlot(props: {
     // Sidebar width changes move the slot without changing its size or column offset.
     observed.push(...document.querySelectorAll('[data-slot="sidebar-gap"]'));
     const stopObserving = observeResize(observed, update);
-    // Fork add-on(web-apps): web pages in the narrow-window panel sheet.
-    // Fork add-on(web-apps): a sheet slides in by translation, which no resize reports; measure where it settles.
-    const onSheetTransitionEnd = (event: Event /* Fork add-on(web-apps) */) => {
-      if (event.target === sheetPopup) update(); // Fork add-on(web-apps)
-    }; // Fork add-on(web-apps)
-    sheetPopup?.addEventListener("transitionend", onSheetTransitionEnd); // Fork add-on(web-apps)
     window.addEventListener("resize", update);
     window.addEventListener("scroll", update, true);
+    // A sheet slides in with a transform, which moves the slot without resizing anything.
+    sheet?.addEventListener("transitionend", update);
     return () => {
       stopObserving();
-      sheetPopup?.removeEventListener("transitionend", onSheetTransitionEnd); // Fork add-on(web-apps): web pages in the narrow-window panel sheet.
+      sheet?.removeEventListener("transitionend", update);
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
       if (updateRef.current === update) updateRef.current = null;
