@@ -37,6 +37,13 @@ export const parseRepairAgents = (text: string): ReadonlyArray<RepairAgent> =>
     return rest.length === 0 && EFFORTS[agent].has(effort) ? [{ agent, model, effort }] : [];
   });
 
+export const isRepairAgentEffort = (agent: RepairAgentKind, effort: string): boolean =>
+  EFFORTS[agent].has(effort);
+
+/** The setting's text for these agents, one line each. */
+export const formatRepairAgents = (agents: ReadonlyArray<RepairAgent>): string =>
+  agents.map(({ agent, model, effort }) => `${agent} ${model} ${effort}`).join("\n");
+
 export const repairAgentLabel = ({ agent, model, effort }: RepairAgent): string =>
   `${agent === "pi" ? "Pi" : "Claude Code"} on ${model} (${effort})`;
 

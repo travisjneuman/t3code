@@ -85,7 +85,8 @@ the Mac never reaches them. See
 
 Conflicts and build breaks that the merge can't settle on its own go to a repair agent.
 **Settings → Maintenance → Source update repairs → Repair agents** lists the agents to try, in
-order, one per line: `pi` or `claude`, a model, and an effort. The default is Pi on an
+order. Each row picks Pi or Claude Code, a model from that provider's current list, and an effort,
+the same way the Agents model settings do; the arrows change the order. The default is Pi on an
 Anthropic model with its API key, then Claude Code on its own sign-in, then Pi on an OpenAI model:
 
 ```text
