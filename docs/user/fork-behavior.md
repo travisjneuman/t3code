@@ -430,6 +430,18 @@ at the bottom, unranked.
 route of that model. A price saved for one exact route name, such as `openai-codex/gpt-6.1-sol`,
 still wins for that route.
 
+## Usage covers a year or all time
+
+**Usage** offers **1 year** and **All time** after **90 days** (`Mod+Shift+5` and `Mod+Shift+6`).
+All time shows every day any connected machine has kept, starting at the first day with usage.
+
+To make that possible, servers keep scanned usage history forever by default, instead of
+upstream's 92 days. Upgrading doesn't bring back history a server already pruned, and Claude Code
+deletes its own transcripts after 30 days, so Claude usage older than what the server kept is gone.
+A server whose `usageHistoryRetentionDays` in `<T3 home>/userdata/settings.json` is set to a number
+still prunes after that many days; remove the key or set it to `"unlimited"`. The phone apps still
+offer up to 90 days.
+
 ## Small fixes
 
 - **Leave a crashing page.** When a page of the app crashes, **Go back** sits beside **Try again**

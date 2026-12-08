@@ -117,6 +117,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "usage.period.week",
   "usage.period.month",
   "usage.period.quarter",
+  "usage.period.year", // Fork add-on(usage-all-time)
+  "usage.period.all", // Fork add-on(usage-all-time)
   ...MODEL_PICKER_KEYBINDING_COMMANDS,
   ...THREAD_KEYBINDING_COMMANDS,
 ] as const;

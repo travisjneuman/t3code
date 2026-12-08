@@ -1229,6 +1229,35 @@
       }
     },
     {
+      "id": "usage-all-time",
+      "tier": "feature",
+      "title": "Usage over a year or all time",
+      "summary": "Usage periods for 1 year and all time, with every scanned day kept by default.",
+      "upstream": "Usage shows at most 90 days and keeps 92 days of history by default.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["contracts", "shared", "web"],
+      "files": ["packages/shared/src/forkUsageAllTime.ts"],
+      "hooks": [
+        "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
+        "apps/web/src/components/usage/UsagePage.tsx",
+        "apps/web/src/components/usage/usagePagePreferences.ts",
+        "apps/web/src/components/usage/usageShortcuts.ts",
+        "packages/contracts/src/keybindings.ts",
+        "packages/contracts/src/settings.ts",
+        "packages/shared/package.json",
+        "packages/shared/src/keybindings.ts",
+        "packages/shared/src/usageFormat.ts"
+      ],
+      "unmarkedUpstreamEdits": {
+        "packages/shared/package.json": "exports ./forkUsageAllTime"
+      },
+      "data": {
+        "settings": ["usageHistoryRetentionDays defaults to \"unlimited\" instead of 92"],
+        "wire": ["usage.period.year and usage.period.all keybinding commands"]
+      }
+    },
+    {
       "id": "usage-pace",
       "tier": "feature",
       "title": "Usage pace",

@@ -50,6 +50,7 @@ export const FORK_ADDONS = [
   "fleet-sign-in",
   "remote-pairing",
   "usage-by-model",
+  "usage-all-time",
   "usage-pace",
   "codex-hidden-models",
   "retired-models",

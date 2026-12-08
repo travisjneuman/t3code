@@ -6,6 +6,7 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts";
 
+import { allTimeWindow } from "./forkUsageAllTime.ts"; // Fork add-on(usage-all-time)
 import { sourceIdentity } from "./usageMerge.ts";
 
 const CURRENCY = new Intl.NumberFormat("en-US", {
@@ -330,7 +331,7 @@ export function formatRelativeHourShort(
 }
 
 export function makeWindow(
-  days: number,
+  days: number | "all", // Fork add-on(usage-all-time)
   now = new Date(),
   resolution: UsageResolution = "day",
 ): UsageSummaryInput {
@@ -353,6 +354,7 @@ export function makeWindow(
     });
   }
   const untilDay = format.format(now);
+  if (days === "all") return allTimeWindow(untilDay, timeZone); // Fork add-on(usage-all-time)
   if (resolution === "hour") {
     const untilTimeMs = Math.floor(now.getTime() / 60_000) * 60_000;
     const sinceTimeMs = untilTimeMs - 24 * HOUR_MS;

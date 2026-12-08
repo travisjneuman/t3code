@@ -59,6 +59,7 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
+import { chartSinceDay, parseUsageWindowDays } from "@t3tools/shared/forkUsageAllTime"; // Fork add-on(usage-all-time)
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
 import { ProjectPinButton } from "../ProjectPinButton";
@@ -121,7 +122,8 @@ function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
 }
 
-function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
+function isUsageWindowDays(value: number | "all"): value is UsagePagePreferences["windowDays"] {
+  // Fork add-on(usage-all-time)
   return WINDOW_OPTIONS.some((option) => option.days === value);
 }
 
@@ -262,7 +264,8 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
-  const selectWindow = (days: number) => {
+  const selectWindow = (days: number | "all") => {
+    // Fork add-on(usage-all-time)
     if (!isUsageWindowDays(days)) return;
     updatePreferences({ windowDays: days });
     setWindowSelection({
@@ -376,7 +379,8 @@ export function UsagePage() {
     if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
 
-  const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
+  const shownSinceDay = chartSinceDay(shownWindow, merged.daily[0]?.day); // Fork add-on(usage-all-time)
+  const days = enumerateDays(shownSinceDay, shownWindow.untilDay); // Fork add-on(usage-all-time)
   const hours =
     shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
       ? []
@@ -392,7 +396,7 @@ export function UsagePage() {
   const windowLabel =
     shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
-      : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
+      : gt`${{ start: formatDayShort(shownSinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`; // Fork add-on(usage-all-time)
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
@@ -441,7 +445,7 @@ export function UsagePage() {
             value={[String(windowDays)]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value) selectWindow(Number(value));
+              if (value) selectWindow(parseUsageWindowDays(value)); // Fork add-on(usage-all-time)
             }}
           >
             {WINDOW_OPTIONS.map((option) => (
@@ -479,7 +483,10 @@ export function UsagePage() {
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
-          <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
+          <Select
+            value={String(windowDays)}
+            onValueChange={(value) => selectWindow(parseUsageWindowDays(value))} // Fork add-on(usage-all-time)
+          >
             <SelectTrigger
               aria-label={gt`Usage period`}
               size="compact"

@@ -167,6 +167,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+2", command: "usage.period.week", when: "usagePageOpen" },
   { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
   { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+  { key: "mod+shift+5", command: "usage.period.year", when: "usagePageOpen" }, // Fork add-on(usage-all-time)
+  { key: "mod+shift+6", command: "usage.period.all", when: "usagePageOpen" }, // Fork add-on(usage-all-time)
 ];
 
 function normalizeKeyToken(token: string): string {
