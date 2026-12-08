@@ -15,11 +15,11 @@ export interface RepairAgent {
   readonly effort: string;
 }
 
-/** Claude Code on its own sign-in first, then Pi on API keys, which spend credit. */
+/** Pi on the Anthropic API key first (spends credit), then Claude Code's sign-in, then OpenAI. */
 export const DEFAULT_REPAIR_AGENTS = [
+  "pi anthropic/claude-opus-5-5 medium",
   "claude claude-opus-5-5 high",
   "pi openai/gpt-6.2-sol medium",
-  "pi anthropic/claude-opus-5-5 medium",
 ].join("\n");
 
 const EFFORTS: Readonly<Record<RepairAgentKind, ReadonlySet<string>>> = {

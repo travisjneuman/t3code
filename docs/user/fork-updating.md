@@ -85,13 +85,13 @@ the Mac never reaches them. See
 
 Conflicts and build breaks that the merge can't settle on its own go to a repair agent.
 **Settings → Maintenance → Source update repairs → Repair agents** lists the agents to try, in
-order, one per line: `pi` or `claude`, a model, and an effort. The default is Claude Code on
-its own sign-in, then Pi on an OpenAI model, then Pi on an Anthropic model:
+order, one per line: `pi` or `claude`, a model, and an effort. The default is Pi on an
+Anthropic model with its API key, then Claude Code on its own sign-in, then Pi on an OpenAI model:
 
 ```text
+pi anthropic/claude-opus-5-5 medium
 claude claude-opus-5-5 high
 pi openai/gpt-6.2-sol medium
-pi anthropic/claude-opus-5-5 medium
 ```
 
 The desktop app reads the list saved on its own machine. Pi uses the API keys it has stored
