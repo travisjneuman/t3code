@@ -44,6 +44,18 @@ export const isRepairAgentEffort = (agent: RepairAgentKind, effort: string): boo
 export const formatRepairAgents = (agents: ReadonlyArray<RepairAgent>): string =>
   agents.map(({ agent, model, effort }) => `${agent} ${model} ${effort}`).join("\n");
 
+const twoDigits = (value: number) => String(value).padStart(2, "0");
+
+/**
+ * The name a Pi merge agent run is given, from when it started in local time
+ * ("t3 100626 143205"). It matches the title `claudeSource.ts` lists Claude Code runs under.
+ */
+export const repairSessionTitle = (start: Date): string => {
+  const date = [start.getMonth() + 1, start.getDate(), start.getFullYear() % 100];
+  const time = [start.getHours(), start.getMinutes(), start.getSeconds()];
+  return `t3 ${date.map(twoDigits).join("")} ${time.map(twoDigits).join("")}`;
+};
+
 export const repairAgentLabel = ({ agent, model, effort }: RepairAgent): string =>
   `${agent === "pi" ? "Pi" : "Claude Code"} on ${model} (${effort})`;
 

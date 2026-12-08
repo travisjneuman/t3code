@@ -3,6 +3,7 @@ import {
   type RepairAgent,
   repairAgentLabel,
   repairAgentsFromSettings,
+  repairSessionTitle,
   UPSTREAM_SYNC_PROMPT_PREFIX,
 } from "@t3tools/contracts";
 import {
@@ -1116,7 +1117,7 @@ const make = Effect.gen(function* () {
   // Conflict/build repair uses file tools only: no git, shell, or network.
   // Load repo settings only; user hooks could commit repairs and the version
   // stamp before the build passes. A successful build gates those commits.
-  const mergeAgentCommand = (agent: RepairAgent, prompt: string, phase: string) => {
+  const mergeAgentCommand = (agent: RepairAgent, prompt: string, startedAtMs: number) => {
     if (agent.agent === "pi") {
       return {
         command: "pi",
@@ -1136,7 +1137,7 @@ const make = Effect.gen(function* () {
           "--no-context-files",
           "--no-approve",
           "--name",
-          `t3 repair ${phase}`,
+          repairSessionTitle(new Date(startedAtMs)),
         ],
       };
     }
@@ -1224,7 +1225,7 @@ const make = Effect.gen(function* () {
           if (progress) yield* reportProgress({ ...progress, agent: label });
           const result = yield* runCommand({
             operation: "merge",
-            ...mergeAgentCommand(agent, prompt, phase),
+            ...mergeAgentCommand(agent, prompt, yield* Clock.currentTimeMillis),
             cwd: repo,
             env,
             unsetEnv,
