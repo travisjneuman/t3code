@@ -26,7 +26,7 @@ import {
   THREAD_DETAILS_PANEL_AGENT_SPLIT_SEPARATOR_CLASS, // Fork add-on(subagent-tree)
 } from "./threadDetailsPanelStyles";
 
-function phaseElapsed(phase: SubagentWorkflowGroup["phases"][number]) {
+export function phaseElapsed(phase: SubagentWorkflowGroup["phases"][number]) {
   const instants = (key: "startedAt" | "completedAt") =>
     phase.members
       .map((member) => member[key])
