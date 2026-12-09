@@ -153,8 +153,8 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
+        const { activeThread, activeDraftThread } = readThreadContext();
         // Fork add-on(no-project-start): like the sidebar's New thread button, start in No project.
-        const { activeThread, activeDraftThread } = readThreadContext(); // Fork add-on(no-project-start)
         // Fork add-on(default-project): the shortcut starts in the chosen default project.
         const startedInDefaultProject = startInDefaultProject(
           readProjectGroups(), // Fork add-on(default-project)
@@ -181,7 +181,6 @@ export function installChatRouteCommands(router: AnyRouter): () => void {
           keys: useUiStateStore.getState().sidebarProjectScopeKeys,
           settings: selectProjectGroupingSettings(settings),
         });
-        const { activeThread, activeDraftThread } = readThreadContext();
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
           // The folder sidebar's header button always opens the picker.
