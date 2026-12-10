@@ -1875,6 +1875,11 @@
       ],
       "upstreamDeletions": [
         {
+          "file": "apps/server/src/cloud/serviceLauncherClient.ts",
+          "line": "import packageJson from \"../../package.json\" with { type: \"json\" };",
+          "why": "the current version comes from SERVICE_RUNTIME_VERSION"
+        },
+        {
           "file": "apps/web/src/components/chat/useAutoBalanceUpdateBanner.tsx",
           "line": "resolveServerConfigVersionMismatch,",
           "why": "replaced by resolveHostVersionMismatch"
