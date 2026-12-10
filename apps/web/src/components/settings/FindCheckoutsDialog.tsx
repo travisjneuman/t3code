@@ -5,7 +5,10 @@
  * Each search reads that machine's disk, so it only runs when you press Search.
  */
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operations/projects";
+import {
+  canCreateProjectInEnvironment,
+  projectSubdirectory,
+} from "@t3tools/client-runtime/operations/projects";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
@@ -23,10 +26,7 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { existingCheckoutQuery, joinSubdirectory } from "../../existing-checkout/useExistingCheckout";
-import {
-  openAddProjectToMachine,
-  projectSubdirectory,
-} from "../AddProjectToMachineDialog";
+import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import {
