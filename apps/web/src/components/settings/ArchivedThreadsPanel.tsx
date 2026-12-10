@@ -29,7 +29,7 @@ import {
   ThreadStorageBytes,
 } from "../../thread-retention/ThreadRetentionSections"; // Fork add-on(thread-retention)
 
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
 import { observeIntersection } from "~/lib/observeIntersection";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -285,9 +285,14 @@ export function ArchivedThreadsPanel() {
           <span className={hasMultipleEnvironments ? "block truncate" : undefined}>
             {hasMultipleEnvironments ? `${thread.environmentLabel} · ` : null}
             <T>
-              Archived <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+              Archived{" "}
+              <Var>
+                <RelativeTime timestamp={thread.archivedAt ?? thread.createdAt} />
+              </Var>
               {" \u00b7 Created "}
-              <RelativeTime timestamp={thread.createdAt} />
+              <Var>
+                <RelativeTime timestamp={thread.createdAt} />
+              </Var>
             </T>
             <ThreadStorageBytes environmentId={thread.environmentId} threadId={thread.id} />{/* Fork add-on(thread-retention) */}
           </span>
