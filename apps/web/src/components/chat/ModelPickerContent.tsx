@@ -93,6 +93,8 @@ type ModelPickerItem = {
   continuationGroupKey?: string | undefined;
   isLegacy?: boolean | undefined;
   isUnavailable?: boolean | undefined;
+  /** A favorite this environment's provider does not list; shown so it can be unstarred. */
+  isNotOffered?: boolean | undefined;
 };
 
 export function resolveModelPickerSelectedModel(input: {
@@ -633,6 +635,35 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         });
       }
     }
+    // Favorites sync across environments, but each environment's provider lists its own models.
+    for (const favorite of favorites) {
+      const entry = entryByInstanceId.get(favorite.provider);
+      const key = modelPickerModelKey(favorite.provider, favorite.model);
+      if (
+        !entry ||
+        seenKeys.has(key) ||
+        !isProviderInstancePickerReady(entry) ||
+        entry.models.some(
+          (model) => model.slug === favorite.model || model.aliases?.includes(favorite.model),
+        )
+      ) {
+        continue;
+      }
+      seenKeys.add(key);
+      out.push({
+        slug: favorite.model,
+        name: favorite.model,
+        instanceId: entry.instanceId,
+        driverKind: entry.driverKind,
+        instanceDisplayName: entry.displayName,
+        ...(entry.accentColor ? { instanceAccentColor: entry.accentColor } : {}),
+        ...(entry.acpRegistryAgentId ? { acpRegistryAgentId: entry.acpRegistryAgentId } : {}),
+        ...(entry.acpRegistryIconUrl ? { acpRegistryIconUrl: entry.acpRegistryIconUrl } : {}),
+        ...(entry.continuationGroupKey ? { continuationGroupKey: entry.continuationGroupKey } : {}),
+        isUnavailable: true,
+        isNotOffered: true,
+      });
+    }
     return out;
   })();
 
@@ -859,7 +890,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   });
 
   const modelJumpModelKeys = visibleModels
-    .filter((model) => !getModelDisabledReason?.(model.instanceId, model.slug))
+    .filter(
+      (model) => !model.isNotOffered && !getModelDisabledReason?.(model.instanceId, model.slug),
+    )
     .slice(0, MODEL_PICKER_JUMP_KEYBINDING_COMMANDS.length)
     .map((model) => modelPickerModelKey(model.instanceId, model.slug));
   const allItemKeys = ((): string[] => [
@@ -1235,7 +1268,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                   return null;
                 }
                 const disabledReason =
-                  getModelDisabledReason?.(model.instanceId, model.slug) ?? null;
+                  getModelDisabledReason?.(model.instanceId, model.slug) ??
+                  (model.isNotOffered
+                    ? gt`${{ provider: model.instanceDisplayName }} doesn't offer this model on this environment`
+                    : null);
                 return (
                   <ModelListRow
                     key={modelKey}
@@ -1261,6 +1297,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
+                    canUnfavoriteWhileDisabled={model.isNotOffered === true}
                     onToggleFavorite={toggleFavorite}
                   />
                 );
