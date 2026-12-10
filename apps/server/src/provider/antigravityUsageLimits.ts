@@ -195,10 +195,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    // Without its own token file the instance's sessions sign in through the OS keyring entry the
-    // CLI shares (agy's ChainedAuth; always so on macOS), so read that sign-in from the real home.
-    const ownToken = yield* fs.exists(tokenPath);
-    if (!ownToken) yield* fs.remove(usageTokenPath, { force: true });
+    const hasToken = yield* fs.exists(tokenPath);
+    if (!hasToken) {
+      yield* fs.remove(usageTokenPath, { force: true });
+      // Personal sign-ins only: for Gemini Enterprise, agy reports buckets that ignore the shared quota pool.
+      if (input.authMethod !== "oauth-personal") {
+        return makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "unsupported",
+          message: SIGN_IN_MESSAGE,
+        });
+      }
+    }
     const executable = yield* input.executable;
     if (
       executable.version !== null &&
@@ -210,20 +218,25 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: UPDATE_MESSAGE,
       });
     }
-    if (ownToken) {
+    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
+    if (hasToken) {
       // Copy each time so the read follows the instance's current sign-in, not an older account.
-      yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
       yield* fs.copyFile(tokenPath, usageTokenPath);
       yield* fs.chmod(usageTokenPath, 0o600);
     }
-    const home = ownToken ? usageHome : input.userHome;
-    const env = antigravityUsageEnvironment(input.environment, home, caBundlePath);
+    // No token file means the CLI keeps the sign-in itself (the 1.5 CLI prefers an unlocked macOS
+    // Keychain), so it reads from the real home. A signed-out CLI answers "Please sign in".
+    const env = antigravityUsageEnvironment(
+      input.environment,
+      hasToken ? usageHome : undefined,
+      caBundlePath,
+    );
     const resolved = yield* resolveSpawnCommand(executable.executablePath, ["usage", "--json"], {
       env,
     });
     const child = yield* spawner.spawn(
       ChildProcess.make(resolved.command, resolved.args, {
-        cwd: home,
+        cwd: usageHome,
         env,
         extendEnv: false,
         shell: resolved.shell,
@@ -242,7 +255,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
       const credentialFingerprint = limits.unavailable
         ? undefined
-        : yield* accountFingerprint(ownToken);
+        : yield* accountFingerprint(hasToken);
       return credentialFingerprint ? { ...limits, credentialFingerprint } : limits;
     }
     if (/please sign in/i.test(stderr.text)) {
