@@ -24,6 +24,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { formatProviderDriverKindLabel } from "../providerModels";
 import { resolveRemoteOpenState } from "../remoteOpen";
+import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { useEnvironmentQuery } from "../state/query";
 
@@ -193,9 +194,10 @@ export const externalSessionOriginIsLocalAtom = Atom.family((environmentId: Envi
       presentation !== null &&
       resolveRemoteOpenState({
         target: presentation.entry.target,
-        sshTarget: null,
+        routes: [],
         remoteOpenTargets: undefined,
         isDesktopRenderer: window.desktopBridge !== undefined,
+        hostEnvironmentId: get(hostEnvironmentIdAtom),
       }).mode === "local-exec"
     );
   }),
