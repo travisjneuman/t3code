@@ -24,7 +24,7 @@ import {
 import { QRCodeSvg } from "~/components/ui/qr-code";
 import { toastManager } from "~/components/ui/toast";
 import { connectionAtomRuntime } from "~/connection/runtime";
-import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { namedClipboardTarget, useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { formatEnvironmentQueryError } from "~/state/query";
 import { environmentSession } from "~/state/session";
 
@@ -59,7 +59,7 @@ function PairingLink({
 }) {
   const result = useAtomValue(remotePairingCredentialAtom(environmentId));
   const { copyToClipboard } = useCopyToClipboard({
-    target: "pairing link",
+    target: namedClipboardTarget("pairing link"),
     onCopy: () => toastManager.add({ type: "success", title: "Pairing link copied" }),
   });
   if (AsyncResult.isFailure(result)) {

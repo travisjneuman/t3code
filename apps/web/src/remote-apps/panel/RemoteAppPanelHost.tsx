@@ -216,17 +216,20 @@ function PanelWebview(props: {
   }, [attached, mode, shown, site, threadKey]);
 
   const rect = presentation.rect;
-  const wrapperStyle = resolveHostedBrowserWebviewWrapperStyle({
+  const parkedStyle = resolveHostedBrowserWebviewWrapperStyle({
     active: shown,
     renderingActive: false,
-    // Electron can permanently blank a macOS webview after `visibility: hidden`,
-    // so hidden macOS pages stay paintable offscreen, as upstream's browser does.
-    keepPaintableWhenInactive: isMacPlatform(navigator.platform),
     cornerRadius: presentation.cornerRadius,
     zIndex: presentation.zIndex,
     rect,
     hiddenSize: { width: rect?.width ?? 1280, height: rect?.height ?? 800 },
   });
+  // Electron can permanently blank a macOS webview after `visibility: hidden`, so a
+  // parked macOS page stays paintable offscreen. Upstream's browser handles this server-side.
+  const wrapperStyle =
+    !shown && isMacPlatform(navigator.platform)
+      ? { ...parkedStyle, visibility: "visible" as const }
+      : parkedStyle;
 
   return (
     <div

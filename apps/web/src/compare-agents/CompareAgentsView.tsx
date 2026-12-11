@@ -709,6 +709,7 @@ function ModelField(props: {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       <ProviderModelPicker
+        environmentId={props.environmentId}
         activeInstanceId={selection.instanceId}
         model={selection.model}
         lockedProvider={null}
@@ -722,10 +723,9 @@ function ModelField(props: {
       />
       <TraitsPicker
         provider={entry.driverKind}
+        instanceId={selection.instanceId}
         models={entry.models}
         model={selection.model}
-        prompt=""
-        onPromptChange={() => {}}
         modelOptions={selection.options ?? []}
         allowPromptInjectedEffort={false}
         includePlanAgent={selectsPlanAgent(selection.options)}

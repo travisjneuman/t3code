@@ -165,7 +165,7 @@ export function RepairAgentsSettings() {
         resetAction={
           value !== DEFAULT_REPAIR_AGENTS ? (
             <SettingResetButton
-              label={gt`repair agents`}
+              ariaLabel={gt`Reset repair agents to default`}
               onClick={() => updateSettings({ sourceUpdateRepairAgents: DEFAULT_REPAIR_AGENTS })}
             />
           ) : null

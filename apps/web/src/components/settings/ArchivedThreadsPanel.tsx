@@ -79,7 +79,12 @@ function ArchivedThreadChunk(props: {
               near: entry.isIntersecting,
               rowHeight: entry.boundingClientRect.height / rowCount,
             }),
-          { root: node.closest("[data-settings-page-scroll]"), rootMargin: "1200px 0px" },
+          {
+            root:
+              node.closest("[data-fork-archived-scroll]") ?? // Fork add-on(core)
+              node.closest("[data-settings-page-scroll]"),
+            rootMargin: "1200px 0px",
+          },
         );
       }}
       className="*:not-first:border-t *:not-first:border-border/50"

@@ -85,7 +85,7 @@ import {
   shortModelLabel,
 } from "./atoms";
 import { ExternalSessionDetailsCard } from "./ExternalSessionDetails";
-import { useExternalSessionPanel } from "./ExternalSessionPanel";
+import { EXTERNAL_SESSIONS_PANEL_REF, useExternalSessionPanel } from "./ExternalSessionPanel";
 
 const EMPTY_MESSAGES: ReadonlyArray<ExternalSessionMessage> = [];
 const NO_TURN_DIFFS: [] = [];
@@ -261,7 +261,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
       setOverlayHeight(Math.round(overlayElement.offsetHeight)),
     );
   }, [overlayElement]);
-  const sidePanel = useExternalSessionPanel(environmentId);
+  const sidePanel = useExternalSessionPanel(environmentId, canvasStore);
   // The details card opens as a popover under the header when the canvas is too narrow.
   const headerRef = useRef<HTMLElement | null>(null);
 
@@ -281,7 +281,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
             <ChatCanvas
               store={canvasStore}
               rightPanelOpen={sidePanel.rightPanelOpen}
-              threadRef={null}
+              threadRef={EXTERNAL_SESSIONS_PANEL_REF}
               preview={null}
               composerOverlayElement={overlayElement}
             >

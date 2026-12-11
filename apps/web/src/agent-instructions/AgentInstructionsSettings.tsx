@@ -274,7 +274,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentDelegationMode !== "auto" ? (
             <SettingResetButton
-              label="delegation"
+              ariaLabel="Reset delegation to default"
               onClick={() => updateSettings({ agentDelegationMode: "auto" })}
             />
           ) : null
@@ -323,7 +323,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentWorkerModelSelectionFixed ? (
                 <SettingResetButton
-                  label="fixed worker targets"
+                  ariaLabel="Reset fixed worker targets to default"
                   onClick={() => updateSettings({ agentWorkerModelSelectionFixed: false })}
                 />
               ) : null
@@ -388,7 +388,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentWorkerBalanceModels.length > 0 ? (
                 <SettingResetButton
-                  label="balance workers"
+                  ariaLabel="Reset balance workers to default"
                   onClick={() => updateSettings({ agentWorkerBalanceModels: [] })}
                 />
               ) : null
@@ -416,7 +416,7 @@ export function AgentInstructionsSettingsSection() {
               resetAction={
                 settings.agentMainReservePercent !== DEFAULT_AGENT_MAIN_RESERVE_PERCENT ? (
                   <SettingResetButton
-                    label="main agent reserve"
+                    ariaLabel="Reset main agent reserve to default"
                     onClick={() =>
                       updateSettings({
                         agentMainReservePercent: DEFAULT_AGENT_MAIN_RESERVE_PERCENT,
@@ -447,7 +447,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentMaxParallelWorkers !== DEFAULT_AGENT_PARALLEL_WORKERS ? (
                 <SettingResetButton
-                  label="parallel workers"
+                  ariaLabel="Reset parallel workers to default"
                   onClick={() =>
                     updateSettings({ agentMaxParallelWorkers: DEFAULT_AGENT_PARALLEL_WORKERS })
                   }
@@ -470,7 +470,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentMaxDelegationDepth !== DEFAULT_AGENT_DELEGATION_DEPTH ? (
                 <SettingResetButton
-                  label="delegation depth"
+                  ariaLabel="Reset delegation depth to default"
                   onClick={() =>
                     updateSettings({ agentMaxDelegationDepth: DEFAULT_AGENT_DELEGATION_DEPTH })
                   }
@@ -495,7 +495,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentWorkerWorkspace !== "shared" ? (
                 <SettingResetButton
-                  label="worker workspace"
+                  ariaLabel="Reset worker workspace to default"
                   onClick={() => updateSettings({ agentWorkerWorkspace: "shared" })}
                 />
               ) : null
@@ -518,7 +518,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentWorkerTimeLimitMinutes !== null ? (
                 <SettingResetButton
-                  label="worker time limit"
+                  ariaLabel="Reset worker time limit to default"
                   onClick={() => updateSettings({ agentWorkerTimeLimitMinutes: null })}
                 />
               ) : null
@@ -547,7 +547,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentReviewRounds !== "agent" ? (
                 <SettingResetButton
-                  label="review rounds"
+                  ariaLabel="Reset review rounds to default"
                   onClick={() => updateSettings({ agentReviewRounds: "agent" })}
                 />
               ) : null
@@ -570,7 +570,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               settings.agentReadOnlyReviewers ? (
                 <SettingResetButton
-                  label="read-only reviewers"
+                  ariaLabel="Reset read-only reviewers to default"
                   onClick={() => updateSettings({ agentReadOnlyReviewers: false })}
                 />
               ) : null
@@ -595,7 +595,7 @@ export function AgentInstructionsSettingsSection() {
             resetAction={
               !settings.agentOrchestratorOwnsGit ? (
                 <SettingResetButton
-                  label="git ownership"
+                  ariaLabel="Reset git ownership to default"
                   onClick={() => updateSettings({ agentOrchestratorOwnsGit: true })}
                 />
               ) : null
@@ -622,7 +622,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentVerification !== "project" ? (
             <SettingResetButton
-              label="verification"
+              ariaLabel="Reset verification to default"
               onClick={() => updateSettings({ agentVerification: "project" })}
             />
           ) : null
@@ -645,7 +645,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentPushPolicy !== "project" ? (
             <SettingResetButton
-              label="commit and push"
+              ariaLabel="Reset commit and push to default"
               onClick={() => updateSettings({ agentPushPolicy: "project" })}
             />
           ) : null
@@ -668,7 +668,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentBlockNativeSubagents ? (
             <SettingResetButton
-              label="block native subagents"
+              ariaLabel="Reset block native subagents to default"
               onClick={() => updateSettings({ agentBlockNativeSubagents: false })}
             />
           ) : null
@@ -693,7 +693,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentAutonomy !== "project" ? (
             <SettingResetButton
-              label="autonomy"
+              ariaLabel="Reset autonomy to default"
               onClick={() => updateSettings({ agentAutonomy: "project" })}
             />
           ) : null
@@ -716,7 +716,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           settings.agentReportStyle !== "project" ? (
             <SettingResetButton
-              label="report style"
+              ariaLabel="Reset report style to default"
               onClick={() => updateSettings({ agentReportStyle: "project" })}
             />
           ) : null
@@ -739,7 +739,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           mixedInstructions || settings.agentInstructions !== "" ? (
             <SettingResetButton
-              label="additional instructions"
+              ariaLabel="Reset additional instructions to default"
               onClick={() => updateSettings({ agentInstructions: "" })}
             />
           ) : null
@@ -781,7 +781,7 @@ export function AgentInstructionsSettingsSection() {
         resetAction={
           Object.values(settings.agentProviderInstructions).some((text) => text !== "") ? (
             <SettingResetButton
-              label="provider instructions"
+              ariaLabel="Reset provider instructions to default"
               onClick={() =>
                 updateSettings({
                   agentProviderInstructions: Object.fromEntries(

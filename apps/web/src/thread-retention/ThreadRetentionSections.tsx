@@ -287,7 +287,7 @@ function RetentionRows({
         resetAction={
           days !== DEFAULT_UNIFIED_SETTINGS[settingKey] ? (
             <SettingResetButton
-              label={title.toLowerCase()}
+              ariaLabel={`Reset ${title.toLowerCase()} to default`}
               onClick={() => updateSettings({ [settingKey]: DEFAULT_UNIFIED_SETTINGS[settingKey] })}
             />
           ) : null

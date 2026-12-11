@@ -54,7 +54,7 @@ function FolderRow({ settingKey, searchId, label, description, patch }: FolderRo
       resetAction={
         value !== "" ? (
           <SettingResetButton
-            label={label.toLowerCase()}
+            ariaLabel={`Reset ${label.toLowerCase()} to default`}
             onClick={() => updateSettings(patch(""))}
           />
         ) : null

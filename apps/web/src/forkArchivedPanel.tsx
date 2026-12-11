@@ -48,6 +48,8 @@ export function ArchivedThreadsPanel() {
     t3Archive.snapshots.every(({ snapshot }) => snapshot.threads.length === 0);
   return (
     <div
+      // Upstream's archived rows mount by visibility in this scroller, not the flattened inner one.
+      data-fork-archived-scroll
       className={cn(
         "scrollbar-gutter-both topbar-scroll-fade flex min-h-0 flex-1 flex-col overflow-y-auto [&>[data-settings-page-scroll]]:flex-none [&>[data-settings-page-scroll]]:overflow-visible [&>[data-settings-page-scroll]]:[-webkit-mask-image:none] [&>[data-settings-page-scroll]]:[mask-image:none]",
         // The upstream panel would say "No archived threads" above archived rows. Sections

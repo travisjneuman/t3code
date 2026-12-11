@@ -88,7 +88,7 @@ export const ExternalSessionDetailsCard = memo(function ExternalSessionDetailsCa
       threadRef={EXTERNAL_SESSIONS_PANEL_REF}
       anchor={props.anchor}
       handle={props.card.handle}
-      onPresentationChange={props.card.onPresentationChange}
+      contentKey={props.sessionKey}
     >
       {() => (
         <ExternalSessionDetailsContent

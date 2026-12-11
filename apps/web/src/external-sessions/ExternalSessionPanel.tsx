@@ -2,8 +2,14 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
+import { useStore } from "zustand";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
+import {
+  type ChatCanvasStore,
+  resolveChatCanvasModel,
+  selectCanvasMeasurements,
+} from "../components/chat/canvasStore";
 import { PanelLayoutControls } from "../components/chat/PanelLayoutControls";
 import { RightPanelSheet } from "../components/RightPanelSheet";
 import { RightPanelTabs } from "../components/RightPanelTabs";
@@ -17,10 +23,7 @@ import { renderRemoteAppPanel } from "../remote-apps/panel/RemoteAppPanelView";
 import { readRemoteAppPanelBridge } from "../remote-apps/panel/remoteAppPanelRuntime";
 import { useRemoteAppPanelThread } from "../remote-apps/panel/remoteAppPanelThread";
 import { useAvailableRemoteAppSites } from "../remote-apps/useRemoteAppSites";
-import {
-  RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY,
-  type ThreadPanelPresentation,
-} from "../rightPanelLayout";
+import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import {
   type RightPanelSurface,
   selectThreadPanelOpen,
@@ -63,7 +66,6 @@ function getShortcutContext() {
 /** What the view needs to place the session details card. */
 export interface ExternalSessionDetailsCardState {
   readonly handle: ReturnType<typeof PopoverCreateHandle>;
-  readonly onPresentationChange: (presentation: ThreadPanelPresentation) => void;
 }
 
 /**
@@ -73,7 +75,10 @@ export interface ExternalSessionDetailsCardState {
  * sits beside the chat column. The details card toggle is always there; the
  * right panel and its toggle only in the desktop app with web apps turned on.
  */
-export function useExternalSessionPanel(environmentId: EnvironmentId): {
+export function useExternalSessionPanel(
+  environmentId: EnvironmentId,
+  canvasStore: ChatCanvasStore,
+): {
   headerControls: ReactNode;
   rootControls: ReactNode;
   panel: ReactNode;
@@ -94,12 +99,27 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
     selectThreadRightPanelState(state.byThreadKey, ref),
   );
   const open = available && panelState.isOpen;
-  const [detailsPresentation, setDetailsPresentation] = useState<ThreadPanelPresentation>("inline");
+  const rightPanelOpen = open && !useSheet;
+  const detailsInlineOpen = useRightPanelStore((state) =>
+    selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, "inline"),
+  );
+  // The card is inline where the canvas has room for it, else a popover; the toggle follows.
+  const detailsPresentation = useStore(
+    canvasStore,
+    (state) =>
+      resolveChatCanvasModel({
+        measurements: selectCanvasMeasurements(state, rightPanelOpen),
+        detailsCardMeasurement: state.detailsCardMeasurement,
+        threadRef: ref,
+        preview: null,
+        detailsCardInlineOpen: detailsInlineOpen,
+      }).detailsCardMode,
+  );
   const [detailsHandle] = useState(PopoverCreateHandle);
   const detailsOpen = useRightPanelStore((state) =>
     selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, ref, detailsPresentation),
   );
-  const details = { handle: detailsHandle, onPresentationChange: setDetailsPresentation };
+  const details = { handle: detailsHandle };
   const toggleDetails = () =>
     useRightPanelStore.getState().toggleThreadPanel(ref, detailsPresentation);
   const toggleDetailsFromShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -261,7 +281,7 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
     };
   }
   return {
-    rightPanelOpen: open,
+    rightPanelOpen,
     details,
     // With the panel shown, its toggle floats over it and the details toggle
     // stays at the chat header's edge, as a thread's does.

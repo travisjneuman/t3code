@@ -104,10 +104,9 @@ export function WorkerModelPicker({
       {!mixed ? (
         <TraitsPicker
           provider={entry.driverKind}
+          instanceId={selection.instanceId}
           models={entry.models}
           model={selection.model}
-          prompt=""
-          onPromptChange={() => {}}
           modelOptions={selection.options ?? []}
           allowPromptInjectedEffort={false}
           includePlanAgent={selectsPlanAgent(selection.options)}

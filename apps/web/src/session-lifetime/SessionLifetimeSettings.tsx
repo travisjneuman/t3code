@@ -77,7 +77,7 @@ export function SessionLifetimeSettings() {
         resetAction={
           days !== DEFAULT_SESSION_LIFETIME_DAYS ? (
             <SettingResetButton
-              label={TITLE.toLowerCase()}
+              ariaLabel={`Reset ${TITLE.toLowerCase()} to default`}
               onClick={() => updateSettings({ sessionLifetimeDays: DEFAULT_SESSION_LIFETIME_DAYS })}
             />
           ) : null

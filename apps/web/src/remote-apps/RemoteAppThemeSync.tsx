@@ -246,8 +246,7 @@ export function RemoteAppThemeSync() {
   const { bridge, state } = useRemoteAppState();
   const { theme, resolvedTheme, appearanceMode, themeHalves } = useTheme();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
-  const stageArt =
-    useSidebarStageBackdropVariant(environmentIdentificationMode === "artwork") ?? "none";
+  const stageArt = useSidebarStageBackdropVariant(environmentIdentificationMode) ?? "none";
   const lightThemeHalf = themeHalves?.light ?? "";
   const darkThemeHalf = themeHalves?.dark ?? "";
   const latestThemeRef = useRef<{
