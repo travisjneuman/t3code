@@ -199,6 +199,7 @@ export function applyShellStreamEvent(
           ...snapshot,
           threads: withoutThread(snapshot.threads),
           archivedThreads: withoutThread(snapshot.archivedThreads),
+          ...ForkOmitted.withoutOmittedSubagent(snapshot, event.threadId), // Fork add-on(subagent-tree)
           snapshotSequence: event.sequence,
         };
       }

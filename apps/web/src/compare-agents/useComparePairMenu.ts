@@ -27,6 +27,7 @@ import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
 import { resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
   buildThreadActionMenuItems,
+  canMarkLatestRunUnread,
   type ThreadActionMenuId,
 } from "../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -46,6 +47,7 @@ import {
 import { readEnvironmentScope } from "../state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
+import { threadTriagePermitted } from "../state/use-orchestration-command";
 import { type ComparePair, comparePromptOf, renamedCompareTitle } from "./comparePairs";
 
 /** Thread menu items that mean nothing for a pair or name one side only. */
@@ -228,8 +230,8 @@ export function useComparePairMenu(input: {
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, environmentId);
       const items = buildThreadActionMenuItems({
         canOperate: readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
+        canTriage: threadTriagePermitted(environmentId),
         branch: null,
-        projectFilter: null,
         isPinned: lead.pinnedAt != null,
         isSettled: supports.settlement && lead.settledOverride === "settled",
         autoSettleEnabled: lead.autoSettleDisabledAt == null,
@@ -237,6 +239,7 @@ export function useComparePairMenu(input: {
         canSnoozeNow: sides.every((side) => canSnooze(side.shell, { now: now.toISOString() })),
         isRegeneratingTitle: false,
         isRunning: sides.some((side) => !threadRuntimeCanArchive(side.shell.runtime)),
+        hasCompletedRun: sides.some((side) => canMarkLatestRunUnread(side.shell.latestRun)),
         supports,
         snoozePresets,
       });

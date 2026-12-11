@@ -43,7 +43,10 @@ function editThread(
     !next.isOpen &&
     next.activeSurfaceId === null &&
     next.surfaces.length === 0 &&
-    !next.dismissedDeviceSurfaceIds?.length;
+    !next.dismissedDeviceSurfaceIds?.length &&
+    next.proactiveDiffTurnId === undefined &&
+    next.proactiveSubagentsKey === undefined &&
+    next.proactivePullRequestsKey === undefined;
   const byThreadKey = empty ? others : { ...state.byThreadKey, [threadKey]: next };
   // A panel that closes hands the thread panel back to its inline place, as the
   // store's own actions do.
@@ -76,11 +79,9 @@ export function openRemoteAppPanelTab(
       byThreadKey: {
         ...store.byThreadKey,
         [threadKey]: {
+          ...current,
           isOpen: current?.isOpen ?? false,
           activeSurfaceId: current?.activeSurfaceId ?? null,
-          ...(current?.dismissedDeviceSurfaceIds
-            ? { dismissedDeviceSurfaceIds: current.dismissedDeviceSurfaceIds }
-            : {}),
           surfaces: [...(current?.surfaces ?? []), remoteAppPanelSurface(site, pinned)],
         },
       },
@@ -142,12 +143,10 @@ export function syncPinnedRemoteAppTabs(
       ? (added[0]?.id ?? null)
       : (next.at(-1)?.id ?? null);
   const nextState: ThreadRightPanelState = {
+    ...current,
     isOpen: (current?.isOpen ?? false) && next.length > 0,
     activeSurfaceId,
     surfaces: next,
-    ...(current?.dismissedDeviceSurfaceIds
-      ? { dismissedDeviceSurfaceIds: current.dismissedDeviceSurfaceIds }
-      : {}),
   };
   if (current === undefined) {
     useRightPanelStore.setState({ byThreadKey: { ...state.byThreadKey, [threadKey]: nextState } });

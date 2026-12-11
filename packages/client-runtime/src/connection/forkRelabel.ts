@@ -72,6 +72,7 @@ function routeWithLabel(route: ConnectionRoute, label: string): ConnectionRoute 
                     ? {}
                     : { authorization: profile.authorization }),
                   ...(profile.network === undefined ? {} : { network: profile.network }),
+                  ...(profile.pairedOver === undefined ? {} : { pairedOver: profile.pairedOver }),
                 })
               : new SshConnectionProfile({
                   connectionId: profile.connectionId,
