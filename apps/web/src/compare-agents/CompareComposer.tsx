@@ -28,9 +28,15 @@ import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";
 import { getStartedThreadModelChangeBlockReason } from "../components/ChatView.logic";
 import { ComposerFooterModeControls } from "../components/chat/ComposerFooterControls";
 import { ComposerControl, ComposerControlIcon } from "../components/chat/ComposerControl";
-import { ComposerSurface } from "../components/chat/ComposerSurface";
+import {
+  ComposerSurface,
+  composerMainSurfaceClassName,
+} from "../components/chat/ComposerSurface";
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
-import { runtimeModeConfig, runtimeModeOptions } from "../components/chat/runtimeModeConfig";
+import {
+  resolveRuntimeModeOption,
+  runtimeModeOptions,
+} from "../components/chat/runtimeModeConfig";
 import { TraitsPicker } from "../components/chat/TraitsPicker";
 import { Spinner } from "../components/ui/spinner";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -158,7 +164,7 @@ export function CompareComposer(props: {
           !snapshot?.supportedRuntimeModes?.length || snapshot.supportedRuntimeModes.includes(mode),
       ),
     )
-    .map((mode) => ({ mode, ...runtimeModeConfig[mode] }));
+    .map((mode) => resolveRuntimeModeOption(mode));
   const runtimeMode = runtimeChoice ?? left?.thread.runtimeMode ?? DEFAULT_RUNTIME_MODE;
 
   const working = isWorking(left) || isWorking(right);
@@ -265,7 +271,7 @@ export function CompareComposer(props: {
 
   return (
     <div className="chat-composer-lane w-full shrink-0 pt-1.5 sm:pt-2">
-      <ComposerSurface.Shell contextStrip>
+      <ComposerSurface.Shell contextRow>
         <ComposerSurface.Host
           onDragOver={(event) => {
             if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -273,7 +279,7 @@ export function CompareComposer(props: {
           onDrop={onDrop}
         >
           <div className="relative z-10">
-            <ComposerSurface.Main>
+            <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
               <div className="rounded-3xl">
                 {attachments.length > 0 ? (
                   <div className="flex flex-wrap gap-2 px-3 pt-3 sm:px-4">
@@ -447,7 +453,7 @@ export function CompareComposer(props: {
                   </div>
                 </div>
               </div>
-            </ComposerSurface.Main>
+            </div>
           </div>
         </ComposerSurface.Host>
         <div className="min-h-0">
@@ -455,6 +461,7 @@ export function CompareComposer(props: {
             <ComposerSurface.ContextStrip className="gap-1 ps-2 text-xs text-muted-foreground/70">
               <SideModel
                 label="Left"
+                environmentId={environmentId}
                 projection={left}
                 selection={leftModel}
                 entries={entries}
@@ -465,6 +472,7 @@ export function CompareComposer(props: {
               />
               <SideModel
                 label="Right"
+                environmentId={environmentId}
                 projection={right}
                 selection={rightModel}
                 entries={entries}
@@ -530,6 +538,7 @@ function AttachmentChip(props: { attachment: CompareAttachment; onRemove: () => 
 /** One side's model and options; a started thread keeps the switches its provider allows. */
 function SideModel(props: {
   label: string;
+  environmentId: EnvironmentId;
   projection: OrchestrationV2ThreadProjection | null;
   selection: ModelSelection | null;
   entries: ReadonlyArray<ProviderInstanceEntry>;
@@ -553,7 +562,6 @@ function SideModel(props: {
   }
   const blockReason = (instanceId: ProviderInstanceId, model: string) => {
     const reason = getStartedThreadModelChangeBlockReason({
-      providers,
       hasStartedSession: runtime !== null,
       supportsProviderSwitchingViaHandoff: handoff,
       currentModelSelection: projection.thread.modelSelection,
@@ -566,6 +574,7 @@ function SideModel(props: {
     <div className="flex min-w-0 flex-1 items-center gap-0.5">
       <span className="shrink-0 px-1 font-medium">{props.label}</span>
       <ProviderModelPicker
+        environmentId={props.environmentId}
         compact={false}
         isComposerOwned
         size="xs"
@@ -585,11 +594,8 @@ function SideModel(props: {
         instanceId={selection.instanceId}
         models={entry.models}
         model={selection.model}
-        prompt=""
-        onPromptChange={() => {}}
         modelOptions={selection.options ?? []}
         allowPromptInjectedEffort={false}
-        isComposerOwned
         size="xs"
         onModelOptionsChange={(options) =>
           onChange(createModelSelection(selection.instanceId, selection.model, options))

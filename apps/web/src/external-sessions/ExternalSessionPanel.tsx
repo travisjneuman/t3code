@@ -78,6 +78,8 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
   rootControls: ReactNode;
   panel: ReactNode;
   details: ExternalSessionDetailsCardState;
+  /** The right panel is open beside the chat column (not as an overlay sheet). */
+  rightPanelOpen: boolean;
 } {
   const ref = EXTERNAL_SESSIONS_PANEL_REF;
   const { sites, loaded } = useAvailableRemoteAppSites();
@@ -179,6 +181,7 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
 
   if (!available) {
     return {
+      rightPanelOpen: false,
       headerControls: anchored(layoutControls({ details: true, rightPanel: false })),
       rootControls: null,
       panel: null,
@@ -210,6 +213,12 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
       terminalLabelsById={EMPTY_TERMINAL_LABELS}
       onActivate={(surface: RightPanelSurface) => store().activateSurface(ref, surface.id)}
       onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
+      onCloseSelectedSurfaces={(surfaces) =>
+        store().closeSurfaces(
+          ref,
+          surfaces.map((surface) => surface.id),
+        )
+      }
       onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
       onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
       onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
@@ -236,6 +245,7 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
 
   if (useSheet) {
     return {
+      rightPanelOpen: false,
       details,
       headerControls: controls,
       rootControls: null,
@@ -251,6 +261,7 @@ export function useExternalSessionPanel(environmentId: EnvironmentId): {
     };
   }
   return {
+    rightPanelOpen: open,
     details,
     // With the panel shown, its toggle floats over it and the details toggle
     // stays at the chat header's edge, as a thread's does.

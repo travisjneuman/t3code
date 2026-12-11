@@ -30,7 +30,10 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { ChatCanvas } from "../components/chat/ChatCanvas";
 import { createChatCanvasStore } from "../components/chat/canvasStore";
-import { ComposerSurface } from "../components/chat/ComposerSurface";
+import {
+  ComposerSurface,
+  composerMainSurfaceClassName,
+} from "../components/chat/ComposerSurface";
 import { MessagesTimeline } from "../components/chat/MessagesTimeline";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { sessionSettingLabel } from "../components/chat/sessionInsights.logic";
@@ -52,7 +55,8 @@ import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { isElectron } from "../env";
 import { useTimelineLiveFollow } from "../forkTimelineLiveFollow";
-import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { namedClipboardTarget, useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { useFormattingLocale } from "../i18n/I18nProvider";
 import { useEnvironmentSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { observeResize } from "../lib/observeResize";
@@ -240,7 +244,6 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
     showScrollToEnd,
     scrollToEnd,
     onIsAtEndChange,
-    stopFollowing,
   } = useTimelineLiveFollow(hasEntries);
 
   // The docked block floats over the timeline; keep the end clear of it.
@@ -277,6 +280,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
           <div className="relative flex min-h-0 min-w-0 flex-1">
             <ChatCanvas
               store={canvasStore}
+              rightPanelOpen={sidePanel.rightPanelOpen}
               threadRef={null}
               preview={null}
               composerOverlayElement={overlayElement}
@@ -285,7 +289,6 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                 <MessagesTimeline
                   isWorking={running}
                   runlessWorkActive={running}
-                  activeTurnInProgress={running}
                   activeTurnStartedAt={activeTurnStartedAt}
                   listRef={listRef}
                   timelineEntries={timelineEntries}
@@ -294,7 +297,6 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                   routeThreadKey={`external:${environmentId}:${sessionKey}`}
                   onOpenThread={noop}
                   onForkFromRun={noopAsync}
-                  onRollbackCheckpoint={noop}
                   supportsConversationRollback={false}
                   onRevertToTurnCount={noop}
                   isRevertingCheckpoint={false}
@@ -311,8 +313,8 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                   contentInsetEndAdjustment={overlayHeight}
                   onIsAtEndChange={onIsAtEndChange}
                   liveFollowEnabled={liveFollowEnabled}
-                  onManualNavigation={stopFollowing}
                   hideEmptyPlaceholder={!hasEntries}
+                  emptyPlaceholderInset={overlayHeight}
                   topFadeEnabled
                 />
                 {hasEarlier && hasEntries ? (
@@ -613,7 +615,7 @@ function ExternalSessionComposerBlock(props: {
     // ChatComposer's <form> and the wrapper around its main surface.
     <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)">
       <div className="relative">
-        <ComposerSurface.Main>
+        <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
           <div className="rounded-3xl">
             {/* ChatComposer's body padding and prompt type: the session's state
                 in the placeholder's style, then its details. Nothing here
@@ -730,7 +732,7 @@ function ExternalSessionComposerBlock(props: {
               </div>
             </div>
           </div>
-        </ComposerSurface.Main>
+        </div>
       </div>
     </div>
   );
@@ -809,7 +811,7 @@ function BranchList(props: { branches: ReadonlyArray<string> }) {
 function SessionIdValue(props: { sessionId: string }) {
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard } = useCopyToClipboard<void>({
-    target: "session ID",
+    target: namedClipboardTarget("session ID"),
     onError: (error) => showAnchoredCopyErrorToast(ref, error),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
   });
@@ -849,6 +851,7 @@ interface DetailItem {
 function sessionDetailItems(
   summary: ExternalSessionSummary,
   timestampFormat: TimestampFormat,
+  locale: string | undefined,
 ): ReadonlyArray<DetailItem> {
   const details = summary.details;
   const items: Array<DetailItem> = [];
@@ -870,12 +873,12 @@ function sessionDetailItems(
   timestamp("Last active", summary.updatedAt);
   timestamp("Started", details?.createdAt);
   if (details?.contextTokens !== undefined) {
-    const used = formatContextWindowTokens(details.contextTokens);
+    const used = formatContextWindowTokens(details.contextTokens, locale);
     add(
       "Context",
       details.contextWindow === undefined
         ? used
-        : `${used} / ${formatContextWindowTokens(details.contextWindow)}`,
+        : `${used} / ${formatContextWindowTokens(details.contextWindow, locale)}`,
     );
   }
   add("Permissions", setting(details?.approval));
@@ -884,7 +887,7 @@ function sessionDetailItems(
   add("Messages", details?.messageCount?.toLocaleString());
   add("Steps", details?.stepCount?.toLocaleString());
   if (details?.totalTokens !== undefined) {
-    add("Total processed", formatContextWindowTokens(details.totalTokens));
+    add("Total processed", formatContextWindowTokens(details.totalTokens, locale));
   }
   return items;
 }
@@ -898,7 +901,8 @@ function SessionDetails(props: {
   timestampFormat: TimestampFormat;
 }) {
   const { summary } = props;
-  const items = sessionDetailItems(summary, props.timestampFormat);
+  const locale = useFormattingLocale();
+  const items = sessionDetailItems(summary, props.timestampFormat, locale);
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs leading-4">
       <div className="flex min-w-0 items-center gap-4">
