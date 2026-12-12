@@ -138,11 +138,13 @@ in **Settings → Sharing & access** says so.
 
 A phone sees only the machines it is paired with, so threads started on another machine from the
 desktop app don't show on the phone until it pairs with that machine too. To pair without signing
-in at that machine, open **Settings → Environments**, choose **Pair a device…** in the machine's
-**⋯** menu, and scan the QR code with the mobile app. The link works once, for 5 minutes. It uses
-the machine's Tailscale HTTPS address when it has one, otherwise its tailnet or local network
-address, so the phone must be able to reach that address. The item shows only for a connected
-machine that reports its own addresses, and only when your connection may manage its access.
+in at that machine, open **Settings → Environments**, switch to **List** (the map has no row menus),
+choose **Pair a device…** in the machine's **⋯** menu, and scan the QR code with the mobile app. The
+link works once, for 5 minutes. It uses the machine's Tailscale HTTPS address when it has one,
+otherwise its tailnet or local network address, so the phone must be able to reach that address. The item shows only for a connected
+machine that reports its own addresses, and only when your connection may manage its access. To
+pair with the machine you are on, use **Settings → Sharing & access → Authorized clients → Create
+link** instead.
 
 ## Renamed machines keep their new name
 
