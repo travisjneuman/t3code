@@ -22,6 +22,7 @@ import {
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
+import type { ProviderUpdateRunOutcome } from "./ProviderUpdateLaunchNotification.logic";
 
 const ACTIVE_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -78,10 +79,7 @@ export interface RuntimeInstallRun {
 export function getRuntimeInstallRunOutcome(
   run: RuntimeInstallRun,
   resolve: MessageResolver = m,
-):
-  | { readonly status: "interrupted" }
-  | { readonly status: "updated"; readonly message: string | null }
-  | { readonly status: "failed"; readonly line: string } {
+): ProviderUpdateRunOutcome {
   if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
   const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;
   if (run.result._tag === "Failure") {
@@ -92,7 +90,7 @@ export function getRuntimeInstallRunOutcome(
     };
   }
   return run.final?.phase === "succeeded"
-    ? { status: "updated", message: null }
+    ? { status: "updated", driver: run.driver, message: null }
     : {
         status: "failed",
         line: `${label}: ${run.final?.message ?? resolve(msg("Provider update did not finish."))}`,

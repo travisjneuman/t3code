@@ -1911,6 +1911,21 @@
           "why": "replaced by the host release targets"
         },
         {
+          "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+          "line": "import { cliReleaseChannelOf, desktopUpdateChannelOf } from \"@t3tools/shared/cliRelease\";",
+          "why": "lookUpNewest's registry lookup is replaced by the staged host build"
+        },
+        {
+          "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+          "line": "import * as AsyncResult from \"effect/reactivity/AsyncResult\";",
+          "why": "lookUpNewest's registry lookup is replaced by the staged host build"
+        },
+        {
+          "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+          "line": "import { Atom } from \"effect/reactivity\";",
+          "why": "lookUpNewest's registry lookup is replaced by the staged host build"
+        },
+        {
           "file": "packages/shared/src/cliRelease.ts",
           "line": "const CLI_RELEASE_DEFAULT_BASE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;",
           "why": "moved into cliReleaseGuards.ts"

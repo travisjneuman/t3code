@@ -7,7 +7,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
-import { FetchHttpClient } from "effect/http";
 
 import { SERVICE_RUNTIME_VERSION } from "../cloud/runtimeVersion.ts"; // Fork add-on(host-releases): service version includes the fork build.
 import * as BootService from "../cloud/bootService.ts";
@@ -23,7 +22,7 @@ export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
     baseDir: config.baseDir,
     logsDir: config.logsDir,
     cliVersion: SERVICE_RUNTIME_VERSION, // Fork add-on(host-releases)
-  }).pipe(Layer.provide(ProcessRunner.layer), Layer.provide(FetchHttpClient.layer));
+  }).pipe(Layer.provide(ProcessRunner.layer));
 
 export type ServiceReconcileResult =
   | {

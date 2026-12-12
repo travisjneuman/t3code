@@ -1,7 +1,6 @@
 import { msg, useMessages } from "gt-react"; // Fork add-on(maintenance-queue): interruptedProviderUpdateLine owns that copy.
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
-import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
@@ -118,13 +117,7 @@ export function useUpdateEverything(
       servers: moving,
       skipped,
       following, // Fork add-on(host-releases)
-      providerMachines: providers.machines.map((machine) => ({
-        environmentId: machine.environmentId,
-        label: machine.label,
-        providers: machine.candidates.map(
-          (candidate) => PROVIDER_DISPLAY_NAMES[candidate.driver] ?? candidate.driver,
-        ),
-      })),
+      providerMachines: providers.machines,
     },
     resolve,
   );
