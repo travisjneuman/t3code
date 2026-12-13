@@ -1576,6 +1576,18 @@
       "hooks": ["apps/server/src/provider/Drivers/codexUsage.ts"]
     },
     {
+      "id": "antigravity-served-model",
+      "tier": "fix",
+      "title": "Antigravity serving variants",
+      "summary": "Usage counts Antigravity's `-s` serving variants, such as gemini-4-neon-s, as their model, so Gemini 4 Neon shows as one row instead of three.",
+      "upstream": "Not fixed upstream.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/provider/Drivers/forkAntigravityServedModel.ts"],
+      "hooks": ["apps/server/src/provider/Drivers/antigravityUsageReader.ts"]
+    },
+    {
       "id": "grok-history-usage",
       "tier": "fix",
       "title": "Grok CLI usage",

@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import { antigravityLearnedModels, antigravityServedModel } from "./forkAntigravityServedModel.ts"; // Fork add-on(antigravity-served-model)
 
 type FieldValue = number | bigint | Uint8Array;
 type Fields = Map<number, FieldValue[]>;
@@ -720,7 +721,7 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
 ) {
   const models = new Map<number, string | null>();
   for (const { data } of pending) {
-    for (const [id, model] of data.models) rememberModel(models, id, model);
+    for (const [id, model] of antigravityLearnedModels(data)) rememberModel(models, id, model); // Fork add-on(antigravity-served-model)
   }
   const files: Array<{ root: string; path: string; records: UsageRecord[] }> = pending.map(
     ({ root, path }) => ({ root, path, records: [] }),
@@ -803,7 +804,7 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
       append(
         {
           ...candidate,
-          record: { ...candidate.record, model },
+          record: { ...candidate.record, model: antigravityServedModel(model) }, // Fork add-on(antigravity-served-model)
           modelQuality:
             candidate.modelQuality === 4 ? 4 : learned ? 3 : fallback ? 2 : candidate.modelQuality,
         },
