@@ -54,11 +54,26 @@ function tierLabel(tier: string): string {
   return /^\d+[km]$/i.test(tier) ? `${tier.toUpperCase()} context` : tier;
 }
 
+const EFFORT = "minimal|extra-low|low|medium|high|xhigh|extra-high|thinking";
+/** A reasoning effort or thinking mode some harnesses append to the model name (Cursor's
+ * `gpt-5-high`, Antigravity's label "Gemini 4 Neon (High)"): a setting, not a model. */
+const VARIANT_SUFFIX = new RegExp(`-(?:${EFFORT})$`);
+/** Gemini also carries Antigravity's routing and serving variants (`-tiered-high`, `-s`). */
+const GEMINI_VARIANT_SUFFIX = new RegExp(`-(?:${EFFORT}|tiered|control|orchestrator|trial|[nrs])$`);
+
+function withoutVariantSuffixes(modelId: string, suffix: RegExp): string {
+  let base = modelId;
+  for (let next = base.replace(suffix, ""); next !== base && /\d/.test(next);) {
+    base = next;
+    next = base.replace(suffix, "");
+  }
+  return base;
+}
+
 /**
- * Splits a raw usage model into its vendor model ID and context tier. Claude's
- * dated snapshots fold into the undated ID, Anthropic's documented alias form.
- * The Grok CLI reports `grok-N` as `grok-N-build` and its Fast tier as
- * `grok-N-build-fast` (a speed, not a model). Every other suffix is a distinct model.
+ * Splits a raw usage model into its vendor model ID and context tier. Claude's dated snapshots,
+ * the Grok CLI's `-build`/`-build-fast` (a speed, not a model), and effort, thinking and Gemini
+ * routing suffixes fold into the base model; every other suffix is a distinct model.
  */
 function parseModel(rawModel: string) {
   const bare = rawModel
@@ -67,12 +82,19 @@ function parseModel(rawModel: string) {
     .toLowerCase();
   const tierMatch = /\[([^\]]+)\]$/.exec(bare);
   const untiered = tierMatch === null ? bare : bare.slice(0, tierMatch.index);
-  const modelId = untiered.startsWith("claude-")
-    ? untiered.replace(/-\d{8}$/, "")
-    : untiered.startsWith("grok-")
-      ? untiered.replace(/(\d)-build(?:-fast)?$/, "$1")
-      : untiered;
-  const vendor = VENDOR_FAMILIES.find(([family]) => family.test(modelId))?.[1] ?? null;
+  const vendor = VENDOR_FAMILIES.find(([family]) => family.test(untiered))?.[1] ?? null;
+  const base =
+    vendor === null
+      ? untiered
+      : withoutVariantSuffixes(
+          untiered,
+          vendor === "google" ? GEMINI_VARIANT_SUFFIX : VARIANT_SUFFIX,
+        );
+  const modelId = base.startsWith("claude-")
+    ? base.replace(/-\d{8}$/, "")
+    : base.startsWith("grok-")
+      ? base.replace(/(\d)-build(?:-fast)?$/, "$1")
+      : base;
   return { modelId, vendor, tier: tierMatch === null ? null : tierLabel(tierMatch[1]!) };
 }
 

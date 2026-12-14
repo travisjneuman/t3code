@@ -423,8 +423,10 @@ Opening the model lists the routes again with their cost per 1M tokens and cache
 **Pi · OpenAI** route covers both an OpenAI API key and a ChatGPT sign-in, because Pi's transcripts
 don't say which one was used. The Grok CLI reports Grok 4.7 as `grok-4.7-build`, so its usage joins
 Pi's `xai/grok-4.7` under **Grok 4.7**, and its **Fast** variant counts as Fast speed of the same
-model. Antigravity records some requests under a serving variant ending in `-s`, such as
-`gemini-4-neon-s`; those count as the model you chose, so Gemini 4 Neon shows as one row.
+model. A reasoning effort or thinking mode in the model name is a setting, not a model, so
+`gpt-5-high` counts as GPT-5 and Antigravity's **Gemini 4 Neon (High)** as Gemini 4 Neon. The same
+goes for Antigravity's routing and serving variants, such as `gemini-4-hydrogen-tiered-high` and
+`gemini-4-neon-s`. A model's own name variant, such as `gpt-5.1-codex-max`, stays its own row.
 
 Usage that no model can claim, such as Pi's tools and summaries, sits under **Not tied to a model**
 at the bottom, unranked.
