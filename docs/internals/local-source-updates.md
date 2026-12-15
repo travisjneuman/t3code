@@ -116,8 +116,11 @@ The desktop build bundles without typechecking, so fork code that still uses a n
 deleted builds and fails only at runtime. Before the build, Update lists such names: names a file
 lost between the installed build's upstream base and HEAD's that the fork's copy still uses, and
 names gone from every upstream file that a fork-changed file uses. A non-empty list gets one
-build-repair agent pass first, reporting dispositions like the build repair. The scan ignores
-comments and quoted strings, may list a name the fork defines itself, and is skipped when the
+build-repair agent pass first, reporting dispositions like the build repair. Names of three or
+more characters count everywhere; one- and two-letter names count only where a file imports or
+exports them, so a renamed short import is caught (upstream's `m` → `mSource` slipped through on
+2026-12-15 and crashed the app with `ReferenceError: m is not defined`) without listing loop
+variables. The scan ignores comments and quoted strings, may list a name the fork defines itself, and is skipped when the
 installed build's commit is unknown; a scan that fails is logged and skipped rather than failing
 the build. Files outside the fork's diff are read from the held checkout and tokenized in process:
 `git grep` with one `-e` per name tests every line once per name, and it ran for 25 minutes with a

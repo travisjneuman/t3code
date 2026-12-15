@@ -456,6 +456,29 @@ const DANGLING_NAME_FILE_LIMIT = 100;
 const sourceIdentifiers = (source: string): ReadonlySet<string> =>
   new Set(source.replace(SOURCE_NOISE_PATTERN, " ").match(IDENTIFIER_PATTERN));
 
+// Fork add-on: one- and two-letter names only count where a file imports or exports them, so a
+// renamed short import (gt-react's `m`, 2026-12-15) is caught without flagging loop variables.
+const ANY_IDENTIFIER_PATTERN = /(?<![\w$])[A-Za-z_$][\w$]*/gu;
+const SHORT_BINDING_PATTERN =
+  /\bimport\s+([^;]*?)\s+from\b|\bexport\s+(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]?)(?![\w$])/gu;
+const IMPORT_CLAUSE_KEYWORDS = new Set(["type", "as", "typeof"]);
+
+const allSourceIdentifiers = (source: string): ReadonlySet<string> =>
+  new Set(source.replace(SOURCE_NOISE_PATTERN, " ").match(ANY_IDENTIFIER_PATTERN));
+
+const shortBoundNames = (source: string): ReadonlyArray<string> => {
+  const names: Array<string> = [];
+  for (const [, clause, exported] of source
+    .replace(SOURCE_NOISE_PATTERN, " ")
+    .matchAll(SHORT_BINDING_PATTERN)) {
+    if (exported !== undefined) names.push(exported);
+    for (const name of clause?.match(ANY_IDENTIFIER_PATTERN) ?? []) {
+      if (name.length <= 2 && !IMPORT_CLAUSE_KEYWORDS.has(name)) names.push(name);
+    }
+  }
+  return names;
+};
+
 interface DanglingNames {
   readonly path: string;
   readonly names: ReadonlyArray<string>;
@@ -464,7 +487,11 @@ interface DanglingNames {
 /** Names an upstream change (`before` → `after`) deleted from a file. */
 const removedNames = (before: string, after: string): ReadonlyArray<string> => {
   const kept = sourceIdentifiers(after);
-  return Array.from(sourceIdentifiers(before)).filter((name) => !kept.has(name));
+  const keptAny = allSourceIdentifiers(after); // Fork add-on: short bindings, see shortBoundNames.
+  return [
+    ...Array.from(sourceIdentifiers(before)).filter((name) => !kept.has(name)),
+    ...new Set(shortBoundNames(before).filter((name) => !keptAny.has(name))),
+  ];
 };
 
 function accountForMarkerLoss(
@@ -1511,7 +1538,7 @@ const make = Effect.gen(function* () {
       (path) =>
         read(["show", `HEAD:${path}`]).pipe(
           Effect.map((merged) => {
-            if (merged !== null) forkedUses.set(path, sourceIdentifiers(merged));
+            if (merged !== null) forkedUses.set(path, allSourceIdentifiers(merged)); // Fork add-on: short bindings.
           }),
         ),
       { concurrency: 8, discard: true },
@@ -1529,7 +1556,7 @@ const make = Effect.gen(function* () {
     ).filter((path) => !forkedPaths.has(path));
     const dropKept = (source: string | null) => {
       if (source === null) return;
-      for (const name of sourceIdentifiers(source)) gone.delete(name);
+      for (const name of allSourceIdentifiers(source)) gone.delete(name); // Fork add-on: short bindings.
     };
     yield* Effect.forEach(
       [
