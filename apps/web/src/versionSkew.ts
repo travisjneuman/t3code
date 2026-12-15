@@ -92,7 +92,7 @@ export function resolveRuntimeVersionMismatch(
     | null
     | undefined,
   target: string,
-  resolve: MessageResolver = m, // Fork add-on(host-releases)
+  resolve: MessageResolver = mSource, // Fork add-on(host-releases)
 ): VersionMismatch | null {
   if (!environment) return null;
   const [targetVersion = target, targetBuild] = target.split("+", 2);
