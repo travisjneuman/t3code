@@ -6,7 +6,7 @@ import type {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg, useMessages } from "gt-react";
+import { mSource, msg, useMessages } from "gt-react";
 
 import type { ServerUpdateOutcome } from "~/components/ServerUpdateAction";
 import {
@@ -14,7 +14,7 @@ import {
   type UpdateEverythingMachine,
 } from "~/components/sidebar/updateEverything.logic";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   resolveRuntimeVersionMismatch,
   resolveServerConfigVersionMismatch,
@@ -119,7 +119,7 @@ const checkFailure = (reason: string, resolve: MessageResolver) =>
 /** The muted line Connections shows above its hosts, including when a local build is required. */
 export function hostReleaseCheckFailureNotice(
   check: HostReleaseCheck,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (check.status === "local-build-required") {
     return resolve(
@@ -154,7 +154,7 @@ export function resolveHostReleaseState(
 
 export function describeHostReleaseState(
   state: HostReleaseState,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (state.status) {
     case "checking":
@@ -181,7 +181,7 @@ export function describeRuntimeVersion(runtimeVersion: string): string {
 export function resolveHostVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,
   hostUpdateTarget: string | null,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): VersionMismatch | null {
   // A desktop app's own server ships in the same bundle that publishes host releases, so it is
   // never behind the staged target; a Mac build newer than the last staging would read as one.
@@ -208,7 +208,7 @@ export function collectHostUpdateTargets(
   machines: ReadonlyArray<UpdateEverythingMachine>,
   hostUpdateTarget: string | null,
   check?: HostReleaseCheck,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   localUpdatePending = false,
 ): ReturnType<typeof collectServerUpdateTargets> & {
   readonly following: ReadonlyArray<Pick<UpdateEverythingMachine, "environmentId" | "label">>;
@@ -252,7 +252,7 @@ export function skippedAsFailed<Args extends ReadonlyArray<unknown>>(
   return async (...args) => {
     const outcome = await update(...args);
     return outcome.status === "skipped"
-      ? { status: "failed", message: m(msg("Could not start the update")) }
+      ? { status: "failed", message: mSource(msg("Could not start the update")) }
       : outcome;
   };
 }
@@ -268,7 +268,7 @@ export const toastHostBuildError = (title: string, description: string) => {
  */
 export async function retryHostBuild(
   report: (title: string, description: string) => void,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): Promise<void> {
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge?.hostRelease;
   if (bridge === undefined) return;

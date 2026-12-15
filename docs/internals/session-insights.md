@@ -24,7 +24,7 @@ rows only.
 ## Adapter capability
 
 Adapters opt in through the optional `sessionInsights` member of
-`ProviderAdapterV2SessionRuntime`, with optional `contextBreakdown` and `mcpServers` methods. A
+`ProviderAdapterSessionRuntime`, with optional `contextBreakdown` and `mcpServers` methods. A
 provider implements only what its protocol exposes:
 
 - Claude: both, from SDK `getContextUsage` (categories and auto-compact threshold) and

@@ -19,9 +19,9 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 import type { ProviderUpdateRunOutcome } from "./ProviderUpdateLaunchNotification.logic";
 
 const ACTIVE_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
@@ -78,7 +78,7 @@ export interface RuntimeInstallRun {
 
 export function getRuntimeInstallRunOutcome(
   run: RuntimeInstallRun,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ProviderUpdateRunOutcome {
   if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
   const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;

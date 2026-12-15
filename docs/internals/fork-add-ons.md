@@ -220,8 +220,8 @@ what it established and whether it holds today.
 
 A large fork feature inside an upstream adapter or component lives in a fork-only module beside
 the file, and the upstream file keeps one marked hook per touch point: an import, an optional
-interface field, a union member, a spread into an object, or one factory call. `ClaudeAdapterV2.ts`
-and `CodexAdapterV2.ts` build session details through `claudeInsightsHooks.ts` and
+interface field, a union member, a spread into an object, or one factory call. `ClaudeAdapter.ts`
+and `CodexAdapter.ts` build session details through `claudeInsightsHooks.ts` and
 `codexInsightsHooks.ts`; `ModelPickerContent.tsx` gets all its Hermes state from one
 `useHermesModelPickerSections` call. Hook modules import adapter types with `import type` only and
 take adapter-private values (the provider constant, query refs, error constructors) as arguments,

@@ -1,5 +1,5 @@
 /**
- * Fork add-on: session details. What ClaudeAdapterV2 hooks in for the details
+ * Fork add-on: session details. What ClaudeAdapter hooks in for the details
  * card: the context usage request the query runner exposes and the live
  * session's insights. The SDK responses are converted in claudeSessionInsights.ts.
  *
@@ -17,7 +17,7 @@ import * as Ref from "effect/Ref";
 import type {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeAgentSdkQuerySession,
-} from "./ClaudeAdapterV2.ts";
+} from "./ClaudeAdapter.ts";
 import { claudeContextBreakdown, claudeMcpServers } from "./claudeSessionInsights.ts";
 
 /**
@@ -70,7 +70,7 @@ interface LiveQuery {
 export const makeSessionInsights = <Q extends LiveQuery>(
   driver: ProviderDriverKind,
   queryContext: Ref.Ref<Q | null>,
-): ProviderAdapter.ProviderAdapterV2SessionInsights => {
+): ProviderAdapter.ProviderAdapterSessionInsights => {
   // Session insights read only the query running this provider thread. Without
   // one (a reopened session before its first turn, or a stopped or replaced
   // query) there is nothing current to report, which is not a failure:

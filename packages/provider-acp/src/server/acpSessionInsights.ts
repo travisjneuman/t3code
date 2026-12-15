@@ -36,7 +36,7 @@ export const makeAcpSessionInsights = (
   contextUsageBySessionId: Ref.Ref<Map<string, ThreadTokenUsageSnapshot>>,
 ): {
   readonly remember: (notification: EffectAcpSchema.SessionNotification) => void;
-  readonly insights: ProviderAdapter.ProviderAdapterV2SessionInsights;
+  readonly insights: ProviderAdapter.ProviderAdapterSessionInsights;
 } => {
   const commandNames = new Map<string, ReadonlyArray<string>>();
   const nativeId = (providerThread: OrchestrationV2ProviderThread) =>
@@ -50,7 +50,7 @@ export const makeAcpSessionInsights = (
     );
   };
 
-  const insights: ProviderAdapter.ProviderAdapterV2SessionInsights = {
+  const insights: ProviderAdapter.ProviderAdapterSessionInsights = {
     // Without real usage there is nothing to measure, so no breakdown.
     contextBreakdown: ({ providerThread }) =>
       Effect.gen(function* () {

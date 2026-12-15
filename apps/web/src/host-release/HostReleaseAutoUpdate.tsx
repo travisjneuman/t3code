@@ -6,14 +6,13 @@
  */
 import { useAtomValue } from "@effect/atom-react";
 import type { DesktopHostReleaseBridge, DesktopHostReleaseStatus } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import { canUpdateServer } from "~/components/ServerUpdateAction";
 import { toastManager } from "~/components/ui/toast";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
-import { m } from "~/i18n/messages";
 import { enqueueUpdate, type QueuedUpdate } from "~/maintenance-queue/queueStore";
 import { useDesktopUpdateState } from "~/state/desktopUpdate";
 import { environmentIdsKey } from "~/state/environmentAtomList";
@@ -64,13 +63,13 @@ function reportFailure(
   writeJson(NOTIFIED_KEY, runKey);
   const id = toastManager.add({
     type: "error",
-    title: m(msg("Local fork hosts were not staged")),
-    description: m(
-      msg`${{ detail: status.detail ?? m(msg("The local host build failed.")) }} Log: ${{ logPath: status.logPath }}`,
+    title: mSource(msg("Local fork hosts were not staged")),
+    description: mSource(
+      msg`${{ detail: status.detail ?? mSource(msg("The local host build failed.")) }} Log: ${{ logPath: status.logPath }}`,
     ),
     timeout: 0,
     actionProps: {
-      children: m(msg("Retry")),
+      children: mSource(msg("Retry")),
       onClick: () => {
         toastManager.close(id);
         void bridge.retry();

@@ -12,6 +12,7 @@ import {
   type EnvironmentId,
   type ScheduledTask,
   type ThreadId,
+  reportedScheduledRunStatus,
 } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
@@ -38,9 +39,10 @@ import {
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 // Fork add-on(status-colors): theme tokens and a spoken label, matching the settings page.
-const STATUS_DOT_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
+const STATUS_DOT_CLASS: Record<ReturnType<typeof reportedScheduledRunStatus>, string> = {
   never: "bg-muted-foreground/40",
   running: "bg-info", // Fork add-on(status-colors)
+  queued: "bg-warning", // Fork add-on(status-colors)
   succeeded: "bg-success", // Fork add-on(status-colors)
   failed: "bg-destructive",
 };
@@ -209,7 +211,7 @@ export function ThreadAutomationsPanel(props: {
               <span
                 className={cn(
                   "absolute -right-1 -top-1 size-1.5 rounded-full",
-                  STATUS_DOT_CLASS[task.lastRunStatus],
+                  STATUS_DOT_CLASS[reportedScheduledRunStatus(task)],
                 )}
                 aria-hidden
               />

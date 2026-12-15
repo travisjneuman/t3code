@@ -192,7 +192,7 @@ interface ToolItem {
 }
 
 interface ActiveTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly nativeId: string;
   /** Hermes's run id, once it accepted the run. */
@@ -275,13 +275,13 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
       ),
     );
 
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: HERMES_PROVIDER,
     getCapabilities: () => Effect.succeed(capabilities),
     planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
     openSession: Effect.fn("HermesAdapterV2.openSession")(function* (
-      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      input: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
       if (!options.settings.enabled) return yield* protocolError("Hermes Agent is disabled");
       if (!connection.apiUrl)
@@ -303,8 +303,8 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         lastError: null,
       };
       const events = yield* Queue.unbounded<
-        ProviderAdapter.ProviderAdapterV2Event,
-        ProviderAdapter.ProviderAdapterV2Error | Cause.Done
+        ProviderAdapter.ProviderAdapterEvent,
+        ProviderAdapter.ProviderAdapterError | Cause.Done
       >();
       const commands = yield* Semaphore.make(1);
       const eventPermit = yield* Semaphore.make(1);
@@ -314,7 +314,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
       let active: ActiveTurn | undefined;
       const pending = new Map<RuntimeRequestId, PendingRequest>();
 
-      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
       const updateSession = Effect.fnUntraced(function* (
         status: OrchestrationV2ProviderSession["status"],
@@ -932,7 +932,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
       );
 
       const register = Effect.fnUntraced(function* (
-        args: ProviderAdapter.ProviderAdapterV2EnsureThreadInput,
+        args: ProviderAdapter.ProviderAdapterEnsureThreadInput,
       ) {
         if (closed) return yield* protocolError("Hermes session is closed; reopen it");
         if (active)
@@ -1002,7 +1002,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         candidate.appThreadId === thread.appThreadId;
 
       /** The message text; files other than images cannot reach Hermes, so they are named. */
-      const promptText = (message: ProviderAdapter.ProviderAdapterV2TurnMessage) => {
+      const promptText = (message: ProviderAdapter.ProviderAdapterTurnMessage) => {
         const names = message.attachments
           .filter((attachment) => attachment.type !== "image")
           .map((attachment) => attachment.name);
@@ -1018,7 +1018,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
        * without the image the user attached.
        */
       const imageParts = Effect.fnUntraced(function* (
-        message: ProviderAdapter.ProviderAdapterV2TurnMessage,
+        message: ProviderAdapter.ProviderAdapterTurnMessage,
         correlationId: string,
       ) {
         const parts: HermesApi.HermesContentPart[] = [];
@@ -1067,7 +1067,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
       });
 
       const start = Effect.fnUntraced(function* (
-        turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+        turnInput: ProviderAdapter.ProviderAdapterTurnInput,
       ) {
         if (!validateThread(turnInput.providerThread) || closed || !nativeSessionId)
           return yield* protocolError("Hermes thread is not attached to this session");
@@ -1230,7 +1230,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
               : [],
           ),
           runtimeRequests: [...pending.values()].map((entry) => entry.request),
-        } satisfies ProviderAdapter.ProviderAdapterV2ThreadSnapshot;
+        } satisfies ProviderAdapter.ProviderAdapterThreadSnapshot;
       });
 
       const activeRun = (
@@ -1246,7 +1246,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
           : undefined;
       };
 
-      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: options.instanceId,
         driver: HERMES_PROVIDER,
         providerSessionId: input.providerSessionId,

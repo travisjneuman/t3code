@@ -150,7 +150,7 @@ export interface OpenBotAdapterV2Options {
 }
 
 interface ActiveTurn {
-  readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
+  readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly nativeId: string;
   readonly agentId: string;
@@ -196,13 +196,13 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
   const openbot = <A>(effect: Effect.Effect<A, OpenBotApi.OpenBotError>) =>
     effect.pipe(Effect.mapError((error) => protocolError(error.detail, error)));
 
-  return ProviderAdapter.ProviderAdapterV2.of({
+  return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: OPENBOT_PROVIDER,
     getCapabilities: () => Effect.succeed(capabilities),
     planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
     openSession: Effect.fn("OpenBotAdapterV2.openSession")(function* (
-      input: ProviderAdapter.ProviderAdapterV2OpenSessionInput,
+      input: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
       if (!options.settings.enabled) return yield* protocolError("OpenBot is disabled");
       const scope = yield* Effect.scope;
@@ -220,8 +220,8 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
         lastError: null,
       };
       const events = yield* Queue.unbounded<
-        ProviderAdapter.ProviderAdapterV2Event,
-        ProviderAdapter.ProviderAdapterV2Error | Cause.Done
+        ProviderAdapter.ProviderAdapterEvent,
+        ProviderAdapter.ProviderAdapterError | Cause.Done
       >();
       const commands = yield* Semaphore.make(1);
       const eventPermit = yield* Semaphore.make(1);
@@ -230,7 +230,7 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
       let thread: OrchestrationV2ProviderThread | undefined;
       let active: ActiveTurn | undefined;
 
-      const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+      const emit = (event: ProviderAdapter.ProviderAdapterEvent) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
       const updateSession = Effect.fnUntraced(function* (
         status: OrchestrationV2ProviderSession["status"],
@@ -548,7 +548,7 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
       );
 
       const register = Effect.fnUntraced(function* (
-        args: ProviderAdapter.ProviderAdapterV2EnsureThreadInput,
+        args: ProviderAdapter.ProviderAdapterEnsureThreadInput,
       ) {
         if (closed) return yield* protocolError("OpenBot session is closed; reopen it");
         if (active)
@@ -627,7 +627,7 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
         candidate.appThreadId === thread.appThreadId;
 
       const start = Effect.fnUntraced(function* (
-        turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+        turnInput: ProviderAdapter.ProviderAdapterTurnInput,
       ) {
         if (!validateThread(turnInput.providerThread) || closed || !nativeThreadId)
           return yield* protocolError("OpenBot thread is not attached to this session");
@@ -763,10 +763,10 @@ export const makeOpenBotAdapterV2 = Effect.fn("makeOpenBotAdapterV2")(function* 
                 : [],
             ),
           runtimeRequests: [],
-        } satisfies ProviderAdapter.ProviderAdapterV2ThreadSnapshot;
+        } satisfies ProviderAdapter.ProviderAdapterThreadSnapshot;
       });
 
-      const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
+      const runtime: ProviderAdapter.ProviderAdapterSessionRuntime = {
         instanceId: options.instanceId,
         driver: OPENBOT_PROVIDER,
         providerSessionId: input.providerSessionId,

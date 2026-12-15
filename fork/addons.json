@@ -700,8 +700,8 @@
       ],
       "hooks": [
         "apps/server/src/mcp/OrchestratorMcpService.ts",
-        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
-        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
         "apps/server/src/provider/CodexDeveloperInstructions.ts",
         "apps/web/src/components/chat/ChatComposer.tsx",
@@ -827,8 +827,8 @@
       "hooks": [
         "apps/server/src/auth/RpcAuthorization.ts",
         "apps/server/src/observability/RpcInstrumentation.ts",
-        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
-        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.ts",
         "apps/server/src/ws.ts",
         "apps/web/src/components/ChatView.tsx",

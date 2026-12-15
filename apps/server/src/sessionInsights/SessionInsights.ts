@@ -142,7 +142,7 @@ const make = Effect.gen(function* () {
   const readPart = <A>(
     part: "context" | "mcpServers",
     providerThreadId: ProviderThreadId,
-    read: Effect.Effect<A, ProviderAdapter.ProviderAdapterV2Error> | undefined,
+    read: Effect.Effect<A, ProviderAdapter.ProviderAdapterError> | undefined,
   ): Effect.Effect<A | null> =>
     read === undefined
       ? Effect.succeed(null)
@@ -197,7 +197,7 @@ const make = Effect.gen(function* () {
               .get(providerThread.providerSessionId)
               .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause))),
           );
-    const insights: ProviderAdapter.ProviderAdapterV2SessionInsights | undefined =
+    const insights: ProviderAdapter.ProviderAdapterSessionInsights | undefined =
       runtime?.sessionInsights;
     if (runtime === undefined || insights === undefined) {
       const remembered = yield* recall(providerThread);

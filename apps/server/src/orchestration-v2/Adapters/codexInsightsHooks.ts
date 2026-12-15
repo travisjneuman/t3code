@@ -1,6 +1,6 @@
 /**
  * Fork add-on: session details. The live session's insights that
- * CodexAdapterV2 hooks in for the details card, read over the app-server
+ * CodexAdapter hooks in for the details card, read over the app-server
  * client. The pure conversions are in codexSessionInsights.ts.
  *
  * @module orchestration-v2/Adapters/codexInsightsHooks
@@ -68,7 +68,7 @@ export const makeSessionInsights = (input: {
   /** The last `thread/tokenUsage/updated` report per native thread. */
   readonly tokenUsage: ReadonlyMap<string, CodexSessionInsights.CodexTokenUsage>;
   readonly mcpServersError: (cause: unknown) => ProviderAdapter.ProviderAdapterProtocolError;
-}): ProviderAdapter.ProviderAdapterV2SessionInsights => {
+}): ProviderAdapter.ProviderAdapterSessionInsights => {
   const { client, ensureInitialized, getNativeThreadId } = input;
   return {
     // Totals against the model window, with the session folder's skills.
