@@ -13,7 +13,6 @@ import {
   updateFeedFileName,
   type CliReleaseChannel,
 } from "@t3tools/shared/cliRelease";
-import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as Console from "effect/Console";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -128,10 +127,17 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
     repositoryOverride, // Fork add-on(host-releases)
     environment[CLI_RELEASE_BASE_URL_ENV], // Fork add-on(host-releases)
   ); // Fork add-on(host-releases)
-  for (let page = 1; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const request = HttpClientRequest.get(
-      cliReleaseIndexPageUrl(page, releaseRepository), // Fork add-on(host-releases)
-    ).pipe(HttpClientRequest.setHeader("Accept", "application/vnd.github+json"));
+  // GitHub includes every asset and release note. Try a short first page for frequent
+  // background checks, then restart at page one at full size to avoid skipping releases.
+  const recentCount = channel === "nightly" ? 5 : 20;
+  for (let page = channel === "preview" ? 1 : 0; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
+    const url =
+      page === 0
+        ? cliReleaseIndexPageUrl(1, recentCount, releaseRepository) // Fork add-on(host-releases)
+        : cliReleaseIndexPageUrl(page, undefined, releaseRepository); // Fork add-on(host-releases)
+    const request = HttpClientRequest.get(url).pipe(
+      HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+    );
     const authenticatedRequest =
       githubToken === undefined
         ? request
@@ -212,6 +218,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
       orElse: () => Effect.fail(unreadable),
     }),
   );
+  const { fromYaml } = yield* Effect.promise(() => import("@t3tools/shared/schemaYaml"));
   const { version } = yield* Schema.decodeEffect(
     fromYaml(Schema.Struct({ version: Schema.String })),
   )(body).pipe(Effect.mapError(() => unreadable));

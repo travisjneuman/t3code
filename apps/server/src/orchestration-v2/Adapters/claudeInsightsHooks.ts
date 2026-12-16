@@ -17,7 +17,7 @@ import * as Ref from "effect/Ref";
 import type {
   ClaudeAgentSdkQueryRunnerError,
   ClaudeAgentSdkQuerySession,
-} from "./ClaudeAdapter.ts";
+} from "./ClaudeAdapterSupport.ts";
 import { claudeContextBreakdown, claudeMcpServers } from "./claudeSessionInsights.ts";
 
 /**

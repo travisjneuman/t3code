@@ -16,6 +16,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import { runAcpMcpStdioBridge } from "../mcp/AcpMcpStdioBridge.ts";
+import { mcpUrlCommand } from "./connect.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import {
   authLocationFlags,
@@ -179,5 +180,6 @@ const stdioCommand = Command.make("stdio", {
 
 export const mcpCommand = Command.make("mcp").pipe(
   Command.withDescription("Connect outside agents through this environment's MCP server."),
-  Command.withSubcommands([tokenCommand, stdioCommand]),
+  // Upstream's `t3 mcp url` stays beside the fork's token and stdio subcommands.
+  Command.withSubcommands([mcpUrlCommand, tokenCommand, stdioCommand]),
 );

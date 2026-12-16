@@ -148,9 +148,10 @@ export function acceptsTrackSwitchRelease(
 /** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
 export function cliReleaseIndexPageUrl(
   page: number,
+  pageSize = 100,
   repository: string = CLI_RELEASE_REPOSITORY, // Fork add-on(host-releases)
 ): string {
-  return ReleaseGuards.cliReleaseIndexPageUrl(page, repository); // Fork add-on(host-releases)
+  return ReleaseGuards.cliReleaseIndexPageUrl(page, repository, pageSize); // Fork add-on(host-releases)
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. */

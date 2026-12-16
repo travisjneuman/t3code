@@ -78,7 +78,7 @@ export function ThreadRelationshipIcon({
   return (
     <span
       className={
-        `relative inline-flex ${compact ? "size-3" : "size-4"} shrink-0 items-center justify-center` /* Fork add-on(subagent-tree) */
+        `relative inline-flex ${compact ? "h-3 min-w-3" : "h-4 min-w-4"} shrink-0 items-center justify-center` /* Fork add-on(subagent-tree) */
       }
     >
       {driver ? (
@@ -99,8 +99,8 @@ export function ThreadRelationshipIcon({
       <span
         className={cn(
           compact // Fork add-on(subagent-tree)
-            ? "absolute -right-0.5 size-1.5 rounded-full border border-card" // Fork add-on(subagent-tree)
-            : "absolute -right-1 size-2 rounded-full border-2 border-card",
+            ? "absolute left-2 size-1.5 rounded-full border border-card" // Fork add-on(subagent-tree)
+            : "absolute left-3 size-2 rounded-full border-2 border-card",
           anyInstanceBadge
             ? compact // Fork add-on(subagent-tree)
               ? "-top-0.5" // Fork add-on(subagent-tree)

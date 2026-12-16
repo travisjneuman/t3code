@@ -15,10 +15,11 @@ import {
 import {
   normalizeProviderAccentColor,
   resolveProviderInstanceDisplayName,
+  resolveProviderInstanceInitials,
   shouldShowInstanceBadge,
 } from "@t3tools/client-runtime/state/provider-instance-display";
 
-export { normalizeProviderAccentColor, shouldShowInstanceBadge };
+export { normalizeProviderAccentColor, resolveProviderInstanceInitials, shouldShowInstanceBadge };
 export { getProviderInstanceEntry }; // Fork add-on(other-agents,session-details): hand-back and session insights resolve an instance's display name
 
 /** Placeholder for untargetable drafts. Never persist or dispatch it; disable send until replaced. */

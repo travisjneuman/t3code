@@ -68,8 +68,9 @@ export function cliReleaseDownloadBaseUrl(
 export function cliReleaseIndexPageUrl(
   page: number,
   repository: string = CLI_RELEASE_REPOSITORY,
+  pageSize = 100,
 ): string {
-  return `https://api.github.com/repos/${repository}/releases?per_page=100&page=${page}`;
+  return `https://api.github.com/repos/${repository}/releases?per_page=${pageSize}&page=${page}`;
 }
 
 export function cliReleaseChannelOf(version: string) {

@@ -828,6 +828,7 @@
         "apps/server/src/auth/RpcAuthorization.ts",
         "apps/server/src/observability/RpcInstrumentation.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterSupport.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.ts",
         "apps/server/src/ws.ts",
@@ -1319,7 +1320,11 @@
       "dependsOn": [],
       "surfaces": ["server"],
       "files": ["apps/server/src/cli/forkMcp.ts", "docs/user/mcp-hub.md"],
-      "hooks": ["apps/server/src/binCli.ts", "docs/user/README.md"]
+      "hooks": [
+        "apps/server/src/binCli.ts",
+        "apps/server/src/cli/connect.ts",
+        "docs/user/README.md"
+      ]
     },
     {
       "id": "multi-select-menu",
@@ -1763,6 +1768,21 @@
           "file": "scripts/lib/brand-assets.ts",
           "line": "const sourcePaths = WEB_ICON_SOURCE_PATHS_BY_BRAND[brand];",
           "why": "every brand reads the fork's icons"
+        },
+        {
+          "file": "apps/desktop/scripts/electron-launcher.mjs",
+          "line": "const developmentMacIconPngPath = NodePath.join(",
+          "why": "the dev launcher icon is the fork's macIconPngPath"
+        },
+        {
+          "file": "apps/desktop/scripts/electron-launcher.mjs",
+          "line": "\"blueprint-macos-1024.png\",",
+          "why": "the dev launcher icon is the fork's macIconPngPath"
+        },
+        {
+          "file": "apps/desktop/scripts/electron-launcher.mjs",
+          "line": "const productionMacIconPngPath = NodePath.join(repoRoot, \"assets\", \"prod\", \"black-macos-1024.png\");",
+          "why": "the production launcher icon is the fork's macIconPngPath"
         }
       ]
     },
