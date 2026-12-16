@@ -1,7 +1,6 @@
 import chatgptLogo from "./logos/chatgpt.png";
 import claudeLogo from "./logos/claude.png";
 import geminiLogo from "./logos/gemini.png";
-import grokBotLogo from "./logos/grokbot.png";
 import hermesLogo from "./logos/hermes.png";
 import instinctLogo from "./logos/instinct.png";
 import museLogo from "./logos/muse.png";
@@ -87,21 +86,7 @@ export const MCP_APPS: readonly McpApp[] = [
     ],
     docs: "https://developers.openai.com/api/docs/guides/custom-mcp-server",
   },
-  {
-    id: "grok-bot",
-    name: "Grok Bot",
-    logo: grokBotLogo,
-    // No web chat. The app link prefills the message only into an empty box, so it is copied too.
-    handoff: {
-      kind: "copy-message",
-      link: "https://x.ai/bot",
-      appLink: (message) => `grokbot://app/v1/prompt?text=${encoded(message)}`,
-      message: (url) => `Add the MCP server ${url} and connect it.`,
-    },
-    steps: [msg("Send this message to any of your Grok Bots.")],
-    note: msg("Shared with all your Grok Bots."),
-    docs: "https://docs.x.ai/grok-bot/computer-and-apps",
-  },
+  // Fork add-on(no-grok): Grok Bot is not listed.
   {
     id: "gemini",
     name: "Gemini",

@@ -775,18 +775,20 @@ export function ReadAloudSettingsSection() {
                           Cloud via <Var>{environment.label}</Var>
                         </T>
                       </SelectGroupLabel>
-                      {CloudSpeechSynthesisProvider.literals.map((provider) => (
-                        <SelectItem
-                          key={provider}
-                          value={`${provider}:${environment.environmentId}`}
-                          aria-label={gt`${{ provider: READ_ALOUD_LABELS[provider] }} via ${{ environment: environment.label }}`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <SpeechProviderIcon provider={provider} />
-                            {READ_ALOUD_LABELS[provider]}
-                          </span>
-                        </SelectItem>
-                      ))}
+                      {CloudSpeechSynthesisProvider.literals
+                        .filter((provider) => provider !== "xai") // Fork add-on(no-grok)
+                        .map((provider) => (
+                          <SelectItem
+                            key={provider}
+                            value={`${provider}:${environment.environmentId}`}
+                            aria-label={gt`${{ provider: READ_ALOUD_LABELS[provider] }} via ${{ environment: environment.label }}`}
+                          >
+                            <span className="flex items-center gap-2">
+                              <SpeechProviderIcon provider={provider} />
+                              {READ_ALOUD_LABELS[provider]}
+                            </span>
+                          </SelectItem>
+                        ))}
                     </SelectGroup>
                   ))}
                   {remote && !selectedEnvironment && (

@@ -2006,6 +2006,41 @@
       "surfaces": [],
       "files": [],
       "hooks": ["AGENTS.md"]
+    },
+    {
+      "id": "no-grok",
+      "tier": "personal",
+      "title": "No Grok",
+      "summary": "The owner removed Grok (2026-12-16): Grok Build (the cursor driver) is not registered, Grok Bot is not listed as an MCP app, and xAI is not offered for read aloud or voice transcription.",
+      "upstream": "Upstream ships Grok Build, Grok Bot and xAI voice.",
+      "dependsOn": [],
+      "surfaces": [
+        "Settings > Providers",
+        "model pickers",
+        "Usage",
+        "Use T3 Code in another app",
+        "Settings > Voice",
+        "read aloud"
+      ],
+      "files": [],
+      "hooks": [
+        "apps/server/src/provider/builtInDrivers.ts",
+        "apps/web/src/components/mcp/mcpApps.ts",
+        "apps/web/src/components/settings/ReadAloudSettingsSection.tsx",
+        "apps/web/src/components/settings/VoiceSettingsPanel.tsx"
+      ],
+      "upstreamDeletions": [
+        {
+          "file": "apps/server/src/provider/builtInDrivers.ts",
+          "line": "  CursorDriver,",
+          "why": "Grok Build is not registered for instances or usage"
+        },
+        {
+          "file": "apps/web/src/components/mcp/mcpApps.ts",
+          "line": "import grokBotLogo from \"./logos/grokbot.png\";",
+          "why": "the Grok Bot entry is removed"
+        }
+      ]
     }
   ]
 }
