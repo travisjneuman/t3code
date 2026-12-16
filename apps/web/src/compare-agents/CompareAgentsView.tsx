@@ -66,8 +66,8 @@ import type { ProviderInstanceEntry } from "../providerInstances";
 import {
   useProjects,
   useThreadProjection,
+  useQuietThreadShells,
   useThreadShell,
-  useThreadShells,
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../state/server";
@@ -527,7 +527,7 @@ function EarlierComparisons(props: {
   onOpenMenu: OpenPairMenu;
   onFinishRename: FinishRename;
 }) {
-  const shells = useThreadShells();
+  const shells = useQuietThreadShells();
   const pairs = groupComparePairs(
     shells.filter((shell) => shell.archivedAt === null),
     props.environmentId,
