@@ -18,7 +18,10 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
+import type { ProviderUpdateRunOutcome } from "../components/ProviderUpdateLaunchNotification.logic";
+import { machineProviderFailure } from "../components/sidebar/updateEverything.logic";
 import { useStableCallback } from "../hooks/useStableCallback";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
@@ -144,10 +147,22 @@ export function useQueuedServerUpdate<W extends ServerUpdateRequest, A, E>(
 }
 
 /** The Update everything line for a machine whose provider updates did not run. */
-export function interruptedProviderUpdateLine(environmentId: EnvironmentId): string {
+function interruptedProviderUpdateLine(environmentId: EnvironmentId): string {
   return getQueuedUpdates().some(
     (job) => job.kind === "provider" && job.environmentId === environmentId,
   )
     ? "Provider update waits for active sessions"
     : "Provider update interrupted";
+}
+
+/** A machine's Update everything provider failure; one with a queued provider update waits. */
+export function queuedMachineProviderFailure(
+  environmentId: EnvironmentId,
+  outcomes: readonly ProviderUpdateRunOutcome[],
+  resolve: MessageResolver,
+): string | null {
+  const failure = machineProviderFailure(outcomes, resolve);
+  return failure !== null && !outcomes.some((outcome) => outcome.status === "failed")
+    ? interruptedProviderUpdateLine(environmentId)
+    : failure;
 }

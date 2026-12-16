@@ -1945,6 +1945,11 @@
         },
         {
           "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+          "line": "resolveFleetTargetVersion,",
+          "why": "the target comes from the host release check"
+        },
+        {
+          "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
           "line": "import { cliReleaseChannelOf, desktopUpdateChannelOf } from \"@t3tools/shared/cliRelease\";",
           "why": "lookUpNewest's registry lookup is replaced by the staged host build"
         },

@@ -126,30 +126,38 @@ export function useProviderUpdates() {
       : [];
   });
 
-  const updateAll = async ({ quiet = false }: { readonly quiet?: boolean } = {}) => {
-    const runs = await Promise.all(
-      machines.flatMap(({ environmentId, label, candidates }) =>
-        candidates.map(async (candidate): Promise<ProviderUpdateRun | RuntimeInstallRun> =>
-          "runtime" in candidate // Fork add-on(provider-runtime-updates)
-            ? runRuntimeInstall(startInstall, {
-                environmentId,
-                machineLabel: label,
-                driver: candidate.driver,
-                instanceId: candidate.instanceId,
-              })
-            : {
-                environmentId,
-                machineLabel: label,
-                driver: candidate.driver,
-                instanceId: candidate.instanceId,
-                result: await updateProvider({
+  const updateAll = async ({
+    quiet = false,
+    onMachineFinished,
+  }: {
+    readonly quiet?: boolean;
+    readonly onMachineFinished?: (
+      environmentId: ProviderUpdateRun["environmentId"],
+      runs: readonly (ProviderUpdateRun | RuntimeInstallRun)[], // Fork add-on(provider-runtime-updates)
+    ) => void;
+  } = {}) => {
+    const batches = await Promise.all(
+      machines.map(async ({ environmentId, label, candidates }) => {
+        const runs = await Promise.all(
+          candidates.map(async (candidate): Promise<ProviderUpdateRun | RuntimeInstallRun> => // Fork add-on(provider-runtime-updates)
+            "runtime" in candidate // Fork add-on(provider-runtime-updates)
+              ? runRuntimeInstall(startInstall, { environmentId, machineLabel: label, ...candidate }) // Fork add-on(provider-runtime-updates)
+              : ({ // Fork add-on(provider-runtime-updates)
                   environmentId,
-                  input: { provider: candidate.driver, instanceId: candidate.instanceId },
-                }),
-              },
-        ),
-      ),
+                  machineLabel: label,
+                  driver: candidate.driver,
+                  instanceId: candidate.instanceId,
+                  result: await updateProvider({
+                    environmentId,
+                    input: { provider: candidate.driver, instanceId: candidate.instanceId },
+                  }),
+                })),
+        );
+        onMachineFinished?.(environmentId, runs);
+        return runs;
+      }),
     );
+    const runs = batches.flat();
     const view = quiet ? null : getProviderUpdateRunToastView(runs, m);
     if (view) {
       toastManager.add(

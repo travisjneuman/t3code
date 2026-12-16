@@ -1,4 +1,5 @@
-import { getMessages, msg, useMessages } from "gt-react";
+import { getMessages, useMessages } from "gt-react";
+import { msg } from "gt-react"; // Fork add-on(host-releases): the rebuild-only summary.
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 
@@ -8,13 +9,16 @@ import { collectHostUpdateTargets, useHostUpdateTarget } from "~/host-release/ho
 import { useHostReleaseCheck } from "~/host-release/hostRelease"; // Fork add-on(host-releases): release check states.
 import { skippedAsFailed } from "~/host-release/hostRelease"; // Fork add-on(host-releases): skipped updates stay retryable.
 import { retryHostBuild, toastHostBuildError } from "~/host-release/hostRelease"; // Fork add-on(host-releases): Update rebuilds a failed host build.
-import { interruptedProviderUpdateLine } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
+import { queuedMachineProviderFailure } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { getProviderUpdateRunOutcome } from "../ProviderUpdateLaunchNotification.logic";
+import {
+  getProviderUpdateRunOutcome,
+  type ProviderUpdateRunOutcome,
+} from "../ProviderUpdateLaunchNotification.logic";
 import { useProviderUpdates } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
 import {
@@ -24,6 +28,7 @@ import {
   collectRestartingMachines,
   collectUpdateEverythingResult,
   describeUpdateEverything,
+  finishMachineProviders,
   runUpdateEverything,
   type UpdateRunMachine,
 } from "./updateEverything.logic";
@@ -182,34 +187,35 @@ export function useUpdateEverything(
         restartAt: null,
         machines: Array.from(machinesById.values()),
       }));
-      const providerFailures = new Map<UpdateRunMachine["environmentId"], string>();
+      const providerResults = new Map<
+        UpdateRunMachine["environmentId"],
+        { outcomes: ProviderUpdateRunOutcome[]; failure: string | null }
+      >();
       const finishedServers: Array<{ label: string; outcome: ServerUpdateOutcome }> = [];
       try {
         const outcome = await runUpdateEverything({
           prepareLocal: () =>
             downloadLocal ? downloadLocal(reportLocalError) : Promise.resolve(localVersion),
           updateProviders: async () => {
-            const runs = await providers.updateAll({ quiet: true });
-            const outcomes = runs.map((run) => {
-              const runOutcome = getProviderUpdateRunOutcome(run, resolve);
-              if (runOutcome.status !== "updated") {
-                providerFailures.set(
-                  run.environmentId,
-                  runOutcome.status === "failed"
-                    ? runOutcome.line
-                    : interruptedProviderUpdateLine(run.environmentId), // Fork add-on(maintenance-queue)
+            await providers.updateAll({
+              quiet: true,
+              onMachineFinished(environmentId, completed) {
+                const batch = completed.map((run) => getProviderUpdateRunOutcome(run, resolve));
+                const failure = queuedMachineProviderFailure(environmentId, batch, resolve); // Fork add-on(maintenance-queue)
+                providerResults.set(environmentId, { outcomes: batch, failure });
+                setUpdateEverythingRun(
+                  (run) =>
+                    run && {
+                      ...run,
+                      machines: run.machines.map((machine) =>
+                        machine.environmentId === environmentId
+                          ? finishMachineProviders(machine, failure)
+                          : machine,
+                      ),
+                    },
                 );
-              }
-              return runOutcome;
+              },
             });
-            for (const machine of machinesById.values()) {
-              if (machine.server === null) {
-                settleUpdateRunMachine(
-                  machine.environmentId,
-                  providerFailures.get(machine.environmentId) ?? null,
-                );
-              }
-            }
             const serversStartedAt = Date.now();
             setUpdateEverythingRun(
               (run) =>
@@ -221,7 +227,9 @@ export function useUpdateEverything(
                   ),
                 },
             );
-            return outcomes;
+            return providers.machines.flatMap(
+              ({ environmentId }) => providerResults.get(environmentId)?.outcomes ?? [],
+            );
           },
           ...(providers.machines.length > 0
             ? {
@@ -247,14 +255,13 @@ export function useUpdateEverything(
             const runs = servers.map(async (server) => {
               await staged.get(server.environmentId);
               const serverOutcome = await updateServer(server, { quiet: true });
+              const providerFailure = providerResults.get(server.environmentId)?.failure ?? null;
               settleUpdateRunMachine(
                 server.environmentId,
-                serverOutcome.status === "failed"
-                  ? serverOutcome.message
-                  : (providerFailures.get(server.environmentId) ?? null),
+                serverOutcome.status === "failed" ? serverOutcome.message : providerFailure,
                 {
                   serverUpdated: serverOutcome.status !== "failed",
-                  providerFailure: providerFailures.get(server.environmentId) ?? null,
+                  providerFailure,
                 },
               );
               const finished = { label: server.serverLabel, outcome: serverOutcome };
