@@ -239,7 +239,7 @@ it sends; removals drop ids client side, and expanding a row mounts its thread f
 
 Usage model rows are grouped the same way, after the merge:
 [`usageModelGroups.ts`](../../packages/shared/src/usageModelGroups.ts) wraps `mergeUsage` in
-the web's `mergeAnsweredUsage`, so the wire, the usage cache and mobile keep upstream's per-harness
+client-runtime's `mergeAnsweredUsage` (`state/usageSelection.ts`), so the wire, the usage cache and mobile keep upstream's per-harness
 rows; the table body is a fallback slot (below). The Grok reader tags `grok-N-build-fast` as Fast
 speed without bumping upstream's scan-cache version, so Grok records cached before that change stay
 Standard until their file is re-read.
