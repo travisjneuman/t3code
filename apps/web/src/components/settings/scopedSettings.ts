@@ -310,6 +310,44 @@ function forDestination(previous: ServerSettings, patch: ServerSettingsPatch): S
   return { ...rest, ...idleCompactionPatch(previous, idleCompaction) };
 }
 
+// Fork add-on(all-projects-scope): lists and text a project keeps as its own content.
+const PROJECT_CONTENT_KEYS = new Set<string>([
+  "defaultProjectScripts",
+  "speechProjectCustomWords",
+  "mcpServers",
+  "disabledSkills",
+  "threadTitleInstructions",
+  "reviewGuideInstructions",
+  "branchNameInstructions",
+  "agentInstructions",
+  "agentProviderInstructions",
+]);
+
+/** Fork add-on(all-projects-scope): an All projects edit applies to every project, so the edited
+ * keys leave each project's overrides. Project content (scripts, instructions, lists) stays. */
+function withAllProjects(
+  previous: ServerSettings,
+  patch: ServerSettingsPatch,
+): ServerSettingsPatch {
+  const keys = Object.keys(patch).filter(
+    (key): key is ProjectScopedServerSettingKey =>
+      isProjectScopedSettingKey(key) && !PROJECT_CONTENT_KEYS.has(key),
+  );
+  if (keys.length === 0) return patch;
+  const cleared: Record<ProjectId, ProjectSettingsOverrides | null> = {};
+  for (const [projectId, override] of Object.entries(previous.projectSettingsOverrides)) {
+    if (!keys.some((key) => Object.hasOwn(override, key))) continue;
+    cleared[projectId as ProjectId] = clearProjectSettingsOverrides(
+      previous,
+      projectId as ProjectId,
+      keys,
+    );
+  }
+  return Object.keys(cleared).length === 0
+    ? patch
+    : { ...patch, projectSettingsOverrides: cleared };
+}
+
 export function planScopedSettingsPatch(
   scope: ResolvedSettingsScope,
   environments: readonly ScopedSettingsEnvironment[],
@@ -400,28 +438,31 @@ export function planScopedSettingsPatch(
                   label: environment.label,
                   serverVersion: environment.serverConfig?.environment?.serverVersion,
                   previous,
-                  patch: forDestination(
+                  patch: withAllProjects(
                     previous,
-                    previous.worktreeCleanup != null &&
-                      serverPatch.storageCleanup &&
-                      Object.keys(serverPatch.storageCleanup).some((key) =>
-                        key.startsWith("worktree"),
-                      )
-                      ? {
-                          ...serverPatch,
-                          worktreeCleanup: {
-                            mode: "custom",
-                            rules: {
-                              ...resolveWorktreeCleanup(previous, null),
-                              ...Object.fromEntries(
-                                Object.entries(serverPatch.storageCleanup).filter(([key]) =>
-                                  key.startsWith("worktree"),
+                    forDestination(
+                      previous,
+                      previous.worktreeCleanup != null &&
+                        serverPatch.storageCleanup &&
+                        Object.keys(serverPatch.storageCleanup).some((key) =>
+                          key.startsWith("worktree"),
+                        )
+                        ? {
+                            ...serverPatch,
+                            worktreeCleanup: {
+                              mode: "custom",
+                              rules: {
+                                ...resolveWorktreeCleanup(previous, null),
+                                ...Object.fromEntries(
+                                  Object.entries(serverPatch.storageCleanup).filter(([key]) =>
+                                    key.startsWith("worktree"),
+                                  ),
                                 ),
-                              ),
+                              },
                             },
-                          },
-                        }
-                      : serverPatch,
+                          }
+                        : serverPatch,
+                    ),
                   ),
                 },
               ];

@@ -159,6 +159,12 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
       );
     const capturedPath = path.join(directory, "url");
     const env: NodeJS.ProcessEnv = { ...options.environment };
+    // Fork add-on(fleet-sign-in): Linux Claude can open a desktop browser despite BROWSER.
+    // Signing in from another machine, it gets no display, so it only prints the link.
+    if (!sameMachine && platform === "linux") {
+      delete env.DISPLAY;
+      delete env.WAYLAND_DISPLAY;
+    }
     const openedUrl = yield* Deferred.make<string>();
     // Cleared when the folder watch fails, so the flow uses the link the CLI prints.
     let capturing = capturesBrowser;

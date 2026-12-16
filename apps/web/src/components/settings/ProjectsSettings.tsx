@@ -8,6 +8,7 @@ import { PageEmptyState } from "../PageEmptyState";
 import { Button } from "../ui/button";
 import { FindCheckoutsButton } from "./FindCheckoutsDialog"; // Fork add-on(existing-checkout)
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
+import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings"; // Fork add-on(all-projects-scope)
 import { ProjectSettingsPanel } from "./ProjectSettingsPanel";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
@@ -82,6 +83,7 @@ export function ProjectsSettings() {
                 <SettingsScopeNotice inline target="project" />
               </SettingsSection>
             ) : null}
+            <ProjectDefaultsSettings category="project" /* Fork add-on(all-projects-scope) */ />
             <ProjectActionsSettings />
           </div>
         </SettingsPageContainer>
