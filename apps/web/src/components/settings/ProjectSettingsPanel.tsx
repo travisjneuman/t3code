@@ -720,7 +720,7 @@ function ProjectDetail({
               />
             </>
           ) : null}
-          {representative.isScratch ? null : <DefaultProjectRow projectKey={group.projectKey} />}
+          {group.isScratch ? null : <DefaultProjectRow projectKey={group.projectKey} />}
           {/* Fork add-on(default-project) */}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
@@ -733,7 +733,7 @@ function ProjectDetail({
           <ProjectMachineLinks group={group} canEdit={canEditGroup} checkoutRows={checkoutRows} />
         )}
         {/* Fork add-on(project-links): One Checkouts section with the link and add rows. */}
-        {representative.isScratch ? null /* Fork add-on(no-project-start): each server keeps one No project. */ : (
+        {group.isScratch ? null /* Fork add-on(no-project-start): each server keeps one No project. */ : (
           <SettingsSection title={gt`Danger`}>
             <SettingsRow
               title={
