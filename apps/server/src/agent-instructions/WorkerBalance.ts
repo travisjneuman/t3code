@@ -11,9 +11,12 @@ import {
   type ServerProvider,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-import { elapsedShare, exhaustedUsageWindow, remainingPercent } from "@t3tools/shared/usageLimits";
-
-import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
+import {
+  elapsedShare,
+  exhaustedUsageWindow,
+  remainingPercent,
+  windowLimitsModel,
+} from "@t3tools/shared/usageLimits";
 
 /** Older readings say nothing about pace; stops still apply until their window resets. */
 const STALE_AFTER_MS = 30 * 60 * 1000;
