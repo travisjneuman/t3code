@@ -26,6 +26,7 @@ import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgro
 import { resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import type * as Duration from "effect/Duration";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { getMessages, msg, T, useGT, Var } from "gt-react";
 import { createContext, use, type ReactNode } from "react";
 
 import { getClientSettings, prepareModelPreferencesPatch } from "../../hooks/useSettings";
@@ -45,6 +46,7 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { getProviderVersionLabel } from "./providerStatus";
+import { readProviderAuthCallbackMode } from "./providerSignInRouting";
 import { backgroundActivityOverrideSettings } from "./SettingsPanels.logic";
 import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
 import { SettingsRow } from "./settingsLayout";
@@ -254,13 +256,16 @@ async function outcome<A, E>(
 
 function reportOutcomes(title: string, jobs: ReadonlyArray<Promise<string[]>>) {
   if (jobs.length === 0) return;
-  void Promise.all(jobs).then((results) => {
+  void Promise.all(jobs).then(async (results) => {
     const failed = results.flat();
     if (failed.length === 0) return;
+    const m = await getMessages();
     toastManager.add({
       type: "warning",
       title,
-      description: `Could not change ${failed.join(", ")}. Select that environment above to change it there.`,
+      description: m(
+        msg`Could not change ${{ environments: failed.join(", ") }}. Select that environment above to change it there.`,
+      ),
     });
   });
 }
@@ -524,10 +529,18 @@ export function useProviderMirror(environmentId: EnvironmentId | undefined): Pro
   return mirror?.leadId === environmentId ? mirror : null;
 }
 
-export function modelPreferencesScopeNote(mirrored: boolean): string {
-  return mirrored
-    ? "Hiding, showing, reordering and favoriting models apply on every connected environment with this provider."
-    : "Model preferences and custom models are saved on the selected environment. Choose All environments above to change them everywhere.";
+export function ModelPreferencesScopeNote({ mirrored }: { readonly mirrored: boolean }) {
+  return mirrored ? (
+    <T>
+      Hiding, showing, reordering and favoriting models apply on every connected environment with
+      this provider.
+    </T>
+  ) : (
+    <T>
+      Model preferences and custom models are saved on the selected environment. Choose All
+      environments above to change them everywhere.
+    </T>
+  );
 }
 
 // Fork add-on(fleet-sign-in): sign-in state per environment, so lapses show before a session fails.
@@ -577,7 +590,9 @@ interface EnvironmentStatus {
   readonly label: string;
   readonly enabled: boolean;
   readonly version: string | null;
-  readonly update: "available" | "running" | null;
+  readonly latestVersion: string | null;
+  /** "manual" is a newer release T3 Code cannot install there, such as a system package. */
+  readonly update: "available" | "manual" | "running" | null;
   readonly differs: readonly string[];
   readonly signIn: SignInStatus | null;
 }
@@ -618,6 +633,11 @@ const providerStatusesAtom = Atom.family((key: string) => {
       const available =
         (live !== undefined && isProviderSettingsUpdateCandidate(live)) ||
         runtimeNeedsInstall({ ...found, install });
+      const latestStatus = live?.compatibilityAdvisory?.latestVersionStatus;
+      const behind =
+        live?.versionAdvisory?.status === "behind_latest" &&
+        latestStatus !== "broken" &&
+        latestStatus !== "unsupported";
       const enabled = resolveProviderInstanceEnabled(found.instance);
       const differs =
         environmentId === leadId
@@ -632,8 +652,10 @@ const providerStatusesAtom = Atom.family((key: string) => {
         environmentId,
         label,
         enabled,
-        version: install?.installedVersion ?? live?.version ?? null,
-        update: running ? "running" : available ? "available" : null,
+        // The live version is the executable in use; a PATH CLI can run instead of the managed runtime.
+        version: live?.version ?? install?.installedVersion ?? null,
+        latestVersion: behind ? (live?.versionAdvisory?.latestVersion ?? null) : null,
+        update: running ? "running" : available ? "available" : behind && enabled ? "manual" : null,
         differs,
         signIn: signInStatusOf(live, enabled),
       };
@@ -658,8 +680,12 @@ function describeStatus(status: EnvironmentStatus): string {
     status.update === "running"
       ? "updating"
       : status.update === "available"
-        ? "update available"
-        : null,
+        ? status.latestVersion
+          ? `${getProviderVersionLabel(status.latestVersion)} available`
+          : "update available"
+        : status.update === "manual"
+          ? `${status.latestVersion ? getProviderVersionLabel(status.latestVersion) : "update"} available, update it on that machine`
+          : null,
     status.differs.length > 0 ? `${status.differs.join(" and ")} differ` : null,
     describeSignIn(status.signIn),
   ]
@@ -681,6 +707,7 @@ export function AllEnvironmentsProviderSummary({
   readonly readOnly: boolean;
   readonly onUpdateLead: (() => void) | undefined;
 }) {
+  const gt = useGT();
   const leadLabel = mirror.leadLabel;
   const startSignIn = useAtomCommand(serverEnvironment.startProviderAuth, {
     reportFailure: false,
@@ -696,8 +723,8 @@ export function AllEnvironmentsProviderSummary({
   if (statuses.length < 2) {
     return (
       <SettingsRow
-        title="All environments"
-        description={`Only ${leadLabel} has this provider, so changes here apply there.`}
+        title={gt`All environments`}
+        description={gt`Only ${{ leadLabel }} has this provider, so changes here apply there.`}
       />
     );
   }
@@ -709,12 +736,18 @@ export function AllEnvironmentsProviderSummary({
   const renewSignIns = async () => {
     const labels = renewable.map((status) => status.label).join(", ");
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      `Start sign-in on ${labels}? Each one shows a link and a code box on this page. Running threads keep going, and the current sign-in stays until the new one finishes.`,
+      gt`Start sign-in on ${{ labels }}? Each one shows a link and a code box on this page. Running threads keep going, and the current sign-in stays until the new one finishes.`,
     );
     if (!confirmed) return;
     const results = await Promise.all(
       renewable.map((status) =>
-        startSignIn({ environmentId: status.environmentId, input: { instanceId } }).then(
+        startSignIn({
+          environmentId: status.environmentId,
+          input: {
+            instanceId,
+            callbackMode: readProviderAuthCallbackMode(status.environmentId),
+          },
+        }).then(
           (result) =>
             result._tag === "Success" || isAtomCommandInterrupted(result) ? [] : [status.label],
           () => [status.label],
@@ -725,15 +758,15 @@ export function AllEnvironmentsProviderSummary({
     if (failed.length > 0)
       toastManager.add({
         type: "warning",
-        title: "Sign-in did not start everywhere",
-        description: `Could not start sign-in on ${failed.join(", ")}. Use that environment's Sign in button below.`,
+        title: gt`Sign-in did not start everywhere`,
+        description: gt`Could not start sign-in on ${{ environments: failed.join(", ") }}. Use that environment's Sign in button below.`,
       });
   };
   return (
     <>
       <SettingsRow
-        title="All environments"
-        description={`Changes here apply on every environment listed. Paths, launch arguments, keys and sign-in stay per machine. Values shown are from ${leadLabel}.`}
+        title={gt`All environments`}
+        description={gt`Changes here apply on every environment listed. Paths, launch arguments, keys and sign-in stay per machine. Values shown are from ${{ leadLabel }}.`}
         status={
           <ul className="space-y-0.5 text-xs text-muted-foreground">
             {statuses.map((status) => (
@@ -759,7 +792,9 @@ export function AllEnvironmentsProviderSummary({
                   variant="outline"
                   onClick={() => mirror.align(instanceId, driver)}
                 >
-                  Match {leadLabel} everywhere
+                  <T>
+                    Match <Var>{leadLabel}</Var> everywhere
+                  </T>
                 </Button>
               ) : null}
               {updatable ? (
@@ -773,14 +808,14 @@ export function AllEnvironmentsProviderSummary({
                     else mirror.providerUpdate(instanceId, driver);
                   }}
                 >
-                  Update everywhere
+                  <T>Update everywhere</T>
                 </Button>
               ) : null}
               {renewable.length > 0 ? (
                 <Button size="xs" variant="outline" onClick={() => void renewSignIns()}>
                   {renewable.length === statuses.length
-                    ? "Sign in again everywhere"
-                    : "Sign in again where needed"}
+                    ? gt`Sign in again everywhere`
+                    : gt`Sign in again where needed`}
                 </Button>
               ) : null}
             </div>
@@ -788,17 +823,19 @@ export function AllEnvironmentsProviderSummary({
         }
       />
       {/* The lead's own sign-in is in the editor below. */}
-      {statuses.slice(1).map((status) =>
-        status.signIn?.canSignIn ? (
-          <EnvironmentSignIn
-            key={status.environmentId}
-            environmentId={status.environmentId}
-            label={status.label}
-            instanceId={instanceId}
-            readOnly={readOnly || !mayUse(status.environmentId, AuthProvidersManageScope)}
-          />
-        ) : null,
-      )}
+      {statuses
+        .slice(1)
+        .map((status) =>
+          status.signIn?.canSignIn ? (
+            <EnvironmentSignIn
+              key={status.environmentId}
+              environmentId={status.environmentId}
+              label={status.label}
+              instanceId={instanceId}
+              readOnly={readOnly || !mayUse(status.environmentId, AuthProvidersManageScope)}
+            />
+          ) : null,
+        )}
     </>
   );
 }

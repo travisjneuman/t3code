@@ -562,7 +562,8 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       codexAuthReturnUrl(context.returnUrl) ?? codexAuthReturnUrl(options.defaultReturnUrl);
     const pageNonce = yield* randomToken(24);
     const callback = Promise.withResolvers<{ url: URL; response?: NodeHttp.ServerResponse }>();
-    const clientCallback = context.callbackMode === "client";
+    // Only a client on this machine can reach this listener, so callers must ask for it.
+    const clientCallback = context.callbackMode !== "server";
     let used = false;
     const server = clientCallback
       ? undefined
@@ -1022,7 +1023,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
                   : method.startsWith("chatgpt-profile:")
                     ? "saved_profile"
                     : "default",
-            callbackMode: context.callbackMode ?? "server",
+            callbackMode: context.callbackMode ?? "client",
           },
           authenticate(method, context),
           context.expiresAt,

@@ -64,7 +64,7 @@ import {
   seedRowsDraft,
 } from "./ProviderSettingsForm";
 import { ProviderModelsSection } from "./ProviderModelsSection";
-import { modelPreferencesScopeNote, useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
+import { ModelPreferencesScopeNote, useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { ProviderAccentColorPicker } from "./ProviderAccentColorPicker";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
@@ -1606,7 +1606,7 @@ export function ProviderInstanceCard({
           hiddenProviders={hiddenHermesProviders} // Fork add-on(hermes)
           onHiddenProvidersChange={updateHiddenHermesProviders} // Fork add-on(hermes)
           hiddenModels={hiddenModels} // Fork add-on(hermes)
-          onHiddenModelsChange={onHiddenModelsChange} // Fork add-on(hermes)
+          onHiddenModelsChange={(next, affected) => onHiddenModelsChange(next, affected ?? [])} // Fork add-on(hermes)
           readOnly={readOnly} // Fork add-on(hermes)
           canWritePreferences={canWriteSettings} // Fork add-on(hermes)
         /> // Fork add-on(hermes)
@@ -1617,7 +1617,8 @@ export function ProviderInstanceCard({
         <SettingsSection title={gt`Models`}>
           <div className="px-3 py-3 sm:px-4">
             <p className="mb-3 text-xs text-muted-foreground">
-              {modelPreferencesScopeNote(mirrored) /* Fork add-on(all-environments-providers) */}
+              <ModelPreferencesScopeNote mirrored={mirrored} />
+              {/* Fork add-on(all-environments-providers) */}
             </p>
             <ProviderModelsSection
               canManageCustomModels={!readOnly}
