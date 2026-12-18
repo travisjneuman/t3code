@@ -11,7 +11,8 @@ import { useAtomValue } from "@effect/atom-react"; // Fork add-on(provider-runti
 import { useRef, useState } from "react";
 import { useMessages, T, useGT } from "gt-react";
 
-import { useEnvironmentProviders, useEnvironments } from "~/state/environments";
+import { useEnvironments, useProviderUpdateCandidates } from "~/state/environments";
+import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments"; // Fork add-on(provider-runtime-updates)
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -20,8 +21,6 @@ import { environmentIdsKey } from "~/state/environmentAtomList"; // Fork add-on(
 import { providerRuntimeInstallsAtom, runRuntimeInstall } from "./providerRuntimeUpdates"; // Fork add-on(provider-runtime-updates)
 import type { RuntimeInstallRun } from "./providerRuntimeUpdates.logic"; // Fork add-on(provider-runtime-updates)
 import {
-  canOneClickUpdateProviderCandidate,
-  collectProviderUpdateCandidates,
   getProviderUpdateRunToastView,
   type ProviderUpdateRun,
 } from "./ProviderUpdateLaunchNotification.logic";
@@ -92,35 +91,33 @@ export function useProviderUpdates() {
   const m = useMessages();
   const { environments } = useEnvironments();
   const manageableIds = useEnvironmentsWithScope(environments, AuthProvidersManageScope);
-  const providersByEnvironment = useEnvironmentProviders();
+  const candidatesByEnvironment = useProviderUpdateCandidates();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt(); // Fork add-on(provider-runtime-updates)
   const updateProvider = useQueuedProviderUpdate(serverEnvironment.updateProvider); // Fork add-on(maintenance-queue)
   // Fork add-on(provider-runtime-updates): managed runtimes have no CLI advisory; install them too.
-  const runtimeInstalls = useAtomValue(
-    providerRuntimeInstallsAtom(environmentIdsKey(environments.map((e) => e.environmentId))),
-  );
-  const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, {
-    reportFailure: false,
+  const runtimeInstalls = useAtomValue( // Fork add-on(provider-runtime-updates)
+    providerRuntimeInstallsAtom(environmentIdsKey(environments.map((e) => e.environmentId))), // Fork add-on(provider-runtime-updates)
+  ); // Fork add-on(provider-runtime-updates)
+  const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, { // Fork add-on(provider-runtime-updates)
+    reportFailure: false, // Fork add-on(provider-runtime-updates)
   }); // Fork add-on(provider-runtime-updates)
-  const machines = environments.flatMap((environment, index) => {
-    const providers = providersByEnvironment.get(environment.environmentId) ?? [];
+  const machines = environments.flatMap((environment, index /* Fork add-on(provider-runtime-updates) */) => {
+    const providers = providersByEnvironment.get(environment.environmentId) ?? []; // Fork add-on(provider-runtime-updates)
     if (
       environment.connection.phase !== "connected" ||
       !manageableIds.has(environment.environmentId)
     ) {
       return [];
     }
-    const candidates = [
-      ...collectProviderUpdateCandidates(providers).filter((candidate) =>
-        canOneClickUpdateProviderCandidate(candidate, providers),
-      ),
-      // Fork add-on(provider-runtime-updates)
-      ...(runtimeInstalls[index] ?? "").split("\n").flatMap((instanceId) => {
-        const live = providers.find((provider) => provider.instanceId === instanceId);
-        return live
-          ? [{ driver: live.driver, instanceId: live.instanceId, runtime: true as const }]
-          : [];
-      }),
-    ];
+    const candidates = [ // Fork add-on(provider-runtime-updates)
+      ...(candidatesByEnvironment.get(environment.environmentId) ?? []),
+      ...(runtimeInstalls[index] ?? "").split("\n").flatMap((instanceId) => { // Fork add-on(provider-runtime-updates)
+        const live = providers.find((provider) => provider.instanceId === instanceId); // Fork add-on(provider-runtime-updates)
+        return live // Fork add-on(provider-runtime-updates)
+          ? [{ driver: live.driver, instanceId: live.instanceId, runtime: true as const }] // Fork add-on(provider-runtime-updates)
+          : []; // Fork add-on(provider-runtime-updates)
+      }), // Fork add-on(provider-runtime-updates)
+    ]; // Fork add-on(provider-runtime-updates)
     return candidates.length > 0
       ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
       : [];

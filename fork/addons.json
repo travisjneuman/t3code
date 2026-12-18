@@ -875,14 +875,14 @@
         "apps/web/src/sidebar-compact/threadCardLayout.ts"
       ],
       "hooks": [
-        "apps/web/src/components/ChatView.tsx",
         "apps/web/src/components/Sidebar.drag.ts",
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/components/sidebar/SidebarChrome.tsx",
         "apps/web/src/components/sidebar/SidebarDraftBlock.tsx",
         "apps/web/src/components/sidebar/SidebarListMarkers.tsx",
         "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
-        "apps/web/src/components/ui/collapsible-section-header.tsx"
+        "apps/web/src/components/ui/collapsible-section-header.tsx",
+        "packages/contracts/src/settings.ts"
       ]
     },
     {

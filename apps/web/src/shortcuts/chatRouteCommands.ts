@@ -106,10 +106,11 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.
-  const readProjectGroups = () =>
+  const readProjectGroups = (excludedEnvironmentIds: ReadonlySet<EnvironmentId>) =>
     buildSidebarProjectSnapshots(
       {
         projects: readProjects(),
+        excludedEnvironmentIds,
         groupScratchProjects: true,
         settings: selectProjectGroupingSettings(getClientSettings()),
         primaryEnvironmentId: appAtomRegistry.get(primaryEnvironmentIdAtom),
@@ -155,40 +156,45 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
+        const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
+          useUiStateStore.getState();
+        const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
+        const groups = readProjectGroups(excludedEnvironmentIds);
+        const settings = getClientSettings();
+        const scopeKeys = resolveSidebarProjectScopeKeys({
+          groups,
+          keys: sidebarProjectScopeKeys,
+          settings: selectProjectGroupingSettings(settings),
+        });
         const { activeThread, activeDraftThread } = readThreadContext();
+        const visibleGroups = pickableProjectGroups(groups);
+        const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
         // Fork add-on(no-project-start): like the sidebar's New thread button, start in No project.
         // Fork add-on(default-project): the shortcut starts in the chosen default project.
-        const startedInDefaultProject = startInDefaultProject(
-          readProjectGroups(), // Fork add-on(default-project)
+        const startedInDefaultProject = startInDefaultProject( // Fork add-on(default-project)
+          groups, // Fork add-on(default-project)
           { activeThread, activeDraftThread, handleNewThread }, // Fork add-on(default-project)
           appAtomRegistry.get(primaryEnvironmentIdAtom), // Fork add-on(default-project)
         ); // Fork add-on(default-project)
         if (startedInDefaultProject) return claim(event); // Fork add-on(default-project)
-        const scratchTarget = scratch.scratchEnvironmentId(
-          // Fork add-on(no-project-start)
+        const scratchTarget = scratch.scratchEnvironmentId( // Fork add-on(no-project-start)
           activeThread?.environmentId ?? // Fork add-on(no-project-start)
             activeDraftThread?.environmentId ?? // Fork add-on(no-project-start)
             appAtomRegistry.get(primaryEnvironmentIdAtom), // Fork add-on(no-project-start)
         ); // Fork add-on(no-project-start)
-        if (scratchTarget !== null) {
-          // Fork add-on(no-project-start)
+        if (scratchTarget !== null) { // Fork add-on(no-project-start)
           claim(event); // Fork add-on(no-project-start)
           void scratch.startScratchThread(scratchTarget); // Fork add-on(no-project-start)
           return; // Fork add-on(no-project-start)
         } // Fork add-on(no-project-start)
-        const groups = readProjectGroups();
-        const settings = getClientSettings();
-        const scopeKeys = resolveSidebarProjectScopeKeys({
-          groups,
-          keys: useUiStateStore.getState().sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-        });
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
-          // The folder sidebar's header button always opens the picker.
-          scopedProjectGroups: settings.boringSidebarEnabled
-            ? []
-            : pickableProjectGroups(groups).filter((group) => scopeKeys.includes(group.projectKey)),
+          scopedProjectGroups:
+            hasEnvironmentFilter && visibleGroups.length === 1
+              ? visibleGroups
+              : settings.boringSidebarEnabled
+                ? []
+                : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
           viewed: activeThread ?? activeDraftThread,
         });
         if (scopedProjectRef) {
@@ -198,8 +204,8 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         }
         if (
           !shouldCreateNewThreadInCurrentProject(
-            false,
-            groups.filter((group) => !group.archived).length,
+            hasEnvironmentFilter,
+            visibleGroups.length,
             groups.length,
           )
         ) {

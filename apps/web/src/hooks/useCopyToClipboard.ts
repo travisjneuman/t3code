@@ -224,8 +224,9 @@ export async function writeTextToClipboard(
     await focusedClipboard().writeText(value);
     return true;
   } catch (cause) {
-    // Fork add-on(clipboard-focus): Chromium rejects async writes while the window is unfocused (a right-click on a background window).
-    if (writeTextWithExecCommand(value, extraFlavors)) return true;
+    if (!options?.requireHtml && writeTextWithExecCommand(value, extraFlavors)) { // Fork add-on(clipboard-focus): Chromium rejects async writes while the window is unfocused (a right-click on a background window).
+      return true;
+    }
     throw new ClipboardWriteError({ ...clipboardTargetFields(target, "failure"), cause });
   }
 }

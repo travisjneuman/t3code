@@ -55,7 +55,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact fork add-ons", (it) => {
       assert.equal(unsigned.appId, REMOTE_APP_DISTRIBUTION.appId);
       assert.equal(unsigned.productName, REMOTE_APP_DISTRIBUTION.baseName);
       assert.match(String(unsigned.afterPack), /scripts\/sign-macos-ad-hoc\.cjs$/u);
-      assert.notProperty(signed, "afterPack");
+      assert.match(String(signed.afterPack), /scripts\/macos-after-pack\.ts$/u);
       const extraMetadata = unsigned.extraMetadata as Record<string, unknown>;
       assert.isString(extraMetadata.t3codeSourceRepositoryPath);
       assert.deepStrictEqual(protocolSchemes(unsigned, "mac"), [

@@ -187,7 +187,8 @@ when the thread is in a project, since one project can live on several machines.
 branch, when it has one, sits at the bottom left, and its status, pull request and changes at the
 right. Section headers stay at full contrast. In a narrow sidebar, the footer's icon buttons get
 smaller so they all fit. The preview panel keeps one width for every thread and Other Agents
-session instead of one per thread.
+session instead of one per thread, unless you turn off upstream's shared panel width setting in
+**Settings → Appearance**.
 
 ## Subagents sit under their thread
 
