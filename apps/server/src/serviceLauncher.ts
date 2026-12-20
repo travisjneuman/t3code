@@ -1841,6 +1841,7 @@ export class Launcher {
       protocol: SERVICE_LAUNCHER_PROTOCOL,
       childVersion: version,
       ...(update === undefined ? {} : { update }),
+      waitsForMigrations: true,
     };
     const spawnArguments = runtimeSpawnArguments({ ...paths, entryPath }); // Fork add-on(host-releases): fixed runtime/current path.
     const appendStdout = this.#output === undefined && isRegularFile(1);
