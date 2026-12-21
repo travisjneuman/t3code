@@ -72,8 +72,15 @@ Tiers:
   and host builds.
 - `personal`: the owner's own host tooling and instructions; skip these when adopting add-ons.
 
-No add-on changes the mobile app. Fork wire additions are optional fields that upstream clients,
-mobile included, ignore.
+The fork does no mobile feature development and modifies no mobile app source (`apps/mobile`,
+`apps/mobile-nitro`). Fork wire additions are optional fields that upstream clients, mobile
+included, ignore. The sole existing exception on a mobile path is maintenance-only catalog parity
+for key `d1a577010aad248f`, generated from `serve-efficiency`'s marked `processCpu` diagnostic in
+shared [`hostFreeze.ts`](../../packages/client-runtime/src/connection/hostFreeze.ts): both
+`apps/web/gt.config.json` and `apps/mobile/gt.config.json` scan `packages/client-runtime`, so
+`vp run i18n:check` ([translations](./14_i18n.md)) requires that paired key in both
+`apps/web/src/i18n/translations/*.json` and `apps/mobile/src/i18n/translations/*.json`. This
+records existing shared-catalog parity only and is not a blanket exception for mobile changes.
 
 `node scripts/fork-addons.ts` writes the add-on table in [`.github/README.md`](../../.github/README.md)
 from the manifest, between its `fork-addons:table` comments, so edit a title or summary in the
@@ -309,11 +316,13 @@ changes the OAuth grant. `stdio` wraps `runAcpMcpStdioBridge` and takes the toke
   `packages/provider-core/package.json`, `packages/shared/package.json`, and
   `apps/web/public/manifest.webmanifest`. `tsconfig.json` and `knip.jsonc` accept comments, so
   their fork lines carry markers.
-- Generated output: `pnpm-lock.yaml`, `apps/web/src/routeTree.gen.ts`, and the web translation
-  catalogs in `apps/web/src/i18n/translations/*.json`, which `gt generate` writes from source
-  strings ([translations](./14_i18n.md)). Do not hand-mark package-manager, router or catalog
-  output; regeneration would remove the markers. Never hand-edit the lockfile either: upstream
-  sync rebuilds it from upstream's copy plus fork manifests
+- Generated output: `pnpm-lock.yaml`, `apps/web/src/routeTree.gen.ts`, the web translation
+  catalogs in `apps/web/src/i18n/translations/*.json`, and—solely for shared-catalog parity with
+  `d1a577010aad248f` from [`hostFreeze.ts`](../../packages/client-runtime/src/connection/hostFreeze.ts)
+  (not a blanket mobile exception)—the paired entries in `apps/mobile/src/i18n/translations/*.json`,
+  which `gt generate` writes from source strings ([translations](./14_i18n.md)). Do not hand-mark
+  package-manager, router or catalog output; regeneration would remove the markers. Never hand-edit
+  the lockfile either: upstream sync rebuilds it from upstream's copy plus fork manifests
   ([conflicts](./local-source-updates.md#conflicts)), and a by-hand fix goes the same way:
   `git checkout upstream/main -- pnpm-lock.yaml && vp i --lockfile-only`.
 - Binary icons: `apps/web/public/apple-touch-icon.png`, `apps/web/public/favicon-16x16.png`,

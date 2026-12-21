@@ -80,6 +80,7 @@ export const FORK_ADDONS = [
   "update-wrappers",
   "telemetry-check-failure",
   "scheduled-tasks-error",
+  "serve-efficiency",
   "identity",
   "ndev-icons",
   "keychain-free-secrets",
@@ -87,6 +88,7 @@ export const FORK_ADDONS = [
   "host-releases",
   "tjn-fleet",
   "owner-policy",
+  "no-grok",
 ] as const;
 
 export const FORK_SERVER_CAPABILITIES = {

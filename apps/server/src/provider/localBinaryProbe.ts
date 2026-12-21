@@ -84,6 +84,7 @@ export function makeLocalBinaryProbeCache<T = string>(input: {
   readonly shouldRetry?: (value: T | null) => boolean;
   readonly retryAfterMs?: number;
   readonly launcherTtlMs?: number;
+  readonly launcherTtlMsFor?: (value: T) => number | undefined; // Fork add-on(serve-efficiency)
 }): LocalBinaryProbeCache<T> {
   const { probePath, fs, path, shouldRetry } = input;
   const retryAfterMs = input.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
@@ -107,6 +108,12 @@ export function makeLocalBinaryProbeCache<T = string>(input: {
       ),
       Effect.orElseSucceed(() => null),
     );
+
+  // Fork add-on(serve-efficiency): allow caller opt-in TTL for nonpersistent launcher probes.
+  const launcherTtl /* Fork add-on(serve-efficiency) */ = (value: T | null) => {
+    if (input.launcherTtlMs !== undefined || value === null) return launcherTtlMs; // Fork add-on(serve-efficiency)
+    return input.launcherTtlMsFor?.(value) ?? launcherTtlMs; // Fork add-on(serve-efficiency)
+  }; // Fork add-on(serve-efficiency)
 
   return {
     probe: Effect.fn("localBinaryProbe.probe")(function* ({
@@ -148,7 +155,7 @@ export function makeLocalBinaryProbeCache<T = string>(input: {
         );
       }
       if (generation === startGeneration) {
-        const ttlMs = shouldRetry?.(value) ? retryAfterMs : persists ? null : launcherTtlMs;
+        const ttlMs = shouldRetry?.(value) ? retryAfterMs : persists ? null : launcherTtl(value); // Fork add-on(serve-efficiency)
         const expiresAt = ttlMs === null ? null : (yield* Clock.currentTimeMillis) + ttlMs;
         cache.set(cacheKey, { fingerprint, value, expiresAt });
       }

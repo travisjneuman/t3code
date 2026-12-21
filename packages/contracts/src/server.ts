@@ -1111,16 +1111,16 @@ export const ServerEventLoopStall = Schema.Struct({
   loadAverage: Schema.optionalKey(Schema.Number),
   cpuCount: PositiveInt,
   /**
-   * CPU time the T3 Code server process used over the sample interval that
-   * included the stall. Sent only where there is no load average (Windows);
-   * older servers omit it. It describes this process, not the whole host.
+   * Fork add-on(serve-efficiency): CPU time the T3 Code server process used over
+   * the sample interval that included the stall. Sent only where there is no load
+   * average (Windows); older servers omit it. It describes this process, not the whole host.
    */
-  processCpu: Schema.optionalKey(
-    Schema.Struct({
-      cpuMs: NonNegativeInt,
-      intervalMs: PositiveInt,
-    }),
-  ),
+  processCpu: /* Fork add-on(serve-efficiency) */ Schema.optionalKey(
+    /* Fork add-on(serve-efficiency) */ Schema.Struct({
+      cpuMs: NonNegativeInt, // Fork add-on(serve-efficiency)
+      intervalMs: PositiveInt, // Fork add-on(serve-efficiency)
+    }), // Fork add-on(serve-efficiency)
+  ), // Fork add-on(serve-efficiency)
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 

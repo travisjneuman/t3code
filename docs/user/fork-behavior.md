@@ -52,9 +52,11 @@ starting without a project.
 ## Connected fork hosts follow the desktop app's local builds
 
 Fork hosts update only to the version the source-built desktop app's last successful host build
-staged. **Sync & Build** pushes the fork, then builds the Mac app and every host in your private host
-inventory in parallel, from the same commit. Each host builds and stages its own server
-([fork host builds](../operations/fork-host-releases.md)). Hosts build only when that push
+staged. **Sync & Build** pushes the fork, then starts the Mac app build and host staging for every
+host in your private host inventory in parallel, from the same commit. By default, each host builds
+and stages its own server locally; a Windows host can optionally opt in via `archiveFrom` to stage
+a verified build archive from another configured Windows host instead
+([fork host builds](../operations/fork-host-releases.md)). Host builds run only when that push
 succeeds. Without that inventory, host builds are off and **Sync & Build** only builds the app.
 
 Hosts wait for the Mac. Once every configured host has staged the build and this Mac app runs it
@@ -470,3 +472,7 @@ records the answer.
   environment.
 - **Scheduled task deliveries.** When a scheduled task's delivery list fails to load, it shows the
   error without a loading line that never ends.
+- **Server efficiency and Windows freeze details.** Overlapping Tailscale status reads share one
+  in-flight check, Windows event-loop freeze notices report the server process's measured CPU time
+  over the stall window, and successful Windows Antigravity nonpersistent launcher probes stay
+  cached for 330 seconds.

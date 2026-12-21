@@ -1669,6 +1669,35 @@
       "hooks": ["apps/web/src/components/settings/ScheduledTasksSettings.tsx"]
     },
     {
+      "id": "serve-efficiency",
+      "tier": "fix",
+      "title": "Serve efficiency",
+      "summary": "Shares overlapping Tailscale status reads, reports measured server process CPU time during Windows event-loop stalls, and caches successful Windows Antigravity nonpersistent launcher probes for 330 seconds.",
+      "upstream": "Not fixed upstream.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["contracts", "server", "web"],
+      "files": [],
+      "hooks": [
+        "apps/server/src/environment/DirectEndpoints.ts",
+        "apps/server/src/observability/EventLoopMonitor.ts",
+        "apps/server/src/provider/AntigravityInstallation.ts",
+        "apps/server/src/provider/localBinaryProbe.ts",
+        "packages/client-runtime/src/connection/hostFreeze.ts",
+        "packages/contracts/src/server.ts"
+      ],
+      "upstreamDeletions": [
+        {
+          "file": "packages/client-runtime/src/connection/hostFreeze.ts",
+          "line": "const { loadAverage, cpuCount } = stall;",
+          "why": "destructured inside stallCause alongside processCpu"
+        }
+      ],
+      "data": {
+        "wire": ["optional processCpu on ServerEventLoopStall"]
+      }
+    },
+    {
       "id": "identity",
       "tier": "distribution",
       "title": "Identity",

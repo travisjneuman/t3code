@@ -190,13 +190,13 @@ const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, rssBytes, loadAverage, cpuCount, elapsedMs } = readings;
+        const { utilization, usage, rssBytes, loadAverage, cpuCount, elapsedMs } = readings; // Fork add-on(serve-efficiency)
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
-          // Without a load average (Windows), the sample's own process CPU time is the only
-          // measured figure to show; the stall lies inside that sample's interval.
-          const intervalMs = Math.round(elapsedMs);
+          // Fork add-on(serve-efficiency): without a load average (Windows), the sample's own
+          // process CPU time is the only measured figure to show; the stall lies inside that sample's interval.
+          const intervalMs = Math.round(elapsedMs); // Fork add-on(serve-efficiency)
           yield* Ref.set(latestNoticeableStall, {
             detectedAtMs: DateTime.toEpochMillis(now),
             stall: {
@@ -206,14 +206,14 @@ const layerWith = (
                 ? {}
                 : { loadAverage: Math.round(loadAverage * 10) / 10 }),
               cpuCount,
-              ...(loadAverage === undefined && intervalMs > 0
-                ? {
-                    processCpu: {
-                      cpuMs: Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000),
-                      intervalMs,
-                    },
-                  }
-                : {}),
+              /* Fork add-on(serve-efficiency) */ ...(loadAverage === undefined && intervalMs > 0
+                ? /* Fork add-on(serve-efficiency) */ {
+                    processCpu: /* Fork add-on(serve-efficiency) */ {
+                      cpuMs: Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000), // Fork add-on(serve-efficiency)
+                      intervalMs, // Fork add-on(serve-efficiency)
+                    }, // Fork add-on(serve-efficiency)
+                  } // Fork add-on(serve-efficiency)
+                : {}), // Fork add-on(serve-efficiency)
             },
           });
         }

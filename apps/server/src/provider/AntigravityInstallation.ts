@@ -68,6 +68,8 @@ const UPDATE_CHECK_INTERVAL = 60 * 60 * 1000;
 const FREE_SPACE_MARGIN = 256 * 1024 * 1024;
 const RECORD_MAX_BYTES = 8 * 1024;
 const PROBE_MAX_OUTPUT_BYTES = 16 * 1024;
+// Fork add-on(serve-efficiency): clear 300s Balanced cadence misses on Windows nonpersistent launchers.
+const WINDOWS_LAUNCHER_TTL_MS = 330_000; // Fork add-on(serve-efficiency)
 const RELEASE_RECORD = ".install-complete.json";
 const LARGE_PAGE_KERNEL_MESSAGE =
   "Google's linux-arm64 Antigravity runtime needs a kernel with 4 KiB memory pages, and this kernel uses larger pages (as on Asahi Linux or Raspberry Pi 5). Use a remote environment or a custom Antigravity executable.";
@@ -261,6 +263,11 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       probed.supportsAcp && probed.version !== null && !probed.retryable ? probed.version : null,
     fromPersisted: (version) => ({ version, supportsAcp: true }),
     shouldRetry: (probed) => probed?.retryable === true,
+    launcherTtlMsFor: (probed /* Fork add-on(serve-efficiency) */) => {
+      if (platform !== "win32" || probed.retryable) return undefined; // Fork add-on(serve-efficiency)
+      if (!probed.supportsAcp || probed.version === null) return undefined; // Fork add-on(serve-efficiency)
+      return WINDOWS_LAUNCHER_TTL_MS; // Fork add-on(serve-efficiency)
+    }, // Fork add-on(serve-efficiency)
   });
   // Windows briefly keeps handles on fresh runtime files after taskkill or an antivirus scan; retry for up to 10 seconds.
   const retryWhileWindowsHoldsHandles = <

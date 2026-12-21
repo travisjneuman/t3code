@@ -3,7 +3,9 @@
  * its dashboard (config, keys, custom endpoints). Both speak JSON over plain
  * `fetch`, so a tailnet URL works the same as a local one.
  */
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Schema from "effect/Schema";
 
 import type { HermesSettings } from "../settings.ts";
@@ -19,6 +21,11 @@ export class HermesApiError extends Schema.TaggedError<HermesApiError>()("Hermes
     return this.detail;
   }
 }
+
+const isHermesApiError = Schema.is(HermesApiError);
+const UnknownJsonString = Schema.fromJsonString(Schema.Unknown);
+const decodeUnknownJson = Schema.decodeEffect(UnknownJsonString);
+const encodeUnknownJson = Schema.encodeEffect(UnknownJsonString);
 
 export interface HermesConnection {
   readonly apiUrl: string;
@@ -91,65 +98,70 @@ const networkError = (what: string, cause: unknown) =>
     detail: `${what} failed: ${cause instanceof Error ? cause.message : String(cause)}`,
   });
 
-const fetchJson = (
+const fetchJson = Effect.fn("HermesApi.fetchJson")(function* (
   url: string,
   init: RequestInit & { readonly what: string },
-): Effect.Effect<unknown, HermesApiError> =>
-  Effect.tryPromise({
+): Effect.fn.Return<unknown, HermesApiError> {
+  const fetchImpl = yield* FetchHttpClient.Fetch;
+  const text = yield* Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(url, {
-        ...init,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
-      });
+      const response = await fetchImpl(url, { ...init, signal });
       if (!response.ok) throw await errorFromResponse(response, init.what);
-      const text = await response.text();
-      return text ? (JSON.parse(text) as unknown) : undefined;
+      return await response.text();
     },
-    catch: (cause) => (cause instanceof HermesApiError ? cause : networkError(init.what, cause)),
-  });
-
-const requireApi = (connection: HermesConnection) =>
-  connection.apiUrl
-    ? Effect.void
-    : Effect.fail(
-        new HermesApiError({ detail: "Set the Hermes API URL in Settings › Providers." }),
-      );
+    catch: (cause) => (isHermesApiError(cause) ? cause : networkError(init.what, cause)),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: REQUEST_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(new HermesApiError({ detail: `${init.what} failed: request timed out` })),
+    }),
+  );
+  if (!text) return undefined;
+  return yield* decodeUnknownJson(text).pipe(
+    Effect.mapError((cause) => networkError(init.what, cause)),
+  );
+});
 
 /** One JSON request to the Hermes API server. */
-export const apiRequest = (
+export const apiRequest = Effect.fn("HermesApi.apiRequest")(function* (
   connection: HermesConnection,
   method: string,
   path: string,
   options: { readonly body?: unknown; readonly headers?: Record<string, string> } = {},
-) =>
-  requireApi(connection).pipe(
-    Effect.andThen(
-      Effect.suspend(() => {
-        const what = `Hermes ${method} ${path.split("?")[0]}`;
-        const body = options.body === undefined ? undefined : JSON.stringify(options.body);
-        const bytes = body === undefined ? 0 : Buffer.byteLength(body);
-        // Refused here so the user sees why, rather than a reset or a bare 413.
-        if (bytes > HERMES_MAX_REQUEST_BYTES)
-          return Effect.fail(
-            new HermesApiError({
-              code: "body_too_large",
-              detail: `${what} not sent: the request is ${formatMegabytes(bytes)} and Hermes accepts at most ${formatMegabytes(HERMES_MAX_REQUEST_BYTES)}.`,
-            }),
-          );
-        return fetchJson(joinUrl(connection.apiUrl, path), {
-          what,
-          method,
-          headers: {
-            Accept: "application/json",
-            ...(connection.apiKey ? { Authorization: `Bearer ${connection.apiKey}` } : {}),
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-            ...options.headers,
-          },
-          ...(body === undefined ? {} : { body }),
-        });
-      }),
-    ),
-  );
+) {
+  if (!connection.apiUrl) {
+    return yield* new HermesApiError({
+      detail: "Set the Hermes API URL in Settings › Providers.",
+    });
+  }
+  const what = `Hermes ${method} ${path.split("?")[0]}`;
+  const body =
+    options.body === undefined
+      ? undefined
+      : yield* encodeUnknownJson(options.body).pipe(
+          Effect.mapError((cause) => networkError(what, cause)),
+        );
+  const bytes = body === undefined ? 0 : Buffer.byteLength(body);
+  // Refused here so the user sees why, rather than a reset or a bare 413.
+  if (bytes > HERMES_MAX_REQUEST_BYTES) {
+    return yield* new HermesApiError({
+      code: "body_too_large",
+      detail: `${what} not sent: the request is ${formatMegabytes(bytes)} and Hermes accepts at most ${formatMegabytes(HERMES_MAX_REQUEST_BYTES)}.`,
+    });
+  }
+  return yield* fetchJson(joinUrl(connection.apiUrl, path), {
+    what,
+    method,
+    headers: {
+      Accept: "application/json",
+      ...(connection.apiKey ? { Authorization: `Bearer ${connection.apiKey}` } : {}),
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...options.headers,
+    },
+    ...(body === undefined ? {} : { body }),
+  });
+});
 
 const formatMegabytes = (bytes: number) => `${(bytes / 1_000_000).toFixed(1)} MB`;
 
@@ -228,15 +240,19 @@ export const listSessions = (
 const sessionPath = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
 
 /** Creates an empty session. No model is passed: that would lock the session to it. */
-export const createSession = (connection: HermesConnection, title?: string) =>
-  apiRequest(connection, "POST", "/api/sessions", { body: title ? { title } : {} }).pipe(
-    Effect.flatMap((body) => {
-      const session = decodeSession(isRecord(body) ? body.session : undefined);
-      return session
-        ? Effect.succeed(session)
-        : Effect.fail(new HermesApiError({ detail: "Hermes returned no session." }));
-    }),
-  );
+export const createSession = Effect.fn("HermesApi.createSession")(function* (
+  connection: HermesConnection,
+  title?: string,
+) {
+  const body = yield* apiRequest(connection, "POST", "/api/sessions", {
+    body: title ? { title } : {},
+  });
+  const session = decodeSession(isRecord(body) ? body.session : undefined);
+  if (!session) {
+    return yield* new HermesApiError({ detail: "Hermes returned no session." });
+  }
+  return session;
+});
 
 export const getSession = (connection: HermesConnection, id: string) =>
   apiRequest(connection, "GET", sessionPath(id)).pipe(
@@ -326,29 +342,34 @@ const decodeMessage = (entry: unknown, index: number): HermesMessage | undefined
     : undefined;
 
 /** A session's messages, oldest first, page by page. */
-export const listMessages = (connection: HermesConnection, id: string) =>
-  Effect.gen(function* () {
-    const messages: HermesMessage[] = [];
-    for (let page = 0; page < MAX_MESSAGE_PAGES; page++) {
-      const body = yield* apiRequest(
-        connection,
-        "GET",
-        `${sessionPath(id)}/messages?limit=${MESSAGES_PAGE}&offset=${page * MESSAGES_PAGE}&order=oldest`,
-      );
-      const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
-      data.forEach((entry, index) => {
-        const message = decodeMessage(entry, page * MESSAGES_PAGE + index);
-        if (message) messages.push(message);
-      });
-      if (data.length < MESSAGES_PAGE) break;
-    }
-    return messages;
-  });
+export const listMessages = Effect.fn("HermesApi.listMessages")(function* (
+  connection: HermesConnection,
+  id: string,
+) {
+  const messages: HermesMessage[] = [];
+  for (let page = 0; page < MAX_MESSAGE_PAGES; page++) {
+    const body = yield* apiRequest(
+      connection,
+      "GET",
+      `${sessionPath(id)}/messages?limit=${MESSAGES_PAGE}&offset=${page * MESSAGES_PAGE}&order=oldest`,
+    );
+    const data = isRecord(body) && Array.isArray(body.data) ? body.data : [];
+    data.forEach((entry, index) => {
+      const message = decodeMessage(entry, page * MESSAGES_PAGE + index);
+      if (message) messages.push(message);
+    });
+    if (data.length < MESSAGES_PAGE) break;
+  }
+  return messages;
+});
 
 // ── Models ────────────────────────────────────────────────────────────
 
 export const modelOptions = (connection: HermesConnection) =>
   apiRequest(connection, "GET", "/api/model/options");
+
+export const capabilities = (connection: HermesConnection) =>
+  apiRequest(connection, "GET", "/v1/capabilities");
 
 // ── Runs ──────────────────────────────────────────────────────────────
 
@@ -369,12 +390,15 @@ export interface HermesRunRequest {
   readonly idempotencyKey: string;
 }
 
-export const startRun = (connection: HermesConnection, request: HermesRunRequest) => {
+export const startRun = Effect.fn("HermesApi.startRun")(function* (
+  connection: HermesConnection,
+  request: HermesRunRequest,
+) {
   const modelOptions = {
     ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
     ...(request.fast === undefined ? {} : { fast: request.fast }),
   };
-  return apiRequest(connection, "POST", "/v1/runs", {
+  const body = yield* apiRequest(connection, "POST", "/v1/runs", {
     headers: { "Idempotency-Key": request.idempotencyKey },
     body: {
       // `/v1/runs` takes the last message of an `input` array as the turn, content parts
@@ -389,14 +413,12 @@ export const startRun = (connection: HermesConnection, request: HermesRunRequest
       ...(Object.keys(modelOptions).length ? { model_options: modelOptions } : {}),
       ...(request.instructions ? { instructions: request.instructions } : {}),
     },
-  }).pipe(
-    Effect.flatMap((body) =>
-      isRecord(body) && typeof body.run_id === "string"
-        ? Effect.succeed(body.run_id)
-        : Effect.fail(new HermesApiError({ detail: "Hermes accepted the run without an id." })),
-    ),
-  );
-};
+  });
+  if (!isRecord(body) || typeof body.run_id !== "string") {
+    return yield* new HermesApiError({ detail: "Hermes accepted the run without an id." });
+  }
+  return body.run_id;
+});
 
 const runPath = (runId: string) => `/v1/runs/${encodeURIComponent(runId)}`;
 
@@ -438,12 +460,13 @@ export async function* runEvents(
   runId: string,
   signal: AbortSignal,
 ): AsyncGenerator<HermesRunEvent> {
+  const fetchImpl = FetchHttpClient.Fetch.defaultValue();
   let lastId: string | undefined;
   let failures = 0;
   while (!signal.aborted) {
     let closedCleanly = false;
     try {
-      const response = await fetch(joinUrl(connection.apiUrl, `${runPath(runId)}/events`), {
+      const response = await fetchImpl(joinUrl(connection.apiUrl, `${runPath(runId)}/events`), {
         headers: {
           Accept: "text/event-stream",
           ...(connection.apiKey ? { Authorization: `Bearer ${connection.apiKey}` } : {}),
@@ -493,9 +516,13 @@ export async function* runEvents(
       }
     } catch (cause) {
       if (signal.aborted) return;
-      if (cause instanceof HermesApiError && cause.status !== undefined) throw cause;
+      if (isHermesApiError(cause) && cause.status !== undefined) throw cause;
       if (++failures > RECONNECT_ATTEMPTS) throw cause;
-      await new Promise((resolve) => setTimeout(resolve, 1000 * failures));
+      try {
+        await Effect.runPromise(Effect.sleep(1000 * failures), { signal });
+      } catch {
+        if (signal.aborted) return;
+      }
       continue;
     }
     if (closedCleanly) break;
@@ -518,18 +545,22 @@ export async function* runEvents(
 const DASHBOARD_TOKEN_TTL_MS = 11 * 60 * 60 * 1000;
 const dashboardTokens = new Map<string, { readonly token: string; readonly expiresAt: number }>();
 
-const dashboardLogin = (connection: HermesDashboardConnection) =>
-  Effect.tryPromise({
+const dashboardLogin = Effect.fn("HermesApi.dashboardLogin")(function* (
+  connection: HermesDashboardConnection,
+) {
+  const fetchImpl = yield* FetchHttpClient.Fetch;
+  const body = yield* encodeUnknownJson({
+    provider: "basic",
+    username: connection.username,
+    password: connection.password,
+  }).pipe(Effect.mapError((cause) => networkError("Hermes dashboard sign-in", cause)));
+  return yield* Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(joinUrl(connection.dashboardUrl, "/auth/password-login"), {
+      const response = await fetchImpl(joinUrl(connection.dashboardUrl, "/auth/password-login"), {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({
-          provider: "basic",
-          username: connection.username,
-          password: connection.password,
-        }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+        body,
+        signal,
       });
       if (!response.ok) throw await errorFromResponse(response, "Hermes dashboard sign-in");
       const cookie = response.headers
@@ -541,54 +572,74 @@ const dashboardLogin = (connection: HermesDashboardConnection) =>
       return decodeURIComponent(cookie);
     },
     catch: (cause) =>
-      cause instanceof HermesApiError ? cause : networkError("Hermes dashboard sign-in", cause),
-  });
+      isHermesApiError(cause) ? cause : networkError("Hermes dashboard sign-in", cause),
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: REQUEST_TIMEOUT_MS,
+      orElse: () =>
+        Effect.fail(
+          new HermesApiError({ detail: "Hermes dashboard sign-in failed: request timed out" }),
+        ),
+    }),
+  );
+});
 
-const dashboardToken = (connection: HermesDashboardConnection, fresh: boolean) =>
-  Effect.gen(function* () {
-    const key = `${connection.dashboardUrl}\u0000${connection.username}`;
-    const cached = dashboardTokens.get(key);
-    if (!fresh && cached && cached.expiresAt > Date.now()) return cached.token;
-    const token = yield* dashboardLogin(connection);
-    dashboardTokens.set(key, { token, expiresAt: Date.now() + DASHBOARD_TOKEN_TTL_MS });
-    return token;
-  });
+const dashboardToken = Effect.fn("HermesApi.dashboardToken")(function* (
+  connection: HermesDashboardConnection,
+  fresh: boolean,
+) {
+  const key = `${connection.dashboardUrl}\u0000${connection.username}`;
+  const cached = dashboardTokens.get(key);
+  if (!fresh && cached) {
+    const now = yield* Clock.currentTimeMillis;
+    if (cached.expiresAt > now) return cached.token;
+  }
+  const token = yield* dashboardLogin(connection);
+  const expiresAt = (yield* Clock.currentTimeMillis) + DASHBOARD_TOKEN_TTL_MS;
+  dashboardTokens.set(key, { token, expiresAt });
+  return token;
+});
 
 /** One JSON request to the Hermes dashboard, signing in again once when its session expired. */
-export const dashboardRequest = (
+export const dashboardRequest = Effect.fn("HermesApi.dashboardRequest")(function* (
   connection: HermesDashboardConnection,
   method: string,
   path: string,
   body?: unknown,
-) => {
-  if (!connection.dashboardUrl)
-    return Effect.fail(
-      new HermesApiError({ detail: "Set the Hermes dashboard URL in Settings › Providers." }),
-    );
-  const send = (fresh: boolean) =>
-    Effect.gen(function* () {
-      const token =
-        connection.username || connection.password
-          ? yield* dashboardToken(connection, fresh)
-          : undefined;
-      return yield* fetchJson(joinUrl(connection.dashboardUrl, path), {
-        what: `Hermes dashboard ${method} ${path.split("?")[0]}`,
-        method,
-        headers: {
-          Accept: "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
+) {
+  if (!connection.dashboardUrl) {
+    return yield* new HermesApiError({
+      detail: "Set the Hermes dashboard URL in Settings › Providers.",
     });
-  return send(false).pipe(
+  }
+  const what = `Hermes dashboard ${method} ${path.split("?")[0]}`;
+  const encodedBody =
+    body === undefined
+      ? undefined
+      : yield* encodeUnknownJson(body).pipe(Effect.mapError((cause) => networkError(what, cause)));
+  const send = Effect.fn("HermesApi.dashboardRequest.send")(function* (fresh: boolean) {
+    const token =
+      connection.username || connection.password
+        ? yield* dashboardToken(connection, fresh)
+        : undefined;
+    return yield* fetchJson(joinUrl(connection.dashboardUrl, path), {
+      what,
+      method,
+      headers: {
+        Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(encodedBody === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(encodedBody === undefined ? {} : { body: encodedBody }),
+    });
+  });
+  return yield* send(false).pipe(
     Effect.catchIf(
       (error) => error.status === 401,
       () => send(true),
     ),
   );
-};
+});
 
 // ── Cron reports ──────────────────────────────────────────────────────
 
@@ -616,7 +667,7 @@ export const getCronJob = (connection: HermesDashboardConnection, jobId: string)
     ),
     Effect.catchIf(
       (error) => error.status === 404,
-      () => Effect.succeed(undefined),
+      () => Effect.void.pipe(Effect.as(undefined)),
     ),
   );
 

@@ -94,6 +94,7 @@ export interface Request {
     | "ready"
     | "inspect"
     | "build-and-stage"
+    | "redeliver-archive"
     | "check-staged"
     | "remove-cache"
     | "prune"
@@ -1342,7 +1343,7 @@ async function maintain(request: Request) {
     );
   }
 }
-async function buildArchive(request: Request) {
+async function buildArchive(request: Request, outDir?: string) {
   const { host } = request;
   const target = version(request.version);
   const v = releaseVersion(target);
@@ -1388,7 +1389,7 @@ async function buildArchive(request: Request) {
     (await git("rev-parse", "HEAD")) === request.sha && (await git("status", "--porcelain")) === "",
     "Build checkout did not reach the exact clean SHA.",
   );
-  const out = path.join(host.cacheDir, target);
+  const out = outDir ?? path.join(host.cacheDir, target);
   requireState(
     !(await exists(out)),
     "Build cache already exists; refusing to overwrite or silently reuse it.",
@@ -1549,7 +1550,10 @@ async function deliverArchive(
     let deliveryCacheState: "cleaned" | "may-remain" | "preexisting-or-unreachable" | undefined;
     try {
       requireState(
-        to.os === request.host.os &&
+        typeof to.name === "string" &&
+          to.name.length > 0 &&
+          !/[\r\n\0]/.test(to.name) &&
+          to.os === request.host.os &&
           /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(to.ssh) &&
           path.isAbsolute(to.cacheDir),
         "Invalid archive receiver.",
@@ -1879,7 +1883,7 @@ async function installReceivedArchive(request: Request) {
   // Like a local build, staging never compares it with this host's running launcher: activation
   // and service-install own that step.
   requireState(
-    Number.isSafeInteger(request.launcherProtocol),
+    Number.isSafeInteger(request.launcherProtocol) && Number(request.launcherProtocol) >= 3,
     "The delivery request carries no launcher protocol for this commit.",
   );
   const cache = path.join(host.cacheDir, deliveryDir(target));
@@ -1926,6 +1930,135 @@ async function installReceivedArchive(request: Request) {
     } else {
       await removeBoundedDeliveryCache(host, target, startedExtract);
     }
+  }
+}
+// Runs on an archive source on a later Retry when it already staged or activated this exact
+// commit, rebuilding into ephemeral scratch for deliverArchive without modifying existing
+// installs or discarding leftovers.
+async function redeliverArchive(request: Request) {
+  const { host } = request;
+  requireState(
+    host.requireArchive === undefined || typeof host.requireArchive === "boolean",
+    "Invalid requireArchive configuration.",
+  );
+  requireState(
+    host.archiveFrom === undefined && host.requireArchive !== true,
+    "This host is not configured as an archive source.",
+  );
+  requireState(host.os === "win32", "Archive redelivery is supported only on Windows hosts.");
+  const { target, sha } = stageTarget(request);
+  requireState(
+    Number.isSafeInteger(request.launcherProtocol) && Number(request.launcherProtocol) >= 3,
+    "The redelivery request carries no valid launcher protocol for this commit.",
+  );
+  const receivers = request.deliverTo;
+  requireState(
+    Array.isArray(receivers) && receivers.length > 0,
+    "The redelivery request names no receivers.",
+  );
+  const seen = new Set<string>();
+  for (const to of receivers) {
+    requireState(
+      record(to) &&
+        typeof to.name === "string" &&
+        to.name.length > 0 &&
+        !/[\r\n\0]/.test(to.name) &&
+        !seen.has(to.name) &&
+        to.os === host.os &&
+        typeof to.ssh === "string" &&
+        !/[\r\n\0]/.test(to.ssh) &&
+        /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(to.ssh) &&
+        typeof to.cacheDir === "string" &&
+        !/[\r\n\0]/.test(to.cacheDir) &&
+        path.isAbsolute(to.cacheDir),
+      "Invalid archive redelivery receiver.",
+    );
+    seen.add(to.name);
+  }
+  const unlock = await lockHostBuild(host);
+  try {
+    const done = await stagePreflight(host, target, sha);
+    requireState(
+      done !== undefined && (done.status === "already-staged" || done.status === "already-active"),
+      `Source host has not staged or activated ${target} at ${sha}; refusing archive redelivery.`,
+    );
+    await cacheRoot(host);
+    const scratch = path.join(host.cacheDir, `redeliver-${target}-${randomUUID()}`);
+    requireState(
+      !(await exists(scratch)),
+      "Redelivery scratch directory already exists; refusing to overwrite it.",
+    );
+    const formatError = (error: unknown) =>
+      (error instanceof Error ? error.message : String(error)).replace(/[\r\n\0]+/g, " ").trim() ||
+      "unknown error";
+    let primaryError: unknown;
+    let result:
+      | {
+          targetVersion: string;
+          status: string;
+          deliveries: Delivery[];
+        }
+      | undefined;
+    try {
+      const built = await buildArchive(request, scratch);
+      result = {
+        targetVersion: target,
+        status: done.status,
+        deliveries: await deliverArchive(request, target, scratch, built),
+      };
+    } catch (error) {
+      primaryError = error;
+    }
+    let cleanupWarning: string | undefined;
+    let unverifiedError: unknown;
+    let hasUnverifiedError = false;
+    let scratchVerified = false;
+    try {
+      if (await exists(scratch)) {
+        await realDirectory(scratch);
+        scratchVerified = true;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        unverifiedError = error;
+        hasUnverifiedError = true;
+        cleanupWarning = `Warning: refused to remove unverified redelivery scratch ${scratch}: ${formatError(error)}`;
+      }
+    }
+    if (scratchVerified) {
+      try {
+        await fs.rm(scratch, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 200,
+        });
+      } catch (error) {
+        cleanupWarning = `Warning: failed to remove redelivery scratch ${scratch}: ${formatError(error)}`;
+      }
+    }
+    if (result === undefined) {
+      if (cleanupWarning !== undefined) {
+        // Keep primaryError first on stderr so hostFailureReason summarizes it before the warning.
+        if (primaryError instanceof Refusal) {
+          throw new Refusal(`${primaryError.message}\n${cleanupWarning}`, primaryError.exitCode);
+        }
+        throw new Error(
+          `${primaryError instanceof Error ? primaryError.message : String(primaryError)}\n${cleanupWarning}`,
+          { cause: primaryError },
+        );
+      }
+      throw primaryError;
+    }
+    const completedDeliveries = result.deliveries.some(
+      (delivery) => delivery.status === "delivered",
+    );
+    if (hasUnverifiedError && !completedDeliveries) {
+      throw unverifiedError;
+    }
+    return cleanupWarning === undefined ? result : { ...result, cleanupWarning };
+  } finally {
+    await unlock();
   }
 }
 // Read-only check on a requireArchive retry: confirms whether this host already staged or
@@ -2059,6 +2192,8 @@ export async function runHost(request: Request) {
       return inspect(request.host);
     case "build-and-stage":
       return buildAndStage(request);
+    case "redeliver-archive":
+      return redeliverArchive(request);
     case "check-staged":
       return checkStaged(request);
     case "prune":
