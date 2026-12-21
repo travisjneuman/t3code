@@ -301,7 +301,8 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
     unavailableActiveModel:
       activeProvider !== undefined &&
       activeModelId !== undefined &&
-      !discoveredModels.some((model) => model.subProvider === activeProvider)
+      // subProvider holds the branded display name, so match the raw provider id in the slug.
+      !discoveredModels.some((model) => model.slug.startsWith(`${activeProvider}/`))
         ? { provider: activeProvider, id: activeModelId }
         : undefined,
     textGenerationUnavailable: textGenerationModelSlugs?.size === 0,

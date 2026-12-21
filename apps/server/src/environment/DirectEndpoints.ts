@@ -224,10 +224,43 @@ export const make = Effect.gen(function* () {
       : endpoints;
   });
 
+  // Overlapping resolves join one in-flight `tailscale status` read; a settled read is never
+  // reused. Each caller keeps its own probe and timeout, and the last waiter to leave
+  // interrupts the read so a timed-out or cancelled resolve still stops the CLI.
+  type StatusRead = Effect.Success<typeof readTailscaleStatus>;
+  type StatusReadError = Effect.Error<typeof readTailscaleStatus>;
+  let sharedStatusRead:
+    | { readonly fiber: Fiber.Fiber<StatusRead, StatusReadError>; waiters: number }
+    | undefined;
+  const readSharedTailscaleStatus = Effect.acquireUseRelease(
+    Effect.gen(function* () {
+      let read = sharedStatusRead;
+      if (read === undefined || read.fiber.pollUnsafe() !== undefined) {
+        const fiber = yield* Effect.forkDetach(
+          readTailscaleStatus.pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          ),
+        );
+        read = { fiber, waiters: 0 };
+        sharedStatusRead = read;
+      }
+      read.waiters++;
+      return read;
+    }),
+    (read) => Fiber.join(read.fiber),
+    (read) =>
+      Effect.suspend(() => {
+        read.waiters--;
+        if (read.waiters > 0) return Effect.void;
+        if (sharedStatusRead === read) sharedStatusRead = undefined;
+        return Fiber.interrupt(read.fiber);
+      }),
+  );
+
   const resolve = Effect.gen(function* () {
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
     if (config.tailscaleServeEnabled) {
-      const servedUrl = yield* readTailscaleStatus.pipe(
+      const servedUrl = yield* readSharedTailscaleStatus.pipe(
         Effect.map((status) => status.magicDnsName),
         Effect.flatMap((magicDnsName) => {
           if (magicDnsName === null) return Effect.succeed(null);

@@ -50,10 +50,14 @@ Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or loc
 For prune/rollback, --dry-run prints the read-only preflight and steps; it changes nothing and
 does not need --confirm-idle. Changing runs lock each host they cover and keep a phase journal under
 ~/Library/Application Support/t3code-fork/host-runs.
-Every configured host builds its own server from the exact pushed SHA and stages it locally.
-No GitHub release, tag, archive transfer or service restart is part of this command. The existing
-idle-aware Update flow activates the staged version later. Offline or failed hosts are listed and
-must succeed on a later user-triggered Update. Rollback requiring a database restore is refused
+Every configured host builds its own server from the exact pushed SHA and stages it locally,
+except a Windows host whose hosts.json entry opts in with archiveFrom (off unless configured): it
+waits for that sibling's build of the same SHA, verifies the delivered archive and installs it, and
+builds locally whenever the archive cannot be used. That fallback starts only after the sibling's
+build ends, so it adds one full build in series; a Retry after the sibling already staged the SHA
+always falls back, since a staged host keeps no archive. No GitHub release, tag or service restart
+is part of this command. The existing idle-aware Update flow activates the staged version later.
+Offline or failed hosts are listed and must succeed on a later user-triggered Update. Rollback requiring a database restore is refused
 before stopping the service. After pruning a migrated release, fix forward; this tool never writes
 live userdata. service-install moves each host's service onto the launcher of the build staged
 for the pushed origin/main, the one-time local step a launcher protocol change needs.
@@ -179,6 +183,42 @@ async function config(): Promise<ResolvedHostConfig> {
     requireState(
       !contains(p.join(home, "userdata"), raw.service.file),
       "Service file cannot be inside live userdata.",
+    );
+  }
+  for (const [name, raw] of Object.entries(hosts)) {
+    const from = record(raw) ? raw.archiveFrom : undefined;
+    if (from === undefined) {
+      continue;
+    }
+    requireState(
+      record(from) &&
+        Object.keys(from).every((key) =>
+          ["host", "sshFromSource", "nativeManifests"].includes(key),
+        ) &&
+        text(from.host) &&
+        from.host !== name &&
+        Object.hasOwn(hosts, from.host),
+      "archiveFrom.host must name another configured host.",
+    );
+    const source = hosts[from.host];
+    requireState(
+      record(raw) && record(source) && raw.os === "win32" && source.os === "win32",
+      "archiveFrom is supported only between Windows hosts.",
+    );
+    requireState(
+      source.archiveFrom === undefined,
+      "An archiveFrom source must build its own archive.",
+    );
+    requireState(
+      text(from.sshFromSource) && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(from.sshFromSource),
+      "archiveFrom.sshFromSource must be the source host's SSH alias for this host.",
+    );
+    requireState(
+      Array.isArray(from.nativeManifests) &&
+        from.nativeManifests.every(
+          (digest) => typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest),
+        ),
+      "archiveFrom.nativeManifests must list audited SHA-256 manifest digests.",
     );
   }
   return { ...value, repository } as unknown as ResolvedHostConfig;
@@ -323,6 +363,14 @@ interface LocalBuildPlan {
   targetVersion: string;
 }
 
+async function launcherProtocolAt(sha: string) {
+  const match = /^export const SERVICE_LAUNCHER_PROTOCOL = (\d+) as const;$/m.exec(
+    await git("show", `${sha}:apps/server/src/cloud/serviceProtocol.ts`),
+  );
+  requireState(match !== null, "Could not read SERVICE_LAUNCHER_PROTOCOL at the pushed commit.");
+  return Number(match[1]);
+}
+
 async function localBuildPreflight(sha: string, repository: string): Promise<LocalBuildPlan> {
   requireState(/^[a-f0-9]{40}$/.test(sha), "Expected a full lowercase commit SHA.");
   requireState((await git("branch", "--show-current")) === "main", "Mac checkout is not on main.");
@@ -424,6 +472,40 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
   const hosts = Object.keys(cfg.hosts);
   const failures: string[] = [];
   const completed: string[] = [];
+  // Receivers of a sibling's archive (opt-in archiveFrom); everyone else builds as before.
+  const receiversOf = (source: string) =>
+    hosts.filter((name) => cfg.hosts[name]!.archiveFrom?.host === source);
+  const receiving = hosts.some((name) => cfg.hosts[name]!.archiveFrom !== undefined);
+  const buildStep = (name: string): Step => {
+    const from = cfg.hosts[name]!.archiveFrom;
+    return {
+      host: name,
+      phase: "build-and-stage",
+      mutates: true,
+      does: [
+        remoteShown(cfg.hosts[name]!, {
+          repository: cfg.repository,
+          action: "build-and-stage",
+          version: "<nightly>+<requested-sha-12>",
+          sha,
+          ...(receiversOf(name).length > 0
+            ? { deliverTo: receiversOf(name), launcherProtocol: "<at requested sha>" }
+            : {}),
+        }),
+        "build from the exact requested commit on this host, install it as a local pending runtime, and remove the intermediate archive",
+        ...receiversOf(name).map(
+          (receiver) =>
+            `before removing it: if the build used no CPU flags past x86-64-v2 plus AVX and the requested launcher protocol, sftp the archive to ${receiver} (${cfg.hosts[receiver]!.archiveFrom!.sshFromSource})`,
+        ),
+        ...(from === undefined
+          ? []
+          : [
+              `only if the archive from ${from.host} was not used, after ${from.host}'s build ended (one more full build in series); first removes this commit's own deliver-<target> folder if one was left, and no other cache`,
+            ]),
+      ],
+      ifStopped: `${name} may have a partial build cache or a fully staged runtime; inspect that host before retrying.`,
+    };
+  };
   await changing("build-local", hosts, "whole", async (journal) => {
     journal.plan([
       {
@@ -433,21 +515,31 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         does: [`remove stale result ${resultPath}`],
         ifStopped: "The stale result was removed; no host build may have started.",
       },
-      ...hosts.map((name): Step => ({
-        host: name,
-        phase: "build-and-stage",
-        mutates: true,
-        does: [
-          remoteShown(cfg.hosts[name]!, {
-            repository: cfg.repository,
-            action: "build-and-stage",
-            version: "<nightly>+<requested-sha-12>",
-            sha,
-          }),
-          "build from the exact requested commit on this host, install it as a local pending runtime, and remove the intermediate archive",
-        ],
-        ifStopped: `${name} may have a partial build cache or a fully staged runtime; inspect that host before retrying.`,
-      })),
+      ...hosts.flatMap((name): Step[] => {
+        const from = cfg.hosts[name]!.archiveFrom;
+        return from === undefined
+          ? [buildStep(name)]
+          : [
+              {
+                host: name,
+                phase: "try-archive",
+                mutates: true,
+                does: [
+                  remoteShown(cfg.hosts[name]!, {
+                    repository: cfg.repository,
+                    action: "stage-archive",
+                    version: "<nightly>+<requested-sha-12>",
+                    sha,
+                    sha256: `<${from.host} build receipt>`,
+                    launcherProtocol: "<at requested sha>",
+                  }),
+                  `only if ${from.host} built and delivered this exact commit: verify the archive checksum and approved native binary manifest, install it as a local pending runtime, and remove this commit's delivered archive. A refusal changes nothing here and is recorded as done; build-and-stage below then runs`,
+                ],
+                ifStopped: `${name} may hold this commit's delivered archive or a fully staged runtime; a local build or Retry of this commit removes the former.`,
+              },
+              buildStep(name),
+            ];
+      }),
       {
         host: null,
         phase: "write-result",
@@ -458,23 +550,126 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       },
     ]);
     await journal.step(null, "clear-result", () => clearResultFile(resultPath));
-    const plan = await journal.step(null, "preflight", () =>
-      localBuildPreflight(sha, cfg.repository),
-    );
+    const plan = await journal.step(null, "preflight", async () => ({
+      ...(await localBuildPreflight(sha, cfg.repository)),
+      // Delivery is opt-in: an unreadable protocol only disables it, so receivers build locally.
+      launcherProtocol: receiving
+        ? await launcherProtocolAt(sha).catch(() => undefined)
+        : undefined,
+    }));
 
+    const build = async (name: string) => {
+      const deliverTo = receiversOf(name).map((receiver) => ({
+        name: receiver,
+        ssh: cfg.hosts[receiver]!.archiveFrom!.sshFromSource,
+        os: cfg.hosts[receiver]!.os,
+        cacheDir: cfg.hosts[receiver]!.cacheDir,
+      }));
+      console.log(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
+      return journal.step(name, "build-and-stage", () =>
+        remote(cfg.hosts[name]!, cfg.repository, {
+          action: "build-and-stage",
+          version: plan.targetVersion,
+          sha: plan.sha,
+          ...(deliverTo.length > 0 && plan.launcherProtocol !== undefined
+            ? { deliverTo, launcherProtocol: plan.launcherProtocol }
+            : {}),
+        }),
+      );
+    };
     // Each host builds in its own checkout, so one slow host should not hold the others back.
+    const builds = new Map(
+      hosts
+        .filter((name) => cfg.hosts[name]!.archiveFrom === undefined)
+        .map((name) => [name, build(name)] as const),
+    );
+    // Use the source's archive only when it reports a delivery of this exact build; otherwise,
+    // including an offline or failed source, keep the existing local build.
+    const delivered = async (name: string, source: string) => {
+      const result = await builds.get(source)!;
+      requireState(
+        record(result) && result.targetVersion === plan.targetVersion,
+        `${source} returned an unexpected build result.`,
+      );
+      const deliveries: unknown[] = Array.isArray(result.deliveries) ? result.deliveries : [];
+      const delivery = deliveries.find((entry) => record(entry) && entry.name === name);
+      requireState(
+        record(delivery) && delivery.status === "delivered",
+        record(delivery) && typeof delivery.reason === "string"
+          ? `${source} sent nothing: ${delivery.reason}`
+          : `${source} reported no delivery.`,
+      );
+      requireState(
+        typeof delivery.sha256 === "string" &&
+          /^[a-f0-9]{64}$/.test(delivery.sha256) &&
+          plan.launcherProtocol !== undefined &&
+          delivery.launcherProtocol === plan.launcherProtocol,
+        `${source} delivered an archive with an unexpected checksum or launcher protocol.`,
+      );
+      return { sha256: delivery.sha256, launcherProtocol: plan.launcherProtocol };
+    };
+    const receive = async (name: string) => {
+      const from = cfg.hosts[name]!.archiveFrom!;
+      let reason: string;
+      try {
+        const archive = await delivered(name, from.host);
+        console.log(`${name}: installing ${plan.targetVersion} delivered by ${from.host}.`);
+        // A refused or failed install leaves no runtime behind, so the step is done either way and
+        // the journal does not report a failure that the fallback build below then fixes.
+        const outcome = await journal.step(name, "try-archive", async () => {
+          try {
+            return {
+              used: true as const,
+              value: await remote(cfg.hosts[name]!, cfg.repository, {
+                action: "stage-archive",
+                version: plan.targetVersion,
+                sha: plan.sha,
+                ...archive,
+              }),
+            };
+          } catch (error) {
+            return {
+              used: false as const,
+              refused: error instanceof Error ? error.message : String(error),
+            };
+          }
+        });
+        if (outcome.used) {
+          return outcome.value;
+        }
+        reason = outcome.refused;
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error);
+      }
+      const summary = hostFailureReason(reason);
+      console.log(
+        `${name}: archive from ${from.host} not used (${summary}). Building locally now; this fallback started only after ${from.host}'s build ended, so it adds one full build in series.`,
+      );
+      // Lines past the summary (such as a native manifest to approve) follow, bounded like the
+      // remote's own stderr capture.
+      const more = reason
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .filter((line) => {
+          const trimmed = line.trim();
+          return (
+            trimmed !== "" &&
+            trimmed !== summary &&
+            !trimmed.startsWith("** ") &&
+            !/^ssh exited \S+\.$/u.test(trimmed)
+          );
+        })
+        .join("\n");
+      if (more !== "") {
+        console.log(more.length > 16_384 ? `${more.slice(0, 16_384)}\n...` : more);
+      }
+      return build(name);
+    };
+
     await Promise.all(
       hosts.map(async (name) => {
-        const host = cfg.hosts[name]!;
         try {
-          console.log(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
-          const value = await journal.step(name, "build-and-stage", () =>
-            remote(host, cfg.repository, {
-              action: "build-and-stage",
-              version: plan.targetVersion,
-              sha: plan.sha,
-            }),
-          );
+          const value = await (builds.get(name) ?? receive(name));
           requireState(
             record(value) &&
               value.targetVersion === plan.targetVersion &&
@@ -735,11 +930,7 @@ async function serviceInstallPreflight(
 ): Promise<ServiceInstall[]> {
   const sha = (await git("ls-remote", "origin", "refs/heads/main")).split(/\s/)[0] ?? "";
   const plan = await localBuildPreflight(sha, cfg.repository);
-  const match = /^export const SERVICE_LAUNCHER_PROTOCOL = (\d+) as const;$/m.exec(
-    await git("show", `${sha}:apps/server/src/cloud/serviceProtocol.ts`),
-  );
-  requireState(match !== null, "Could not read SERVICE_LAUNCHER_PROTOCOL at the pushed commit.");
-  const launcherProtocol = Number(match[1]);
+  const launcherProtocol = await launcherProtocolAt(sha);
   const work: ServiceInstall[] = [];
   for (const name of selected) {
     const host = cfg.hosts[name]!;

@@ -27,6 +27,21 @@ export interface Host {
     | { kind: "systemd"; unit: string; file: string };
   // A host that cannot download releases itself gets each one from this sibling over SSH.
   stageFrom?: string;
+  // Opt-in: take the Windows archive a sibling builds for the same commit instead of building it.
+  archiveFrom?: ArchiveSource;
+}
+export interface ArchiveSource {
+  host: string;
+  // The alias the source host itself uses to reach this host over SSH.
+  sshFromSource: string;
+  // SHA-256 manifests of bundled native binaries already audited for this host's CPU.
+  nativeManifests: string[];
+}
+export interface ArchiveReceiver {
+  name: string;
+  ssh: string;
+  os: Host["os"];
+  cacheDir: string;
 }
 export interface HostConfig {
   version: 1;
@@ -80,6 +95,7 @@ export interface Request {
     | "rollback"
     | "deliver"
     | "install"
+    | "stage-archive"
     | "service-install";
   version?: string;
   sha?: string;
@@ -89,6 +105,7 @@ export interface Request {
   migrationsUnchanged?: boolean;
   confirmIdle?: boolean;
   launcherProtocol?: number;
+  deliverTo?: ArchiveReceiver[];
 }
 export class Refusal extends Error {
   readonly exitCode: number;
@@ -937,6 +954,7 @@ async function installArchive(
   cache: string,
   archive: string,
   sourceSha?: string,
+  verify?: (extracted: string) => Promise<void>,
 ) {
   requireState(
     sourceSha === undefined || /^[a-f0-9]{40}$/.test(sourceSha),
@@ -973,6 +991,7 @@ async function installArchive(
   await fs.mkdir(extracted);
   await run(tar, ["-xf", archive, "-C", extracted, "--strip-components=1"]);
   await plainFile(path.join(extracted, host.os === "win32" ? "t3.exe" : "t3"));
+  await verify?.(extracted);
   if (sourceSha !== undefined) {
     await fs.writeFile(path.join(extracted, ".fork-source-sha"), `${sourceSha}\n`, {
       flag: "wx",
@@ -1413,6 +1432,15 @@ async function buildArchive(request: Request) {
       /^[a-f0-9]{64}$/.test(result.sha256),
     "Builder did not emit its final archive/hash JSON.",
   );
+  // Older builders report no CPU findings; their archives are never sent to another host. The
+  // builder bounds the list it prints, so the exact count decides portability.
+  const cpuFindings =
+    Array.isArray(result.cpuFindings) &&
+    result.cpuFindings.every((entry) => typeof entry === "string") &&
+    Number.isSafeInteger(result.cpuFindingCount)
+      ? (result.cpuFindings as string[])
+      : undefined;
+  const cpuFindingCount = cpuFindings === undefined ? 1 : Number(result.cpuFindingCount);
   requireState(
     path.dirname(result.archive) === out,
     "Builder archive is outside the named version cache.",
@@ -1426,7 +1454,156 @@ async function buildArchive(request: Request) {
     (await git("status", "--porcelain")) === "" && (await git("rev-parse", "HEAD")) === request.sha,
     "Builder left a dirty or changed checkout.",
   );
-  return result;
+  return {
+    archive: result.archive,
+    sha256: result.sha256,
+    portableCpu: result.portableCpu === true && cpuFindingCount === 0 && cpuFindings?.length === 0,
+    cpuFindingCount,
+    cpuFindings: cpuFindings ?? ["builder reported no CPU flag scan"],
+  };
+}
+type BuiltArchive = Awaited<ReturnType<typeof buildArchive>>;
+type Delivery =
+  | { name: string; status: "refused" | "failed"; reason: string }
+  | {
+      name: string;
+      status: "delivered";
+      archive: string;
+      sha256: string;
+      launcherProtocol: number;
+    };
+async function checkoutLauncherProtocol(checkout: string) {
+  const match = /^export const SERVICE_LAUNCHER_PROTOCOL = (\d+) as const;$/m.exec(
+    await fs.readFile(path.join(checkout, "apps/server/src/cloud/serviceProtocol.ts"), "utf8"),
+  );
+  requireState(
+    match !== null,
+    "Could not read SERVICE_LAUNCHER_PROTOCOL from the build checkout.",
+  );
+  return Number(match[1]);
+}
+// Runs on the source after its own install, before its build cache is removed. A receiver that
+// gets nothing here builds locally, so every refusal is reported, never thrown.
+async function deliverArchive(
+  request: Request,
+  target: string,
+  cache: string,
+  built: BuiltArchive,
+): Promise<Delivery[]> {
+  const receivers = request.deliverTo ?? [];
+  const refuse = (reason: string) =>
+    receivers.map(({ name }): Delivery => ({ name, status: "refused", reason }));
+  if (receivers.length === 0) {
+    return [];
+  }
+  if (!built.portableCpu) {
+    return refuse(
+      `Build flags go past x86-64-v2 plus AVX (${built.cpuFindingCount} finding(s)): ${built.cpuFindings.join("; ")}`,
+    );
+  }
+  let protocol: number;
+  try {
+    protocol = await checkoutLauncherProtocol(request.host.checkout);
+  } catch (error) {
+    return refuse(error instanceof Error ? error.message : String(error));
+  }
+  if (protocol !== request.launcherProtocol) {
+    return refuse(
+      `Build launcher protocol ${protocol} differs from the requested commit's ${String(request.launcherProtocol)}.`,
+    );
+  }
+  const deliveries: Delivery[] = [];
+  for (const to of receivers) {
+    try {
+      requireState(
+        to.os === request.host.os &&
+          /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(to.ssh) &&
+          path.isAbsolute(to.cacheDir),
+        "Invalid archive receiver.",
+      );
+      const name = archiveFile(to.os, target);
+      const remoteCache = path.join(to.cacheDir, deliveryDir(target));
+      // A leftover delivery folder for this same commit fails `mkdir` before anything is
+      // written; the receiver's fallback build of this commit removes only that folder.
+      await sftp(
+        to.ssh,
+        [
+          ["-mkdir", sftpPath(to.os, to.cacheDir)],
+          ["mkdir", sftpPath(to.os, remoteCache)],
+          [
+            "put",
+            built.archive.replaceAll("\\", "/"),
+            sftpPath(to.os, path.join(remoteCache, name)),
+          ],
+        ],
+        cache,
+      );
+      deliveries.push({
+        name: to.name,
+        status: "delivered",
+        archive: name,
+        sha256: built.sha256,
+        launcherProtocol: protocol,
+      });
+    } catch (error) {
+      deliveries.push({
+        name: to.name,
+        status: "failed",
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return deliveries;
+}
+// One summary line first (the coordinator's one-line reason), then what an approval needs.
+// Bounded so the refusal fits the coordinator's 16 KiB stderr capture whole.
+function manifestRefusal(manifest: { digest: string; lines: string[] }, stagedDir: string) {
+  const shown: string[] = [];
+  let bytes = 0;
+  for (const line of manifest.lines) {
+    bytes += Buffer.byteLength(line) + 3;
+    if (bytes > 6 * 1024) {
+      break;
+    }
+    shown.push(`  ${line}`);
+  }
+  const hidden = manifest.lines.length - shown.length;
+  return [
+    `Native binary manifest ${manifest.digest} (${manifest.lines.length} files) is not approved for this host; the delivered archive was not installed.`,
+    "Nothing is trusted automatically. To approve exactly this set, audit each binary below for this host's CPU, then add",
+    `"${manifest.digest}" to this host's archiveFrom.nativeManifests in hosts.json. Any changed binary changes the digest.`,
+    "sha256 and archive path of each binary in the digest:",
+    ...shown,
+    ...(hidden > 0
+      ? [
+          `  ...and ${hidden} more not shown; this host's local build stages the same paths under ${stagedDir}.`,
+        ]
+      : []),
+  ].join("\n");
+}
+// Bundled native binaries besides t3.exe and the resource monitor. t3.exe wraps the same official
+// Node binary a local build uses, and the builder's flag scan covers the resource monitor's CPU
+// baseline. Prebuilt addons keep this digest stable across commits.
+async function nativeManifest(dir: string) {
+  const lines: string[] = [];
+  for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.(node|dll|exe)$/i.test(entry.name)) {
+      continue;
+    }
+    const file = path.join(entry.parentPath, entry.name);
+    const relative = path.relative(dir, file).replaceAll("\\", "/");
+    if (/^(?:t3\.exe|resource-monitor\/[^/]+\/t3-resource-monitor\.exe)$/i.test(relative)) {
+      continue;
+    }
+    lines.push(`${await hashFile(file)}  ${relative}`);
+  }
+  lines.sort();
+  return {
+    digest: createHash("sha256")
+      .update(lines.map((line) => `${line}\n`).join(""))
+      .digest("hex"),
+    lines,
+  };
 }
 // A build normally takes minutes; a holder this old has a reused PID or is hung.
 const HOST_BUILD_MAX_MS = 6 * 60 * 60 * 1000;
@@ -1484,8 +1661,7 @@ async function buildAndStage(request: Request) {
     await unlock();
   }
 }
-async function stageBuild(request: Request) {
-  const { host } = request;
+function stageTarget(request: Request) {
   const target = version(request.version);
   requireState(
     typeof request.sha === "string" && /^[a-f0-9]{40}$/.test(request.sha),
@@ -1495,7 +1671,10 @@ async function stageBuild(request: Request) {
     target.endsWith(`+${request.sha.slice(0, 12)}`),
     "Target runtime does not identify the requested source SHA.",
   );
-
+  return { target, sha: request.sha };
+}
+// Shared by local builds and received archives: whether this exact build is already in place.
+async function stagePreflight(host: Host, target: string, sha: string) {
   const before = await inspect(host);
   requireState(
     before.state.update?.status !== "pending",
@@ -1505,37 +1684,124 @@ async function stageBuild(request: Request) {
     await installed(host, target);
     const installedSha = await installedSourceSha(host, target);
     requireState(
-      installedSha === undefined || installedSha === request.sha,
+      installedSha === undefined || installedSha === sha,
       "The active runtime has a different source SHA marker.",
     );
-    await removeBuildCache(host, target);
     return { targetVersion: target, status: "already-active" };
   }
   requireState(
     isUpdateTarget(target, before.state.activeVersion),
     `Target ${target} is not newer than the active runtime ${before.state.activeVersion}.`,
   );
-
-  const targetDir = path.join(versionsPath(host), target);
-  if (await exists(targetDir)) {
+  if (await exists(path.join(versionsPath(host), target))) {
     await installed(host, target);
     requireState(
-      (await installedSourceSha(host, target)) === request.sha,
+      (await installedSourceSha(host, target)) === sha,
       "The staged runtime exists but cannot be confirmed as this exact source SHA.",
     );
-    await removeBuildCache(host, target);
     return { targetVersion: target, status: "already-staged" };
+  }
+  return undefined;
+}
+async function removeDeliveryCache(host: Host, target: string) {
+  const cache = path.join(host.cacheDir, deliveryDir(version(target)));
+  if (await exists(cache)) {
+    await realDirectory(cache);
+    await fs.rm(cache, { recursive: true });
+  }
+}
+async function stageBuild(request: Request) {
+  const { host } = request;
+  const { target, sha } = stageTarget(request);
+  const nothingSent = (reason: string) =>
+    (request.deliverTo ?? []).map(({ name }): Delivery => ({ name, status: "refused", reason }));
+
+  const done = await stagePreflight(host, target, sha);
+  if (done !== undefined) {
+    await removeBuildCache(host, target);
+    if (host.archiveFrom !== undefined) {
+      await removeDeliveryCache(host, target);
+    }
+    return {
+      ...done,
+      // The source removes its archive once staged, so a Retry of this commit has none to send.
+      deliveries: nothingSent(
+        `the source was ${done.status} for this commit and keeps no archive after staging, so it had nothing to send`,
+      ),
+    };
   }
 
   const cache = path.join(host.cacheDir, target);
   await cacheRoot(host);
   await removeBuildCache(host, target);
+  if (host.archiveFrom !== undefined) {
+    // Building locally means this commit's delivered archive was not used. Only its own
+    // deliver-<target> folder is removed; other versions' caches are left alone.
+    await removeDeliveryCache(host, target);
+  }
   try {
     const result = await buildArchive(request);
-    await installArchive(host, target, cache, result.archive, request.sha);
-    return { targetVersion: target, status: "staged" };
+    await installArchive(host, target, cache, result.archive, sha);
+    return {
+      targetVersion: target,
+      status: "staged",
+      deliveries: await deliverArchive(request, target, cache, result),
+    };
   } finally {
     await fs.rm(cache, { recursive: true, force: true });
+  }
+}
+// Runs on an opted-in receiver after its source delivered the archive for the exact commit.
+// Any refusal leaves the host unchanged so the coordinator can fall back to a local build.
+async function stageArchive(request: Request) {
+  const unlock = await lockHostBuild(request.host);
+  try {
+    return await installReceivedArchive(request);
+  } finally {
+    await unlock();
+  }
+}
+async function installReceivedArchive(request: Request) {
+  const { host } = request;
+  const from = host.archiveFrom;
+  requireState(from !== undefined, "This host is not configured to receive archives.");
+  const { target, sha } = stageTarget(request);
+  const sha256 = request.sha256;
+  requireState(
+    typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256),
+    "Missing delivered archive checksum.",
+  );
+  // The coordinator already matched the source checkout's launcher protocol to the commit's.
+  // Like a local build, staging never compares it with this host's running launcher: activation
+  // and service-install own that step, and a refusal here would only rebuild the same commit.
+  requireState(
+    Number.isSafeInteger(request.launcherProtocol),
+    "The delivery request carries no launcher protocol for this commit.",
+  );
+  const cache = path.join(host.cacheDir, deliveryDir(target));
+  try {
+    const done = await stagePreflight(host, target, sha);
+    if (done !== undefined) {
+      return done;
+    }
+    await realDirectory(host.cacheDir);
+    await realDirectory(cache);
+    const archive = path.join(cache, archiveFile(host.os, target));
+    await plainFile(archive);
+    requireState(
+      (await hashFile(archive)) === sha256,
+      "Delivered archive differs from the source build's checksum.",
+    );
+    await installArchive(host, target, cache, archive, sha, async (extracted) => {
+      const manifest = await nativeManifest(extracted);
+      requireState(
+        from.nativeManifests.includes(manifest.digest),
+        manifestRefusal(manifest, path.join(versionsPath(host), target)),
+      );
+    });
+    return { targetVersion: target, status: "staged", from: from.host };
+  } finally {
+    await removeDeliveryCache(host, target);
   }
 }
 // Moves the service onto a staged build's own launcher: the local step a launcher protocol
@@ -1650,6 +1916,8 @@ export async function runHost(request: Request) {
       return deliver(request);
     case "install":
       return install(request);
+    case "stage-archive":
+      return stageArchive(request);
     case "service-install":
       return serviceInstall(request);
     case "remove-cache": {

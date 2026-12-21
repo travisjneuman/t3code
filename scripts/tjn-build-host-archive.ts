@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import * as fs from "node:fs/promises";
+import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -61,6 +62,137 @@ async function exists(target: string): Promise<boolean> {
     }
     throw error;
   }
+}
+
+// A host may take another host's archive only if nothing here asks a compiler for more than
+// x86-64-v2 plus AVX (and the XSAVE that AVX needs). Everything newer is a finding, including
+// AES and PCLMUL, which some AVX CPUs lack. Prebuilt native addons are audited separately by the
+// receiving host's approved manifest.
+const ALLOWED_CPUS = new Set(["x86-64", "x86-64-v2"]);
+const ALLOWED_RUST_FEATURES = new Set([
+  "crt-static",
+  "fxsr",
+  "sse",
+  "sse2",
+  "sse3",
+  "ssse3",
+  "sse4.1",
+  "sse4.2",
+  "popcnt",
+  "cmpxchg16b",
+  "sahf",
+  "avx",
+  "xsave",
+]);
+const ALLOWED_MSVC_ARCH = new Set(["ia32", "sse", "sse2", "sse4.2", "avx"]);
+// GCC/Clang ISA switches past that baseline; `-mno-*` only removes features and never matches.
+const NEWER_ISA_SWITCH = new RegExp(
+  String.raw`(?<![\w-])-m(?:avx(?:2|512\w*|10[\w.-]*|vnni\w*|ifma|neconvert)|amx[\w-]*|apxf?|evex512` +
+    String.raw`|fma4?|f16c|bmi2?|lzcnt|abm|movbe|sha(?:512)?|adx|rdseed|rdrnd|rdpid|vaes|vpclmulqdq` +
+    String.raw`|gfni|aes|pclmul|xop|tbm|sse4a|fsgsbase|clflushopt|clwb|clzero|mwaitx|prfchw|prefetchwt1|xsaveopt|xsavec|xsaves|pku` +
+    String.raw`|sgx|waitpkg|movdiri|movdir64b|enqcmd|serialize|tsxldtrk|uintr|hreset|widekl|kl` +
+    String.raw`|cmpccxadd|raoint|prefetchi|sm3|sm4|usermsr|wbnoinvd|rtm|hle|3dnow\w*)(?![\w.-])`,
+  "giu",
+);
+function cpuFlagFindings(source: string, text: string): string[] {
+  const findings: string[] = [];
+  for (const [, cpu] of text.matchAll(/target[-_]cpu\s*=\s*"?([\w.-]+)/giu)) {
+    if (!ALLOWED_CPUS.has(cpu!.toLowerCase())) {
+      findings.push(`${source}: target-cpu=${cpu}`);
+    }
+  }
+  for (const [, features] of text.matchAll(/target[-_]feature\s*=\s*"?([^"'\s\]\x1f]+)/giu)) {
+    for (const feature of features!.split(",")) {
+      // Rust treats an unsigned feature as enabled; only `-name` removes one.
+      const name = feature.replace(/^\+/u, "").toLowerCase();
+      if (!feature.startsWith("-") && name !== "" && !ALLOWED_RUST_FEATURES.has(name)) {
+        findings.push(`${source}: target-feature=${feature}`);
+      }
+    }
+  }
+  for (const [, cpu] of text.matchAll(/(?<![\w-])-march=([\w.-]+)/gu)) {
+    if (!ALLOWED_CPUS.has(cpu!.toLowerCase())) {
+      findings.push(`${source}: -march=${cpu}`);
+    }
+  }
+  // MSVC and clang-cl take `/arch:` and `-arch:` alike (AVX2, AVX512, AVX10.x, ...).
+  for (const [flag, arch] of text.matchAll(/(?<![\w./-])[-/]arch:([\w.]+)/giu)) {
+    if (!ALLOWED_MSVC_ARCH.has(arch!.toLowerCase())) {
+      findings.push(`${source}: ${flag}`);
+    }
+  }
+  for (const [flag] of text.matchAll(NEWER_ISA_SWITCH)) {
+    findings.push(`${source}: ${flag}`);
+  }
+  return findings;
+}
+
+// The coordinator reads only the last 16 KiB of the build log, and shell stderr can follow this
+// script's final JSON line; a few KiB of findings keeps that line whole. The count is exact, so
+// truncation never turns a refusal into a portable build.
+const FINDINGS_JSON_BUDGET = 4 * 1024;
+const FINDING_MAX_CHARS = 300;
+function boundFindings(findings: string[]) {
+  const unique = [...new Set(findings)];
+  const kept: string[] = [];
+  let bytes = 2;
+  for (const finding of unique) {
+    const entry =
+      finding.length > FINDING_MAX_CHARS ? `${finding.slice(0, FINDING_MAX_CHARS)}...` : finding;
+    const size = Buffer.byteLength(JSON.stringify(entry)) + 1;
+    // Leaves room for the omission note below.
+    if (bytes + size > FINDINGS_JSON_BUDGET - 64) {
+      break;
+    }
+    kept.push(entry);
+    bytes += size;
+  }
+  if (kept.length < unique.length) {
+    kept.push(`${unique.length - kept.length} more CPU flag findings not shown`);
+  }
+  return { count: unique.length, findings: kept };
+}
+
+// Reads what Cargo and the C/C++ toolchains would apply to this build: the RUSTFLAGS family,
+// compiler flag variables and every Cargo config file Cargo loads from the repository root.
+async function scanCpuFlags(env: NodeJS.ProcessEnv, rustTarget: string): Promise<string[]> {
+  const variables = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+    `CARGO_TARGET_${rustTarget.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`,
+    "CL",
+    "_CL_",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CPPFLAGS",
+  ];
+  const findings = variables.flatMap((name) => cpuFlagFindings(name, env[name] ?? ""));
+  const configDirs = [env.CARGO_HOME ?? path.join(homedir(), ".cargo")];
+  for (let dir = path.resolve(repoRoot); ; dir = path.dirname(dir)) {
+    configDirs.push(path.join(dir, ".cargo"));
+    if (path.dirname(dir) === dir) {
+      break;
+    }
+  }
+  for (const dir of configDirs) {
+    for (const name of ["config.toml", "config"]) {
+      const file = path.join(dir, name);
+      let text: string;
+      try {
+        text = await fs.readFile(file, "utf8");
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        // An unreadable config may hold flags: refuse portability, but never fail this build.
+        if (code !== "ENOENT" && code !== "ENOTDIR") {
+          findings.push(`${file}: unreadable (${code ?? "error"})`);
+        }
+        continue;
+      }
+      findings.push(...cpuFlagFindings(file, text));
+    }
+  }
+  return findings;
 }
 
 async function main() {
@@ -192,6 +324,7 @@ async function main() {
   const failures: unknown[] = [];
   let started = false;
   let sha256: string | undefined;
+  let cpuFindings: string[] | undefined;
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
   try {
@@ -243,6 +376,7 @@ async function main() {
     };
     delete env.T3CODE_PACK_EXE;
     delete env.T3CODE_PACK_EXE_TARGET;
+    cpuFindings = await scanCpuFlags(env, rustTarget);
 
     async function vp(args: string[]) {
       if (platform === "win") {
@@ -366,9 +500,20 @@ async function main() {
     );
   }
   requireState(sha256, "Build did not produce an archive checksum.");
+  requireState(cpuFindings, "Build did not scan its CPU flags.");
   // This must remain the final stdout line: the coordinator reads it from its
   // build log, checks the local archive checksum, installs it, and removes the build cache.
-  console.log(JSON.stringify({ archive, sha256 }));
+  // portableCpu gates whether another host may take this archive; it never fails this build.
+  const bounded = boundFindings(cpuFindings);
+  console.log(
+    JSON.stringify({
+      archive,
+      sha256,
+      portableCpu: bounded.count === 0,
+      cpuFindingCount: bounded.count,
+      cpuFindings: bounded.findings,
+    }),
+  );
 }
 
 main().catch((error: unknown) => {
