@@ -149,6 +149,47 @@ the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce sa
   fails or is refused, the receiver fails closed without building locally and without changing the
   source's installed runtime or discarding leftovers.
 
+- **Targeted receiver staging (`stage-host`):** to stage one Windows `archiveFrom` receiver that
+  has `requireArchive: true` without running a fleet-wide `build-local`, touching other hosts,
+  restarting or activating any service, or modifying desktop receipts
+  (`host-fleet-build-result.json` / `host-services-result.json`), run:
+
+  ```sh
+  node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
+  ```
+
+  - **Scope & locks:** refuses any host that is not a Windows `archiveFrom` receiver with
+    `requireArchive: true`. Locks only the receiver and its `archiveFrom.host` source via the
+    Mac-side `host-runs` lock/journal (`beginRun`); no other configured host is locked or contacted.
+  - **Preflight & provenance:** runs `localBuildPreflight` (requiring `<full-sha>` to be the current
+    pushed `origin/main`, the Mac checkout to be on `main`, shipped host scripts/shared files to
+    match `<full-sha>`, and the merged upstream lightweight nightly tag to match `upstream`) and
+    validates `SERVICE_LAUNCHER_PROTOCOL` at `<full-sha>` (failing closed if unreadable/invalid).
+    The source builds from its clean pinned checkout at `<full-sha>` with
+    `T3CODE_FORK_BUILD=<sha-12>` and CPU portability/protocol checks; the target verifies the exact
+    receipt archive name, SHA-256 checksum, launcher protocol, and approved
+    `archiveFrom.nativeManifests` digest, then writes `.fork-source-sha` (`<full-sha>`) and
+    `.install-complete` into `runtime/versions/<nightly>+<sha-12>` — the same provenance `build-local`
+    writes so later update activation or `service-install` confirms the exact commit.
+  - **Execution:** runs `check-staged` on the target first (skipping cleanly when the exact commit
+    is already staged or active, and refusing any leftover `<cacheDir>/deliver-<target>` folder
+    without deleting it). When the target is `not-staged` with no leftover cache, calls
+    `build-for-delivery` on the source host to build into an ephemeral
+    `build-for-delivery-<target>-<uuid>` scratch directory solely for SFTP delivery
+    to that single target (leaving the source host's installed runtimes, service state, and
+    leftovers untouched), validates the exact delivery receipt and surfaces any `cleanupWarning` on
+    stderr and in the final JSON line, then runs `stage-archive` on the target with no local
+    fallback.
+  - **Holds & failure modes:** fails closed without local fallback or activation if `<host>` is not
+    an eligible strict Windows receiver, either Mac-side or host-side lock is held, `origin/main` or
+    shipped files differ from `<full-sha>`, `SERVICE_LAUNCHER_PROTOCOL` is missing/invalid, the
+    source or target has a pending update or the target has a newer active version, a leftover
+    `deliver-<target>` folder exists, the source refuses delivery (CPU flags or launcher protocol
+    mismatch), SFTP fails, the receipt/checksum/protocol disagrees, or `stage-archive` rejects an
+    unapproved native binary manifest (printing the digest and binary list for manual CPU audit).
+    Staged is not active; activation remains separate via the idle-aware Update flow or
+    `service-install` when a launcher protocol change requires it.
+
 The coordinator attempts every configured host even if another host is unavailable. It names hosts
 that are offline or fail to build or stage. Any such failure exits unsuccessfully and leaves no success
 result file, even if other hosts completed. **Retry** builds the checkout's current commit, normally
@@ -220,9 +261,10 @@ archive smoke script. Output must stay outside the checkout; temporary builder s
 the supplied output directory rather than the system temp directory. The archive exists only long
 enough for the same host to install it into its local runtime directory and, when another Windows
 host opted in via `archiveFrom` and portability checks pass, to deliver it over SFTP before the
-build cache is removed (or, during a `requireArchive: true` Retry redelivery, inside an ephemeral
-`redeliver-<target>-<uuid>` scratch directory solely for SFTP delivery without reinstalling the
-source, removed right after).
+build cache is removed (or, during a `requireArchive: true` Retry redelivery or targeted
+`stage-host` `build-for-delivery`, inside an ephemeral `redeliver-<target>-<uuid>` or
+`build-for-delivery-<target>-<uuid>` scratch directory solely for SFTP delivery
+without reinstalling the source, removed right after).
 
 ## Release source and mirrors
 
@@ -268,9 +310,9 @@ merge.
 `status` reports host runtimes and service state, host-run locks and journals, and any legacy fork
 release metadata. Each run holds a per-host lock and a phase journal under
 `~/Library/Application Support/t3code-fork/host-runs`. A run stopped by a shutdown, logout or kill
-keeps its locks and records the signal. The next `build-local` (or **Retry**) reclaims them by
-itself: each host re-checks its own state, and a host-side lock keeps a rerun from deleting the cache
-of a build that an orphaned run left going. A lock counts as live only while its PID still runs
+keeps its locks and records the signal. The next `build-local` (or **Retry**) or `stage-host`
+reclaims them by itself: each host re-checks its own state, and a host-side lock keeps a rerun from
+deleting the cache of a build that an orphaned run left going. A lock counts as live only while its PID still runs
 since the current boot, so a restart never leaves a reused PID holding it. An interrupted `prune` or
 `rollback` still refuses until its journal has been read, because a service may be stopped.
 

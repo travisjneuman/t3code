@@ -43,6 +43,7 @@ const SERVICES_RESULT_FILE = NodePath.join(
   "host-services-result.json",
 );
 const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
+       node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
        node scripts/tjn-hosts.ts status
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
@@ -68,7 +69,13 @@ verifies and stages that archive. A first failed transfer never retries automati
 leftover delivery cache, missing, unapproved, refused, or failed archive, or invalid protocol fails
 closed instead of building locally. No GitHub release, tag or service restart
 is part of this command. The existing idle-aware Update flow activates the staged version later.
-Offline or failed hosts are listed and must succeed on a later user-triggered Update. Rollback requiring a database restore is refused
+Offline or failed hosts are listed and must succeed on a later user-triggered Update.
+stage-host stages one Windows archiveFrom receiver configured with requireArchive: true for the
+exact pushed SHA: it locks only its source and target hosts, runs check-staged on the target first
+(skipping if already staged/active and refusing any leftover deliver-<target> cache), asks the
+source to build-for-delivery from its clean pinned checkout into ephemeral scratch without modifying
+the source's installed runtimes, and validates and stages that archive on the target with no local
+fallback, no activation, no other hosts, and without touching desktop result receipts. Rollback requiring a database restore is refused
 before stopping the service. After pruning a migrated release, fix forward; this tool never writes
 live userdata. service-install moves each host's service onto the launcher of the build staged
 for the pushed origin/main, the one-time local step a launcher protocol change needs.
@@ -1105,6 +1112,298 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
   });
 }
 
+async function stageHost(cfg: ResolvedHostConfig, targetName: string, sha: string) {
+  requireState(Object.hasOwn(cfg.hosts, targetName), "Unknown configured host.");
+  const targetHost = cfg.hosts[targetName]!;
+  const from = targetHost.archiveFrom;
+  requireState(
+    targetHost.os === "win32" && from !== undefined && targetHost.requireArchive === true,
+    `${targetName}: stage-host is supported only for Windows archiveFrom receivers with requireArchive: true.`,
+  );
+  const sourceName = from.host;
+  requireState(
+    Object.hasOwn(cfg.hosts, sourceName),
+    `${targetName}: archiveFrom source ${sourceName} is not a configured host.`,
+  );
+  const sourceHost = cfg.hosts[sourceName]!;
+  requireState(
+    sourceHost.os === "win32" &&
+      sourceHost.archiveFrom === undefined &&
+      sourceHost.requireArchive !== true,
+    `${targetName}: archiveFrom source ${sourceName} is not a valid Windows archive builder.`,
+  );
+
+  const strictPrefix = `${targetName}: archive required from ${sourceName} (local fallback disabled): `;
+  const stageError = (detail: string, guidance?: string, exitCode = 3) => {
+    const summary = hostFailureReason(detail);
+    const more = extraFailureLines(detail, summary);
+    const parts = [
+      `${strictPrefix}${summary}`,
+      ...(more === "" ? [] : [more]),
+      ...(guidance === undefined ? [] : [guidance]),
+    ];
+    return new Refusal(parts.join("\n"), exitCode);
+  };
+  const errorExitCode = (error: unknown) =>
+    error instanceof Refusal && error.exitCode !== 255 ? error.exitCode : 1;
+
+  await changing("stage-host", [sourceName, targetName], "whole", async (journal) => {
+    const plan = await journal.step(null, "preflight", async () => {
+      const built = await localBuildPreflight(sha, cfg.repository);
+      const launcherProtocol = await launcherProtocolAt(sha);
+      return { ...built, launcherProtocol };
+    });
+
+    const receiverDeliveryPath = hostPath(targetHost).join(
+      targetHost.cacheDir,
+      deliveryDir(plan.targetVersion),
+    );
+    const expectedArchive = archiveName(plan.targetVersion, "win32-x64");
+
+    journal.plan([
+      {
+        host: targetName,
+        phase: "check-staged",
+        mutates: false,
+        does: [
+          remoteShown(targetHost, {
+            repository: cfg.repository,
+            action: "check-staged",
+            version: plan.targetVersion,
+            sha: plan.sha,
+          }),
+          `confirm whether ${targetName} already staged or activated ${plan.targetVersion} and refuse any leftover ${receiverDeliveryPath}`,
+        ],
+        ifStopped: "Read-only; nothing was changed.",
+      },
+    ]);
+
+    const checked = await journal.step(targetName, "check-staged", async () => {
+      let value: unknown;
+      try {
+        value = await remote(targetHost, cfg.repository, {
+          action: "check-staged",
+          version: plan.targetVersion,
+          sha: plan.sha,
+        });
+      } catch (error) {
+        throw stageError(
+          error instanceof Error ? error.message : String(error),
+          `Could not confirm whether ${targetName} already staged ${plan.targetVersion}. Nothing was changed and no local fallback build was run; once ${targetName} is reachable and ready, retry stage-host (if ${receiverDeliveryPath} exists, verify no transfer is still running and nothing needed is inside, then remove only that folder before retrying).`,
+          errorExitCode(error),
+        );
+      }
+      requireState(
+        record(value) && value.targetVersion === plan.targetVersion,
+        `${targetName}: host returned an unexpected staged-state check result.`,
+      );
+      if (value.status === "already-staged" || value.status === "already-active") {
+        return { kind: "already-done" as const, status: value.status };
+      }
+      const deliveryCacheExists = value.deliveryCacheExists;
+      requireState(
+        value.status === "not-staged" && typeof deliveryCacheExists === "boolean",
+        `${targetName}: host returned an unexpected staged-state check result.`,
+      );
+      if (deliveryCacheExists) {
+        throw stageError(
+          `leftover delivery folder ${receiverDeliveryPath} already exists and blocks staging.`,
+          `This host has not staged ${plan.targetVersion}; verify no transfer is still running and nothing needed is inside ${receiverDeliveryPath}, then remove only that folder before retrying stage-host. No change to ${sourceName}'s installed runtime is needed.`,
+        );
+      }
+      return { kind: "not-staged" as const };
+    });
+
+    if (checked.kind === "already-done") {
+      writeOut(`${targetName}: ${checked.status} ${plan.targetVersion}; skipped.`);
+      writeOut(
+        JSON.stringify({
+          host: targetName,
+          source: sourceName,
+          commit: plan.sha,
+          targetVersion: plan.targetVersion,
+          status: checked.status,
+        }),
+      );
+      return;
+    }
+
+    journal.plan([
+      {
+        host: sourceName,
+        phase: "build-for-delivery",
+        mutates: true,
+        does: [
+          remoteShown(sourceHost, {
+            repository: cfg.repository,
+            action: "build-for-delivery",
+            version: plan.targetVersion,
+            sha: plan.sha,
+            launcherProtocol: plan.launcherProtocol,
+            deliverTo: [targetName],
+          }),
+          `build ${plan.targetVersion} from the clean pinned checkout at ${plan.sha} into ephemeral scratch without modifying ${sourceName}'s installed runtimes, verify CPU portability and launcher protocol ${plan.launcherProtocol}, sftp ${expectedArchive} to ${targetName} (${from.sshFromSource}), and remove only its own scratch`,
+        ],
+        ifStopped: `${sourceName} may hold an ephemeral build-for-delivery-${plan.targetVersion}-* scratch directory under ${sourceHost.cacheDir} and ${targetName} may hold ${receiverDeliveryPath}; ${sourceName}'s installed runtimes were not modified. Inspect before retrying.`,
+      },
+      {
+        host: targetName,
+        phase: "stage-archive",
+        mutates: true,
+        does: [
+          remoteShown(targetHost, {
+            repository: cfg.repository,
+            action: "stage-archive",
+            version: plan.targetVersion,
+            sha: plan.sha,
+            sha256: `<${sourceName} build-for-delivery receipt>`,
+            launcherProtocol: plan.launcherProtocol,
+          }),
+          `verify the delivered archive checksum and approved native binary manifest, install ${plan.targetVersion} as a local pending runtime without activation or local fallback, and remove ${receiverDeliveryPath}`,
+        ],
+        ifStopped: `${targetName} may hold ${receiverDeliveryPath} or a fully staged runtime; inspect both ${sourceName} and ${targetName} before retrying (local fallback is disabled).`,
+      },
+    ]);
+
+    writeOut(
+      `${sourceName}: building ${plan.targetVersion} from ${plan.sha} for delivery to ${targetName}.`,
+    );
+    const delivered = await journal.step(sourceName, "build-for-delivery", async () => {
+      let result: unknown;
+      try {
+        result = await remote(sourceHost, cfg.repository, {
+          action: "build-for-delivery",
+          version: plan.targetVersion,
+          sha: plan.sha,
+          launcherProtocol: plan.launcherProtocol,
+          deliverTo: [
+            {
+              name: targetName,
+              ssh: from.sshFromSource,
+              os: targetHost.os,
+              cacheDir: targetHost.cacheDir,
+            },
+          ],
+        });
+      } catch (error) {
+        throw stageError(
+          error instanceof Error ? error.message : String(error),
+          `Archive build-for-delivery on ${sourceName} failed. Resolve the error on ${sourceName} (and if ${receiverDeliveryPath} exists on ${targetName} after an interrupted transfer, verify no transfer is still running and nothing needed is inside before removing only that folder), then retry stage-host. No local fallback build was run and ${sourceName}'s installed runtime was not modified.`,
+          errorExitCode(error),
+        );
+      }
+      requireState(
+        record(result) &&
+          result.targetVersion === plan.targetVersion &&
+          result.status === "built-for-delivery" &&
+          Array.isArray(result.deliveries),
+        `${sourceName} returned an unexpected build-for-delivery result.`,
+      );
+      const cleanupWarning = result.cleanupWarning;
+      requireState(
+        cleanupWarning === undefined || (text(cleanupWarning) && cleanupWarning.trim().length > 0),
+        `${sourceName} returned an unexpected build-for-delivery result.`,
+      );
+      if (cleanupWarning !== undefined) {
+        writeErr(`${sourceName}: ${cleanupWarning}`);
+      }
+      const deliveries: unknown[] = result.deliveries;
+      const delivery = deliveries[0];
+      if (deliveries.length !== 1 || !record(delivery) || delivery.name !== targetName) {
+        throw stageError(
+          `${sourceName} returned an unexpected delivery receipt for ${targetName}.`,
+          `Inspect ${receiverDeliveryPath} on ${targetName} before retrying stage-host; no local fallback build was run and ${sourceName}'s installed runtime was not modified.`,
+        );
+      }
+      if (delivery.status === "delivered") {
+        const sha256 = delivery.sha256;
+        if (
+          delivery.archive !== expectedArchive ||
+          typeof sha256 !== "string" ||
+          !/^[a-f0-9]{64}$/.test(sha256) ||
+          delivery.launcherProtocol !== plan.launcherProtocol
+        ) {
+          throw stageError(
+            `${sourceName} delivered an archive with an unexpected receipt, checksum, or launcher protocol.`,
+            `Inspect ${receiverDeliveryPath} on ${targetName} before retrying stage-host; no local fallback build was run and ${sourceName}'s installed runtime was not modified.`,
+          );
+        }
+        return {
+          sha256,
+          launcherProtocol: plan.launcherProtocol,
+          ...(cleanupWarning === undefined ? {} : { cleanupWarning }),
+        };
+      }
+      const deliveryReason =
+        typeof delivery.reason === "string" && delivery.reason.trim() !== ""
+          ? `${sourceName} sent nothing: ${delivery.reason}`
+          : `${sourceName} reported no delivery for ${targetName}.`;
+      const deliveryStatus =
+        delivery.status === "refused" || delivery.status === "failed"
+          ? delivery.status
+          : ("missing" as const);
+      const rawCacheState = delivery.deliveryCacheState;
+      const deliveryCacheState =
+        rawCacheState === "cleaned" ||
+        rawCacheState === "may-remain" ||
+        rawCacheState === "preexisting-or-unreachable"
+          ? rawCacheState
+          : undefined;
+      const guidance =
+        deliveryStatus === "refused"
+          ? `${sourceName} refused archive delivery (nothing was written to ${receiverDeliveryPath}). Resolve the refusal on ${sourceName} before retrying stage-host, or push a newer commit. No local fallback build was run and ${sourceName}'s installed runtime was not modified.`
+          : deliveryStatus === "failed" && deliveryCacheState === "cleaned"
+            ? `Archive delivery from ${sourceName} failed and the partial delivery folder at ${receiverDeliveryPath} was cleaned up automatically. Retry stage-host once the transfer issue is resolved. No local fallback build was run and ${sourceName}'s installed runtime was not modified.`
+            : `Archive delivery from ${sourceName} did not complete. Once ${targetName} is reachable, inspect ${receiverDeliveryPath} (if it exists, verify no transfer is still running and nothing needed is inside, then remove only that folder) before retrying stage-host. No local fallback build was run and ${sourceName}'s installed runtime was not modified.`;
+      throw stageError(deliveryReason, guidance, deliveryStatus === "failed" ? 1 : 3);
+    });
+
+    writeOut(`${targetName}: installing ${plan.targetVersion} delivered by ${sourceName}.`);
+    const staged = await journal.step(targetName, "stage-archive", async () => {
+      let value: unknown;
+      try {
+        value = await remote(targetHost, cfg.repository, {
+          action: "stage-archive",
+          version: plan.targetVersion,
+          sha: plan.sha,
+          sha256: delivered.sha256,
+          launcherProtocol: delivered.launcherProtocol,
+        });
+      } catch (error) {
+        throw stageError(
+          error instanceof Error ? error.message : String(error),
+          `Staging the delivered archive failed on ${targetName}. Resolve the error above (if ${receiverDeliveryPath} still exists after an interruption or unexpected contents, verify no transfer is still running and nothing needed is inside, then remove only that folder), then retry stage-host, or push a newer commit. No local fallback build was run and ${sourceName}'s installed runtime was not modified.`,
+          errorExitCode(error),
+        );
+      }
+      requireState(
+        record(value) &&
+          value.targetVersion === plan.targetVersion &&
+          (value.status === "staged" ||
+            value.status === "already-staged" ||
+            value.status === "already-active") &&
+          (value.status !== "staged" || value.from === sourceName),
+        `${targetName}: host returned an unexpected stage-archive result.`,
+      );
+      return value;
+    });
+
+    writeOut(`${targetName}: ${String(staged.status)} ${plan.targetVersion}.`);
+    writeOut(
+      JSON.stringify({
+        host: targetName,
+        source: sourceName,
+        commit: plan.sha,
+        targetVersion: plan.targetVersion,
+        status: staged.status,
+        ...(delivered.cleanupWarning === undefined
+          ? {}
+          : { cleanupWarning: delivered.cleanupWarning }),
+      }),
+    );
+  });
+}
+
 // A remote failure reads `ssh exited N.` then the host's own error; the summary keeps the latter
 // on one line, since the desktop shows only the last line of this run's output.
 // OpenSSH prints notices such as the post-quantum key exchange warning as `** ` lines.
@@ -1515,13 +1814,15 @@ async function main() {
     const arg = args.shift()!;
     const changingCommand =
       command === "prune" || command === "rollback" || command === "service-install";
+    const expectsHost = changingCommand || command === "stage-host";
+    const expectsSha = command === "build-local" || command === "stage-host";
     if (arg === "--all" && (command === "prune" || command === "service-install") && !all) {
       all = true;
     } else if (arg === "--confirm-idle" && changingCommand && !idle) {
       idle = true;
     } else if (arg === "--dry-run" && changingCommand && !dryRun) {
       dryRun = true;
-    } else if (arg === "--expect-sha" && command === "build-local" && !expectSha) {
+    } else if (arg === "--expect-sha" && expectsSha && !expectSha) {
       expectSha = args.shift();
       if (!expectSha || !/^[a-f0-9]{40}$/.test(expectSha)) {
         throw new Refusal("--expect-sha needs a full commit SHA.\n" + USAGE, 2);
@@ -1536,7 +1837,7 @@ async function main() {
       if (!target || target.startsWith("-")) {
         throw new Refusal("--to needs an exact version.\n" + USAGE, 2);
       }
-    } else if (!arg.startsWith("-") && changingCommand && !hostName) {
+    } else if (!arg.startsWith("-") && expectsHost && !hostName) {
       hostName = arg;
     } else {
       throw new Refusal(USAGE, 2);
@@ -1546,11 +1847,18 @@ async function main() {
     command === "prune" || command === "rollback" || command === "service-install";
   if (
     !command ||
-    !["build-local", "status", "prune", "rollback", "service-install", "services-update"].includes(
-      command,
-    ) ||
+    ![
+      "build-local",
+      "stage-host",
+      "status",
+      "prune",
+      "rollback",
+      "service-install",
+      "services-update",
+    ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
-    (command === "build-local" && !expectSha)
+    (command === "build-local" && !expectSha) ||
+    (command === "stage-host" && (!hostName || !expectSha))
   ) {
     throw new Refusal(USAGE, 2);
   }
@@ -1574,6 +1882,10 @@ async function main() {
   if (command === "build-local") {
     const selectedResultFile = resultFile(requestedResultFile);
     await buildLocal(cfg, expectSha!, selectedResultFile);
+    return;
+  }
+  if (command === "stage-host") {
+    await stageHost(cfg, hostName!, expectSha!);
     return;
   }
   if (command === "status") {

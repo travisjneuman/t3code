@@ -95,6 +95,7 @@ export interface Request {
     | "inspect"
     | "build-and-stage"
     | "redeliver-archive"
+    | "build-for-delivery"
     | "check-staged"
     | "remove-cache"
     | "prune"
@@ -1932,11 +1933,13 @@ async function installReceivedArchive(request: Request) {
     }
   }
 }
-// Runs on an archive source on a later Retry when it already staged or activated this exact
-// commit, rebuilding into ephemeral scratch for deliverArchive without modifying existing
-// installs or discarding leftovers.
+// Runs on an archive source: `redeliver-archive` rebuilds into ephemeral scratch on a later Retry
+// when this host already staged or activated the exact commit; `build-for-delivery` builds into
+// ephemeral scratch for one receiver even before staging here, without changing local installs.
 async function redeliverArchive(request: Request) {
   const { host } = request;
+  const buildForDelivery = request.action === "build-for-delivery";
+  const operation = buildForDelivery ? "build-for-delivery" : "redelivery";
   requireState(
     host.requireArchive === undefined || typeof host.requireArchive === "boolean",
     "Invalid requireArchive configuration.",
@@ -1945,16 +1948,23 @@ async function redeliverArchive(request: Request) {
     host.archiveFrom === undefined && host.requireArchive !== true,
     "This host is not configured as an archive source.",
   );
-  requireState(host.os === "win32", "Archive redelivery is supported only on Windows hosts.");
+  requireState(
+    host.os === "win32",
+    buildForDelivery
+      ? "Archive build-for-delivery is supported only on Windows hosts."
+      : "Archive redelivery is supported only on Windows hosts.",
+  );
   const { target, sha } = stageTarget(request);
   requireState(
     Number.isSafeInteger(request.launcherProtocol) && Number(request.launcherProtocol) >= 3,
-    "The redelivery request carries no valid launcher protocol for this commit.",
+    `The ${operation} request carries no valid launcher protocol for this commit.`,
   );
   const receivers = request.deliverTo;
   requireState(
-    Array.isArray(receivers) && receivers.length > 0,
-    "The redelivery request names no receivers.",
+    Array.isArray(receivers) && (buildForDelivery ? receivers.length === 1 : receivers.length > 0),
+    buildForDelivery
+      ? "The build-for-delivery request must name exactly one receiver."
+      : "The redelivery request names no receivers.",
   );
   const seen = new Set<string>();
   for (const to of receivers) {
@@ -1971,22 +1981,39 @@ async function redeliverArchive(request: Request) {
         typeof to.cacheDir === "string" &&
         !/[\r\n\0]/.test(to.cacheDir) &&
         path.isAbsolute(to.cacheDir),
-      "Invalid archive redelivery receiver.",
+      buildForDelivery
+        ? "Invalid archive build-for-delivery receiver."
+        : "Invalid archive redelivery receiver.",
     );
     seen.add(to.name);
   }
   const unlock = await lockHostBuild(host);
   try {
-    const done = await stagePreflight(host, target, sha);
-    requireState(
-      done !== undefined && (done.status === "already-staged" || done.status === "already-active"),
-      `Source host has not staged or activated ${target} at ${sha}; refusing archive redelivery.`,
-    );
+    let status: string;
+    if (buildForDelivery) {
+      const before = await inspect(host);
+      requireState(
+        before.state.update?.status !== "pending",
+        "A service update is already pending; finish or resolve it before building an archive for delivery.",
+      );
+      status = "built-for-delivery";
+    } else {
+      const done = await stagePreflight(host, target, sha);
+      requireState(
+        done !== undefined &&
+          (done.status === "already-staged" || done.status === "already-active"),
+        `Source host has not staged or activated ${target} at ${sha}; refusing archive redelivery.`,
+      );
+      status = done.status;
+    }
     await cacheRoot(host);
-    const scratch = path.join(host.cacheDir, `redeliver-${target}-${randomUUID()}`);
+    const scratchPrefix = buildForDelivery ? "build-for-delivery" : "redeliver";
+    const scratch = path.join(host.cacheDir, `${scratchPrefix}-${target}-${randomUUID()}`);
     requireState(
       !(await exists(scratch)),
-      "Redelivery scratch directory already exists; refusing to overwrite it.",
+      buildForDelivery
+        ? "Build-for-delivery scratch directory already exists; refusing to overwrite it."
+        : "Redelivery scratch directory already exists; refusing to overwrite it.",
     );
     const formatError = (error: unknown) =>
       (error instanceof Error ? error.message : String(error)).replace(/[\r\n\0]+/g, " ").trim() ||
@@ -2003,7 +2030,7 @@ async function redeliverArchive(request: Request) {
       const built = await buildArchive(request, scratch);
       result = {
         targetVersion: target,
-        status: done.status,
+        status,
         deliveries: await deliverArchive(request, target, scratch, built),
       };
     } catch (error) {
@@ -2022,7 +2049,7 @@ async function redeliverArchive(request: Request) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
         unverifiedError = error;
         hasUnverifiedError = true;
-        cleanupWarning = `Warning: refused to remove unverified redelivery scratch ${scratch}: ${formatError(error)}`;
+        cleanupWarning = `Warning: refused to remove unverified ${operation} scratch ${scratch}: ${formatError(error)}`;
       }
     }
     if (scratchVerified) {
@@ -2034,7 +2061,7 @@ async function redeliverArchive(request: Request) {
           retryDelay: 200,
         });
       } catch (error) {
-        cleanupWarning = `Warning: failed to remove redelivery scratch ${scratch}: ${formatError(error)}`;
+        cleanupWarning = `Warning: failed to remove ${operation} scratch ${scratch}: ${formatError(error)}`;
       }
     }
     if (result === undefined) {
@@ -2193,6 +2220,7 @@ export async function runHost(request: Request) {
     case "build-and-stage":
       return buildAndStage(request);
     case "redeliver-archive":
+    case "build-for-delivery":
       return redeliverArchive(request);
     case "check-staged":
       return checkStaged(request);
