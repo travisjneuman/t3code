@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Fork add-on: build native host archives without changing the checkout's release identity.
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import * as fs from "node:fs/promises";
-import { homedir } from "node:os";
-import * as path from "node:path";
-import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+// oxlint-disable effecttsgo/node-builtin-import -- runs before `vp i`, so only Node built-ins exist.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import * as NodeUtil from "node:util";
 
 // Mirror apps/desktop/src/updates/LocalSourceUpdates.ts: stamp only these working-tree
 // manifests, then restore their original contents. A clean preflight makes the saved
@@ -23,7 +24,7 @@ const VERSION_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-nightly\.\d{8}\.(0|[1-9]\d*))?$/u;
 const USAGE =
   "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir>";
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 
 function requireState(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -32,29 +33,31 @@ function requireState(condition: unknown, message: string): asserts condition {
 }
 
 function contains(parent: string, child: string): boolean {
-  const relative = path.relative(parent, child);
+  const relative = NodePath.relative(parent, child);
   return (
     relative === "" ||
-    (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`))
+    (!NodePath.isAbsolute(relative) &&
+      relative !== ".." &&
+      !relative.startsWith(`..${NodePath.sep}`))
   );
 }
 
 async function physicalPath(target: string): Promise<string> {
   try {
-    return await fs.realpath(target);
+    return await NodeFSP.realpath(target);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
     }
-    const parent = path.dirname(target);
+    const parent = NodePath.dirname(target);
     requireState(parent !== target, "Cannot resolve the output directory.");
-    return path.join(await physicalPath(parent), path.basename(target));
+    return NodePath.join(await physicalPath(parent), NodePath.basename(target));
   }
 }
 
 async function exists(target: string): Promise<boolean> {
   try {
-    await fs.lstat(target);
+    await NodeFSP.lstat(target);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -168,19 +171,19 @@ async function scanCpuFlags(env: NodeJS.ProcessEnv, rustTarget: string): Promise
     "CPPFLAGS",
   ];
   const findings = variables.flatMap((name) => cpuFlagFindings(name, env[name] ?? ""));
-  const configDirs = [env.CARGO_HOME ?? path.join(homedir(), ".cargo")];
-  for (let dir = path.resolve(repoRoot); ; dir = path.dirname(dir)) {
-    configDirs.push(path.join(dir, ".cargo"));
-    if (path.dirname(dir) === dir) {
+  const configDirs = [env.CARGO_HOME ?? NodePath.join(NodeOS.homedir(), ".cargo")];
+  for (let dir = NodePath.resolve(repoRoot); ; dir = NodePath.dirname(dir)) {
+    configDirs.push(NodePath.join(dir, ".cargo"));
+    if (NodePath.dirname(dir) === dir) {
       break;
     }
   }
   for (const dir of configDirs) {
     for (const name of ["config.toml", "config"]) {
-      const file = path.join(dir, name);
+      const file = NodePath.join(dir, name);
       let text: string;
       try {
-        text = await fs.readFile(file, "utf8");
+        text = await NodeFSP.readFile(file, "utf8");
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         // An unreadable config may hold flags: refuse portability, but never fail this build.
@@ -196,7 +199,7 @@ async function scanCpuFlags(env: NodeJS.ProcessEnv, rustTarget: string): Promise
 }
 
 async function main() {
-  const { values } = parseArgs({
+  const { values } = NodeUtil.parseArgs({
     options: {
       version: { type: "string" },
       "expect-sha": { type: "string" },
@@ -216,20 +219,22 @@ async function main() {
     `${USAGE}\nExpected a full lowercase commit SHA.`,
   );
   requireState(
-    values.out && path.isAbsolute(values.out),
+    values.out && NodePath.isAbsolute(values.out),
     `${USAGE}\n--out must be an absolute cache directory.`,
   );
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- runs before `vp i`, so HostProcess is not installed yet.
+  const { platform: hostPlatform, arch: hostArch } = process;
   requireState(
-    (process.platform === "win32" || process.platform === "linux") && process.arch === "x64",
+    (hostPlatform === "win32" || hostPlatform === "linux") && hostArch === "x64",
     "Build host must be native Windows x64 or Linux x64.",
   );
 
-  const platform = process.platform === "win32" ? "win" : "linux";
-  const platformKey = `${process.platform}-x64`;
+  const platform = hostPlatform === "win32" ? "win" : "linux";
+  const platformKey = `${hostPlatform}-x64`;
   const extension = platform === "win" ? ".exe" : "";
   const rustTarget = platform === "win" ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-gnu";
-  const outputDir = path.resolve(values.out);
-  const realRepoRoot = await fs.realpath(repoRoot);
+  const outputDir = NodePath.resolve(values.out);
+  const realRepoRoot = await NodeFSP.realpath(repoRoot);
   const realOutputDir = await physicalPath(outputDir);
   requireState(
     !contains(realRepoRoot, realOutputDir) && !contains(realOutputDir, realRepoRoot),
@@ -237,7 +242,7 @@ async function main() {
   );
   // Match cliArchiveFileName in scripts/build-cli-archive.ts without loading its
   // workspace dependencies before vp i has installed them.
-  const archive = path.join(
+  const archive = NodePath.join(
     outputDir,
     `t3-${version}-${platformKey}.${platform === "win" ? "zip" : "tar.gz"}`,
   );
@@ -249,6 +254,7 @@ async function main() {
   let interrupted: NodeJS.Signals | undefined;
   const onInterrupt = (signal: NodeJS.Signals) => {
     interrupted ??= signal;
+    // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
     console.error("Build interrupted; waiting for the current command before restoring manifests.");
   };
   const onSigint = () => onInterrupt("SIGINT");
@@ -263,7 +269,7 @@ async function main() {
       throw new Error(`Build interrupted by ${interrupted}.`);
     }
     return new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
+      const child = NodeChildProcess.spawn(command, args, {
         cwd: repoRoot,
         env: options.env ?? process.env,
         stdio: ["ignore", options.capture ? "pipe" : "inherit", "inherit"],
@@ -284,7 +290,9 @@ async function main() {
       child.on("close", (code, signal) => {
         if (code !== 0) {
           reject(
-            new Error(`${path.basename(command)} exited ${code ?? signal ?? "without a status"}.`),
+            new Error(
+              `${NodePath.basename(command)} exited ${code ?? signal ?? "without a status"}.`,
+            ),
           );
         } else if (interrupted && !options.cleanup) {
           reject(new Error(`Build interrupted by ${interrupted}.`));
@@ -319,7 +327,7 @@ async function main() {
   // The build stamps versions into tracked files and expects HEAD to stay put.
   // While this file exists, the session-end checkpoint hook and repo-sync pulls
   // skip the checkout instead of committing the stamp or fast-forwarding it.
-  const holdFile = path.join(await git(["rev-parse", "--absolute-git-dir"]), "checkout-hold");
+  const holdFile = NodePath.join(await git(["rev-parse", "--absolute-git-dir"]), "checkout-hold");
   const originals = new Map<string, Buffer>();
   const failures: unknown[] = [];
   let started = false;
@@ -330,12 +338,13 @@ async function main() {
   try {
     await requireCleanCheckout();
     started = true;
-    await fs.writeFile(holdFile, `${process.pid} ${new Date().toISOString()}\n`);
+    // oxlint-disable-next-line effecttsgo/global-date -- standalone bootstrap before `vp i`; Effect's Clock is not installed yet.
+    await NodeFSP.writeFile(holdFile, `${process.pid} ${new Date().toISOString()}\n`);
     // Upstream builds native executables only on the exact engines.node version
     // (apps/server/vite.config.ts throws otherwise), and only exact versions have a
     // nodejs.org dist directory for vp to download.
     const rootPackage: unknown = JSON.parse(
-      await fs.readFile(path.join(repoRoot, "package.json"), "utf8"),
+      await NodeFSP.readFile(NodePath.join(repoRoot, "package.json"), "utf8"),
     );
     const seaNodeVersion =
       typeof rootPackage === "object" &&
@@ -350,13 +359,13 @@ async function main() {
         : undefined;
     requireState(seaNodeVersion, "Cannot read an exact engines.node version from package.json.");
 
-    await fs.mkdir(outputDir, { recursive: true, mode: 0o700 });
+    await NodeFSP.mkdir(outputDir, { recursive: true, mode: 0o700 });
     requireState(
-      (await fs.realpath(outputDir)) === realOutputDir,
+      (await NodeFSP.realpath(outputDir)) === realOutputDir,
       "Output directory changed while preparing the build.",
     );
-    const scratch = await fs.mkdtemp(path.join(outputDir, "build-"));
-    const cargoTargetDir = path.join(repoRoot, "native/resource-monitor/target");
+    const scratch = await NodeFSP.mkdtemp(NodePath.join(outputDir, "build-"));
+    const cargoTargetDir = NodePath.join(repoRoot, "native/resource-monitor/target");
     // Keep command scratch under the coordinator-owned cache, never the system temporary directory.
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -404,21 +413,21 @@ async function main() {
     // the resulting archive as a build of the requested clean commit.
     await requireCleanCheckout();
     for (const file of RELEASE_PACKAGE_FILES) {
-      const target = path.join(repoRoot, file);
-      const bytes = await fs.readFile(target);
+      const target = NodePath.join(repoRoot, file);
+      const bytes = await NodeFSP.readFile(target);
       const text = bytes.toString("utf8");
       requireState(PACKAGE_VERSION_PATTERN.test(text), `Missing version in ${file}.`);
       originals.set(target, bytes);
-      await fs.writeFile(target, text.replace(PACKAGE_VERSION_PATTERN, `$1${version}$2`));
+      await NodeFSP.writeFile(target, text.replace(PACKAGE_VERSION_PATTERN, `$1${version}$2`));
     }
     // The web build regenerates the route tree, and a merged copy can differ in route order;
     // the Mac's build-fix commit records the regenerated one. Restore it like the stamps.
-    const routeTree = path.join(repoRoot, "apps/web/src/routeTree.gen.ts");
-    originals.set(routeTree, await fs.readFile(routeTree));
+    const routeTree = NodePath.join(repoRoot, "apps/web/src/routeTree.gen.ts");
+    originals.set(routeTree, await NodeFSP.readFile(routeTree));
     // The install above already matched the commit. A host-global pnpm that vp reaches during
     // the build can still record its own version switch here (packageManagerDependencies).
-    const lockfile = path.join(repoRoot, "pnpm-lock.yaml");
-    originals.set(lockfile, await fs.readFile(lockfile));
+    const lockfile = NodePath.join(repoRoot, "pnpm-lock.yaml");
+    originals.set(lockfile, await NodeFSP.readFile(lockfile));
 
     await vp(["run", "--filter", "t3", "build"]);
     await vp(["run", "build:resource-monitor"]);
@@ -427,13 +436,13 @@ async function main() {
     await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
       env: { ...env, VP_NODE_VERSION: seaNodeVersion },
     });
-    const monitorDir = path.join(scratch, "resource-monitor");
-    const monitorStage = path.join(monitorDir, platformKey);
+    const monitorDir = NodePath.join(scratch, "resource-monitor");
+    const monitorStage = NodePath.join(monitorDir, platformKey);
     const monitorName = `t3-resource-monitor${extension}`;
-    await fs.mkdir(monitorStage, { recursive: true });
-    await fs.copyFile(
-      path.join(cargoTargetDir, rustTarget, "release", monitorName),
-      path.join(monitorStage, monitorName),
+    await NodeFSP.mkdir(monitorStage, { recursive: true });
+    await NodeFSP.copyFile(
+      NodePath.join(cargoTargetDir, rustTarget, "release", monitorName),
+      NodePath.join(monitorStage, monitorName),
     );
     await run(
       process.execPath,
@@ -452,13 +461,13 @@ async function main() {
       ],
       { env },
     );
-    const stat = await fs.lstat(archive);
+    const stat = await NodeFSP.lstat(archive);
     requireState(
       stat.isFile() && stat.size > 0,
       "Build did not produce a regular, nonempty archive.",
     );
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(archive)) {
+    const hash = NodeCrypto.createHash("sha256");
+    for await (const chunk of NodeFS.createReadStream(archive)) {
       hash.update(chunk);
     }
     sha256 = hash.digest("hex");
@@ -468,10 +477,10 @@ async function main() {
     // Restore every saved file even if stamping or an earlier restore failed.
     for (const [target, bytes] of originals) {
       try {
-        await fs.writeFile(target, bytes);
+        await NodeFSP.writeFile(target, bytes);
       } catch (error) {
         failures.push(
-          new Error(`Could not restore ${path.relative(repoRoot, target)}.`, { cause: error }),
+          new Error(`Could not restore ${NodePath.relative(repoRoot, target)}.`, { cause: error }),
         );
       }
     }
@@ -482,7 +491,7 @@ async function main() {
         failures.push(error);
       }
       try {
-        await fs.rm(holdFile, { force: true });
+        await NodeFSP.rm(holdFile, { force: true });
       } catch (error) {
         failures.push(new Error("Could not remove the checkout hold.", { cause: error }));
       }
@@ -505,6 +514,7 @@ async function main() {
   // build log, checks the local archive checksum, installs it, and removes the build cache.
   // portableCpu gates whether another host may take this archive; it never fails this build.
   const bounded = boundFindings(cpuFindings);
+  // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
   console.log(
     JSON.stringify({
       archive,
@@ -519,6 +529,7 @@ async function main() {
 main().catch((error: unknown) => {
   const errors = error instanceof AggregateError ? error.errors : [error];
   for (const failure of errors) {
+    // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
     console.error(failure instanceof Error ? failure.message : String(failure));
   }
   process.exitCode = 1;

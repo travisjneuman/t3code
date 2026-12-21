@@ -17,22 +17,32 @@ export function hostFreezeNotice(
   resolve: M = mSource,
 ): HostFreezeNotice | null {
   if (stall === undefined) return null;
-  const { loadAverage, cpuCount } = stall;
   return {
     title: resolve(
       msg`${{ host: hostLabel }} froze for ${{ seconds: Math.round(stall.durationMs / 1000) }}s`,
     ),
-    description:
-      loadAverage !== undefined && loadAverage > cpuCount
-        ? resolve(
-            msg`Its CPU is overloaded (load ${{ load: Math.round(loadAverage) }} on ${plural(
-              { cpuCount },
-              {
-                one: part`${{ cpuCount }} core`,
-                other: part`${{ cpuCount }} cores`,
-              },
-            )}).`,
-          )
-        : resolve(msg`T3 Code on ${{ host: hostLabel }} was too busy to answer.`),
+    description: resolve(stallCause(hostLabel, stall)),
   };
+}
+
+function stallCause(
+  hostLabel: string,
+  { loadAverage, cpuCount, processCpu }: ServerEventLoopStall,
+) {
+  // Sent only without a load average (Windows). It is this process's CPU time, not the host's.
+  if (processCpu !== undefined) {
+    const cpuSeconds = Math.round(processCpu.cpuMs / 1000);
+    const intervalSeconds = Math.round(processCpu.intervalMs / 1000);
+    return msg`T3 Code on ${{ host: hostLabel }} used ${{ cpuSeconds }}s of CPU time in the ${{ intervalSeconds }}s that included the freeze.`;
+  }
+  if (loadAverage !== undefined && loadAverage > cpuCount) {
+    return msg`Its CPU is overloaded (load ${{ load: Math.round(loadAverage) }} on ${plural(
+      { cpuCount },
+      {
+        one: part`${{ cpuCount }} core`,
+        other: part`${{ cpuCount }} cores`,
+      },
+    )}).`;
+  }
+  return msg`T3 Code on ${{ host: hostLabel }} was too busy to answer.`;
 }

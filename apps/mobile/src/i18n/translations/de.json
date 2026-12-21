@@ -7370,6 +7370,15 @@
   "4ae4eca99dafb0dc": "Dieses Gerät wartet auf die Genehmigung auf dem Host.",
   "c168c9fffdde7ad8": "Die Umgebung konnte die Verbindung nicht autorisieren.",
   "306dc7a7b3d1ea18": [["host"], " war ", ["seconds"], " s lang eingefroren"],
+  "d1a577010aad248f": [
+    "T3 Code auf ",
+    ["host"],
+    " hat in den ",
+    ["intervalSeconds"],
+    " s, in die das Einfrieren fiel, ",
+    ["cpuSeconds"],
+    " s CPU-Zeit verbraucht."
+  ],
   "3fefb8cc98706b0e": [
     "Die CPU ist überlastet (Last ",
     ["load"],

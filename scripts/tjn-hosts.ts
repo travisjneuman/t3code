@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Fork add-on: explicit Mac-owned orchestration for host-local builds and maintenance.
-import * as fs from "node:fs/promises";
-import { homedir } from "node:os";
-import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- the runs.ts journal takes Promise steps, and the result-file guard needs lstat and a flushed exclusive write.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- host paths follow each host's OS through path.win32/path.posix, which Effect's local Path cannot express.
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import {
   compareVersions,
   githubRepository,
@@ -26,17 +28,17 @@ import {
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
 import { services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
-const CONFIG = path.join(homedir(), ".config", "t3code-fork", "hosts.json");
-const FLEET_RESULT_FILE = path.join(
-  homedir(),
+const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
+const CONFIG = NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
+const FLEET_RESULT_FILE = NodePath.join(
+  NodeOS.homedir(),
   "Library",
   "Application Support",
   "t3code-fork",
   "host-fleet-build-result.json",
 );
-const SERVICES_RESULT_FILE = path.join(
-  path.dirname(FLEET_RESULT_FILE),
+const SERVICES_RESULT_FILE = NodePath.join(
+  NodePath.dirname(FLEET_RESULT_FILE),
   "host-services-result.json",
 );
 const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
@@ -78,26 +80,18 @@ interface ReleaseReceipt {
   migrations: Record<string, boolean>;
 }
 
+// The desktop app reads this Promise-based CLI's stdout and stderr lines; no Effect runtime runs here.
+// oxlint-disable-next-line effecttsgo/global-console -- the one stdout writer for this CLI's output contract.
+const writeOut = (line: string) => console.log(line);
+// oxlint-disable-next-line effecttsgo/global-console -- the one stderr writer for this CLI's output contract.
+const writeErr = (line: string) => console.error(line);
+
 type Platform = "win32-x64" | "linux-x64";
-const hostPath = (host: Host) => (host.os === "win32" ? path.win32 : path.posix);
+const hostPath = (host: Host) => (host.os === "win32" ? NodePath.win32 : NodePath.posix);
 const archiveName = (v: string, platform: Platform) =>
   `t3-${releaseVersion(v)}-${platform}.${platform === "win32-x64" ? "zip" : "tar.gz"}`;
-const shown = (argv: string[]) =>
-  argv.map((arg) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : shellQuote(arg))).join(" ");
 const remoteShown = (host: Host, request: Record<string, unknown>) =>
   `ssh ${host.ssh} <host payload> ${JSON.stringify(request)}`;
-
-async function exists(file: string) {
-  try {
-    await fs.lstat(file);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-      return false;
-    }
-    throw error;
-  }
-}
 
 function text(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && !/[\r\n\0]/.test(value);
@@ -106,7 +100,7 @@ function text(value: unknown): value is string {
 type ResolvedHostConfig = HostConfig & { repository: string };
 
 async function config(): Promise<ResolvedHostConfig> {
-  const value: unknown = JSON.parse(await fs.readFile(CONFIG, "utf8"));
+  const value: unknown = JSON.parse(await NodeFSP.readFile(CONFIG, "utf8"));
   requireState(
     record(value) && value.version === 1 && record(value.hosts),
     "Unsupported hosts.json shape; expected version 1 and hosts.",
@@ -146,15 +140,13 @@ async function config(): Promise<ResolvedHostConfig> {
     requireState(record(raw.service) && text(raw.service.file), "Missing service file.");
     requireState(
       raw.os === "win32"
-        ? raw.service.kind === "task" &&
-            text(raw.service.name) &&
-            !/[?*\[\]]/.test(raw.service.name)
+        ? raw.service.kind === "task" && text(raw.service.name) && !/[?*[\]]/.test(raw.service.name)
         : raw.service.kind === "systemd" &&
             text(raw.service.unit) &&
             !raw.service.unit.startsWith("-"),
       "Service kind/name does not match host OS or contains selectors/options.",
     );
-    const p = raw.os === "win32" ? path.win32 : path.posix;
+    const p = raw.os === "win32" ? NodePath.win32 : NodePath.posix;
     for (const entry of [raw.checkout, raw.t3Home, raw.cacheDir, raw.service.file]) {
       requireState(
         text(entry) && p.isAbsolute(entry),
@@ -299,12 +291,15 @@ function remoteCommand(host: Host, request: Request) {
 }
 
 async function remoteSource() {
-  const source = await fs.readFile(new URL("./lib/tjn-hosts/remote.ts", import.meta.url), "utf8");
-  const semver = await fs.readFile(
+  const source = await NodeFSP.readFile(
+    new URL("./lib/tjn-hosts/remote.ts", import.meta.url),
+    "utf8",
+  );
+  const semver = await NodeFSP.readFile(
     new URL("../packages/shared/src/semver.ts", import.meta.url),
     "utf8",
   );
-  const currentRuntime = await fs.readFile(
+  const currentRuntime = await NodeFSP.readFile(
     new URL("../apps/server/src/cloud/currentRuntime.ts", import.meta.url),
     "utf8",
   );
@@ -424,28 +419,28 @@ async function localBuildPreflight(sha: string, repository: string): Promise<Loc
 }
 
 function resultFile(value: string | undefined) {
-  const selected = path.resolve(value ?? FLEET_RESULT_FILE);
+  const selected = NodePath.resolve(value ?? FLEET_RESULT_FILE);
   requireState(
-    path.isAbsolute(selected) && selected === FLEET_RESULT_FILE,
+    NodePath.isAbsolute(selected) && selected === FLEET_RESULT_FILE,
     `--result-file must be ${FLEET_RESULT_FILE}.`,
   );
   return selected;
 }
 
 async function clearResultFile(file: string) {
-  const directory = path.dirname(file);
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  const directory = NodePath.dirname(file);
+  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
   requireState(
-    (await fs.realpath(directory)) === directory,
+    (await NodeFSP.realpath(directory)) === directory,
     "Fleet result directory resolves through a link; refusing to write it.",
   );
   try {
-    const stat = await fs.lstat(file);
+    const stat = await NodeFSP.lstat(file);
     requireState(
       stat.isFile() && !stat.isSymbolicLink(),
       "Fleet result path is not a regular file.",
     );
-    await fs.unlink(file);
+    await NodeFSP.unlink(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw error;
@@ -455,15 +450,15 @@ async function clearResultFile(file: string) {
 
 async function writeResultFile(file: string, commit: string, targetVersion: string) {
   const temporary = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, `${JSON.stringify({ commit, targetVersion })}\n`, {
+  await NodeFSP.writeFile(temporary, `${JSON.stringify({ commit, targetVersion })}\n`, {
     flag: "wx",
     mode: 0o600,
     flush: true,
   });
   try {
-    await fs.rename(temporary, file);
+    await NodeFSP.rename(temporary, file);
   } catch (error) {
-    await fs.rm(temporary, { force: true });
+    await NodeFSP.rm(temporary, { force: true });
     throw error;
   }
 }
@@ -565,7 +560,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         os: cfg.hosts[receiver]!.os,
         cacheDir: cfg.hosts[receiver]!.cacheDir,
       }));
-      console.log(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
+      writeOut(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
       return journal.step(name, "build-and-stage", () =>
         remote(cfg.hosts[name]!, cfg.repository, {
           action: "build-and-stage",
@@ -613,7 +608,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       let reason: string;
       try {
         const archive = await delivered(name, from.host);
-        console.log(`${name}: installing ${plan.targetVersion} delivered by ${from.host}.`);
+        writeOut(`${name}: installing ${plan.targetVersion} delivered by ${from.host}.`);
         // A refused or failed install leaves no runtime behind, so the step is done either way and
         // the journal does not report a failure that the fallback build below then fixes.
         const outcome = await journal.step(name, "try-archive", async () => {
@@ -642,7 +637,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         reason = error instanceof Error ? error.message : String(error);
       }
       const summary = hostFailureReason(reason);
-      console.log(
+      writeOut(
         `${name}: archive from ${from.host} not used (${summary}). Building locally now; this fallback started only after ${from.host}'s build ended, so it adds one full build in series.`,
       );
       // Lines past the summary (such as a native manifest to approve) follow, bounded like the
@@ -661,7 +656,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         })
         .join("\n");
       if (more !== "") {
-        console.log(more.length > 16_384 ? `${more.slice(0, 16_384)}\n...` : more);
+        writeOut(more.length > 16_384 ? `${more.slice(0, 16_384)}\n...` : more);
       }
       return build(name);
     };
@@ -676,12 +671,12 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
               ["staged", "already-staged", "already-active"].includes(String(value.status)),
             `${name}: host returned an unexpected build result.`,
           );
-          console.log(`${name}: ${String(value.status)} ${plan.targetVersion}.`);
+          writeOut(`${name}: ${String(value.status)} ${plan.targetVersion}.`);
           completed.push(name);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           failures.push(`${name}: ${hostFailureReason(message)}`);
-          console.error(`${name}: build/stage failed or host is offline: ${message}`);
+          writeErr(`${name}: build/stage failed or host is offline: ${message}`);
         }
       }),
     );
@@ -694,7 +689,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
     await journal.step(null, "write-result", () =>
       writeResultFile(resultPath, plan.sha, plan.targetVersion),
     );
-    console.log(JSON.stringify({ commit: plan.sha, targetVersion: plan.targetVersion }));
+    writeOut(JSON.stringify({ commit: plan.sha, targetVersion: plan.targetVersion }));
   });
 }
 
@@ -740,7 +735,7 @@ const releaseId = (release: Release) =>
   version(`${release.tag_name.slice(1)}+${releaseReceipt(release).forkSha.slice(0, 12)}`);
 
 function refuseRestore(host: Host, before: Snapshot, target: string): never {
-  const p = host.os === "win32" ? path.win32 : path.posix;
+  const p = host.os === "win32" ? NodePath.win32 : NodePath.posix;
   const compatible = before.backups.filter((name) => before.backupVersions[name] === target);
   const available = compatible.length > 0 ? compatible : before.backups;
   const backupMessage =
@@ -805,7 +800,7 @@ async function maintenancePreflight(
       try {
         receipt = releaseReceipt(releaseInfo!);
       } catch (error) {
-        console.error(error instanceof Error ? error.message : String(error));
+        writeErr(error instanceof Error ? error.message : String(error));
         refuseRestore(host, before, to);
       }
       if (receipt.migrations[to] !== false) {
@@ -900,7 +895,7 @@ async function maintain(
           confirmIdle: true,
         }),
       );
-      console.log(JSON.stringify({ host: item.name, result }));
+      writeOut(JSON.stringify({ host: item.name, result }));
       completed += 1;
     } catch (error) {
       if (completed > 0 || (error instanceof Refusal && error.exitCode === 255)) {
@@ -1001,7 +996,7 @@ async function serviceInstall(work: ServiceInstall[], journal: Journal, reposito
           confirmIdle: true,
         }),
       );
-      console.log(JSON.stringify({ host: item.name, result }));
+      writeOut(JSON.stringify({ host: item.name, result }));
       completed += 1;
     } catch (error) {
       throw new Refusal(
@@ -1047,7 +1042,7 @@ async function changing(
 }
 
 async function printDryRun(heading: string[], hosts: string[], steps: Step[]) {
-  console.log(
+  writeOut(
     [
       ...heading,
       "Dry run: preflight passed; nothing was changed and no lock or journal was written.",
@@ -1055,14 +1050,14 @@ async function printDryRun(heading: string[], hosts: string[], steps: Step[]) {
     ].join("\n"),
   );
   for (const lock of await heldLocks(hosts)) {
-    console.log(
+    writeOut(
       `Currently locked: ${lock.host} by \`${lock.command}\` (pid ${lock.pid} on ${lock.machine}, started ${lock.startedAt}${lock.holderRunning === false ? "; holder has exited" : ""}).`,
     );
   }
   for (const step of steps) {
-    console.log(`[${step.host ?? "Mac"}] ${step.phase}`);
+    writeOut(`[${step.host ?? "Mac"}] ${step.phase}`);
     for (const line of step.does) {
-      console.log(`  ${line}`);
+      writeOut(`  ${line}`);
     }
   }
 }
@@ -1070,7 +1065,7 @@ async function printDryRun(heading: string[], hosts: string[], steps: Step[]) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") {
-    console.log(USAGE);
+    writeOut(USAGE);
     return;
   }
   const command = args.shift();
@@ -1131,6 +1126,7 @@ async function main() {
     throw new Refusal(USAGE, 2);
   }
   requireState(
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone Promise CLI with no Effect runtime to provide HostProcess.Platform.
     process.platform === "darwin",
     "This CLI runs on the Mac; build hosts are reached over SSH.",
   );
@@ -1156,27 +1152,27 @@ async function main() {
     let failed = false;
     try {
       const published = await releases(cfg.repository);
-      console.log(
+      writeOut(
         JSON.stringify({
           forkReleases: published.map((item) => ({ tag: item.tag_name, draft: item.draft })),
         }),
       );
     } catch (error) {
       failed = true;
-      console.error(`fork releases: ${error instanceof Error ? error.message : String(error)}`);
+      writeErr(`fork releases: ${error instanceof Error ? error.message : String(error)}`);
     }
     try {
-      console.log(JSON.stringify({ hostRuns: await runSummary() }));
+      writeOut(JSON.stringify({ hostRuns: await runSummary() }));
     } catch (error) {
       failed = true;
-      console.error(`host runs: ${error instanceof Error ? error.message : String(error)}`);
+      writeErr(`host runs: ${error instanceof Error ? error.message : String(error)}`);
     }
     for (const [name, host] of Object.entries(cfg.hosts)) {
       try {
-        console.log(JSON.stringify({ host: name, ...(await snapshot(host, cfg.repository)) }));
+        writeOut(JSON.stringify({ host: name, ...(await snapshot(host, cfg.repository)) }));
       } catch (error) {
         failed = true;
-        console.error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+        writeErr(`${name}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
     if (failed) {
@@ -1240,6 +1236,6 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  writeErr(error instanceof Error ? error.message : String(error));
   process.exitCode = error instanceof Refusal && error.exitCode !== 255 ? error.exitCode : 1;
 });

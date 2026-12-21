@@ -7374,6 +7374,15 @@
   "4ae4eca99dafb0dc": "Este dispositivo está esperando aprobación en el host.",
   "c168c9fffdde7ad8": "El entorno no pudo autorizar la conexión.",
   "306dc7a7b3d1ea18": [["host"], " se bloqueó durante ", ["seconds"], " s"],
+  "d1a577010aad248f": [
+    "T3 Code en ",
+    ["host"],
+    " usó ",
+    ["cpuSeconds"],
+    " s de tiempo de CPU en los ",
+    ["intervalSeconds"],
+    " s que incluyeron el bloqueo."
+  ],
   "3fefb8cc98706b0e": [
     "Su CPU está sobrecargada (carga ",
     ["load"],

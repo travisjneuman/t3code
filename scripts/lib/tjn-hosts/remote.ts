@@ -1,12 +1,14 @@
 // Fork add-on: host maintenance never opens the live database for writing.
-import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import * as fs from "node:fs/promises";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-fetch, effecttsgo/global-timers -- tjn-hosts runs this file on each host as plain Node, before dependencies exist and with no Effect runtime.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import * as NodeStreamPromises from "node:stream/promises";
+/* oxlint-disable t3code/namespace-node-imports -- the host payload inlines currentRuntime.ts ahead of this file, and it already binds NodeCrypto, NodeFSP and NodePath. */
+import { createHash, randomUUID } from "node:crypto";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
+/* oxlint-enable t3code/namespace-node-imports */
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
   currentRuntimePaths,
@@ -107,6 +109,7 @@ export interface Request {
   launcherProtocol?: number;
   deliverTo?: ArchiveReceiver[];
 }
+// oxlint-disable-next-line effecttsgo/extends-native-error -- the host payload has no Effect runtime; Refusal only carries the exit code back to tjn-hosts.
 export class Refusal extends Error {
   readonly exitCode: number;
   constructor(message: string, exitCode = 3) {
@@ -188,7 +191,7 @@ export async function run(
   const log = options.log ? await fs.open(options.log, "ax", 0o600) : undefined;
   try {
     return await new Promise((resolve, reject) => {
-      const child = spawn(command, args, {
+      const child = NodeChildProcess.spawn(command, args, {
         cwd: options.cwd,
         env: options.env ?? process.env,
         stdio: ["pipe", log?.fd ?? "pipe", log?.fd ?? "pipe"],
@@ -291,7 +294,7 @@ export async function sftp(ssh: string, commands: Array<[string, ...string[]]>, 
 }
 export async function hashFile(file: string): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) {
+  for await (const chunk of NodeFS.createReadStream(file)) {
     hash.update(chunk);
   }
   return hash.digest("hex");
@@ -923,6 +926,27 @@ async function rewrittenService(host: Host, target: string, upstream: boolean, r
   );
   return next;
 }
+// Yields a fetch body's chunks one read at a time, so the pipeline's backpressure paces the
+// download; an early stop or failure cancels the body before releasing the reader.
+async function* responseChunks(body: NonNullable<Response["body"]>) {
+  const reader = body.getReader();
+  let finished = false;
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) {
+        finished = true;
+        return;
+      }
+      yield chunk.value;
+    }
+  } finally {
+    if (!finished) {
+      await reader.cancel().catch(() => undefined);
+    }
+    reader.releaseLock();
+  }
+}
 // Downloads `name` from a release base URL and returns the SHA-256 its SHA256SUMS lists.
 async function downloadVerified(base: string, name: string, file: string) {
   const sums = await fetch(`${base}/SHA256SUMS`, { signal: AbortSignal.timeout(60_000) });
@@ -939,9 +963,9 @@ async function downloadVerified(base: string, name: string, file: string) {
     response.ok && response.body !== null,
     `Release archive ${name} is unavailable at ${base}.`,
   );
-  await pipeline(
-    Readable.fromWeb(response.body),
-    createWriteStream(file, { flags: "wx", mode: 0o600 }),
+  await NodeStreamPromises.pipeline(
+    responseChunks(response.body),
+    NodeFS.createWriteStream(file, { flags: "wx", mode: 0o600 }),
   );
   const sha256 = matches[0]!.slice(0, 64);
   requireState((await hashFile(file)) === sha256, "Release archive checksum mismatch.");
@@ -1476,10 +1500,7 @@ async function checkoutLauncherProtocol(checkout: string) {
   const match = /^export const SERVICE_LAUNCHER_PROTOCOL = (\d+) as const;$/m.exec(
     await fs.readFile(path.join(checkout, "apps/server/src/cloud/serviceProtocol.ts"), "utf8"),
   );
-  requireState(
-    match !== null,
-    "Could not read SERVICE_LAUNCHER_PROTOCOL from the build checkout.",
-  );
+  requireState(match !== null, "Could not read SERVICE_LAUNCHER_PROTOCOL from the build checkout.");
   return Number(match[1]);
 }
 // Runs on the source after its own install, before its build cache is removed. A receiver that
@@ -1899,6 +1920,7 @@ async function serviceInstall(request: Request) {
 export async function runHost(request: Request) {
   validateRepository(request.repository);
   requireState(
+    // oxlint-disable-next-line t3code/no-global-process-runtime -- the host payload runs without the Effect runtime, so HostProcess is not available.
     process.platform === request.host.os && process.arch === "x64",
     "Configured host OS/architecture does not match the executing host.",
   );

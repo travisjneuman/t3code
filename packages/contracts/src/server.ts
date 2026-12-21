@@ -1110,6 +1110,17 @@ export const ServerEventLoopStall = Schema.Struct({
   /** One-minute load average when the stall was seen. Absent on Windows, which has none. */
   loadAverage: Schema.optionalKey(Schema.Number),
   cpuCount: PositiveInt,
+  /**
+   * CPU time the T3 Code server process used over the sample interval that
+   * included the stall. Sent only where there is no load average (Windows);
+   * older servers omit it. It describes this process, not the whole host.
+   */
+  processCpu: Schema.optionalKey(
+    Schema.Struct({
+      cpuMs: NonNegativeInt,
+      intervalMs: PositiveInt,
+    }),
+  ),
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 

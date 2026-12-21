@@ -2883,6 +2883,15 @@
   "4ae4eca99dafb0dc": "Cet appareil attend une approbation sur l’hôte.",
   "c168c9fffdde7ad8": "L’environnement n’a pas pu autoriser la connexion.",
   "306dc7a7b3d1ea18": [["host"], " a été figé pendant ", ["seconds"], " s"],
+  "d1a577010aad248f": [
+    "T3 Code sur ",
+    ["host"],
+    " a utilisé ",
+    ["cpuSeconds"],
+    " s de temps CPU pendant les ",
+    ["intervalSeconds"],
+    " s qui incluaient le gel."
+  ],
   "3fefb8cc98706b0e": [
     "Son processeur est surchargé (charge ",
     ["load"],

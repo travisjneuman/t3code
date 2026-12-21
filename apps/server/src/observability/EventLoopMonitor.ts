@@ -190,10 +190,13 @@ const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
+        const { utilization, usage, rssBytes, loadAverage, cpuCount, elapsedMs } = readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
+          // Without a load average (Windows), the sample's own process CPU time is the only
+          // measured figure to show; the stall lies inside that sample's interval.
+          const intervalMs = Math.round(elapsedMs);
           yield* Ref.set(latestNoticeableStall, {
             detectedAtMs: DateTime.toEpochMillis(now),
             stall: {
@@ -203,6 +206,14 @@ const layerWith = (
                 ? {}
                 : { loadAverage: Math.round(loadAverage * 10) / 10 }),
               cpuCount,
+              ...(loadAverage === undefined && intervalMs > 0
+                ? {
+                    processCpu: {
+                      cpuMs: Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000),
+                      intervalMs,
+                    },
+                  }
+                : {}),
             },
           });
         }

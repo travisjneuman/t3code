@@ -2828,6 +2828,15 @@
   "4ae4eca99dafb0dc": "This device is waiting for approval on the host.",
   "c168c9fffdde7ad8": "The environment could not authorize the connection.",
   "306dc7a7b3d1ea18": [["host"], " froze for ", ["seconds"], "s"],
+  "d1a577010aad248f": [
+    "T3 Code on ",
+    ["host"],
+    " used ",
+    ["cpuSeconds"],
+    "s of CPU time in the ",
+    ["intervalSeconds"],
+    "s that included the freeze."
+  ],
   "3fefb8cc98706b0e": [
     "Its CPU is overloaded (load ",
     ["load"],

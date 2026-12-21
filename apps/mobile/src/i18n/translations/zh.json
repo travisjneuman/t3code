@@ -6730,6 +6730,14 @@
   "4ae4eca99dafb0dc": "此设备正在等待主机批准。",
   "c168c9fffdde7ad8": "环境无法授权此连接。",
   "306dc7a7b3d1ea18": [["host"], " 卡顿了 ", ["seconds"], " 秒"],
+  "d1a577010aad248f": [
+    ["host"],
+    " 上的 T3 Code 在包含卡顿的 ",
+    ["intervalSeconds"],
+    " 秒内使用了 ",
+    ["cpuSeconds"],
+    " 秒 CPU 时间。"
+  ],
   "3fefb8cc98706b0e": ["其 CPU 过载（", ["cpuCount"], " 核负载 ", ["load"], "）。"],
   "c8b5aa11f271a13f": [["host"], " 上的 T3 Code 太忙，未能响应。"],
   "8abbb805af80b2a5": "配对信息无效。",

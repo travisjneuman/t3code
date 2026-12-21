@@ -2875,6 +2875,15 @@
   "4ae4eca99dafb0dc": "Den här enheten väntar på godkännande på värden.",
   "c168c9fffdde7ad8": "Miljön kunde inte auktorisera anslutningen.",
   "306dc7a7b3d1ea18": [["host"], " frös i ", ["seconds"], " s"],
+  "d1a577010aad248f": [
+    "T3 Code på ",
+    ["host"],
+    " använde ",
+    ["cpuSeconds"],
+    " s CPU-tid under de ",
+    ["intervalSeconds"],
+    " s som frysningen inföll i."
+  ],
   "3fefb8cc98706b0e": [
     "Processorn är överbelastad (belastning ",
     ["load"],

@@ -6898,6 +6898,14 @@
   "4ae4eca99dafb0dc": "이 기기는 호스트의 승인을 기다리는 중입니다.",
   "c168c9fffdde7ad8": "환경에서 연결을 인증할 수 없습니다.",
   "306dc7a7b3d1ea18": [["host"], "이(가) ", ["seconds"], "초 동안 멈췄습니다"],
+  "d1a577010aad248f": [
+    ["host"],
+    "의 T3 Code는 멈춤이 포함된 ",
+    ["intervalSeconds"],
+    "초 동안 CPU 시간을 ",
+    ["cpuSeconds"],
+    "초 사용했습니다."
+  ],
   "3fefb8cc98706b0e": [
     "CPU가 과부하 상태입니다(코어 ",
     ["cpuCount"],
