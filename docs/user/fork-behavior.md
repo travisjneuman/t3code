@@ -103,6 +103,12 @@ repository, or updates stop with an error. The fork publishes no GitHub releases
 server that updates from releases needs one of these set to a repository or mirror that has them;
 otherwise update it through the desktop app's host builds above.
 
+A background service running a locally built fork host build on the default `travisjneuman/t3code`
+source skips the hourly background check for published GitHub releases, since none are published
+there. Manual updates, retries, locally staged archive activation, managed update mirrors, explicit
+managed update policies, and servers with `T3CODE_RELEASE_REPOSITORY` or `T3CODE_RELEASE_BASE_URL`
+set keep working as usual.
+
 A server the desktop app starts over SSH downloads the app's own version. It uses
 `T3CODE_RELEASE_BASE_URL` from the environment the desktop app starts in, and otherwise the
 `travisjneuman/t3code` releases.

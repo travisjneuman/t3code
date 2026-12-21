@@ -1879,7 +1879,7 @@
       "id": "host-releases",
       "tier": "distribution",
       "title": "Host releases",
-      "summary": "Connected hosts run fork builds: release source, HTTPS mirrors, version facts and runtime retention.",
+      "summary": "Connected hosts run fork builds: release source, HTTPS mirrors, version facts, local-build background update gating and runtime retention.",
       "upstream": "Servers update from upstream's releases.",
       "docs": ["docs/operations/fork-host-releases.md", "docs/user/fork-behavior.md"],
       "dependsOn": ["core", "upstream-sync"],

@@ -25,7 +25,7 @@ const githubReleaseRepositoryOf = (baseUrl: string | undefined): string | undefi
 /** Discovery reads the repository while downloads read the base, so a GitHub base must agree. */
 export function cliReleaseRepositoryProblem(
   repository: string | undefined,
-  baseUrl: string | undefined = undefined,
+  baseUrl?: string,
 ): string | undefined {
   const trimmed = repository?.trim();
   if (!trimmed) return undefined;
@@ -38,10 +38,7 @@ export function cliReleaseRepositoryProblem(
     : `T3CODE_RELEASE_REPOSITORY (${trimmed}) and T3CODE_RELEASE_BASE_URL (${fromBase}) name different repositories. Make them match or remove one, then try again.`;
 }
 
-export function cliReleaseRepositoryOf(
-  repository: string | undefined,
-  baseUrl: string | undefined = undefined,
-): string {
+export function cliReleaseRepositoryOf(repository: string | undefined, baseUrl?: string): string {
   const problem = cliReleaseRepositoryProblem(repository, baseUrl);
   if (problem) throw new Error(problem);
   return repository?.trim() || githubReleaseRepositoryOf(baseUrl) || CLI_RELEASE_REPOSITORY;
@@ -59,7 +56,7 @@ export function cliReleaseSourceOf(
 
 export function cliReleaseDownloadBaseUrl(
   version: string,
-  baseUrl: string | undefined = undefined,
+  baseUrl?: string,
   repository: string = CLI_RELEASE_REPOSITORY,
 ): string {
   return `${(baseUrl?.trim() || cliReleaseDefaultBaseUrl(repository)).replace(/\/+$/, "")}/v${version}`;
@@ -125,4 +122,39 @@ export function cliReleaseAssetSizeProblem(bytes: number): string | undefined {
   return bytes > CLI_RELEASE_ASSET_MAX_BYTES
     ? `stopped: larger than the ${CLI_RELEASE_ASSET_MAX_BYTES / (1024 * 1024)} MB download limit`
     : undefined;
+}
+
+const LOCAL_FORK_BUILD_PATTERN = /^[0-9a-f]{12}$/;
+const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
+const UNPUBLISHED_FORK_RELEASE_REPOSITORY = "travisjneuman/t3code";
+
+/**
+ * Locally built fork hosts stage from host builds, so skip hourly lookups against the fork's
+ * default unpublished GitHub repository unless a mirror, updates policy, or env override applies.
+ */
+export function shouldSkipForkBackgroundCheck(input: {
+  readonly forkBuild: string | undefined;
+  readonly channel: ReturnType<typeof cliReleaseChannelOf>;
+  readonly hasManagedMirror: boolean;
+  readonly updatesPolicy?: unknown;
+  readonly releaseBaseUrl?: string | undefined;
+  readonly releaseRepository?: string | undefined;
+  readonly environment?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly defaultReleaseRepository?: string | undefined;
+}): boolean {
+  const baseUrlOverride =
+    input.releaseBaseUrl?.trim() || input.environment?.[CLI_RELEASE_BASE_URL_ENV]?.trim();
+  const repositoryOverride =
+    input.releaseRepository?.trim() || input.environment?.[CLI_RELEASE_REPOSITORY_ENV]?.trim();
+  const defaultReleaseRepository = input.defaultReleaseRepository ?? CLI_RELEASE_REPOSITORY;
+  return (
+    input.forkBuild !== undefined &&
+    LOCAL_FORK_BUILD_PATTERN.test(input.forkBuild) &&
+    (input.channel === "nightly" || input.channel === "stable") &&
+    !input.hasManagedMirror &&
+    input.updatesPolicy === undefined &&
+    !baseUrlOverride &&
+    !repositoryOverride &&
+    defaultReleaseRepository.trim().toLowerCase() === UNPUBLISHED_FORK_RELEASE_REPOSITORY
+  );
 }

@@ -209,7 +209,10 @@ const layerWith = (
               /* Fork add-on(serve-efficiency) */ ...(loadAverage === undefined && intervalMs > 0
                 ? /* Fork add-on(serve-efficiency) */ {
                     processCpu: /* Fork add-on(serve-efficiency) */ {
-                      cpuMs: Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000), // Fork add-on(serve-efficiency)
+                      cpuMs: /* Fork add-on(serve-efficiency) */ Math.max(
+                        0, // Fork add-on(serve-efficiency)
+                        Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000), // Fork add-on(serve-efficiency)
+                      ), // Fork add-on(serve-efficiency)
                       intervalMs, // Fork add-on(serve-efficiency)
                     }, // Fork add-on(serve-efficiency)
                   } // Fork add-on(serve-efficiency)

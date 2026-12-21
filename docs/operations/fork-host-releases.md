@@ -243,6 +243,17 @@ without new props. The HTTPS mirror check is the one function `cliReleaseBaseUrl
 and the SSH runner's release mirror; release downloads are capped at 768 MB, counted as they stream
 whenever the declared length can't bound the body.
 
+A boot service running a locally built fork host build (12-hex `FORK_BUILD` on `nightly` or
+`stable`) against the default unpublished `travisjneuman/t3code` repository skips the hourly
+background GitHub release lookup (`shouldSkipForkBackgroundCheck` in
+`packages/shared/src/cliReleaseGuards.ts`). Manual updates, retries, staged host-build activation,
+managed update mirrors, explicit managed `limits.updates` policies, and desktop/local flows are
+unaffected. Override caveat: setting either `T3CODE_RELEASE_REPOSITORY` or
+`T3CODE_RELEASE_BASE_URL` (including a legacy GitHub base URL or explicitly naming
+`travisjneuman/t3code`) re-enables the hourly check; pointing `T3CODE_RELEASE_BASE_URL` alone at a
+non-GitHub HTTPS mirror without `T3CODE_RELEASE_REPOSITORY` or a managed mirror policy still
+queries the default unpublished `travisjneuman/t3code` GitHub releases index for version discovery.
+
 The repository still carries two GitHub workflows from before local builds,
 `.github/workflows/tjn-upstream-sync.yml` (a scheduled text merge of `upstream/main`) and
 `tjn-macos-nightly-release.yml` (a scheduled hosted Mac release). Neither is part of this flow: the

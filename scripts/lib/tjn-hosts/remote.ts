@@ -1851,7 +1851,7 @@ async function removeBoundedDeliveryCache(host: Host, target: string, allowExtra
       return false;
     }
   }
-  await fs.rm(cache, { recursive: true });
+  await fs.rm(cache, { recursive: true, maxRetries: 5, retryDelay: 200 });
   return true;
 }
 // Runs on an opted-in receiver after its source delivered the archive for the exact commit.
