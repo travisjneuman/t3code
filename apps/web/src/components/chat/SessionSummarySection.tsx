@@ -2,10 +2,12 @@ import type { SessionRateLimit, SessionRecord } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import type { LucideIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
-import { formatRelativeTimeLabel, parseTimestampDate } from "../../timestampFormat";
+import { parseTimestampDate } from "../../timestampFormat";
 import { StartTruncatedPath } from "../StartTruncatedPath";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadDetailsStatRow, ThreadDetailsStatusDot } from "./ThreadDetailsStatRow";
@@ -102,21 +104,21 @@ export const SessionSummarySection = memo(function SessionSummarySection(props: 
       ) : null}
       {record.startedAt !== undefined ? (
         <ThreadDetailsStatRow label="Started">
-          {formatRelativeTimeLabel(record.startedAt)}
+          {formatRelativeTimeLabel(record.startedAt, mSource)}
         </ThreadDetailsStatRow>
       ) : null}
       {record.lastActiveAt !== undefined ? (
         <ThreadDetailsStatRow label="Last active">
-          {formatRelativeTimeLabel(record.lastActiveAt)}
+          {formatRelativeTimeLabel(record.lastActiveAt, mSource)}
         </ThreadDetailsStatRow>
       ) : view.updatedAt ? (
         <ThreadDetailsStatRow label="Updated">
-          {formatRelativeTimeLabel(view.updatedAt)}
+          {formatRelativeTimeLabel(view.updatedAt, mSource)}
         </ThreadDetailsStatRow>
       ) : null}
       {record.endedAt !== undefined ? (
         <ThreadDetailsStatRow label="Ended">
-          {formatRelativeTimeLabel(record.endedAt)}
+          {formatRelativeTimeLabel(record.endedAt, mSource)}
           {record.endReason !== undefined ? ` · ${record.endReason}` : null}
         </ThreadDetailsStatRow>
       ) : null}

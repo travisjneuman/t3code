@@ -19,6 +19,8 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { CircleDashedIcon, ClockIcon, FolderIcon, MonitorIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../components/ThreadHoverCard";
@@ -52,7 +54,6 @@ import { shellEnvironment } from "../state/shell";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   cwdBasename,
   externalSessionArchive,
@@ -1114,7 +1115,7 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry; nowMinut
   const model = shortModelLabel(session.model);
   const origin = externalSessionOriginLabel(session);
   const now = Date.parse(`${props.nowMinute}Z`);
-  const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, now)}`;
+  const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, mSource, now)}`;
   const activity =
     session.liveness === "running"
       ? LIVENESS_LABEL.running
@@ -1161,7 +1162,7 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry; nowMinut
 
 /** Matches the standard thread rows' short relative time: "5m", "now". */
 function compactTimeLabel(iso: string, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(iso, Date.parse(`${nowMinute}Z`));
+  const label = formatRelativeTimeLabel(iso, mSource, Date.parse(`${nowMinute}Z`));
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }

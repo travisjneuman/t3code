@@ -28,6 +28,8 @@ import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { CircleDashedIcon, PinIcon, PlusIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
@@ -57,7 +59,6 @@ import { useEnvironments } from "../state/environments";
 import { environmentServerConfigsAtom } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   HermesSessionDetailsCard,
   type HermesSessionDetailsTarget,
@@ -969,7 +970,11 @@ export function HermesSidebarSection() {
 
 /** Matches the thread rows' short relative time: "5m", "now". */
 function compactTimeLabel(ms: number, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(new Date(ms).toISOString(), Date.parse(`${nowMinute}:00Z`));
+  const label = formatRelativeTimeLabel(
+    new Date(ms).toISOString(),
+    mSource,
+    Date.parse(`${nowMinute}:00Z`),
+  );
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }

@@ -33,6 +33,8 @@ import {
   type MouseEvent,
   type SyntheticEvent,
 } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
@@ -58,7 +60,6 @@ import { useEnvironments } from "../state/environments";
 import { environmentServerConfigsAtom } from "../state/server";
 import { environmentThreadShells } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   defaultOpenBotAgent,
   OPENBOT_DRIVER,
@@ -675,7 +676,11 @@ export function OpenBotSidebarSection() {
 
 /** Matches the thread rows' short relative time: "5m", "now". */
 function compactTimeLabel(ms: number, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(new Date(ms).toISOString(), Date.parse(`${nowMinute}:00Z`));
+  const label = formatRelativeTimeLabel(
+    new Date(ms).toISOString(),
+    mSource,
+    Date.parse(`${nowMinute}:00Z`),
+  );
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }

@@ -1,7 +1,8 @@
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import type { ServerConfig } from "@t3tools/contracts";
 import { cliReleaseChannelOf } from "@t3tools/shared/cliRelease";
+import { mSource } from "gt-react";
 
-import { formatRelativeTimeLabel } from "~/timestampFormat";
 import {
   describeHostReleaseState,
   describeRuntimeVersion,
@@ -42,7 +43,7 @@ const UPDATES_FROM: Record<HostReleaseSource, string> = {
 };
 
 function describeStart(startedAt: string | undefined): string {
-  const relative = startedAt === undefined ? "" : formatRelativeTimeLabel(startedAt);
+  const relative = startedAt === undefined ? "" : formatRelativeTimeLabel(startedAt, mSource);
   if (startedAt === undefined || relative === "") return "Start time not reported";
   const absolute = new Date(startedAt).toLocaleString([], {
     dateStyle: "medium",

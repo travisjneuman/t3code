@@ -5,13 +5,14 @@
  */
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { externalSessionTitle } from "../external-sessions/atoms";
 import type { CommandPaletteGroup } from "../components/CommandPalette.logic";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { formatProviderDriverKindLabel } from "../providerModels";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import { failedHostsSummary, useSessionSearch } from "./atoms";
 
 function folderName(cwd: string | null): string | null {
@@ -62,7 +63,7 @@ export function useSessionSearchPaletteGroup(query: string): CommandPaletteGroup
                 query: trimmed,
               },
             }),
-        timestamp: formatRelativeTimeLabel(hit.updatedAt, now),
+        timestamp: formatRelativeTimeLabel(hit.updatedAt, mSource, now),
         icon: (
           <ProviderInstanceIcon
             driverKind={hit.driver}

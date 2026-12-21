@@ -2,10 +2,11 @@ import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/contex
 import type { SessionContextBreakdown } from "@t3tools/contracts";
 import { Minimize2Icon } from "lucide-react";
 import { memo, useState } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import {
@@ -153,7 +154,7 @@ export const ThreadContextBreakdown = memo(function ThreadContextBreakdown(props
       ) : null}
       {asOf ? (
         <p className="px-2.5 pt-1.5 text-2xs text-muted-foreground">
-          As of {formatRelativeTimeLabel(asOf)}
+          As of {formatRelativeTimeLabel(asOf, mSource)}
         </p>
       ) : null}
       {props.error !== null ? (

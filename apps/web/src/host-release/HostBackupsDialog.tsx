@@ -1,9 +1,11 @@
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import {
   type EnvironmentId,
   HOST_BACKUPS_WS_METHODS,
   type HostBackupEntry,
 } from "@t3tools/contracts";
+import { mSource } from "gt-react";
 
 import {
   Dialog,
@@ -15,7 +17,6 @@ import {
 } from "~/components/ui/dialog";
 import { connectionAtomRuntime } from "~/connection/runtime";
 import { useEnvironmentQuery } from "~/state/query";
-import { formatRelativeTimeLabel } from "~/timestampFormat";
 
 // Idle TTL 0: the listing reads the host's disk, so it runs only while the dialog is open and
 // is read fresh each time it opens.
@@ -35,7 +36,7 @@ function describeBackup(backup: HostBackupEntry): string {
   const parts = [KIND_LABELS[backup.kind]];
   if (backup.restoresVersion !== null) parts.push(`restores t3@${backup.restoresVersion}`);
   if (backup.createdAt !== null) {
-    const relative = formatRelativeTimeLabel(backup.createdAt);
+    const relative = formatRelativeTimeLabel(backup.createdAt, mSource);
     if (relative !== "") parts.push(`made ${relative}`);
   }
   return parts.join(" · ");

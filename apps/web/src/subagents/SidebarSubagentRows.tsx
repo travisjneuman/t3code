@@ -30,6 +30,8 @@ import {
   CpuIcon,
 } from "lucide-react";
 import { memo, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../components/ThreadHoverCard";
@@ -53,7 +55,6 @@ import {
 } from "../sidebar-compact/agentLines";
 import { AgentMoreIcon } from "../sidebar-compact/AgentSectionParts";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   omittedSubagentsUnder,
   useOmittedSubagentFamilies,
@@ -324,7 +325,7 @@ function SubagentToggleButton(props: { threadKey: string; count: number }) {
 
 /** Matches the thread rows' short relative time: "5m", "now". */
 function compactTimeLabel(iso: string, now: number): string {
-  const label = formatRelativeTimeLabel(iso, now);
+  const label = formatRelativeTimeLabel(iso, mSource, now);
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
@@ -554,7 +555,7 @@ const SubagentLine = memo(function SubagentLine(props: {
               <div className="min-w-0 truncate text-foreground/75">
                 {running
                   ? status
-                  : `${status} · last active ${formatRelativeTimeLabel(thread.updatedAt, now)}`}
+                  : `${status} · last active ${formatRelativeTimeLabel(thread.updatedAt, mSource, now)}`}
               </div>
             </div>
           </ThreadHoverCard>

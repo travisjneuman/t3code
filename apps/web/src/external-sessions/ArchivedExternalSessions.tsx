@@ -19,6 +19,8 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { ArchiveX, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { SettingsRow, SettingsSection } from "../components/settings/settingsLayout";
@@ -27,7 +29,6 @@ import { toastManager } from "../components/ui/toast";
 import { readLocalApi } from "../localApi";
 import { formatProviderDriverKindLabel } from "../providerModels";
 import { useAtomCommand } from "../state/use-atom-command";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   cwdBasename,
   externalSessionDelete,
@@ -140,7 +141,7 @@ function ArchivedSessionRow(props: {
             {[
               productName,
               folder,
-              `${inClaudeDesktop ? "Archived in Claude desktop" : "Archived"} ${formatRelativeTimeLabel(session.archivedAt)}`,
+              `${inClaudeDesktop ? "Archived in Claude desktop" : "Archived"} ${formatRelativeTimeLabel(session.archivedAt, mSource)}`,
             ]
               .filter((part): part is string => part !== null && part.length > 0)
               .join(" · ")}

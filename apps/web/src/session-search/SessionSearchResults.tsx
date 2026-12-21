@@ -6,6 +6,8 @@
 import { PROVIDER_DISPLAY_NAMES, type SessionSearchSnippet } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
@@ -13,7 +15,6 @@ import { useSidebar } from "../components/ui/sidebar";
 import { externalSessionTitle } from "../external-sessions/atoms";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { formatProviderDriverKindLabel } from "../providerModels";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import { failedHostsSummary, type SessionSearchEntry, useSessionSearch } from "./atoms";
 
 const SOURCE_LABEL = {
@@ -34,7 +35,7 @@ function folderName(cwd: string | null): string | null {
 
 /** Matches the standard thread rows' short relative time: "5m", "now". */
 function compactTimeLabel(iso: string, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(iso, Date.parse(`${nowMinute}:00Z`));
+  const label = formatRelativeTimeLabel(iso, mSource, Date.parse(`${nowMinute}:00Z`));
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }

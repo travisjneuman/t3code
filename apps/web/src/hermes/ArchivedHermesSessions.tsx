@@ -6,6 +6,8 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, HermesArchivedSession } from "@t3tools/contracts";
 import { ArchiveX } from "lucide-react";
 import { useEffect, useState } from "react";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { mSource } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { SettingsRow, SettingsSection } from "../components/settings/settingsLayout";
@@ -13,7 +15,6 @@ import { Button } from "../components/ui/button";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { environmentServerConfigsAtom } from "../state/server";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   HERMES_DRIVER,
   hermesAgentName,
@@ -87,7 +88,7 @@ export function ArchivedHermesSessions(props: {
                 className="size-3.5 shrink-0"
                 iconClassName="size-3.5"
               />
-              <span>{`Archived ${formatRelativeTimeLabel(session.archivedAt, now)}`}</span>
+              <span>{`Archived ${formatRelativeTimeLabel(session.archivedAt, mSource, now)}`}</span>
             </span>
           }
           control={

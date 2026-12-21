@@ -10,6 +10,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { availableScratchWorkspaceRoot } from "@t3tools/client-runtime/operations/projects";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
+import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   COMPARE_REVIEW_MESSAGE_PREFIX,
@@ -30,10 +32,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { mSource } from "gt-react";
 
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
 import { TraitsPicker } from "../components/chat/TraitsPicker";
-import { scheduledTaskDefaultModel } from "../components/settings/scheduledTasksSettings.logic";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../components/settings/settingsLayout";
 import { isTrailingDoubleClick } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
@@ -70,8 +72,8 @@ import {
   useThreadShell,
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
+import { useManagedPolicy } from "../state/managedPolicy";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../state/server";
-import { formatRelativeTimeLabel } from "../timestampFormat";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "../workspaceTitlebar";
 import { compareStartPermissionAtom, startComparison } from "./compareAgents";
 import { CompareComposer, useCompareProviders } from "./CompareComposer";
@@ -396,7 +398,8 @@ function CompareSetup(props: {
   const projects = allProjects.filter(
     (project) => project.environmentId === environmentId && !isScratchProject(project, scratchRoot),
   );
-  const { settings, entries } = useCompareProviders(environmentId);
+  const { settings, providers, entries } = useCompareProviders(environmentId);
+  const managedPolicy = useManagedPolicy(environmentId);
   const [projectId, setProjectId] = useState(props.initialProjectId ?? NO_PROJECT);
   const [prompt, setPrompt] = useState(props.initialPrompt);
   const [leftChoice, setLeftChoice] = useState<ModelSelection | null>(props.initialLeft);
@@ -408,7 +411,7 @@ function CompareSetup(props: {
   const project =
     projects.find((candidate) => candidate.id === projectId) ??
     (scratchRoot === null ? (projects[0] ?? null) : null);
-  const leftDefault = scheduledTaskDefaultModel(settings, project, entries);
+  const leftDefault = scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
   const left = leftChoice ?? leftDefault;
   const right = rightChoice ?? otherDefaultModel(entries, left);
   const hasPlace = project !== null || scratchRoot !== null;
@@ -668,7 +671,7 @@ function ComparePairRow(props: {
           </span>
           {pair.working ? <Spinner /> : null}
           <span className="shrink-0 text-xs text-muted-foreground">
-            {formatRelativeTimeLabel(pair.at)}
+            {formatRelativeTimeLabel(pair.at, mSource)}
           </span>
         </button>
       )}
