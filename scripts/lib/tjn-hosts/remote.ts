@@ -31,6 +31,8 @@ export interface Host {
   stageFrom?: string;
   // Opt-in: take the Windows archive a sibling builds for the same commit instead of building it.
   archiveFrom?: ArchiveSource;
+  // Opt-in: fail closed instead of falling back to a local build when archiveFrom cannot be used.
+  requireArchive?: boolean;
 }
 export interface ArchiveSource {
   host: string;
@@ -92,6 +94,7 @@ export interface Request {
     | "ready"
     | "inspect"
     | "build-and-stage"
+    | "check-staged"
     | "remove-cache"
     | "prune"
     | "rollback"
@@ -1488,7 +1491,13 @@ async function buildArchive(request: Request) {
 }
 type BuiltArchive = Awaited<ReturnType<typeof buildArchive>>;
 type Delivery =
-  | { name: string; status: "refused" | "failed"; reason: string }
+  | { name: string; status: "refused"; reason: string }
+  | {
+      name: string;
+      status: "failed";
+      reason: string;
+      deliveryCacheState?: "cleaned" | "may-remain" | "preexisting-or-unreachable";
+    }
   | {
       name: string;
       status: "delivered";
@@ -1503,8 +1512,9 @@ async function checkoutLauncherProtocol(checkout: string) {
   requireState(match !== null, "Could not read SERVICE_LAUNCHER_PROTOCOL from the build checkout.");
   return Number(match[1]);
 }
-// Runs on the source after its own install, before its build cache is removed. A receiver that
-// gets nothing here builds locally, so every refusal is reported, never thrown.
+// Runs on the source after its own install, before its build cache is removed. Refusals and
+// failures are reported per receiver rather than thrown, so the source stays staged while
+// non-strict receivers fall back locally and requireArchive receivers fail closed.
 async function deliverArchive(
   request: Request,
   target: string,
@@ -1535,6 +1545,8 @@ async function deliverArchive(
   }
   const deliveries: Delivery[] = [];
   for (const to of receivers) {
+    let createdRemoteCache = false;
+    let deliveryCacheState: "cleaned" | "may-remain" | "preexisting-or-unreachable" | undefined;
     try {
       requireState(
         to.os === request.host.os &&
@@ -1544,21 +1556,45 @@ async function deliverArchive(
       );
       const name = archiveFile(to.os, target);
       const remoteCache = path.join(to.cacheDir, deliveryDir(target));
-      // A leftover delivery folder for this same commit fails `mkdir` before anything is
-      // written; the receiver's fallback build of this commit removes only that folder.
-      await sftp(
-        to.ssh,
-        [
-          ["-mkdir", sftpPath(to.os, to.cacheDir)],
-          ["mkdir", sftpPath(to.os, remoteCache)],
+      const remoteArchive = path.join(remoteCache, name);
+      // Create deliver-<target> alone first: a preexisting folder fails `mkdir` untouched, while a
+      // failed `put` after our own `mkdir` removes only the file and empty folder we created.
+      try {
+        await sftp(
+          to.ssh,
           [
-            "put",
-            built.archive.replaceAll("\\", "/"),
-            sftpPath(to.os, path.join(remoteCache, name)),
+            ["-mkdir", sftpPath(to.os, to.cacheDir)],
+            ["mkdir", sftpPath(to.os, remoteCache)],
           ],
-        ],
-        cache,
-      );
+          cache,
+        );
+      } catch (error) {
+        deliveryCacheState = "preexisting-or-unreachable";
+        throw error;
+      }
+      createdRemoteCache = true;
+      try {
+        await sftp(
+          to.ssh,
+          [["put", built.archive.replaceAll("\\", "/"), sftpPath(to.os, remoteArchive)]],
+          cache,
+        );
+      } catch (error) {
+        try {
+          await sftp(
+            to.ssh,
+            [
+              ["-rm", sftpPath(to.os, remoteArchive)],
+              ["rmdir", sftpPath(to.os, remoteCache)],
+            ],
+            cache,
+          );
+          deliveryCacheState = "cleaned";
+        } catch {
+          deliveryCacheState = "may-remain";
+        }
+        throw error;
+      }
       deliveries.push({
         name: to.name,
         status: "delivered",
@@ -1571,6 +1607,11 @@ async function deliverArchive(
         name: to.name,
         status: "failed",
         reason: error instanceof Error ? error.message : String(error),
+        ...(deliveryCacheState !== undefined
+          ? { deliveryCacheState }
+          : createdRemoteCache
+            ? { deliveryCacheState: "may-remain" as const }
+            : {}),
       });
     }
   }
@@ -1578,7 +1619,11 @@ async function deliverArchive(
 }
 // One summary line first (the coordinator's one-line reason), then what an approval needs.
 // Bounded so the refusal fits the coordinator's 16 KiB stderr capture whole.
-function manifestRefusal(manifest: { digest: string; lines: string[] }, stagedDir: string) {
+function manifestRefusal(
+  manifest: { digest: string; lines: string[] },
+  stagedDir: string,
+  requireArchive: boolean,
+) {
   const shown: string[] = [];
   let bytes = 0;
   for (const line of manifest.lines) {
@@ -1597,7 +1642,9 @@ function manifestRefusal(manifest: { digest: string; lines: string[] }, stagedDi
     ...shown,
     ...(hidden > 0
       ? [
-          `  ...and ${hidden} more not shown; this host's local build stages the same paths under ${stagedDir}.`,
+          requireArchive
+            ? `  ...and ${hidden} more not shown; inspect the source host's build for the full list (requireArchive disabled local fallback).`
+            : `  ...and ${hidden} more not shown; this host's local build stages the same paths under ${stagedDir}.`,
         ]
       : []),
   ].join("\n");
@@ -1675,6 +1722,14 @@ async function lockHostBuild(host: Host): Promise<() => Promise<void>> {
   throw new Refusal("Another build claimed this host first; nothing was changed.");
 }
 async function buildAndStage(request: Request) {
+  requireState(
+    request.host.requireArchive === undefined || typeof request.host.requireArchive === "boolean",
+    "Invalid requireArchive configuration; refusing local build.",
+  );
+  requireState(
+    request.host.requireArchive !== true,
+    "Refusing local build on a host configured with requireArchive; stage a verified archive from its archiveFrom source instead.",
+  );
   const unlock = await lockHostBuild(request.host);
   try {
     return await stageBuild(request);
@@ -1772,8 +1827,32 @@ async function stageBuild(request: Request) {
     await fs.rm(cache, { recursive: true, force: true });
   }
 }
+// Removes deliver-<target> only when it is a real directory holding nothing outside this
+// transfer's archive file (and extracted/ once this call starts extraction).
+async function removeBoundedDeliveryCache(host: Host, target: string, allowExtracted: boolean) {
+  const v = version(target);
+  const cache = path.join(host.cacheDir, deliveryDir(v));
+  if (!(await exists(cache))) {
+    return false;
+  }
+  await realDirectory(cache);
+  const expectedArchive = archiveFile(host.os, v);
+  const entries = await fs.readdir(cache);
+  for (const entry of entries) {
+    if (entry === expectedArchive) {
+      await plainFile(path.join(cache, entry));
+    } else if (allowExtracted && entry === "extracted") {
+      await realDirectory(path.join(cache, entry));
+    } else {
+      return false;
+    }
+  }
+  await fs.rm(cache, { recursive: true });
+  return true;
+}
 // Runs on an opted-in receiver after its source delivered the archive for the exact commit.
-// Any refusal leaves the host unchanged so the coordinator can fall back to a local build.
+// Any refusal leaves the host unchanged; non-strict receivers fall back locally, while
+// requireArchive receivers fail closed.
 async function stageArchive(request: Request) {
   const unlock = await lockHostBuild(request.host);
   try {
@@ -1784,6 +1863,10 @@ async function stageArchive(request: Request) {
 }
 async function installReceivedArchive(request: Request) {
   const { host } = request;
+  requireState(
+    host.requireArchive === undefined || typeof host.requireArchive === "boolean",
+    "Invalid requireArchive configuration.",
+  );
   const from = host.archiveFrom;
   requireState(from !== undefined, "This host is not configured to receive archives.");
   const { target, sha } = stageTarget(request);
@@ -1794,12 +1877,15 @@ async function installReceivedArchive(request: Request) {
   );
   // The coordinator already matched the source checkout's launcher protocol to the commit's.
   // Like a local build, staging never compares it with this host's running launcher: activation
-  // and service-install own that step, and a refusal here would only rebuild the same commit.
+  // and service-install own that step.
   requireState(
     Number.isSafeInteger(request.launcherProtocol),
     "The delivery request carries no launcher protocol for this commit.",
   );
   const cache = path.join(host.cacheDir, deliveryDir(target));
+  const expectedArchive = archiveFile(host.os, target);
+  let failed = false;
+  let startedExtract = false;
   try {
     const done = await stagePreflight(host, target, sha);
     if (done !== undefined) {
@@ -1807,22 +1893,64 @@ async function installReceivedArchive(request: Request) {
     }
     await realDirectory(host.cacheDir);
     await realDirectory(cache);
-    const archive = path.join(cache, archiveFile(host.os, target));
+    const entries = await fs.readdir(cache);
+    requireState(
+      entries.length === 1 && entries[0] === expectedArchive,
+      "Delivery cache contains unexpected files; refusing to install or remove it.",
+    );
+    const archive = path.join(cache, expectedArchive);
     await plainFile(archive);
     requireState(
       (await hashFile(archive)) === sha256,
       "Delivered archive differs from the source build's checksum.",
     );
+    startedExtract = true;
     await installArchive(host, target, cache, archive, sha, async (extracted) => {
       const manifest = await nativeManifest(extracted);
       requireState(
         from.nativeManifests.includes(manifest.digest),
-        manifestRefusal(manifest, path.join(versionsPath(host), target)),
+        manifestRefusal(
+          manifest,
+          path.join(versionsPath(host), target),
+          host.requireArchive === true,
+        ),
       );
     });
     return { targetVersion: target, status: "staged", from: from.host };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    await removeDeliveryCache(host, target);
+    if (failed) {
+      await removeBoundedDeliveryCache(host, target, startedExtract).catch(() => false);
+    } else {
+      await removeBoundedDeliveryCache(host, target, startedExtract);
+    }
+  }
+}
+// Read-only check on a requireArchive retry: confirms whether this host already staged or
+// activated the exact commit, and reports if deliver-<target> exists without blind cleanup.
+async function checkStaged(request: Request) {
+  const { host } = request;
+  requireState(
+    host.requireArchive === undefined || typeof host.requireArchive === "boolean",
+    "Invalid requireArchive configuration.",
+  );
+  requireState(host.archiveFrom !== undefined, "This host is not configured to receive archives.");
+  const unlock = await lockHostBuild(host);
+  try {
+    const { target, sha } = stageTarget(request);
+    const done = await stagePreflight(host, target, sha);
+    if (done !== undefined) {
+      return done;
+    }
+    return {
+      targetVersion: target,
+      status: "not-staged",
+      deliveryCacheExists: await exists(path.join(host.cacheDir, deliveryDir(target))),
+    };
+  } finally {
+    await unlock();
   }
 }
 // Moves the service onto a staged build's own launcher: the local step a launcher protocol
@@ -1931,6 +2059,8 @@ export async function runHost(request: Request) {
       return inspect(request.host);
     case "build-and-stage":
       return buildAndStage(request);
+    case "check-staged":
+      return checkStaged(request);
     case "prune":
     case "rollback":
       return maintain(request);

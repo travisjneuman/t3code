@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import {
   compareVersions,
+  deliveryDir,
   githubRepository,
   isUpdateTarget,
   powershellArgs,
@@ -56,8 +57,11 @@ Every configured host builds its own server from the exact pushed SHA and stages
 except a Windows host whose hosts.json entry opts in with archiveFrom (off unless configured): it
 waits for that sibling's build of the same SHA, verifies the delivered archive and installs it, and
 builds locally whenever the archive cannot be used. That fallback starts only after the sibling's
-build ends, so it adds one full build in series; a Retry after the sibling already staged the SHA
-always falls back, since a staged host keeps no archive. No GitHub release, tag or service restart
+build ends, so it adds one full build in series; on a non-strict host, a Retry after the sibling
+already staged the SHA always falls back, since a staged host keeps no archive. Setting
+requireArchive: true on that archiveFrom host disables local fallback: a Retry after the sibling
+already staged succeeds only if this host already staged the exact SHA, and any missing, unapproved,
+failed, or unstaged archive fails closed instead of building locally. No GitHub release, tag or service restart
 is part of this command. The existing idle-aware Update flow activates the staged version later.
 Offline or failed hosts are listed and must succeed on a later user-triggered Update. Rollback requiring a database restore is refused
 before stopping the service. After pruning a migrated release, fix forward; this tool never writes
@@ -178,18 +182,28 @@ async function config(): Promise<ResolvedHostConfig> {
     );
   }
   for (const [name, raw] of Object.entries(hosts)) {
+    const requireArchive = record(raw) ? raw.requireArchive : undefined;
     const from = record(raw) ? raw.archiveFrom : undefined;
+    requireState(
+      requireArchive === undefined || typeof requireArchive === "boolean",
+      "requireArchive must be boolean.",
+    );
     if (from === undefined) {
+      requireState(
+        requireArchive !== true,
+        "requireArchive requires archiveFrom to name another configured host.",
+      );
       continue;
     }
     requireState(
       record(from) &&
         Object.keys(from).every((key) =>
           ["host", "sshFromSource", "nativeManifests"].includes(key),
-        ) &&
-        text(from.host) &&
-        from.host !== name &&
-        Object.hasOwn(hosts, from.host),
+        ),
+      "archiveFrom supports only host, sshFromSource and nativeManifests; set requireArchive on the host entry.",
+    );
+    requireState(
+      text(from.host) && from.host !== name && Object.hasOwn(hosts, from.host),
       "archiveFrom.host must name another configured host.",
     );
     const source = hosts[from.host];
@@ -198,7 +212,7 @@ async function config(): Promise<ResolvedHostConfig> {
       "archiveFrom is supported only between Windows hosts.",
     );
     requireState(
-      source.archiveFrom === undefined,
+      source.archiveFrom === undefined && source.requireArchive !== true,
       "An archiveFrom source must build its own archive.",
     );
     requireState(
@@ -511,29 +525,34 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         ifStopped: "The stale result was removed; no host build may have started.",
       },
       ...hosts.flatMap((name): Step[] => {
-        const from = cfg.hosts[name]!.archiveFrom;
-        return from === undefined
-          ? [buildStep(name)]
-          : [
-              {
-                host: name,
-                phase: "try-archive",
-                mutates: true,
-                does: [
-                  remoteShown(cfg.hosts[name]!, {
-                    repository: cfg.repository,
-                    action: "stage-archive",
-                    version: "<nightly>+<requested-sha-12>",
-                    sha,
-                    sha256: `<${from.host} build receipt>`,
-                    launcherProtocol: "<at requested sha>",
-                  }),
-                  `only if ${from.host} built and delivered this exact commit: verify the archive checksum and approved native binary manifest, install it as a local pending runtime, and remove this commit's delivered archive. A refusal changes nothing here and is recorded as done; build-and-stage below then runs`,
-                ],
-                ifStopped: `${name} may hold this commit's delivered archive or a fully staged runtime; a local build or Retry of this commit removes the former.`,
-              },
-              buildStep(name),
-            ];
+        const host = cfg.hosts[name]!;
+        const from = host.archiveFrom;
+        if (from === undefined) {
+          return [buildStep(name)];
+        }
+        const strict = host.requireArchive === true;
+        const tryArchive: Step = {
+          host: name,
+          phase: "try-archive",
+          mutates: true,
+          does: [
+            remoteShown(host, {
+              repository: cfg.repository,
+              action: "stage-archive",
+              version: "<nightly>+<requested-sha-12>",
+              sha,
+              sha256: `<${from.host} build receipt>`,
+              launcherProtocol: "<at requested sha>",
+            }),
+            strict
+              ? `requireArchive is enabled: only if ${from.host} built and delivered this exact commit, verify the archive checksum and approved native binary manifest, install it as a local pending runtime, and remove this commit's delivered archive (or on Retry after ${from.host} already staged this commit, confirm this host already staged the exact commit). Any missing archive, refusal, failure, or unstaged retry fails closed without building locally`
+              : `only if ${from.host} built and delivered this exact commit: verify the archive checksum and approved native binary manifest, install it as a local pending runtime, and remove this commit's delivered archive. A refusal changes nothing here and is recorded as done; build-and-stage below then runs`,
+          ],
+          ifStopped: strict
+            ? `${name} may hold ${hostPath(host).join(host.cacheDir, "deliver-<target>")} or a fully staged runtime; inspect both ${from.host} and ${name} before retrying (requireArchive disables local fallback builds).`
+            : `${name} may hold this commit's delivered archive or a fully staged runtime; a local build or Retry of this commit removes the former.`,
+        };
+        return strict ? [tryArchive] : [tryArchive, buildStep(name)];
       }),
       {
         host: null,
@@ -547,13 +566,19 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
     await journal.step(null, "clear-result", () => clearResultFile(resultPath));
     const plan = await journal.step(null, "preflight", async () => ({
       ...(await localBuildPreflight(sha, cfg.repository)),
-      // Delivery is opt-in: an unreadable protocol only disables it, so receivers build locally.
+      // Delivery is opt-in: an unreadable protocol disables delivery (non-strict receivers fall
+      // back locally; requireArchive receivers fail closed).
       launcherProtocol: receiving
         ? await launcherProtocolAt(sha).catch(() => undefined)
         : undefined,
     }));
 
     const build = async (name: string) => {
+      const host = cfg.hosts[name]!;
+      requireState(
+        host.requireArchive !== true,
+        `${name}: refusing local build because requireArchive is enabled.`,
+      );
       const deliverTo = receiversOf(name).map((receiver) => ({
         name: receiver,
         ssh: cfg.hosts[receiver]!.archiveFrom!.sshFromSource,
@@ -562,7 +587,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       }));
       writeOut(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
       return journal.step(name, "build-and-stage", () =>
-        remote(cfg.hosts[name]!, cfg.repository, {
+        remote(host, cfg.repository, {
           action: "build-and-stage",
           version: plan.targetVersion,
           sha: plan.sha,
@@ -578,63 +603,225 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         .filter((name) => cfg.hosts[name]!.archiveFrom === undefined)
         .map((name) => [name, build(name)] as const),
     );
-    // Use the source's archive only when it reports a delivery of this exact build; otherwise,
-    // including an offline or failed source, keep the existing local build.
+    const strictNeedsRecovery = new Set<string>();
+    // Use the source's archive only when it reports a delivery of this exact build; non-strict
+    // receivers fall back to a local build, while requireArchive receivers fail closed.
     const delivered = async (name: string, source: string) => {
-      const result = await builds.get(source)!;
+      requireState(
+        plan.launcherProtocol !== undefined,
+        `Could not read SERVICE_LAUNCHER_PROTOCOL at ${plan.sha}, so ${source} did not deliver an archive.`,
+      );
+      const sourceBuild = builds.get(source);
+      requireState(sourceBuild !== undefined, `Archive source ${source} has no scheduled build.`);
+      const result = await sourceBuild;
       requireState(
         record(result) && result.targetVersion === plan.targetVersion,
         `${source} returned an unexpected build result.`,
       );
       const deliveries: unknown[] = Array.isArray(result.deliveries) ? result.deliveries : [];
       const delivery = deliveries.find((entry) => record(entry) && entry.name === name);
-      requireState(
-        record(delivery) && delivery.status === "delivered",
+      if (record(delivery) && delivery.status === "delivered") {
+        requireState(
+          typeof delivery.sha256 === "string" &&
+            /^[a-f0-9]{64}$/.test(delivery.sha256) &&
+            delivery.launcherProtocol === plan.launcherProtocol,
+          `${source} delivered an archive with an unexpected checksum or launcher protocol.`,
+        );
+        return {
+          kind: "delivered" as const,
+          sha256: delivery.sha256,
+          launcherProtocol: plan.launcherProtocol,
+        };
+      }
+      const reason =
         record(delivery) && typeof delivery.reason === "string"
           ? `${source} sent nothing: ${delivery.reason}`
-          : `${source} reported no delivery.`,
-      );
-      requireState(
-        typeof delivery.sha256 === "string" &&
-          /^[a-f0-9]{64}$/.test(delivery.sha256) &&
-          plan.launcherProtocol !== undefined &&
-          delivery.launcherProtocol === plan.launcherProtocol,
-        `${source} delivered an archive with an unexpected checksum or launcher protocol.`,
-      );
-      return { sha256: delivery.sha256, launcherProtocol: plan.launcherProtocol };
+          : `${source} reported no delivery.`;
+      if (result.status === "already-staged" || result.status === "already-active") {
+        return {
+          kind: "source-already-done" as const,
+          status: result.status,
+          reason,
+        };
+      }
+      if (result.status === "staged") {
+        const deliveryStatus =
+          record(delivery) && (delivery.status === "refused" || delivery.status === "failed")
+            ? delivery.status
+            : ("missing" as const);
+        const rawCacheState = record(delivery) ? delivery.deliveryCacheState : undefined;
+        const deliveryCacheState =
+          rawCacheState === "cleaned" ||
+          rawCacheState === "may-remain" ||
+          rawCacheState === "preexisting-or-unreachable"
+            ? rawCacheState
+            : undefined;
+        return {
+          kind: "source-staged-no-delivery" as const,
+          deliveryStatus,
+          deliveryCacheState,
+          reason,
+        };
+      }
+      throw new Refusal(reason);
     };
     const receive = async (name: string) => {
-      const from = cfg.hosts[name]!.archiveFrom!;
+      const host = cfg.hosts[name]!;
+      const from = host.archiveFrom!;
+      const sourceHost = cfg.hosts[from.host]!;
+      const sourceStagedPath = hostPath(sourceHost).join(
+        sourceHost.t3Home,
+        "runtime",
+        "versions",
+        plan.targetVersion,
+      );
+      const receiverDeliveryPath = hostPath(host).join(
+        host.cacheDir,
+        deliveryDir(plan.targetVersion),
+      );
+      const strict = host.requireArchive === true;
+      const strictPrefix = `archive required from ${from.host} (local fallback disabled): `;
+      const failStrict = (detail: string, guidance?: string): never => {
+        const summary = hostFailureReason(detail);
+        const more = extraFailureLines(detail, summary);
+        const parts = [
+          `${strictPrefix}${summary}`,
+          ...(more === "" ? [] : [more]),
+          ...(guidance === undefined ? [] : [guidance]),
+        ];
+        throw new Refusal(parts.join("\n"));
+      };
+
       let reason: string;
       try {
-        const archive = await delivered(name, from.host);
-        writeOut(`${name}: installing ${plan.targetVersion} delivered by ${from.host}.`);
-        // A refused or failed install leaves no runtime behind, so the step is done either way and
-        // the journal does not report a failure that the fallback build below then fixes.
-        const outcome = await journal.step(name, "try-archive", async () => {
-          try {
-            return {
-              used: true as const,
-              value: await remote(cfg.hosts[name]!, cfg.repository, {
-                action: "stage-archive",
-                version: plan.targetVersion,
-                sha: plan.sha,
-                ...archive,
-              }),
-            };
-          } catch (error) {
-            return {
-              used: false as const,
-              refused: error instanceof Error ? error.message : String(error),
-            };
+        const check = await delivered(name, from.host);
+        if (check.kind === "source-already-done") {
+          if (strict) {
+            // On Retry after the source already staged or activated this commit, succeed only if
+            // this host already staged or activated the exact commit; never fall back locally.
+            try {
+              return await journal.step(name, "try-archive", async () => {
+                const checked = await remote(host, cfg.repository, {
+                  action: "check-staged",
+                  version: plan.targetVersion,
+                  sha: plan.sha,
+                });
+                if (
+                  record(checked) &&
+                  checked.targetVersion === plan.targetVersion &&
+                  (checked.status === "already-staged" || checked.status === "already-active")
+                ) {
+                  return checked;
+                }
+                requireState(
+                  record(checked) &&
+                    checked.targetVersion === plan.targetVersion &&
+                    checked.status === "not-staged" &&
+                    typeof checked.deliveryCacheExists === "boolean",
+                  `${name}: host returned an unexpected staged-state check result.`,
+                );
+                strictNeedsRecovery.add(name);
+                const guidance =
+                  check.status === "already-staged"
+                    ? checked.deliveryCacheExists
+                      ? `This host has not staged ${plan.targetVersion}. A Retry cannot deliver an archive once ${from.host} already staged the commit; push a newer commit, or recover both hosts before retrying:\n- Source (${from.host}): verify ${plan.targetVersion} is not active, then remove only the unused staged runtime at ${sourceStagedPath}.\n- Receiver (${name}): ${receiverDeliveryPath} already exists and blocks SFTP delivery; verify no transfer is still running and nothing needed is inside, then remove only that folder.`
+                      : `This host has not staged ${plan.targetVersion}. A Retry cannot deliver an archive once ${from.host} already staged the commit; push a newer commit, or before retrying verify ${plan.targetVersion} is not active on ${from.host} and remove only its unused staged runtime at ${sourceStagedPath} (no leftover delivery folder exists at ${receiverDeliveryPath}).`
+                    : checked.deliveryCacheExists
+                      ? `This host has not staged ${plan.targetVersion}. ${from.host} is already running this commit and keeps no archive; push a newer commit so ${from.host} builds and delivers a fresh archive.\n- Receiver (${name}): leftover ${receiverDeliveryPath} exists; verify no transfer is still running and nothing needed is inside before removing only that folder.`
+                      : `This host has not staged ${plan.targetVersion}. ${from.host} is already running this commit and keeps no archive; push a newer commit so ${from.host} builds and delivers a fresh archive.`;
+                failStrict(check.reason, guidance);
+              });
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (message.startsWith(strictPrefix)) {
+                throw error;
+              }
+              strictNeedsRecovery.add(name);
+              failStrict(
+                message,
+                `Could not confirm whether ${name} already staged ${plan.targetVersion} while ${from.host} is ${check.status}. Once ${name} is reachable, a Retry succeeds only if ${name} already staged this commit; otherwise push a newer commit${
+                  check.status === "already-staged"
+                    ? `, or recover both hosts before retrying:\n- Source (${from.host}): verify ${plan.targetVersion} is not active, then remove only the unused staged runtime at ${sourceStagedPath}.\n- Receiver (${name}): if ${receiverDeliveryPath} exists, verify no transfer is still running and nothing needed is inside, then remove only that folder.`
+                    : "."
+                }`,
+              );
+            }
           }
-        });
-        if (outcome.used) {
-          return outcome.value;
+          reason = check.reason;
+        } else if (check.kind === "source-staged-no-delivery") {
+          if (strict) {
+            strictNeedsRecovery.add(name);
+            const guidance =
+              check.deliveryStatus === "refused"
+                ? `${from.host} already staged ${plan.targetVersion} and removed its build archive (nothing was written to ${receiverDeliveryPath}). Push a newer commit once the refusal is resolved, or verify ${plan.targetVersion} is not active on ${from.host} and remove only its unused staged runtime at ${sourceStagedPath} before retrying.`
+                : check.deliveryCacheState === "cleaned"
+                  ? `${from.host} already staged ${plan.targetVersion} and removed its build archive; the partial delivery folder at ${receiverDeliveryPath} was cleaned up automatically. Push a newer commit, or verify ${plan.targetVersion} is not active on ${from.host} and remove only its unused staged runtime at ${sourceStagedPath} before retrying.`
+                  : `${from.host} already staged ${plan.targetVersion} and removed its build archive. Push a newer commit, or recover both hosts before retrying this commit:\n- Source (${from.host}): verify ${plan.targetVersion} is not active, then remove only the unused staged runtime at ${sourceStagedPath}.\n- Receiver (${name}): ${receiverDeliveryPath} may exist (preexisting or left by a failed transfer); verify no transfer is still running and nothing needed is inside, then remove only that folder.`;
+            failStrict(check.reason, guidance);
+          }
+          reason = check.reason;
+        } else {
+          writeOut(`${name}: installing ${plan.targetVersion} delivered by ${from.host}.`);
+          if (strict) {
+            try {
+              return await journal.step(name, "try-archive", () =>
+                remote(host, cfg.repository, {
+                  action: "stage-archive",
+                  version: plan.targetVersion,
+                  sha: plan.sha,
+                  sha256: check.sha256,
+                  launcherProtocol: check.launcherProtocol,
+                }),
+              );
+            } catch (error) {
+              strictNeedsRecovery.add(name);
+              failStrict(
+                error instanceof Error ? error.message : String(error),
+                `${from.host} already staged ${plan.targetVersion} and removed its build archive. Push a newer commit after resolving the error, or recover before retrying this commit:\n- Source (${from.host}): verify ${plan.targetVersion} is not active, then remove only the unused staged runtime at ${sourceStagedPath}.\n- Receiver (${name}): if ${receiverDeliveryPath} still exists (after an interruption or unexpected contents), verify no transfer is still running and nothing needed is inside, then remove only that folder.`,
+              );
+            }
+          }
+          // A refused or failed install leaves no runtime behind, so the step is done either way
+          // and the journal does not report a failure that the fallback build below then fixes.
+          const outcome = await journal.step(name, "try-archive", async () => {
+            try {
+              return {
+                used: true as const,
+                value: await remote(host, cfg.repository, {
+                  action: "stage-archive",
+                  version: plan.targetVersion,
+                  sha: plan.sha,
+                  sha256: check.sha256,
+                  launcherProtocol: check.launcherProtocol,
+                }),
+              };
+            } catch (error) {
+              return {
+                used: false as const,
+                refused: error instanceof Error ? error.message : String(error),
+              };
+            }
+          });
+          if (outcome.used) {
+            return outcome.value;
+          }
+          reason = outcome.refused;
         }
-        reason = outcome.refused;
       } catch (error) {
-        reason = error instanceof Error ? error.message : String(error);
+        const message = error instanceof Error ? error.message : String(error);
+        if (strict) {
+          if (message.startsWith(strictPrefix)) {
+            throw error;
+          }
+          if (plan.launcherProtocol === undefined) {
+            strictNeedsRecovery.add(name);
+          }
+          failStrict(message);
+        }
+        reason = message;
+      }
+      if (strict) {
+        failStrict(reason);
       }
       const summary = hostFailureReason(reason);
       writeOut(
@@ -642,21 +829,9 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       );
       // Lines past the summary (such as a native manifest to approve) follow, bounded like the
       // remote's own stderr capture.
-      const more = reason
-        .split("\n")
-        .map((line) => line.trimEnd())
-        .filter((line) => {
-          const trimmed = line.trim();
-          return (
-            trimmed !== "" &&
-            trimmed !== summary &&
-            !trimmed.startsWith("** ") &&
-            !/^ssh exited \S+\.$/u.test(trimmed)
-          );
-        })
-        .join("\n");
+      const more = extraFailureLines(reason, summary);
       if (more !== "") {
-        writeOut(more.length > 16_384 ? `${more.slice(0, 16_384)}\n...` : more);
+        writeOut(more);
       }
       return build(name);
     };
@@ -681,8 +856,22 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       }),
     );
     if (failures.length > 0) {
+      const strictBlockedOnRetry =
+        strictNeedsRecovery.size > 0 ||
+        hosts.some((name) => {
+          const host = cfg.hosts[name]!;
+          return (
+            host.requireArchive === true &&
+            !completed.includes(name) &&
+            host.archiveFrom !== undefined &&
+            completed.includes(host.archiveFrom.host)
+          );
+        });
+      const nextAction = strictBlockedOnRetry
+        ? "No success result was written; a plain Retry cannot re-deliver an archive once its source already staged this commit — push a newer commit, or complete the source and receiver recovery steps above before retrying."
+        : "No success result was written; use the desktop Retry action to repeat this same commit.";
       throw new Refusal(
-        `Fleet build incomplete for ${plan.targetVersion}. Completed: ${completed.join(", ") || "none"}. Failed: ${failures.join(" | ")}. No success result was written; use the desktop Retry action to repeat this same commit.`,
+        `Fleet build incomplete for ${plan.targetVersion}. Completed: ${completed.join(", ") || "none"}. Failed: ${failures.join(" | ")}. ${nextAction}`,
         4,
       );
     }
@@ -706,6 +895,23 @@ function hostFailureReason(message: string): string {
     lines[0] ??
     message
   );
+}
+
+function extraFailureLines(reason: string, summary: string): string {
+  const more = reason
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => {
+      const trimmed = line.trim();
+      return (
+        trimmed !== "" &&
+        trimmed !== summary &&
+        !trimmed.startsWith("** ") &&
+        !/^ssh exited \S+\.$/u.test(trimmed)
+      );
+    })
+    .join("\n");
+  return more.length > 16_384 ? `${more.slice(0, 16_384)}\n...` : more;
 }
 
 function releaseReceipt(release: Release): ReleaseReceipt {
