@@ -59,8 +59,8 @@ export const withForkThreadMenuItems = <T extends string>(
  */
 export const forkSidebarThreadMenuBuilder =
   (thread: Parameters<typeof withHandBackMenuItem>[1]) =>
-  (state: Parameters<typeof buildSidebarThreadMenuItems>[0]) =>
-    withForkThreadMenuItems(buildSidebarThreadMenuItems(state), thread);
+  (...args: Parameters<typeof buildSidebarThreadMenuItems>) =>
+    withForkThreadMenuItems(buildSidebarThreadMenuItems(...args), thread);
 
 export const isForkThreadMenuId = (value: string | null): value is ForkThreadMenuId =>
   isExportMenuId(value) ||

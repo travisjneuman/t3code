@@ -48,22 +48,16 @@ export const isBulkThreadMenuId = (value: string | null): value is BulkThreadMen
 
 type CommandResult = Parameters<typeof isAtomCommandInterrupted>[0];
 
-interface ThreadCapabilities {
-  readonly threadSettlement?: boolean;
-  readonly threadSnooze?: boolean;
-  readonly threadPinning?: boolean;
-  readonly threadAutoSettleOptOut?: boolean;
-}
-
 /** What only the sidebar knows, read when the menu opens. */
 export interface BulkThreadMenuContext {
   readonly threads: ReadonlyArray<SidebarThreadSummary>;
   readonly settledKeys: ReadonlySet<string>;
   readonly snoozedKeys: ReadonlySet<string>;
-  readonly capabilitiesOf: (environmentId: EnvironmentId) => ThreadCapabilities | undefined;
+  /** Whether the environment's config has loaded; every connected server supports these actions. */
+  readonly isConfigLoaded: (environmentId: EnvironmentId) => boolean;
   readonly projectGroupOf: (thread: SidebarThreadSummary) => SidebarProjectSnapshot | null;
-  readonly projectScopeKey: string | null;
-  readonly setProjectScopeKey: (key: string | null) => void;
+  readonly projectScopeKeys: ReadonlyArray<string>;
+  readonly setProjectScopeKeys: (keys: ReadonlyArray<string>) => void;
   readonly openProjectSettings: (
     group: SidebarProjectSnapshot,
     projectRef: ScopedProjectRef,
@@ -160,20 +154,20 @@ export function useBulkThreadMenu() {
     const { threads } = context;
     const keyOf = (thread: SidebarThreadSummary) => scopedThreadKey(refOf(thread));
     const supports = (thread: SidebarThreadSummary) =>
-      context.capabilitiesOf(thread.environmentId) ?? {};
+      context.isConfigLoaded(thread.environmentId);
+    const isOnlyScope = (group: SidebarProjectSnapshot) =>
+      context.projectScopeKeys.length === 1 && context.projectScopeKeys[0] === group.projectKey;
     const pinnable = threads.filter(
-      (thread) => supports(thread).threadPinning === true && thread.pinnedAt == null,
+      (thread) => supports(thread) && thread.pinnedAt == null,
     );
     const unsettlable = threads.filter(
       (thread) =>
-        supports(thread).threadSettlement === true && context.settledKeys.has(keyOf(thread)),
+        supports(thread) && context.settledKeys.has(keyOf(thread)),
     );
     const wakeable = threads.filter(
-      (thread) => supports(thread).threadSnooze === true && context.snoozedKeys.has(keyOf(thread)),
+      (thread) => supports(thread) && context.snoozedKeys.has(keyOf(thread)),
     );
-    const autoSettling = threads.filter(
-      (thread) => supports(thread).threadAutoSettleOptOut === true,
-    );
+    const autoSettling = threads.filter(supports);
     const autoSettleEnabled = shared(autoSettling, (thread) => thread.autoSettleDisabledAt == null);
     const archivable = threads.filter((thread) => threadRuntimeCanArchive(thread.runtime));
     const paths = [...new Set(threads.flatMap((thread) => context.workspacePathOf(thread) ?? []))];
@@ -270,7 +264,7 @@ export function useBulkThreadMenu() {
               {
                 id: "fork-bulk:filter-by-project" as const,
                 label:
-                  context.projectScopeKey === projectGroup.projectKey
+                  isOnlyScope(projectGroup)
                     ? "Show all projects"
                     : `Filter by ${projectGroup.displayName}`,
               },
@@ -450,9 +444,7 @@ export function useBulkThreadMenu() {
           return;
         case "fork-bulk:filter-by-project":
           if (projectGroup) {
-            context.setProjectScopeKey(
-              context.projectScopeKey === projectGroup.projectKey ? null : projectGroup.projectKey,
-            );
+            context.setProjectScopeKeys(isOnlyScope(projectGroup) ? [] : [projectGroup.projectKey]);
           }
           return;
         case "fork-bulk:project-settings": {

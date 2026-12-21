@@ -144,9 +144,13 @@ interface PinnedRuntimeInstallInput {
 // GitHub release downloads intermittently answer 5xx during incidents; a retry usually lands.
 const DOWNLOAD_RETRY = { times: 3, schedule: Schedule.exponential("2 seconds") } as const;
 
-const isTransientDownloadFailure = (
-  error: HttpClientError.HttpClientError | Cause.TimeoutError,
-): boolean => {
+type DownloadFailure =
+  | HttpClientError.HttpClientError
+  | Cause.TimeoutError
+  | PinnedRuntimeGuards.ReleaseAssetTooLargeError; // Fork add-on(host-releases): download size cap.
+
+const isTransientDownloadFailure = (error: DownloadFailure): boolean => {
+  if (error._tag === "ReleaseAssetTooLargeError") return false; // Fork add-on(host-releases): download size cap.
   // A slow link stalls past the bound and then recovers; the retry resumes from the bytes held.
   if (error._tag === "TimeoutError") return true;
   // Body bytes are read raw, so a DecodeError is a body that failed after the host answered.
@@ -157,8 +161,9 @@ const isTransientDownloadFailure = (
 
 // Each trickle reconnect keeps the bytes it held, so a genuinely slow link still finishes
 // instead of spending the retry budget meant for failures.
-const isTrickle = (error: HttpClientError.HttpClientError | Cause.TimeoutError): boolean =>
+const isTrickle = (error: DownloadFailure): boolean =>
   error._tag !== "TimeoutError" &&
+  error._tag !== "ReleaseAssetTooLargeError" && // Fork add-on(host-releases): download size cap.
   error.reason._tag === "DecodeError" &&
   error.reason.description === TRICKLE_DESCRIPTION;
 
@@ -835,8 +840,18 @@ export function isVersionExecutable(
   candidate: string,
 ): boolean {
   const relative = path.relative(versionsDir, path.resolve(candidate));
-  // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`.
-  return !path.isAbsolute(relative) && /^(?!\.\.)[^\\/]+[\\/]t3(?:\.exe)?$/i.test(relative);
+  // On another Windows drive, relative() returns the absolute path, like `D:\t3.exe`. Split on
+  // the host separator only: on POSIX a backslash is part of a filename.
+  const [version, executable, ...rest] = relative.split(path.sep);
+  return (
+    !path.isAbsolute(relative) &&
+    rest.length === 0 &&
+    !!version &&
+    !version.startsWith("..") &&
+    !version.includes("\\") &&
+    executable !== undefined &&
+    /^t3(?:\.exe)?$/i.test(executable)
+  );
 }
 
 /** The executable a `t3.cmd` shim written by the install script or `t3 update` runs. */

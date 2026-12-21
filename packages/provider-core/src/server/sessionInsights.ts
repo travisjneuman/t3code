@@ -56,8 +56,8 @@ export const sessionMcpServer = (input: {
  * window is unknown, since a breakdown without one has nothing to measure.
  */
 export const sessionTotalsBreakdown = (input: {
-  readonly usedTokens: number | null | undefined;
-  readonly maxTokens: number | null | undefined;
+  readonly usedTokens?: number | null | undefined;
+  readonly maxTokens?: number | null | undefined;
   readonly model?: string | null | undefined;
   readonly skills?: ReadonlyArray<SessionContextContributor> | undefined;
   readonly autoCompactEnabled?: boolean | undefined;

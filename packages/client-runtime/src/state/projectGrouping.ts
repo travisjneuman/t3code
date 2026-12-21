@@ -11,11 +11,9 @@ import { isUncPath } from "@t3tools/shared/path";
 
 import type { EnvironmentProject } from "./models.ts";
 import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
+import { scratchProjectDefaultLabel } from "./scratchProjectTitle.ts";
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
-
-/** The English title the server gives a new scratch project; shown translated. */
-export const SCRATCH_PROJECT_TITLE = "No project";
 
 const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 const LINKED_PROJECT_KEY_PREFIX = "\0link:"; // Fork add-on(project-links)
@@ -117,6 +115,16 @@ export function groupIconFallbacks<
  * The members whose icons a checkout's rows fall back to, in the order its group's own row tries
  * them: the representative first, then the rest, never the checkout itself.
  */
+/** Whether two fallback lists name the same projects in order, so a rebuilt list need not re-render. */
+export function sameProjects<TProject>(
+  left: ReadonlyArray<TProject> | undefined,
+  right: ReadonlyArray<TProject> | undefined,
+) {
+  if (left === right) return true;
+  if (left === undefined || right === undefined || left.length !== right.length) return false;
+  return left.every((project, index) => project === right[index]);
+}
+
 export function memberIconFallbacks<
   TProject extends Pick<EnvironmentProject, "environmentId" | "id">,
 >(
@@ -195,7 +203,7 @@ function deriveLogicalProjectKey(
   project: Pick<
     EnvironmentProject,
     "environmentId" | "id" | "workspaceRoot" | "repositoryIdentity" | "isScratch"
-  > & { readonly linkKey?: string | null }, // Fork add-on(project-links)
+  > & { readonly linkKey?: string | null | undefined }, // Fork add-on(project-links)
   options?: {
     readonly groupingMode?: SidebarProjectGroupingMode;
     readonly groupScratchProjects?: boolean;
@@ -546,18 +554,16 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
     return {
       key,
       label:
-        representative.isScratch &&
-        (input.groupScratchProjects ||
-          representative.hasCustomTitle !== true ||
-          representative.title === SCRATCH_PROJECT_TITLE)
+        (input.groupScratchProjects && representative.isScratch
           ? resolve(msg("No project"))
-          : members.length > 1
-            ? deriveProjectGroupLabel({
-                groupKey: key,
-                representative,
-                members: entries.map(memberWithResolvedIdentity),
-              })
-            : representative.title,
+          : scratchProjectDefaultLabel(representative, resolve)) ??
+        (members.length > 1
+          ? deriveProjectGroupLabel({
+              groupKey: key,
+              representative,
+              members: entries.map(memberWithResolvedIdentity),
+            })
+          : representative.title),
       representative,
       members,
       memberProjectRefs: projectRefsByLogicalKey.get(key) ?? [],
@@ -565,6 +571,32 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
       archived: pickableProjects.length === 0,
     };
   });
+}
+
+type ProjectGroupOrder = ReadonlyArray<{
+  readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
+  readonly pinned: boolean;
+  readonly archived: boolean;
+}>;
+
+/** Whether two group orders rank every project the same, for atoms that recompute on each shell update. */
+export function sameProjectGroupOrder(previous: ProjectGroupOrder, next: ProjectGroupOrder) {
+  return (
+    previous.length === next.length &&
+    previous.every((group, index) => {
+      const other = next[index]!;
+      return (
+        group.pinned === other.pinned &&
+        group.archived === other.archived &&
+        group.memberProjectRefs.length === other.memberProjectRefs.length &&
+        group.memberProjectRefs.every(
+          (ref, member) =>
+            ref.environmentId === other.memberProjectRefs[member]!.environmentId &&
+            ref.projectId === other.memberProjectRefs[member]!.projectId,
+        )
+      );
+    })
+  );
 }
 
 export function sortProjectsByGroupOrder<

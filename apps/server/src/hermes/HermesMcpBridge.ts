@@ -231,7 +231,7 @@ export const refuseUnboundRequest = Effect.fn("HermesMcpBridge.refuseUnboundRequ
     const refused = body
       .map((message) => verdictOf(message, refusal))
       .find((verdict) => verdict.kind !== "pass");
-    if (refused === undefined || refused.kind === "pass") return undefined;
+    if (refused === undefined) return undefined;
     return HttpServerResponse.jsonUnsafe({
       jsonrpc: "2.0",
       id: null,

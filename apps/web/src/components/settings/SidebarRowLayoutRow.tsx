@@ -222,6 +222,7 @@ function SidebarRowLayoutEditor({
   const sensors = useSensors(
     useSensor(SidebarPointerSensor, {
       distance: 4,
+      touchNone: true,
       onAttach: (sensor) => {
         sensorRef.current = sensor;
       },
@@ -786,6 +787,7 @@ function PreviewSidebar(props: { layout: SidebarRowLayout }) {
                 key={sample.thread.id}
                 preview
                 thread={sample.thread}
+                subagentCount={0} // Fork add-on(subagent-tree)
                 variant="card"
                 layout={layout}
                 variantAction="settle"
