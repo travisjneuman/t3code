@@ -48,6 +48,8 @@ upstream and what each other page plugs into.
 - [Hermes Agent provider](hermes.md): a remote Hermes over HTTP, its sidebar section and settings.
 - [OpenBot provider](openbot.md): OpenBot's database and local scripts API, conversation binding
   and import.
+- [Antigravity skill counts](antigravity.md): the owner's best-effort count of the skills
+  Antigravity opens in T3.
 
 ## Operations runbooks
 

@@ -83,6 +83,15 @@ and nothing else changes.
   gateway models. Settings › Providers › Hermes Agent › Models lists those as unavailable. Hiding is T3-only and only
   narrows further: a hidden provider (`hiddenProviders`) is dropped by the server, and a hidden
   model goes through the instance's usual hidden models. Hermes itself is never changed.
+- **A healthy check does not mean a fresh model list.** The full catalog is a heavier read
+  than a health check needs, so while Hermes stays healthy a routine tick only probes
+  `/v1/capabilities`, which still proves the URL and key, and republishes the cached catalog
+  under a new `checkedAt`. The catalog itself is re-read on the first tick about
+  30 minutes after the last full read
+  ([`driver.ts`](../../packages/provider-hermes/src/server/driver.ts)), so the picker can lag
+  Hermes by that long. Startup, settings changes, an explicit provider refresh and the recheck
+  after a failure always read the full catalog. A Hermes without a usable capabilities endpoint
+  falls back to a full read on every tick, so its list follows the health interval instead.
 - **Hermes's Codex group borrows T3's live Codex list.** Hermes lists account-gated Codex models
   only while its own Codex sign-in is fresh, and its picker never renews that sign-in. Wherever
   the provider registry merges snapshots,

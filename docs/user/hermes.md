@@ -96,6 +96,15 @@ is fresh. When T3's Codex provider is signed in to the same ChatGPT account, the
 group also lists every model T3's Codex sees, so those models stay offered and the list follows
 your account as it changes.
 
+T3 checks that Hermes is reachable at every provider health check, but re-reads its model list only
+about every 30 minutes. A model or provider you just added, removed or signed in to on Hermes, or a
+new default model, can take that long to show in the picker, and longer while T3's
+[background checks](diagnostics.md) are paused, off or set further apart. To see it right away,
+select **Refresh provider status** in **Settings → Providers** (web and desktop) or **Refresh
+providers** in the environment's settings (mobile). **Refresh** on the Hermes sidebar section
+reloads only sessions. Reopening the picker normally uses the cached list. If your Hermes
+version doesn't support the lighter check, T3 re-reads the models at every health check instead.
+
 **Settings → Providers → Hermes Agent → Models** groups the models by Hermes provider. Expand a
 provider to hide single models, or turn off its switch to hide the whole provider. Hiding only
 changes what T3 offers; Hermes, its chat platforms and its other clients still see every

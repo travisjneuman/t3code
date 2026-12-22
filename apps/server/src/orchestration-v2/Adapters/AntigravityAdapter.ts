@@ -73,6 +73,7 @@ import {
   diagnoseAntigravityExit,
 } from "../../provider/acp/AntigravityPromptFailure.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
+import { makeAntigravitySkillUsage } from "../../provider/Drivers/forkAntigravitySkillUsage.ts"; // Fork add-on(antigravity-skill-usage)
 import {
   makeAcpAdapter,
   type AcpAdapterFlavor,
@@ -235,6 +236,7 @@ export function makeAntigravityAcpAdapterFlavor(
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
+      const skillUsage = yield* makeAntigravitySkillUsage(options); // Fork add-on(antigravity-skill-usage)
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       const startOrder = yield* Semaphore.make(1);
@@ -249,6 +251,7 @@ export function makeAntigravityAcpAdapterFlavor(
             handler(request, context).pipe(
               Effect.onExit((exit) => {
                 const served = reads.attempted(request.path, Exit.isSuccess(exit));
+                skillUsage.served(served); // Fork add-on(antigravity-skill-usage)
                 if (
                   served === undefined ||
                   projectUpdate === undefined ||
@@ -347,6 +350,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 : Effect.void;
             // Read repair still tracks child file reads so their fs/read_text_file RPCs stay paired.
             const repaired = reads.repair(notification);
+            skillUsage.observe(repaired); // Fork add-on(antigravity-skill-usage)
             if (isAntigravityForwardedChildToolUpdate(repaired)) return started;
             const update = plans(repaired);
             return started.pipe(
@@ -356,6 +360,7 @@ export function makeAntigravityAcpAdapterFlavor(
             );
           });
         },
+        loadSession: skillUsage.loadSession(runtime), // Fork add-on(antigravity-skill-usage)
         start: Effect.fn("AntigravityAdapter.start")(
           function* () {
             const { resumeSessionId } = input;

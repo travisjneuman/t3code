@@ -42,9 +42,9 @@ const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
 });
-// Routine healthy ticks use GET /v1/capabilities between 5m full catalog refreshes;
-// 10s skew lets 1m Performance and 5m Balanced hit the 5m mark cleanly despite jitter.
-const HEALTHY_CATALOG_REFRESH_INTERVAL_MS = 5 * 60_000;
+// Routine healthy ticks use GET /v1/capabilities between 30m full catalog refreshes;
+// 10s skew lets the 1m, 5m and 15m health presets hit the 30m mark cleanly despite jitter.
+const HEALTHY_CATALOG_REFRESH_INTERVAL_MS = 30 * 60_000;
 const HEALTHY_CATALOG_REFRESH_MIN_AGE_MS = HEALTHY_CATALOG_REFRESH_INTERVAL_MS - 10_000;
 const HEALTHY_CATALOG_REFRESH_MIN_AGE_NANOS =
   BigInt(HEALTHY_CATALOG_REFRESH_MIN_AGE_MS) * 1_000_000n;

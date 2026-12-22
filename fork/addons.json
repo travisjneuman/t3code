@@ -2070,6 +2070,21 @@
           "why": "the Grok Bot entry is removed"
         }
       ]
+    },
+    {
+      "id": "antigravity-skill-usage",
+      "tier": "personal",
+      "title": "Antigravity skill counts",
+      "summary": "A best-effort daily count of the skills Antigravity opens in T3, kept in local files for the owner's own skill tuning; only skill names are written.",
+      "upstream": "Fork-only by nature.",
+      "docs": ["docs/internals/antigravity.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": [
+        "apps/server/src/provider/Drivers/forkAntigravitySkillUsage.ts",
+        "docs/internals/antigravity.md"
+      ],
+      "hooks": ["apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts"]
     }
   ]
 }

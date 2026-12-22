@@ -89,6 +89,7 @@ export const FORK_ADDONS = [
   "tjn-fleet",
   "owner-policy",
   "no-grok",
+  "antigravity-skill-usage",
 ] as const;
 
 export const FORK_SERVER_CAPABILITIES = {
