@@ -9,6 +9,7 @@ import * as Migrator from "effect/sql/Migrator";
 import ForkMigration0001 from "./ForkMigrations/001_SessionInsightsReports.ts";
 import ForkMigration0002 from "./ForkMigrations/002_SessionInsightsOutputs.ts";
 import ForkMigration0003 from "./ForkMigrations/003_ProjectLinks.ts";
+import { migrationManifest } from "./Migrations.ts";
 
 const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
 
@@ -21,6 +22,12 @@ const forkMigrationEntries = [
   [2, "SessionInsightsOutputs", ForkMigration0002], // Fork add-on(session-details)
   [3, "ProjectLinks", ForkMigration0003], // Fork add-on(project-links)
 ] as const;
+
+/** Every migration this source runs, by ledger; fresh Mac desktop builds stamp it into the app. */
+export const databaseMigrationManifest = {
+  upstream: migrationManifest,
+  fork: forkMigrationEntries.map(([id, name]) => [id, name] as const),
+};
 
 const loader = Migrator.fromRecord(
   Object.fromEntries(

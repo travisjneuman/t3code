@@ -21,6 +21,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -349,6 +350,25 @@ export const makeLocalSource = Effect.gen(function* () {
     );
   });
 
+  // An install must not find a copy that is being removed.
+  const recoveryLock = yield* Semaphore.make(1);
+
+  const settleRecoveryOnReady = SubscriptionRef.changes(desktopState.primaryBackendStartup).pipe(
+    Stream.filter((startup) => startup._tag === "Ready"),
+    Stream.runForEach(() =>
+      LocalSourceUpdates.settleDatabaseRecovery(environment.stateDir).pipe(
+        recoveryLock.withPermits(1),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.flatMap((recovery) =>
+          recovery === "absent"
+            ? Effect.void
+            : logUpdaterInfo("checked the update's database recovery copy", { recovery }),
+        ),
+        Effect.catch((error) => logUpdaterWarning(error.message, { errorTag: error._tag })),
+      ),
+    ),
+  );
+
   const installDownloadedUpdate = (expectedVersion?: string) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -409,7 +429,7 @@ export const makeLocalSource = Effect.gen(function* () {
           );
           // The helper waits for this process to exit, swaps the built app
           // in, and opens it.
-          yield* localSourceUpdates.install;
+          yield* localSourceUpdates.install.pipe(recoveryLock.withPermits(1));
           yield* electronApp.quit;
           return { accepted: true, completed: false, failed: false };
         }).pipe(
@@ -474,10 +494,10 @@ export const makeLocalSource = Effect.gen(function* () {
       logUpdaterInfo("background source sync finished", { merged: result.merged }),
     ),
     Effect.andThen(checkForUpdates("source-sync")),
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.failCause(cause)
-        : logUpdaterWarning("background source sync skipped", { cause: Cause.pretty(cause) }),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        logUpdaterWarning("background source sync skipped", { cause: Cause.pretty(cause) }),
     ),
   );
 
@@ -487,7 +507,7 @@ export const makeLocalSource = Effect.gen(function* () {
     Effect.andThen(
       syncSourceOnce.pipe(Effect.andThen(Effect.sleep(SOURCE_SYNC_POLL_INTERVAL)), Effect.forever),
     ),
-    Effect.catchCause(() => Effect.void),
+    Effect.ignoreCause,
     Effect.withSpan("desktop.updates.startSourceSyncPoller"),
     Effect.forkScoped,
     Effect.asVoid,
@@ -507,7 +527,7 @@ export const makeLocalSource = Effect.gen(function* () {
       }),
     ),
     emitState,
-    disabledReason: Effect.succeed(Option.none()),
+    disabledReason: Effect.succeedNone,
     configure: Effect.gen(function* () {
       const settings = yield* desktopSettings.get;
       yield* setState(createSourceUpdateState(settings.updateChannel, environment));
@@ -515,6 +535,7 @@ export const makeLocalSource = Effect.gen(function* () {
       yield* logUpdaterInfo("using local source update mode", {
         repositoryPath: Option.getOrUndefined(localSourceUpdates.repositoryPath),
       });
+      yield* Effect.forkScoped(settleRecoveryOnReady);
       yield* startSourceSyncPoller;
     }).pipe(Effect.withSpan("desktop.updates.configure")),
     setChannel: Effect.fn("desktop.updates.setChannel")(function* (
@@ -576,7 +597,7 @@ export const makeLocalSource = Effect.gen(function* () {
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),
-    installPrepared: (expectedVersion) => installWithExpectedVersion(expectedVersion),
+    installPrepared: installWithExpectedVersion,
   });
 });
 
@@ -680,16 +701,11 @@ const gateInstalls = Effect.fn("desktop.updates.gateInstalls")(function* (
         }),
       ),
     ),
-    installPrepared: (expectedVersion) =>
-      heldState(Option.some(expectedVersion)).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () => updates.installPrepared(expectedVersion),
-            onSome: (state) =>
-              Effect.succeed({ accepted: false, completed: false, failed: false, state }),
-          }),
-        ),
-      ),
+    installPrepared: Effect.fnUntraced(function* (expectedVersion: string) {
+      const held = yield* heldState(Option.some(expectedVersion));
+      if (Option.isNone(held)) return yield* updates.installPrepared(expectedVersion);
+      return { accepted: false, completed: false, failed: false, state: held.value };
+    }),
   });
 });
 

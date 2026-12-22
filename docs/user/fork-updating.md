@@ -81,6 +81,29 @@ Connected fork hosts are updated only after this Mac app runs the new build, so 
 the Mac never reaches them. See
 [Connected fork hosts](./fork-behavior.md#connected-fork-hosts-follow-the-desktop-apps-local-builds).
 
+### Database copy before a migration
+
+Some updates change the format of the database that holds your threads. Before installing one of
+those, **Restart & Install** saves a copy of the database in `source-update-recovery` inside the
+app's state folder (`~/.t3/userdata` by default). Updates that don't change the format make no copy.
+Neither does an app that connects only to other machines, with its local environment turned off.
+
+The app deletes the copy by itself once the new version has updated the database and started
+successfully. Until then it stays, and the app never restores it for you. If the new version doesn't
+start, keep that folder: it is your data from just before the update.
+
+If an update says the folder **is left from an earlier update**, that earlier update was never
+finished, for example because the new app couldn't be moved into place. Nothing was installed and
+your database wasn't changed. Move `source-update-recovery` out of the state folder, keep it until
+you're sure you don't need it, then press **Restart & Install** again. The app won't reuse or
+replace an old copy, since you may have worked in the app after it was made.
+
+If the app is closed while it is copying, the current app and database stay as they were. The
+unfinished copy, `source-update-recovery.staging`, is deleted the next time an update needs a copy.
+
+The installed app makes the copy, not the new one. The first update to a version with this feature
+is still installed by the older app, so that one update makes no copy.
+
 ### Repair agents
 
 Conflicts and build breaks that the merge can't settle on its own go to a repair agent.

@@ -252,6 +252,47 @@ succeeds in that app session. Two environment variables in that app's
 environment predate the setting and still override a Claude Code line's model and effort:
 `T3CODE_MERGE_AGENT_MODEL` and `T3CODE_MERGE_AGENT_EFFORT`. They do not apply to Pi.
 
+## Database recovery copy
+
+An update that migrates the database first saves it as it was, because the previous app may not
+run on a migrated database. `prepareDatabaseRecovery` runs inside `install`, after the backends
+have stopped and before the replacement helper starts.
+
+- **When.** The artifact build stamps its upstream and fork migration lists into the packaged
+  `package.json` as `t3codeDatabaseMigrations`. Install compares them with both ledgers in
+  `statev2.sqlite` and copies only when the built app has a newer migration. It makes no copy when
+  there is none, when there is no database, or when the local environment is off. A build without
+  the stamp, or one that doesn't know the database's newest migration, is refused. A build that
+  reuses existing server output isn't stamped, so Update sets `T3CODE_DESKTOP_SKIP_BUILD=false` for
+  its build rather than inheriting the variable.
+- **Copy.** SQLite's backup API copies from a read-only connection inside one read transaction, so
+  the copy includes the write-ahead log and matches the ledgers just checked. Opening and reading
+  wait up to two seconds for a lock. The copy and `receipt.json` (database path, versions, commits
+  and migration numbers) are written to `source-update-recovery.staging`, synced, and only then
+  renamed to `source-update-recovery`.
+- **Quit midway.** Only the staging folder is left. It never counts as a copy: no swap had started,
+  so the database is still the original. The next install that needs a copy removes it, provided it
+  holds only files the app writes there. An ordinary failure removes it at once.
+- **Removal.** `ForkDesktopUpdates` calls `settleDatabaseRecovery` each time the primary backend
+  reports `Ready`, meaning its server answered and the main window opened. The copy is removed only
+  if the receipt names this database and both ledgers have reached the receipt's target migrations.
+  The old app reaching `Ready` after a failed swap therefore keeps it. The database file goes
+  before the receipt, so a removal that was cut off finishes at the next `Ready`. Install and
+  removal share a lock.
+- **Unresolved copy.** If the helper fails to start, or the swap fails, the copy stays while the old
+  app keeps writing to the database, so it soon goes stale. The next migrating install refuses
+  instead of reusing or replacing it, and names the folder to move away. The same goes for a
+  partial or foreign folder. Only an empty folder the app owns is cleared. An install that doesn't
+  migrate leaves the folder alone and continues. A refusal restarts the backends and keeps the
+  finished build, so install can be retried once the folder is moved.
+
+A failed swap puts the previous app back but doesn't reopen it. Nothing rolls back automatically:
+once the swap succeeds the previous app is deleted, and a new version that migrates but never
+reaches `Ready` leaves the copy for manual recovery. The database is never overwritten.
+
+The running app does all of this, so the update that first brings the feature in is installed by an
+older updater and gets no copy.
+
 ## Guards and installation
 
 The build records the absolute path of the checkout it was built from, and the

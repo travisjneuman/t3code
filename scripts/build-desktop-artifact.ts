@@ -61,6 +61,7 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as Fork from "./lib/fork-desktop-artifact.ts"; // Fork add-on(core)
+import type { databaseMigrationManifest } from "../apps/server/src/persistence/ForkMigrations.ts"; // Fork add-on(upstream-sync)
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = Fork.REMOTE_APP_DISTRIBUTION.appId; // Fork add-on(identity)
@@ -982,6 +983,7 @@ interface StagePackageJson {
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
+  readonly t3codeDatabaseMigrations?: typeof databaseMigrationManifest; // Fork add-on(upstream-sync)
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
   readonly private: true;
   readonly packageManager: string;
@@ -3981,6 +3983,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
+  // A reused server bundle may have different migrations. Only stamp fresh Mac builds.
+  const databaseMigrations = // Fork add-on(upstream-sync)
+    options.platform === "mac" && !options.skipBuild // Fork add-on(upstream-sync)
+      ? yield* Effect.promise(() => import("../apps/server/src/persistence/ForkMigrations.ts")) // Fork add-on(upstream-sync)
+      : undefined; // Fork add-on(upstream-sync)
+
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
     yield* buildDesktopBundlesUnlocked(repoRoot, appVersion, options.verbose);
@@ -4197,6 +4205,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
+    ...(databaseMigrations // Fork add-on(upstream-sync)
+      ? { t3codeDatabaseMigrations: databaseMigrations.databaseMigrationManifest } // Fork add-on(upstream-sync)
+      : {}), // Fork add-on(upstream-sync)
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,

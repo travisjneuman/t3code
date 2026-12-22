@@ -1,3 +1,7 @@
+// oxlint-disable effecttsgo/node-builtin-import -- The recovery copy needs lstat, rmdir and SQLite's backup, which Effect's FileSystem lacks.
+import * as NodeFS from "node:fs";
+import * as NodeSqlite from "node:sqlite";
+
 import {
   type DesktopSourceSyncProgress,
   type RepairAgent,
@@ -14,7 +18,9 @@ import {
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -29,6 +35,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import { findCheckoutBuild } from "./CheckoutBuildLock.ts";
 
 const COMMAND_OUTPUT_LIMIT = 16_000;
@@ -36,6 +43,19 @@ const MARKER_REPORT_OUTPUT_LIMIT = 1_048_576;
 const LOCAL_UPDATE_HELPER_PATH = "local-source-update-helper.sh";
 // Holds at most one build: cleared before each build, after a failed build, and by the install helper.
 const SOURCE_UPDATE_BUILDS_DIR = "source-updates";
+// Holds the database as it was before an update migrated it, until that update starts healthy.
+const RECOVERY_DIR = "source-update-recovery";
+const RECOVERY_DATABASE = "database.sqlite";
+const RECOVERY_RECEIPT = "receipt.json";
+// Long enough for a stopping backend to let go of the database; the wait blocks the main process.
+const RECOVERY_BUSY_TIMEOUT_MS = 2_000;
+const RECOVERY_FILES = [RECOVERY_DATABASE, RECOVERY_RECEIPT] as const;
+const RECOVERY_STAGING_FILES = [
+  ...RECOVERY_FILES,
+  `${RECOVERY_DATABASE}-journal`,
+  `${RECOVERY_DATABASE}-wal`,
+  `${RECOVERY_DATABASE}-shm`,
+] as const;
 const LOCKFILE_PATH = "pnpm-lock.yaml";
 // Update commits lockfile and repair edits under this subject only after the build that
 // stamped the app with the commit before it.
@@ -95,6 +115,38 @@ const RecordedSourceRepository = Schema.fromJsonString(
   }),
 );
 const decodeRecordedSourceRepository = Schema.decodeUnknownEffect(RecordedSourceRepository);
+
+const MigrationManifest = Schema.NonEmptyArray(Schema.Tuple([Schema.Int, Schema.String]));
+
+// scripts/build-desktop-artifact.ts stamps the migrations of the source it built the server from.
+const decodeBuiltApplication = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      version: Schema.String,
+      t3codeCommitHash: Schema.String,
+      t3codeDatabaseMigrations: Schema.Struct({
+        upstream: MigrationManifest,
+        fork: MigrationManifest,
+      }),
+    }),
+  ),
+);
+
+const MigrationHeads = Schema.Struct({ upstream: Schema.Int, fork: Schema.Int });
+type MigrationHeads = typeof MigrationHeads.Type;
+
+const RecoveryReceipt = Schema.fromJsonString(
+  Schema.Struct({
+    databasePath: Schema.String,
+    createdAt: Schema.String,
+    previous: Schema.Struct({ version: Schema.String, commit: Schema.NullOr(Schema.String) }),
+    target: Schema.Struct({ version: Schema.String, commit: Schema.String }),
+    recordedMigrations: MigrationHeads,
+    targetMigrations: MigrationHeads,
+  }),
+);
+const encodeRecoveryReceipt = Schema.encodeEffect(RecoveryReceipt);
+const decodeRecoveryReceipt = Schema.decodeUnknownEffect(RecoveryReceipt);
 
 const LocalSourceUpdateOperation = Schema.Literals([
   "configuration",
@@ -248,6 +300,263 @@ if [ -e "$backup_app" ]; then
 fi
 exit 1
 `;
+
+class DatabaseRecoveryError extends Schema.TaggedError<DatabaseRecoveryError>()(
+  "DatabaseRecoveryError",
+  { detail: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Database recovery copy: ${this.detail}`;
+  }
+}
+
+const recoveryError = (detail: string) => (cause: unknown) =>
+  new DatabaseRecoveryError({ detail, cause });
+
+const failRecovery = (detail: string) => Effect.fail(recoveryError(detail)(new Error(detail)));
+
+const lstat = (path: string) =>
+  Effect.try({
+    try: () => NodeFS.lstatSync(path, { throwIfNoEntry: false }),
+    catch: recoveryError(`could not inspect ${path}`),
+  });
+
+const isOwn = (stat: NodeFS.Stats) => stat.uid === process.getuid?.();
+
+const openReadOnly = (databasePath: string) =>
+  Effect.acquireRelease(
+    Effect.try({
+      try: () =>
+        new NodeSqlite.DatabaseSync(databasePath, {
+          readOnly: true,
+          timeout: RECOVERY_BUSY_TIMEOUT_MS,
+        }),
+      catch: recoveryError("could not open the database"),
+    }),
+    // Nothing was written through this connection, so a failed close must not fail the update.
+    (db) =>
+      Effect.try({
+        try: () => db.close(),
+        catch: recoveryError("could not close the database"),
+      }).pipe(Effect.catch((error) => logSourceWarning(error.message, { cause: error.cause }))),
+  );
+
+/** The newest migration a ledger records, or undefined when none ran. */
+function readLedgerHead(db: NodeSqlite.DatabaseSync, table: string) {
+  const ledger = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .get(table);
+  if (ledger === undefined) return undefined;
+  const row = db
+    .prepare(`SELECT migration_id AS id, name FROM ${table} ORDER BY migration_id DESC LIMIT 1`)
+    .get();
+  return row === undefined ? undefined : { id: Number(row.id), name: String(row.name) };
+}
+
+const readLedgerHeads = (db: NodeSqlite.DatabaseSync) =>
+  Effect.try({
+    try: () => ({
+      upstream: readLedgerHead(db, "effect_sql_migrations"),
+      fork: readLedgerHead(db, "fork_sql_migrations"),
+    }),
+    catch: recoveryError("could not read the database's migration history"),
+  });
+
+/** Deletes a folder of ours only when it holds nothing but the named regular files. */
+const removeOwnedFolder = Effect.fn("desktop.localSourceUpdates.removeOwnedFolder")(function* (
+  directory: string,
+  files: ReadonlyArray<string>,
+) {
+  const stat = yield* lstat(directory);
+  if (stat === undefined) return;
+  if (!stat.isDirectory() || !isOwn(stat)) {
+    return yield* failRecovery(`${directory} is not this app's folder`);
+  }
+  const entries = yield* Effect.try({
+    try: () => NodeFS.readdirSync(directory),
+    catch: recoveryError(`could not read ${directory}`),
+  });
+  for (const entry of entries) {
+    const entryStat = files.includes(entry) ? yield* lstat(`${directory}/${entry}`) : undefined;
+    if (entryStat === undefined || !entryStat.isFile() || !isOwn(entryStat)) {
+      return yield* failRecovery(
+        `${directory} holds something this app did not put there; move it elsewhere`,
+      );
+    }
+  }
+  yield* Effect.try({
+    try: () => {
+      // In `files` order: the receipt goes after the database, so a cut-off removal can resume.
+      for (const file of files) {
+        if (entries.includes(file)) NodeFS.unlinkSync(`${directory}/${file}`);
+      }
+      NodeFS.rmdirSync(directory);
+    },
+    catch: recoveryError(`could not remove ${directory}`),
+  });
+});
+
+const readRecoveryReceipt = Effect.fn("desktop.localSourceUpdates.readRecoveryReceipt")(function* (
+  directory: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const stat = yield* lstat(directory);
+  if (stat === undefined || !stat.isDirectory() || !isOwn(stat)) {
+    return yield* failRecovery(`${directory} is not this app's folder`);
+  }
+  const path = `${directory}/${RECOVERY_RECEIPT}`;
+  const receipt = yield* lstat(path);
+  if (receipt === undefined) return undefined;
+  if (!receipt.isFile() || !isOwn(receipt)) {
+    return yield* failRecovery(`${path} is not this app's file`);
+  }
+  return yield* fileSystem
+    .readFileString(path)
+    .pipe(
+      Effect.flatMap(decodeRecoveryReceipt),
+      Effect.mapError(recoveryError(`could not read ${path}`)),
+    );
+});
+
+/**
+ * Refuses while an earlier copy is unresolved. The installed app may have written to the database
+ * since that copy was made, so it cannot stand in for a new one, yet it may be the only copy from
+ * before a migration, so it is never replaced either. Only an empty folder of ours is cleared.
+ */
+const requireNoEarlierRecovery = (recoveryDir: string) =>
+  removeOwnedFolder(recoveryDir, []).pipe(
+    Effect.mapError(
+      recoveryError(
+        `${recoveryDir} is left from an earlier update, so this update was not installed and the database was not changed. Move that folder somewhere safe, then install the update again`,
+      ),
+    ),
+  );
+
+/**
+ * Copies the database when the built app is proven to migrate it. Call it once the backends have
+ * stopped.
+ */
+const prepareDatabaseRecovery = Effect.fn("desktop.localSourceUpdates.prepareDatabaseRecovery")(
+  function* (input: {
+    readonly stateDir: string;
+    readonly applicationBundlePath: string;
+    readonly previous: { readonly version: string; readonly commit: string | null };
+  }) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const configuredPath = `${input.stateDir}/statev2.sqlite`;
+    if (!(yield* fileSystem.exists(configuredPath))) return "unneeded" as const;
+    const databasePath = yield* fileSystem.realPath(configuredPath);
+    const built = yield* fileSystem
+      .readFileString(`${input.applicationBundlePath}/Contents/Resources/app.asar/package.json`)
+      .pipe(
+        Effect.flatMap(decodeBuiltApplication),
+        Effect.mapError(
+          recoveryError("the built app does not say which database migrations it runs"),
+        ),
+      );
+    const db = yield* openReadOnly(databasePath);
+    // One read transaction, so the copy holds exactly the history checked here.
+    yield* Effect.try({
+      try: () => db.exec("BEGIN"),
+      catch: recoveryError("could not read the database"),
+    });
+    const recorded = yield* readLedgerHeads(db);
+    const compare = (ledger: "upstream" | "fork") => {
+      const manifest = built.t3codeDatabaseMigrations[ledger];
+      const head = recorded[ledger];
+      if (
+        head !== undefined &&
+        !manifest.some(([id, name]) => id === head.id && name === head.name)
+      ) {
+        return failRecovery(
+          `the built app does not know this database's latest ${ledger} migration, ${head.id}_${head.name}`,
+        );
+      }
+      return Effect.succeed({
+        recorded: head?.id ?? 0,
+        target: Math.max(...manifest.map(([id]) => id)),
+      });
+    };
+    const upstream = yield* compare("upstream");
+    const fork = yield* compare("fork");
+    if (upstream.target <= upstream.recorded && fork.target <= fork.recorded) {
+      return "unneeded" as const;
+    }
+
+    const recoveryDir = `${input.stateDir}/${RECOVERY_DIR}`;
+    yield* requireNoEarlierRecovery(recoveryDir);
+
+    // Only a finished copy gets the final name, so a quit midway leaves just this folder.
+    const staging = `${recoveryDir}.staging`;
+    const removeStaging = removeOwnedFolder(staging, RECOVERY_STAGING_FILES);
+    const sync = (path: string) =>
+      Effect.scoped(fileSystem.open(path, { flag: "r" }).pipe(Effect.flatMap((file) => file.sync)));
+    yield* removeStaging;
+    yield* Effect.gen(function* () {
+      yield* fileSystem.makeDirectory(staging, { mode: 0o700 });
+      const copy = `${staging}/${RECOVERY_DATABASE}`;
+      // SQLite cannot cancel a backup, and closing the database under one would break it.
+      yield* Effect.tryPromise({
+        try: () => NodeSqlite.backup(db, copy, { rate: 4096 }),
+        catch: recoveryError("could not copy the database"),
+      }).pipe(Effect.uninterruptible);
+      yield* fileSystem.chmod(copy, 0o600);
+      const receipt = `${staging}/${RECOVERY_RECEIPT}`;
+      yield* fileSystem.writeFileString(
+        receipt,
+        yield* encodeRecoveryReceipt({
+          databasePath,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+          previous: input.previous,
+          target: { version: built.version, commit: built.t3codeCommitHash },
+          recordedMigrations: { upstream: upstream.recorded, fork: fork.recorded },
+          targetMigrations: { upstream: upstream.target, fork: fork.target },
+        }),
+        { mode: 0o600 },
+      );
+      yield* sync(copy);
+      yield* sync(receipt);
+      yield* sync(staging);
+      yield* fileSystem.rename(staging, recoveryDir);
+      yield* sync(input.stateDir);
+    }).pipe(Effect.onError(() => removeStaging.pipe(Effect.ignore)));
+    return "created" as const;
+  },
+  Effect.scoped,
+  Effect.mapError((cause) =>
+    cause._tag === "DatabaseRecoveryError"
+      ? cause
+      : recoveryError("could not save the database before the update")(cause),
+  ),
+);
+
+/**
+ * Removes the recovery copy once the update it protects against has migrated the database. Call it
+ * only while the local backend is healthy; a version that did not migrate leaves the copy alone.
+ */
+export const settleDatabaseRecovery = Effect.fn(
+  "desktop.localSourceUpdates.settleDatabaseRecovery",
+)(function* (stateDir: string) {
+  const recoveryDir = `${stateDir}/${RECOVERY_DIR}`;
+  if ((yield* lstat(recoveryDir)) === undefined) return "absent" as const;
+  const receipt = yield* readRecoveryReceipt(recoveryDir);
+  if (receipt === undefined) {
+    // A removal cut off before its last step leaves an empty folder; anything else is refused.
+    yield* removeOwnedFolder(recoveryDir, []);
+    return "removed" as const;
+  }
+  const fileSystem = yield* FileSystem.FileSystem;
+  const databasePath = yield* fileSystem
+    .realPath(`${stateDir}/statev2.sqlite`)
+    .pipe(Effect.mapError(recoveryError("could not resolve the database")));
+  if (receipt.databasePath !== databasePath) return "kept" as const;
+  const recorded = yield* openReadOnly(databasePath).pipe(Effect.flatMap(readLedgerHeads));
+  const migrated = (ledger: keyof MigrationHeads) =>
+    (recorded[ledger]?.id ?? 0) >= receipt.targetMigrations[ledger];
+  if (!migrated("upstream") || !migrated("fork")) return "kept" as const;
+  yield* removeOwnedFolder(recoveryDir, RECOVERY_FILES);
+  return "removed" as const;
+}, Effect.scoped);
 
 function tailOutput(value: string, limit = COMMAND_OUTPUT_LIMIT): string {
   return value.length <= limit ? value : value.slice(-limit);
@@ -585,6 +894,23 @@ const readCapturedEnvironmentValue = (output: string, name: string): string | un
   return value.length > 0 ? value : undefined;
 };
 
+// The app's own environment, which child processes inherit. The provider looks each value up when
+// asked, so a read sees what the login shell added; the default provider keeps its first snapshot.
+const hostEnvironment: NodeJS.ProcessEnv = process.env;
+const hostEnvironmentProvider = ConfigProvider.fromEnvRecord(hostEnvironment);
+const readHostEnvironment = (name: string): Effect.Effect<string | undefined> =>
+  Config.String(name)
+    .pipe(Config.option)
+    .parse(hostEnvironmentProvider)
+    .pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+const writeHostEnvironment = (name: string, value: string): Effect.Effect<void> =>
+  Effect.sync(() => {
+    hostEnvironment[name] = value;
+  });
+
 export function resolveMacApplicationBundlePath(
   executablePath: string,
   resolvePath: (path: string, ...segments: ReadonlyArray<string>) => string,
@@ -597,6 +923,7 @@ const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const builtUpdateRef = yield* Ref.make<LocalSourceUpdateBuild | null>(null);
   // Per run: files that appeared while a repair agent ran, and agents skipped for the next one.
   const agentCreatedRef = yield* Ref.make<ReadonlySet<string>>(new Set());
@@ -786,7 +1113,8 @@ const make = Effect.gen(function* () {
   const loadLoginShellEnvironment = Effect.fn("desktop.localSourceUpdates.loadLoginShell")(
     function* () {
       if (yield* Ref.get(loginShellLoadedRef)) return;
-      for (const shell of listLoginShellCandidates(environment.platform, process.env.SHELL)) {
+      const userShell = yield* readHostEnvironment("SHELL");
+      for (const shell of listLoginShellCandidates(environment.platform, userShell)) {
         const result = yield* runCommand({
           operation: "configuration",
           command: shell,
@@ -799,10 +1127,13 @@ const make = Effect.gen(function* () {
         const output = Option.getOrUndefined(result)?.stdout ?? "";
         const shellPath = readCapturedEnvironmentValue(output, "PATH");
         if (!shellPath) continue;
-        const merged = mergePathEntries(shellPath, process.env.PATH, environment.platform);
-        if (merged) process.env.PATH = merged;
+        const inheritedPath = yield* readHostEnvironment("PATH");
+        const merged = mergePathEntries(shellPath, inheritedPath, environment.platform);
+        if (merged) yield* writeHostEnvironment("PATH", merged);
         const runner = readCapturedEnvironmentValue(output, SYNC_RUNNER_ENV);
-        if (runner && !process.env[SYNC_RUNNER_ENV]?.trim()) process.env[SYNC_RUNNER_ENV] = runner;
+        if (runner && !(yield* readHostEnvironment(SYNC_RUNNER_ENV))?.trim()) {
+          yield* writeHostEnvironment(SYNC_RUNNER_ENV, runner);
+        }
         yield* Ref.set(loginShellLoadedRef, true);
         return;
       }
@@ -1071,7 +1402,7 @@ const make = Effect.gen(function* () {
   // Read at each run so a saved or replaced token is used at once. It goes only to the agent's
   // environment, never to logs, spans or results.
   const claudeTokenEnv = Effect.gen(function* () {
-    const inherited = process.env[CLAUDE_TOKEN_ENV]?.trim();
+    const inherited = (yield* readHostEnvironment(CLAUDE_TOKEN_ENV))?.trim();
     if (inherited) return { [CLAUDE_TOKEN_ENV]: inherited };
     if (environment.platform !== "darwin") return {};
     const result = yield* runCommand({
@@ -1144,7 +1475,7 @@ const make = Effect.gen(function* () {
   // Conflict/build repair uses file tools only: no git, shell, or network.
   // Load repo settings only; user hooks could commit repairs and the version
   // stamp before the build passes. A successful build gates those commits.
-  const mergeAgentCommand = (agent: RepairAgent, prompt: string, startedAtMs: number) => {
+  const mergeAgentCommand = (agent: RepairAgent, prompt: string, startedAt: DateTime.Utc) => {
     if (agent.agent === "pi") {
       return {
         command: "pi",
@@ -1164,7 +1495,7 @@ const make = Effect.gen(function* () {
           "--no-context-files",
           "--no-approve",
           "--name",
-          repairSessionTitle(new Date(startedAtMs)),
+          repairSessionTitle(DateTime.toDateUtc(startedAt)),
         ],
       };
     }
@@ -1252,7 +1583,7 @@ const make = Effect.gen(function* () {
           if (progress) yield* reportProgress({ ...progress, agent: label });
           const result = yield* runCommand({
             operation: "merge",
-            ...mergeAgentCommand(agent, prompt, yield* Clock.currentTimeMillis),
+            ...mergeAgentCommand(agent, prompt, yield* DateTime.now),
             cwd: repo,
             env,
             unsetEnv,
@@ -1824,7 +2155,7 @@ const make = Effect.gen(function* () {
     build: boolean,
   ) {
     yield* reportProgress({ phase: "pushing" });
-    const configuredRunner = process.env[SYNC_RUNNER_ENV]?.trim();
+    const configuredRunner = (yield* readHostEnvironment(SYNC_RUNNER_ENV))?.trim();
     const runner =
       configuredRunner &&
       (yield* fileSystem.exists(configuredRunner).pipe(Effect.orElseSucceed(() => false)))
@@ -2042,7 +2373,13 @@ const make = Effect.gen(function* () {
       }
       // Fork add-on: keep build scratch with the pending app, outside system temporary storage.
       const scratchDir = environment.path.join(outputDir, "scratch");
-      yield* fileSystem.makeDirectory(scratchDir, { recursive: true });
+      yield* fileSystem
+        .makeDirectory(scratchDir, { recursive: true })
+        .pipe(
+          Effect.mapError((cause) =>
+            makeError("build", `could not create build scratch ${scratchDir}`, cause, repo),
+          ),
+        );
       const scratchEnv = { TMPDIR: scratchDir, TMP: scratchDir, TEMP: scratchDir };
       // Upstream nightlies change dependencies, so install before building.
       yield* runChecked({
@@ -2075,7 +2412,12 @@ const make = Effect.gen(function* () {
       })).stdout
         .trim()
         .slice(0, 12);
-      const buildEnv = { ...scratchEnv, T3CODE_FORK_BUILD: forkBuild };
+      const buildEnv = {
+        ...scratchEnv,
+        T3CODE_FORK_BUILD: forkBuild,
+        // An inherited skip would package an old server bundle, with no migration list to check.
+        T3CODE_DESKTOP_SKIP_BUILD: "false",
+      };
       const repairDispositions = yield* Effect.gen(function* () {
         const reports: Array<string> = [];
         const earlierEdits = Effect.gen(function* () {
@@ -2145,7 +2487,7 @@ const make = Effect.gen(function* () {
         // Every pass reports HEAD lines, so a later report of the same line replaces an earlier one.
         const dispositions = new Map<string, ForkMarkerDisposition>();
         for (const entry of reports.flatMap(parseMarkerDispositions)) {
-          dispositions.set(JSON.stringify([entry.path, entry.line]), entry);
+          dispositions.set(`${entry.line}:${entry.path}`, entry);
         }
         return Array.from(dispositions.values());
       }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
@@ -2237,50 +2579,47 @@ const make = Effect.gen(function* () {
   // takes every upstream/main commit; the background sync takes only the
   // newest nightly, so the fork moves when upstream releases and the update
   // button then builds that release.
-  const syncUpstream = (agent: boolean) =>
-    Effect.fn(
-      agent ? "desktop.localSourceUpdates.syncSource" : "desktop.localSourceUpdates.autoSyncSource",
-    )(function* () {
-      yield* requireIdleCheckout("merge");
-      yield* startRun;
-      yield* loadLoginShellEnvironment();
-      const inspection = yield* inspect;
-      const repo = inspection.repositoryPath;
-      const git = (args: ReadonlyArray<string>) =>
-        runChecked({ operation: "merge", command: "git", args, cwd: repo });
-      // inspect just fetched upstream/main and its nightly tags.
-      const target = agent
-        ? (yield* git(["rev-parse", "--verify", "upstream/main^{commit}"])).stdout.trim()
-        : inspection.upstreamCommit;
-      const behind = agent
-        ? Number((yield* git(["rev-list", "--count", `HEAD..${target}`])).stdout.trim())
-        : inspection.behind;
-      if (behind === 0 || (!agent && (yield* Ref.get(autoSyncBlockedRef)) === target)) {
-        return {
-          merged: 0,
-          upstreamTag: inspection.upstreamTag,
-          push: null,
-        } satisfies LocalSourceSyncResult;
-      }
-      const label = agent
-        ? `upstream main ${target.slice(0, 10)}`
-        : `upstream nightly ${inspection.upstreamTag}`;
-      yield* commitUpstreamMerge(repo, target, label, agent).pipe(
-        Effect.catchCause((cause) =>
-          abortMerge(repo).pipe(
-            Effect.tap(() => (agent ? Effect.void : Ref.set(autoSyncBlockedRef, target))),
-            Effect.flatMap((leftovers) => failAfterCleanup(cause, leftovers)),
-          ),
-        ),
-      );
+  const syncUpstream = Effect.fnUntraced(function* (agent: boolean) {
+    yield* requireIdleCheckout("merge");
+    yield* startRun;
+    yield* loadLoginShellEnvironment();
+    const inspection = yield* inspect;
+    const repo = inspection.repositoryPath;
+    const git = (args: ReadonlyArray<string>) =>
+      runChecked({ operation: "merge", command: "git", args, cwd: repo });
+    // inspect just fetched upstream/main and its nightly tags.
+    const target = agent
+      ? (yield* git(["rev-parse", "--verify", "upstream/main^{commit}"])).stdout.trim()
+      : inspection.upstreamCommit;
+    const behind = agent
+      ? Number((yield* git(["rev-list", "--count", `HEAD..${target}`])).stdout.trim())
+      : inspection.behind;
+    if (behind === 0 || (!agent && (yield* Ref.get(autoSyncBlockedRef)) === target)) {
       return {
-        merged: behind,
+        merged: 0,
         upstreamTag: inspection.upstreamTag,
-        push: yield* pushFork(repo, false),
-        skippedAgents: yield* Ref.get(skippedAgentsRef),
-        rejectedTokens: yield* Ref.get(rejectedTokensRef),
+        push: null,
       } satisfies LocalSourceSyncResult;
-    }, repositoryLock.withPermits(1))();
+    }
+    const label = agent
+      ? `upstream main ${target.slice(0, 10)}`
+      : `upstream nightly ${inspection.upstreamTag}`;
+    yield* commitUpstreamMerge(repo, target, label, agent).pipe(
+      Effect.catchCause((cause) =>
+        abortMerge(repo).pipe(
+          Effect.tap(() => (agent ? Effect.void : Ref.set(autoSyncBlockedRef, target))),
+          Effect.flatMap((leftovers) => failAfterCleanup(cause, leftovers)),
+        ),
+      ),
+    );
+    return {
+      merged: behind,
+      upstreamTag: inspection.upstreamTag,
+      push: yield* pushFork(repo, false),
+      skippedAgents: yield* Ref.get(skippedAgentsRef),
+      rejectedTokens: yield* Ref.get(rejectedTokensRef),
+    } satisfies LocalSourceSyncResult;
+  }, repositoryLock.withPermits(1));
 
   const install = Effect.gen(function* () {
     const builtUpdate = yield* Ref.get(builtUpdateRef);
@@ -2303,7 +2642,7 @@ const make = Effect.gen(function* () {
       yield* Ref.set(builtUpdateRef, null);
       return yield* makeError(
         "install",
-        `the checkout moved to ${head.slice(0, 12)} after this build of ${builtUpdate.commit.slice(0, 12)}; update again to build it`,
+        `the checkout moved to ${head.slice(0, 12)} after this build of ${builtUpdate.commit?.slice(0, 12) ?? "an unrecorded commit"}; update again to build it`,
       );
     }
     const sourceApp = builtUpdate.applicationBundlePath;
@@ -2327,6 +2666,18 @@ const make = Effect.gen(function* () {
           makeError("install", "could not write the local replacement helper", cause),
         ),
       );
+    // Without a local backend nothing opens, or migrates, this Mac's database.
+    if ((yield* appSettings.get).localEnvironmentEnabled) {
+      const recovery = yield* prepareDatabaseRecovery({
+        stateDir: environment.stateDir,
+        applicationBundlePath: sourceApp,
+        previous: { version: environment.appVersion, commit: installedCommit ?? null },
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.mapError((cause) => makeError("install", cause.message, cause)),
+      );
+      yield* logSourceInfo("checked the database before the update", { recovery });
+    }
     yield* Effect.scoped(
       spawner
         .spawn(
@@ -2366,8 +2717,10 @@ const make = Effect.gen(function* () {
     inspect: inspect.pipe(repositoryLock.withPermits(1)),
     syncAndBuild,
     install,
-    syncSource: syncUpstream(true),
-    autoSyncSource: syncUpstream(false),
+    syncSource: syncUpstream(true).pipe(Effect.withSpan("desktop.localSourceUpdates.syncSource")),
+    autoSyncSource: syncUpstream(false).pipe(
+      Effect.withSpan("desktop.localSourceUpdates.autoSyncSource"),
+    ),
     buildCommits: Stream.fromPubSub(buildCommits),
   });
 });
