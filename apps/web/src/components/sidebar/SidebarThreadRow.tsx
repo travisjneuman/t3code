@@ -1608,7 +1608,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         />
       }
       side="top"
-      label={checkoutThread.branch}
+      label={<bdi dir="ltr">{checkoutThread.branch}</bdi>}
     >
       <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
     </SharedTooltipTrigger>
@@ -2010,10 +2010,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {outline ? projectFavicon : null}
-            <SubagentToggle
-              threadKey={threadKey}
-              count={props.subagentCount} /* Fork add-on(subagent-tree) */
+            {outline && shows("projectIcon") ? projectFavicon : null}
+            <SubagentToggle // Fork add-on(subagent-tree)
+              threadKey={threadKey} // Fork add-on(subagent-tree)
+              count={props.subagentCount} // Fork add-on(subagent-tree)
             />
             {draftIndicator}
             {title}
