@@ -50,7 +50,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
-import { parseRateTable, priceUsage, type RateTable } from "../usage/usagePricing.ts";
+import {
+  parseRateTable,
+  priceUsageWithCacheSavings,
+  type RateTable,
+} from "../usage/usagePricing.ts";
 import { makeAntigravitySource } from "./antigravitySource.ts";
 import * as ClaudeDesktopArchive from "./claudeDesktopArchive.ts";
 import { claudeSubagentDir, isClaudeSubagentTranscript } from "./claudeSessionIndex.ts";
@@ -346,7 +350,12 @@ const priceModelUsage = (
   let costUsd = 0;
   let priced = false;
   for (const { model, speed, totals } of usage) {
-    const price = priceUsage(table, { model, totals, speed, reportedCostUsd: null });
+    const price = priceUsageWithCacheSavings(table, {
+      model,
+      totals,
+      speed,
+      reportedCostUsd: null,
+    });
     if (price.costSource === "unpriced") continue;
     costUsd += price.costUsd;
     priced = true;
