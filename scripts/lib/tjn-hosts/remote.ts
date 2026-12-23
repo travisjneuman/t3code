@@ -103,6 +103,7 @@ export interface Request {
     | "deliver"
     | "install"
     | "stage-archive"
+    | "service-install-preflight"
     | "service-install";
   version?: string;
   sha?: string;
@@ -2113,29 +2114,65 @@ async function checkStaged(request: Request) {
     await unlock();
   }
 }
-// Moves the service onto a staged build's own launcher: the local step a launcher protocol
-// change needs, since a remote update only replaces the launcher's child. Works on both OSes
-// without upstream `t3 service install`, which refuses Windows.
-async function serviceInstall(request: Request) {
+async function targetServiceInstallPreflight(host: Host, target: string, protocol: number) {
+  // The same read-only check a remote update runs, now against the launcher it will get,
+  // refusing pending migrations over an existing database because service-install takes no backup.
+  let output: string;
+  try {
+    output = await run(
+      executable(host, target),
+      [
+        "__service-preflight",
+        "--database-path",
+        path.join(host.t3Home, "userdata", "statev2.sqlite"),
+        "--launcher-protocol",
+        String(protocol),
+        "--reject-pending-migrations",
+      ],
+      { env: { ...process.env, T3_SERVICE_LAUNCHER_CONTEXT: "" } },
+    );
+  } catch (error) {
+    throw new Refusal(
+      `Target preflight failed; service was not stopped. ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  let preflight: unknown;
+  try {
+    preflight = JSON.parse(output);
+  } catch {
+    throw new Refusal("Target preflight returned unreadable output; service was not stopped.");
+  }
   requireState(
-    request.confirmIdle === true,
-    "service-install requires --confirm-idle; service was not stopped.",
+    record(preflight) &&
+      preflight.status === "ready" &&
+      preflight.version === target &&
+      preflight.launcherProtocol === protocol,
+    `Target preflight refused; service was not stopped. ${record(preflight) && typeof preflight.reason === "string" ? preflight.reason : ""}`.trim(),
   );
+}
+// Shared read-only prerequisites for service-install (--dry-run, --all preflight, and actual install).
+async function prepareServiceInstall(request: Request, options: { requireExpected: boolean }) {
   const { host, expected } = request;
-  requireState(expected !== undefined, "Missing preflight snapshot.");
+  if (options.requireExpected) {
+    requireState(expected !== undefined, "Missing preflight snapshot.");
+  }
   const target = version(request.version);
   const protocol = request.launcherProtocol;
   requireState(
-    Number.isSafeInteger(protocol) && Number(protocol) >= 3,
+    typeof protocol === "number" && Number.isSafeInteger(protocol) && protocol >= 3,
     "Missing the target's launcher protocol.",
   );
   requireState(
-    typeof request.sha === "string" && target.endsWith(`+${request.sha.slice(0, 12)}`),
+    typeof request.sha === "string" &&
+      /^[a-f0-9]{40}$/.test(request.sha) &&
+      target.endsWith(`+${request.sha.slice(0, 12)}`),
     "Target runtime does not identify the requested source SHA.",
   );
   const before = await inspect(host);
   running(before, host);
-  unchanged(expected, before);
+  if (expected !== undefined) {
+    unchanged(expected, before);
+  }
   await installed(host, target);
   requireState(
     (await installedSourceSha(host, target)) === request.sha,
@@ -2146,12 +2183,13 @@ async function serviceInstall(request: Request) {
     before.launcherVersion === target &&
     before.state.protocol === protocol
   ) {
-    return { action: request.action, activeVersion: target, protocol, restarted: false };
+    return { before, target, protocol, current: true as const };
   }
   requireState(
     before.state.activeVersion === target || isUpdateTarget(target, before.state.activeVersion),
     `Target ${target} is not newer than the active runtime ${before.state.activeVersion}.`,
   );
+  await mutableFile(host.service.file);
   requireState(
     launcher(await fs.readFile(host.service.file, "utf8"), host).version === undefined,
     "Service file does not run runtime/current; refusing to change it.",
@@ -2161,20 +2199,37 @@ async function serviceInstall(request: Request) {
     !(await exists(path.join(host.t3Home, "runtime", ".service-state.host-maintenance"))),
     "An unfinished maintenance state file exists; resolve it before maintenance.",
   );
-  // The same read-only check a remote update runs, now against the launcher it will get.
-  const preflight: unknown = JSON.parse(
-    await run(executable(host, target), [
-      "__service-preflight",
-      "--database-path",
-      path.join(host.t3Home, "userdata", "statev2.sqlite"),
-      "--launcher-protocol",
-      String(protocol),
-    ]),
-  );
+  await targetServiceInstallPreflight(host, target, protocol);
+  return { before, target, protocol, current: false as const };
+}
+// Read-only preflight for service-install (--dry-run and pre-mutation --all check).
+async function serviceInstallHostPreflight(request: Request) {
+  const { before, target, protocol } = await prepareServiceInstall(request, {
+    requireExpected: false,
+  });
+  return {
+    action: "service-install-preflight",
+    targetVersion: target,
+    protocol,
+    status: "ready",
+    environmentId: before.environmentId,
+  };
+}
+// Moves the service onto a staged build's own launcher: the local step a launcher protocol
+// change needs, since a remote update only replaces the launcher's child. Works on both OSes
+// without upstream `t3 service install`, which refuses Windows.
+async function serviceInstall(request: Request) {
   requireState(
-    record(preflight) && preflight.status === "ready" && preflight.version === target,
-    `Target preflight refused; service was not stopped. ${record(preflight) && typeof preflight.reason === "string" ? preflight.reason : ""}`.trim(),
+    request.confirmIdle === true,
+    "service-install requires --confirm-idle; service was not stopped.",
   );
+  const { host } = request;
+  const { before, target, protocol, current } = await prepareServiceInstall(request, {
+    requireExpected: true,
+  });
+  if (current) {
+    return { action: request.action, activeVersion: target, protocol, restarted: false };
+  }
   unchanged(before, await inspect(host));
   let stopped = false;
   try {
@@ -2233,6 +2288,8 @@ export async function runHost(request: Request) {
       return install(request);
     case "stage-archive":
       return stageArchive(request);
+    case "service-install-preflight":
+      return serviceInstallHostPreflight(request);
     case "service-install":
       return serviceInstall(request);
     case "remove-cache": {

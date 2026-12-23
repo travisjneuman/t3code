@@ -51,9 +51,9 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts services-update
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
             4 fleet build may be partial (inspect host output before continuing).
-For prune/rollback, --dry-run prints the read-only preflight and steps; it changes nothing and
-does not need --confirm-idle. Changing runs lock each host they cover and keep a phase journal under
-~/Library/Application Support/t3code-fork/host-runs.
+For prune/rollback/service-install, --dry-run prints the read-only preflight and steps; it changes
+nothing and does not need --confirm-idle. Changing runs lock each host they cover and keep a phase
+journal under ~/Library/Application Support/t3code-fork/host-runs.
 Every configured host builds its own server from the exact pushed SHA and stages it locally,
 except a Windows host whose hosts.json entry opts in with archiveFrom (off unless configured): it
 waits for that sibling's build of the same SHA, verifies the delivered archive and installs it, and
@@ -78,7 +78,9 @@ the source's installed runtimes, and validates and stages that archive on the ta
 fallback, no activation, no other hosts, and without touching desktop result receipts. Rollback requiring a database restore is refused
 before stopping the service. After pruning a migrated release, fix forward; this tool never writes
 live userdata. service-install moves each host's service onto the launcher of the build staged
-for the pushed origin/main, the one-time local step a launcher protocol change needs.
+for the pushed origin/main, the one-time local step a launcher protocol change needs; it refuses
+hosts whose existing database has pending upstream, fork, or V2 preview migrations (it takes no
+backup; use the normal Update queue or manual paired recovery in docs/operations/fork-host-releases.md).
 services-update runs the updaters listed in hosts.json \`services\` (each waits for its own service
 to be idle and prints a JSON result); exit 3 means one held, 1 that one failed.`;
 
@@ -371,7 +373,8 @@ async function snapshot(host: Host, repository: string): Promise<Snapshot> {
       Array.isArray(value.backups) &&
       record(value.backupVersions) &&
       record(value.backupErrors) &&
-      Array.isArray(value.stagingBackups),
+      Array.isArray(value.stagingBackups) &&
+      typeof value.environmentId === "string",
     "Invalid host snapshot.",
   );
   version(value.state.activeVersion);
@@ -1662,6 +1665,31 @@ async function serviceInstallPreflight(
       before.versions.includes(plan.targetVersion),
       `${name} has not staged ${plan.targetVersion}; run build-local for ${sha} first.`,
     );
+    let preflight: unknown;
+    try {
+      preflight = await remote(host, cfg.repository, {
+        action: "service-install-preflight",
+        version: plan.targetVersion,
+        sha,
+        launcherProtocol,
+        expected: before,
+      });
+    } catch (error) {
+      throw new Refusal(
+        `${name}: ${error instanceof Error ? error.message : String(error)}`,
+        error instanceof Refusal ? error.exitCode : 1,
+      );
+    }
+    requireState(
+      record(preflight) &&
+        preflight.action === "service-install-preflight" &&
+        preflight.targetVersion === plan.targetVersion &&
+        preflight.protocol === launcherProtocol &&
+        preflight.status === "ready" &&
+        before.environmentId.length > 0 &&
+        preflight.environmentId === before.environmentId,
+      `${name}: host returned an unexpected service-install-preflight result.`,
+    );
     work.push({ name, host, before, target: plan.targetVersion, sha, launcherProtocol });
   }
   return work;
@@ -1694,7 +1722,7 @@ function serviceInstallSteps(work: ServiceInstall[], repository: string): Step[]
               expected: "<preflight snapshot>",
               confirmIdle: true,
             }),
-            `on host: run the staged ${target} __service-preflight --launcher-protocol ${launcherProtocol} against the live database (read-only) while the service still runs`,
+            `on host: run the staged ${target} __service-preflight --launcher-protocol ${launcherProtocol} --reject-pending-migrations against the live database (read-only) while the service still runs`,
             service.kind === "systemd"
               ? `on host: systemctl --user stop ${service.unit}`
               : `on host: taskkill /PID <task conhost above server pid ${before.runtime?.pid ?? "?"}> /T /F; schtasks /end /tn ${JSON.stringify(service.name)}`,

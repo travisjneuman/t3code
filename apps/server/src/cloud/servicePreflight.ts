@@ -32,6 +32,7 @@ import {
   type SupportedLauncherProtocol,
 } from "./serviceProtocol.ts";
 import { forkLauncherProtocolBlocked } from "./bootServiceGuards.ts"; // Fork add-on(host-releases)
+import { checkForkServicePreflight } from "./forkServicePreflight.ts"; // Fork add-on(host-releases)
 
 // A staged runtime's cold start can take over a minute on a loaded, swapping host.
 const PREFLIGHT_TIMEOUT = Duration.minutes(3);
@@ -79,6 +80,7 @@ export function runServicePreflight(input: {
   readonly launcherProtocol: number;
   readonly trial?: ServicePreflightTrial | undefined;
   readonly version?: string;
+  readonly rejectPendingMigrations?: boolean | undefined; // Fork add-on(host-releases)
 }): ServicePreflightResult {
   const version = input.version ?? SERVICE_RUNTIME_VERSION; // Fork add-on(host-releases): fork build suffix.
   const { launcherProtocol } = input;
@@ -108,8 +110,17 @@ export function runServicePreflight(input: {
     };
   }
   if ("message" in recorded) return { status: "blocked", version, reason: recorded.message };
-  const { reason, latest = 0 } = checkMigrationHistory(recorded);
+  const { reason, latest = 0, preview = false } = checkMigrationHistory(recorded); // Fork add-on(host-releases)
   if (reason) return { status: "blocked", version, reason };
+  const forkBlocked = checkForkServicePreflight({
+    // Fork add-on(host-releases)
+    databasePath: input.databasePath, // Fork add-on(host-releases)
+    version, // Fork add-on(host-releases)
+    upstreamLatest: latest, // Fork add-on(host-releases)
+    upstreamPreview: preview, // Fork add-on(host-releases)
+    rejectPendingMigrations: input.rejectPendingMigrations, // Fork add-on(host-releases)
+  }); // Fork add-on(host-releases)
+  if (forkBlocked) return forkBlocked; // Fork add-on(host-releases)
 
   const { trial } = input;
   if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {

@@ -50,7 +50,7 @@ export function forkLauncherProtocolBlocked(launcherProtocol: number, version: s
   const reason = [
     `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
     "A remote update replaces only the server, not the launcher that runs it, so this host needs one local step that restarts its service.",
-    "From the fork checkout on the Mac, run `node scripts/tjn-hosts.ts service-install <host> --confirm-idle`.",
+    "From the fork checkout on the Mac, run `node scripts/tjn-hosts.ts service-install <host> --confirm-idle` (if database migrations are also pending over an existing database, `service-install` will refuse and point to the manual paired recovery steps in `docs/operations/fork-host-releases.md`).",
     `Without the fleet tool, on Linux or macOS run \`"${process.execPath}" service install\` on this machine.`,
   ].join(" ");
   return { status: "blocked" as const, version, reason };

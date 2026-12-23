@@ -11,7 +11,7 @@ import ForkMigration0002 from "./ForkMigrations/002_SessionInsightsOutputs.ts";
 import ForkMigration0003 from "./ForkMigrations/003_ProjectLinks.ts";
 import { migrationManifest } from "./Migrations.ts";
 
-const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
+export const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
 
 /**
  * Key format `{id}_{name}`, as upstream's loader; ids are the fork's own sequence.
@@ -23,10 +23,54 @@ const forkMigrationEntries = [
   [3, "ProjectLinks", ForkMigration0003], // Fork add-on(project-links)
 ] as const;
 
+const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);
+export const FORK_MIGRATION_HEAD = Math.max(0, ...forkMigrationManifest.map(([id]) => id));
+export type ForkMigrationRow = { readonly id: number; readonly name: string };
+
+const forkManifestNames = new Map<number, string>(forkMigrationManifest);
+
+/**
+ * Validates recorded `fork_sql_migrations` rows against this build's fork migration manifest.
+ * Allows any valid prefix (including empty) and rejects unknown, newer, duplicate, mismatched, or
+ * skipped entries.
+ */
+export function checkForkMigrationHistory(
+  recorded: ReadonlyArray<ForkMigrationRow>,
+):
+  | { readonly reason: string; readonly latest?: undefined }
+  | { readonly reason?: undefined; readonly latest: number } {
+  const seen = new Map<number, string>();
+  let latest = 0;
+  for (const row of recorded) {
+    if (!Number.isSafeInteger(row.id) || row.id <= 0 || !forkManifestNames.has(row.id)) {
+      return {
+        reason: `This T3 Code build does not support fork database migration ${row.id}_${row.name}. Its latest fork migration is ${FORK_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
+      };
+    }
+    if (seen.has(row.id)) {
+      return {
+        reason: `This database's fork migration history has a duplicate entry for ${row.id}_${row.name}. Start the build that wrote it or repair the migration history before switching builds.`,
+      };
+    }
+    seen.set(row.id, row.name);
+    if (row.id > latest) latest = row.id;
+  }
+  for (const [id, name] of forkMigrationManifest) {
+    if (id > latest) continue;
+    const actual = seen.get(id);
+    if (actual !== name) {
+      return {
+        reason: `This database's fork migration history would skip or mismatch ${id}_${name} (recorded: ${actual ?? "nothing"}). Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+      };
+    }
+  }
+  return { latest };
+}
+
 /** Every migration this source runs, by ledger; fresh Mac desktop builds stamp it into the app. */
 export const databaseMigrationManifest = {
   upstream: migrationManifest,
-  fork: forkMigrationEntries.map(([id, name]) => [id, name] as const),
+  fork: forkMigrationManifest,
 };
 
 const loader = Migrator.fromRecord(

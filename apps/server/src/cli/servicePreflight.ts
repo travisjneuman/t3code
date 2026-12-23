@@ -51,12 +51,24 @@ export const trialUnderLauncher = Effect.fn("cli.service_preflight.trial")(funct
 export const servicePreflightCommand = Command.make("__service-preflight", {
   databasePath: Flag.String("database-path"),
   launcherProtocol: Flag.Int("launcher-protocol"),
+  rejectPendingMigrations: Flag.Boolean("reject-pending-migrations").pipe(Flag.withDefault(false)), // Fork add-on(host-releases)
 }).pipe(
   Command.unlisted,
-  Command.withHandler(({ databasePath, launcherProtocol }) =>
+  Command.withHandler(({ databasePath, launcherProtocol, rejectPendingMigrations }) =>
+    // Fork add-on(host-releases)
     trialUnderLauncher(databasePath, launcherProtocol).pipe(
-      Effect.flatMap((trial) =>
-        Console.log(JSON.stringify(runServicePreflight({ databasePath, launcherProtocol, trial }))),
+      Effect.flatMap(
+        (trial) =>
+          Console.log(
+            JSON.stringify(
+              runServicePreflight({
+                databasePath,
+                launcherProtocol,
+                trial,
+                rejectPendingMigrations,
+              }),
+            ),
+          ), // Fork add-on(host-releases)
       ),
       Effect.asVoid,
     ),

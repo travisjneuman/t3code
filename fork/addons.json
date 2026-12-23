@@ -1891,6 +1891,7 @@
         "apps/server/src/cloud/bootServiceGuards.ts",
         "apps/server/src/cloud/currentRuntime.ts",
         "apps/server/src/cloud/currentRuntimeMove.ts",
+        "apps/server/src/cloud/forkServicePreflight.ts",
         "apps/server/src/cloud/pinnedRuntimeGuards.ts",
         "apps/server/src/cloud/runtimeRetention.ts",
         "apps/server/src/cloud/runtimeVersion.ts",
@@ -1909,6 +1910,7 @@
       "hooks": [
         "apps/server/src/binCli.ts",
         "apps/server/src/cli/service.ts",
+        "apps/server/src/cli/servicePreflight.ts",
         "apps/server/src/cli/up.ts",
         "apps/server/src/cli/update.ts",
         "apps/server/src/cloud/bootService.ts",

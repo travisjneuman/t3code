@@ -350,11 +350,73 @@ node scripts/tjn-hosts.ts service-install --all --confirm-idle
 ```
 
 The target is the build staged for the pushed `origin/main`, and its protocol is read from that
-commit. Before stopping anything, each host runs the staged build's own read-only preflight against
-its database with that protocol, so a migration problem refuses while the service still runs. The
-host then stops the service, fills `runtime/current` with the staged build, writes
-`service-state.json` with the new protocol and active version, starts the service, and confirms the
-new version within 60 seconds. The service file is unchanged and must already run
+commit. Every staged build's `__service-preflight` validates compatibility against **both**
+database migration ledgers: upstream's `effect_sql_migrations` (respecting documented pre-V2 `< 55`
+and V2 preview reconciliation rules) and the fork's `fork_sql_migrations`. A valid prefix is
+allowed, while unknown, newer, duplicate, mismatched, or skipped migrations in either ledger are
+rejected.
+
+Before stopping anything or mutating `runtime/current` or `service-state.json`, `service-install`
+(in both `--dry-run` preflight and the live per-host step) runs the staged build's own read-only
+preflight against the host's database with `--reject-pending-migrations`. Because
+`service-install` activates directly without taking a database backup or running a rollbackable
+trial, it refuses any host with an existing database (`statev2.sqlite`, or a V1 `state.sqlite`
+awaiting import) when the target build would run **any** pending upstream migration, pending fork
+migration, or V2 preview migration reconciliation. Truly fresh installs (no existing database) and
+equal updates (both ledgers already at the target's heads with no V2 preview reconciliation) pass
+normally. Queued remote trials (including launchers reporting `waitsForMigrations`), the Mac
+desktop source updater (which creates its own `source-update-recovery` copy before migrating), and
+the documented local `t3 update` route do not pass `--reject-pending-migrations` and keep their
+normal behavior. There is no bypass flag on `service-install`, and `service-install` takes no
+backup.
+
+When preflight passes, the host stops the service, fills `runtime/current` with the staged build,
+writes `service-state.json` with the new protocol and active version, starts the service, and
+confirms the new version within 60 seconds. The service file is unchanged and must already run
 `runtime/current`. A host already on that build and protocol is skipped. The run stops at the first
 failing host and leaves later hosts untouched. No backup is taken; the old runtime is pruned by the
 new launcher as usual, so fix forward.
+
+### Combined launcher protocol change and database migration (manual paired recovery)
+
+If a host only has pending migrations and its current launcher protocol still accepts the new
+server, activate through the normal Update queue instead (the service launcher backs up the
+database before starting the trial and rolls back on failure).
+
+When a single rollout **both** raises `SERVICE_LAUNCHER_PROTOCOL` (so the old launcher rejects a
+queued remote trial) **and** introduces pending upstream migrations, fork migrations, or V2
+preview reconciliation over an existing database, neither the Update queue nor `tjn-hosts
+service-install` will activate it directly:
+
+- **Preferred when separable:** roll out and activate a commit at the older launcher protocol first
+  through the backup-protected Update queue so both migration ledgers advance cleanly, then stage
+  and run `service-install` for the protocol-only commit once both ledgers match.
+- **Manual paired recovery on the host (when protocol and migration must land together)**
+  1. Obtain approval for the recovery copies and service interruption. Confirm the host is
+     idle, stop the service and launcher, and verify both have exited. Preserve the exact prior
+     runtime, launcher, service configuration and `runtime/service-state.json` in private storage
+     outside the launcher's pruning paths. Stop here if the prior build cannot be recovered.
+  2. Take a **fresh, consistent manual copy** of the live database (`<t3Home>/userdata/statev2.sqlite`,
+     or `state.sqlite` before a first V2 import) **together with** any adjacent `-wal` and `-shm`
+     files (or create a fresh SQLite `.backup` after stopping the service) into a separate safe
+     folder outside `userdata`. **Do not trust a stale copy** from an earlier update, backup, or
+     aborted attempt: any writes the old service made after that copy was taken would be lost if
+     you later restored it.
+  3. Confirm the staged build at `runtime/versions/<target>` has the expected `.fork-source-sha`
+     and passes read-only compatibility preflight against that database (`<staged-t3>
+     __service-preflight --database-path <t3Home>/userdata/statev2.sqlite --launcher-protocol
+     <protocol>` without `--reject-pending-migrations`).
+  4. Use the approved local update procedure for this host and its actual `<t3Home>`. For a
+     compatible published release or mirror the local command is `t3 update --yes --base-dir
+     <t3Home>`. For a staged fleet build, keep the existing service definition, populate
+     `runtime/current` **from** `runtime/versions/<target>`, atomically publish the new protocol
+     and active version in `runtime/service-state.json`, then start the existing service or task.
+     Hold if the host has no reviewed way to make this switch.
+  5. Verify the running build, launcher protocol, service health and both migration heads
+     before resuming traffic. Keep recovery materials until their approved cleanup point.
+  6. On failure, stop the launcher and server. Account for new writes before rolling back.
+     Isolate the failed database and its sidecars together, including newly created
+     `statev2.sqlite*` files after a first import. Restore the original database under its
+     original name (`state.sqlite` for V1, `statev2.sqlite` for V2) with only its own matching
+     sidecars, or the standalone SQLite backup without sidecars. Restore the paired previous
+     runtime, launcher, service configuration and state file before restarting.
