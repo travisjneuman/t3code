@@ -17,7 +17,7 @@ import type * as CodexSchema from "effect-codex-app-server/schema";
 
 import * as CodexSessionInsights from "./codexSessionInsights.ts";
 
-type CodexMcpServerStatus = CodexSchema.V2ListMcpServerStatusResponse__McpServerStatus;
+type CodexMcpServerStatus = CodexSchema.V2McpServerStatus;
 
 function codexMcpServerStatus(server: CodexMcpServerStatus): SessionMcpServer["status"] {
   switch (server.runtimeStatus) {

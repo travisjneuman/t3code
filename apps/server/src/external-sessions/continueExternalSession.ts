@@ -695,23 +695,20 @@ export const make = Effect.gen(function* () {
       target.driver === "claudeAgent" || target.driver === "codex" ? target.driver : null;
     if (importerSource !== null) {
       yield* runtimes
-        .upsert(
-          {
-            threadId,
-            providerName: driver,
-            providerInstanceId,
-            adapterKey: driver,
-            runtimeMode: DEFAULT_RUNTIME_MODE,
-            status: "stopped",
-            lastSeenAt: history.updatedAt,
-            resumeCursor:
-              importerSource === "codex"
-                ? { threadId: history.providerSessionId }
-                : { threadId, resume: history.providerSessionId },
-            runtimePayload: { cwd: target.cwd },
-          },
-          { onConflict: "ignore" },
-        )
+        .upsert({
+          threadId,
+          providerName: driver,
+          providerInstanceId,
+          adapterKey: driver,
+          runtimeMode: DEFAULT_RUNTIME_MODE,
+          status: "stopped",
+          lastSeenAt: history.updatedAt,
+          resumeCursor:
+            importerSource === "codex"
+              ? { threadId: history.providerSessionId }
+              : { threadId, resume: history.providerSessionId },
+          runtimePayload: { cwd: target.cwd },
+        })
         .pipe(Effect.mapError(failed));
     }
     yield* eventSink
