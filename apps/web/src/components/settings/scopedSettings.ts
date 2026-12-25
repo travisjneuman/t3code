@@ -4,7 +4,6 @@ import {
   ClientSettingsSchema,
   globalIdleCompaction,
   idleCompactionPatch,
-  isAgentModelSelectionKey, // Fork add-on(agent-instructions)
   isNullableProjectSettingsOverride,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   ServerSettings,
@@ -13,6 +12,7 @@ import {
   type ProjectSettingsOverrides,
   type ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
+import { isAgentModelSelectionKey } from "@t3tools/contracts/forkExports"; // Fork add-on(agent-instructions)
 import type { T3ProjectFile } from "@t3tools/contracts/t3ProjectFile";
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import { isSettingsConfigPending } from "@t3tools/client-runtime/state/shared-settings";
