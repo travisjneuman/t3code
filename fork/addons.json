@@ -296,7 +296,6 @@
         "scripts/lib/fork-addons.ts",
         "scripts/lib/fork-desktop-artifact.ts"
       ],
-      "tests": ["apps/desktop/src/fork/confirm.test.ts"],
       "hooks": [
         "apps/desktop/src/ipc/DesktopIpcHandlers.ts",
         "apps/desktop/src/main.ts",
@@ -386,16 +385,6 @@
         "docs/user/desktop-remote-apps.md",
         "packages/contracts/src/remote-apps.ts",
         "packages/contracts/src/remoteAppIcons.ts"
-      ],
-      "tests": [
-        "apps/desktop/src/remote-apps/RemoteAppIpc.test.ts",
-        "apps/desktop/src/remote-apps/RemoteAppManager.test.ts",
-        "apps/desktop/src/remote-apps/RemoteAppPolicy.test.ts",
-        "apps/desktop/src/remote-apps/RemoteAppStateStore.test.ts",
-        "apps/desktop/src/remote-apps/RemoteAppTheme.test.ts",
-        "apps/web/src/remote-apps/RemoteAppThemeSync.test.ts",
-        "apps/web/src/remote-apps/confirmAboveRemoteApp.test.ts",
-        "apps/web/src/remote-apps/remoteAppState.test.ts"
       ],
       "hooks": [
         "apps/desktop/src/main.ts",
@@ -525,10 +514,6 @@
         "packages/provider-hermes/src/server/usage.ts",
         "packages/provider-hermes/src/settings.ts",
         "packages/provider-hermes/tsconfig.json"
-      ],
-      "tests": [
-        "apps/server/src/provider/forkProviderInventory.test.ts",
-        "apps/web/src/fork-chat/hermesChatPresentation.test.ts"
       ],
       "hooks": [
         "apps/server/package.json",
@@ -1529,7 +1514,6 @@
       "dependsOn": [],
       "surfaces": ["web"],
       "files": [],
-      "tests": ["apps/web/src/forkAuthBootstrap.test.ts"],
       "hooks": ["apps/web/src/environments/primary/auth.ts"]
     },
     {
@@ -1711,7 +1695,6 @@
         "packages/shared/src/branding.ts",
         "scripts/sign-macos-ad-hoc.cjs"
       ],
-      "tests": ["scripts/build-desktop-artifact.fork.test.ts"],
       "hooks": [
         "apps/desktop/resources/dmg/dmg-background-latest.svg",
         "apps/desktop/resources/dmg/dmg-background-nightly.svg",
@@ -1839,9 +1822,8 @@
       "upstream": "Fork-only by nature.",
       "docs": ["docs/user/fork-updating.md", "docs/internals/local-source-updates.md"],
       "dependsOn": ["core", "identity", "maintenance-queue", "other-agents"],
-      "surfaces": ["build", "ci", "contracts", "desktop", "web"],
+      "surfaces": ["build", "contracts", "desktop", "web"],
       "files": [
-        ".github/workflows/tjn-upstream-sync.yml",
         "apps/desktop/src/updates/CheckoutBuildLock.ts",
         "apps/desktop/src/updates/ForkDesktopUpdates.ts",
         "apps/desktop/src/updates/LocalSourceIpc.ts",
@@ -1856,11 +1838,6 @@
         "packages/contracts/src/desktopSourceSync.ts",
         "packages/contracts/src/repairAgents.ts",
         "scripts/lib/fork-checkout-build-lock.ts"
-      ],
-      "tests": [
-        "apps/desktop/src/updates/ForkDesktopUpdates.test.ts",
-        "apps/desktop/src/updates/LocalSourceUpdates.test.ts",
-        "apps/web/src/source-updates/sourceUpdateWording.test.ts"
       ],
       "hooks": [
         "apps/web/src/components/desktopUpdate.logic.ts",
@@ -1883,9 +1860,8 @@
       "upstream": "Servers update from upstream's releases.",
       "docs": ["docs/operations/fork-host-releases.md", "docs/user/fork-behavior.md"],
       "dependsOn": ["core", "upstream-sync"],
-      "surfaces": ["ci", "contracts", "desktop", "server", "shared", "web"],
+      "surfaces": ["contracts", "desktop", "server", "shared", "web"],
       "files": [
-        ".github/workflows/tjn-macos-nightly-release.yml",
         "apps/desktop/src/updates/HostReleaseIpc.ts",
         "apps/desktop/src/updates/HostReleasePublisher.ts",
         "apps/server/src/cloud/bootServiceGuards.ts",

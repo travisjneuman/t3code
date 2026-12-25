@@ -296,14 +296,8 @@ unaffected. Override caveat: setting either `T3CODE_RELEASE_REPOSITORY` or
 non-GitHub HTTPS mirror without `T3CODE_RELEASE_REPOSITORY` or a managed mirror policy still
 queries the default unpublished `travisjneuman/t3code` GitHub releases index for version discovery.
 
-The repository still carries two GitHub workflows from before local builds,
-`.github/workflows/tjn-upstream-sync.yml` (a scheduled text merge of `upstream/main`) and
-`tjn-macos-nightly-release.yml` (a scheduled hosted Mac release). Neither is part of this flow: the
-desktop app does every upstream merge and every build. Their conditions allow this repository, or
-another fork that sets `T3CODE_FORK_UPSTREAM_SYNC` or `T3CODE_FORK_NIGHTLY_RELEASE` to `true`, so
-both stay disabled in this repository's Actions settings. The sync workflow pushes only to the
-fork, but has no lockfile rebuild and no marker check, so it is not a substitute for the desktop's
-merge.
+The fork has no GitHub workflows of its own. The desktop app does every upstream merge and every
+build.
 
 ## Status, cleanup, and rollback
 

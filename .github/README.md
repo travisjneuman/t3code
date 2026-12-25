@@ -374,7 +374,7 @@ git remote add upstream https://github.com/pingdotgg/t3code.git
 
 **Other machines.** A connected Windows or Linux host can run the fork's server, built from its own checkout of the same commit when the Mac app updates. That tooling is optional and stays off without a private host list ([host builds](https://github.com/travisjneuman/t3code/blob/main/docs/operations/fork-host-releases.md)).
 
-The repository also carries two older scheduled fork workflows from before local builds, an upstream merge (`tjn-upstream-sync.yml`) and a hosted macOS nightly release (`tjn-macos-nightly-release.yml`). Both are switched off here, which is why the repository has no releases, and neither is needed: the desktop app does every merge and build, and the workflow merge skips the app's lockfile rebuild and marker check. Another fork can turn them on with repository variables ([details](https://github.com/travisjneuman/t3code/blob/main/docs/operations/fork-host-releases.md#release-source-and-mirrors)). The other workflows are upstream's, arrive with each merge unchanged, and some of them run on this repository's pushes.
+The fork has no GitHub workflows of its own: the desktop app does every merge and build, which is why the repository has no releases. The workflows here are upstream's, arrive with each merge unchanged, and GitHub Actions is switched off for this repository.
 
 [Build and update guide →](https://github.com/travisjneuman/t3code/blob/main/docs/user/fork-updating.md)
 
