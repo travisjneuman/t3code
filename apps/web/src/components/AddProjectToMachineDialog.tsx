@@ -310,6 +310,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             remoteUrl,
             destinationPath: folderPath.trim(), // Fork add-on(existing-checkout)
             files: [...selectedFiles.keys()],
+            base64:
+              capabilities?.base64FileTransfer === true &&
+              targetEnvironment?.serverConfig?.environment.capabilities.base64FileTransfer === true,
           },
           request.onReady ? { waitUntilReady: true } : undefined,
         );
