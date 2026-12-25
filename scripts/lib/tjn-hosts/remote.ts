@@ -1000,15 +1000,22 @@ async function installArchive(
   requireState(host.os !== "win32" || systemRoot, "Windows system tar location is unavailable.");
   const tar = host.os === "win32" ? path.join(systemRoot!, "System32", "tar.exe") : "tar";
   const entries = (await run(tar, ["-tf", archive])).split(/\r?\n/);
-  const stem = path.basename(archive).replace(/\.(zip|tar\.gz)$/, "");
+  // Linux archives root at a version-free folder; earlier releases, which a rollback can still
+  // download, root at the archive's own name.
+  const roots = [path.basename(archive).replace(/\.(zip|tar\.gz)$/, "")];
+  if (host.os === "linux") {
+    roots.push("t3-linux-x64");
+  }
+  const root = roots.find((name) => entries[0]?.startsWith(`${name}/`));
   requireState(
-    entries.every(
-      (entry) =>
-        entry.startsWith(`${stem}/`) &&
-        !entry.split(/[\\/]/).includes("..") &&
-        !entry.includes("\\") &&
-        !entry.includes(":"),
-    ),
+    root !== undefined &&
+      entries.every(
+        (entry) =>
+          entry.startsWith(`${root}/`) &&
+          !entry.split(/[\\/]/).includes("..") &&
+          !entry.includes("\\") &&
+          !entry.includes(":"),
+      ),
     "Unexpected release archive layout.",
   );
   const listing = (await run(tar, ["-tvf", archive])).split(/\r?\n/);
