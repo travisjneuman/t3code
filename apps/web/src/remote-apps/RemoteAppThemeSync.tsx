@@ -1,9 +1,5 @@
-import {
-  MAX_INTERFACE_FONT_SIZE,
-  MIN_INTERFACE_FONT_SIZE,
-  type RemoteAppMenuTheme,
-  type RemoteAppThemeColors,
-} from "@t3tools/contracts";
+import type { RemoteAppMenuTheme, RemoteAppThemeColors } from "@t3tools/contracts/forkExports";
+import { MAX_INTERFACE_FONT_SIZE, MIN_INTERFACE_FONT_SIZE } from "@t3tools/contracts/settings";
 
 import { useEffect, useRef } from "react";
 

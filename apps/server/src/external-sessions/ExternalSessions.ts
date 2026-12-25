@@ -32,8 +32,8 @@ import {
   type ExternalSessionListResult,
   type ExternalSessionMessage,
   type ExternalSessionSummary,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

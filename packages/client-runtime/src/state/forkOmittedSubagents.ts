@@ -2,8 +2,8 @@
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /** Drops a thread that left the active shell from the snapshot's omitted-subagent list. */
 export function withoutOmittedSubagent(

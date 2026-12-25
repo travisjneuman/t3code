@@ -11,10 +11,18 @@
  *
  * @module compare-agents/CompareAgents
  */
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+} from "@t3tools/contracts/providerPolicy";
 import {
   COMPARE_FOLLOW_UP_MESSAGE_PREFIX,
   COMPARE_REVIEW_MESSAGE_PREFIX,
-  CommandId,
   type CompareAgentsEmptyResult,
   CompareAgentsError,
   type CompareAgentsFollowUpInput,
@@ -23,19 +31,11 @@ import {
   type CompareAgentsStartInput,
   type CompareAgentsStartResult,
   type CompareAgentsStopInput,
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
-  MessageId,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
-  type ProviderInteractionMode,
-  type RuntimeMode,
-  type ThreadId,
   compareThreadIds,
   modelSelectionLabel,
   providerInstanceLabel,
   runAnswer,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";

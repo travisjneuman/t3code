@@ -9,16 +9,13 @@ import {
   type AtomCommandResult,
   runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  MAINTENANCE_QUEUE_IDLE_MS,
-  type ServerProviderUpdateInput,
-  type ServerSelfUpdateInput,
-} from "@t3tools/contracts";
+import type { ProviderUpdateRunOutcome } from "@t3tools/client-runtime/provider-update-all";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts/forkExports";
+import type { ServerProviderUpdateInput, ServerSelfUpdateInput } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 
-import type { ProviderUpdateRunOutcome } from "../components/ProviderUpdateLaunchNotification.logic";
 import { machineProviderFailure } from "../components/sidebar/updateEverything.logic";
 import { useStableCallback } from "../hooks/useStableCallback";
 import type { MessageResolver } from "../i18n/messages";

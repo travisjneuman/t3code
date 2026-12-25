@@ -1,29 +1,27 @@
 import { useAtomSet } from "@effect/atom-react";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { AuthProvidersManageScope, PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useAtomValue } from "@effect/atom-react"; // Fork add-on(provider-runtime-updates)
 import { useRef, useState } from "react";
 import { useMessages, T, useGT } from "gt-react";
 
 import { useEnvironments, useProviderUpdateCandidates } from "~/state/environments";
-import { useEnvironmentProvidersIgnoringCheckedAt } from "~/state/environments"; // Fork add-on(provider-runtime-updates)
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { useQueuedProviderUpdate } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
-import { environmentIdsKey } from "~/state/environmentAtomList"; // Fork add-on(provider-runtime-updates)
-import { providerRuntimeInstallsAtom, runRuntimeInstall } from "./providerRuntimeUpdates"; // Fork add-on(provider-runtime-updates)
-import type { RuntimeInstallRun } from "./providerRuntimeUpdates.logic"; // Fork add-on(provider-runtime-updates)
+import { useRuntimeInstalls } from "./providerRuntimeUpdates"; // Fork add-on(provider-runtime-updates)
 import {
   getProviderUpdateRunToastView,
   type ProviderUpdateRun,
-} from "./ProviderUpdateLaunchNotification.logic";
+  updateProvidersOn,
+} from "@t3tools/client-runtime/provider-update-all";
 import { Button } from "./ui/button";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -92,17 +90,9 @@ export function useProviderUpdates() {
   const { environments } = useEnvironments();
   const manageableIds = useEnvironmentsWithScope(environments, AuthProvidersManageScope);
   const candidatesByEnvironment = useProviderUpdateCandidates();
-  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt(); // Fork add-on(provider-runtime-updates)
   const updateProvider = useQueuedProviderUpdate(serverEnvironment.updateProvider); // Fork add-on(maintenance-queue)
-  // Fork add-on(provider-runtime-updates): managed runtimes have no CLI advisory; install them too.
-  const runtimeInstalls = useAtomValue( // Fork add-on(provider-runtime-updates)
-    providerRuntimeInstallsAtom(environmentIdsKey(environments.map((e) => e.environmentId))), // Fork add-on(provider-runtime-updates)
-  ); // Fork add-on(provider-runtime-updates)
-  const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, { // Fork add-on(provider-runtime-updates)
-    reportFailure: false, // Fork add-on(provider-runtime-updates)
-  }); // Fork add-on(provider-runtime-updates)
-  const machines = environments.flatMap((environment, index /* Fork add-on(provider-runtime-updates) */) => {
-    const providers = providersByEnvironment.get(environment.environmentId) ?? []; // Fork add-on(provider-runtime-updates)
+  const runtimeInstalls = useRuntimeInstalls(environments.map((e) => e.environmentId)); // Fork add-on(provider-runtime-updates): missing managed runtimes install too.
+  const machines = environments.flatMap((environment) => {
     if (
       environment.connection.phase !== "connected" ||
       !manageableIds.has(environment.environmentId)
@@ -111,12 +101,7 @@ export function useProviderUpdates() {
     }
     const candidates = [ // Fork add-on(provider-runtime-updates)
       ...(candidatesByEnvironment.get(environment.environmentId) ?? []),
-      ...(runtimeInstalls[index] ?? "").split("\n").flatMap((instanceId) => { // Fork add-on(provider-runtime-updates)
-        const live = providers.find((provider) => provider.instanceId === instanceId); // Fork add-on(provider-runtime-updates)
-        return live // Fork add-on(provider-runtime-updates)
-          ? [{ driver: live.driver, instanceId: live.instanceId, runtime: true as const }] // Fork add-on(provider-runtime-updates)
-          : []; // Fork add-on(provider-runtime-updates)
-      }), // Fork add-on(provider-runtime-updates)
+      ...runtimeInstalls.candidates(environment.environmentId), // Fork add-on(provider-runtime-updates)
     ]; // Fork add-on(provider-runtime-updates)
     return candidates.length > 0
       ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
@@ -130,31 +115,11 @@ export function useProviderUpdates() {
     readonly quiet?: boolean;
     readonly onMachineFinished?: (
       environmentId: ProviderUpdateRun["environmentId"],
-      runs: readonly (ProviderUpdateRun | RuntimeInstallRun)[], // Fork add-on(provider-runtime-updates)
+      runs: readonly ProviderUpdateRun[],
     ) => void;
   } = {}) => {
-    const batches = await Promise.all(
-      machines.map(async ({ environmentId, label, candidates }) => {
-        const runs = await Promise.all(
-          candidates.map(async (candidate): Promise<ProviderUpdateRun | RuntimeInstallRun> => // Fork add-on(provider-runtime-updates)
-            "runtime" in candidate // Fork add-on(provider-runtime-updates)
-              ? runRuntimeInstall(startInstall, { environmentId, machineLabel: label, ...candidate }) // Fork add-on(provider-runtime-updates)
-              : ({ // Fork add-on(provider-runtime-updates)
-                  environmentId,
-                  machineLabel: label,
-                  driver: candidate.driver,
-                  instanceId: candidate.instanceId,
-                  result: await updateProvider({
-                    environmentId,
-                    input: { provider: candidate.driver, instanceId: candidate.instanceId },
-                  }),
-                })),
-        );
-        onMachineFinished?.(environmentId, runs);
-        return runs;
-      }),
-    );
-    const runs = batches.flat();
+    const update = runtimeInstalls.withInstalls(updateProvider); // Fork add-on(provider-runtime-updates)
+    const runs = await updateProvidersOn(machines, update, onMachineFinished); // Fork add-on(provider-runtime-updates)
     const view = quiet ? null : getProviderUpdateRunToastView(runs, m);
     if (view) {
       toastManager.add(

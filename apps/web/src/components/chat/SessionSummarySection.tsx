@@ -1,4 +1,4 @@
-import type { SessionRateLimit, SessionRecord } from "@t3tools/contracts";
+import type { SessionRateLimit, SessionRecord } from "@t3tools/contracts/forkExports";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import type { LucideIcon } from "lucide-react";
 import { memo, type ReactNode } from "react";

@@ -8,7 +8,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ExternalSessionMessage } from "@t3tools/contracts";
+import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import {

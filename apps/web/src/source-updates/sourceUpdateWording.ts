@@ -7,7 +7,7 @@
  *
  * @module source-updates/sourceUpdateWording
  */
-import type { DesktopUpdateState } from "@t3tools/contracts";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import { PRODUCT_NAME } from "@t3tools/shared/branding";
 
 import type { DesktopUpdateButtonAction } from "../components/desktopUpdate.logic";

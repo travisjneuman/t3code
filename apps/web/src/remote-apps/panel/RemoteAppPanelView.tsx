@@ -3,8 +3,8 @@ import {
   isRemoteAppSite,
   REMOTE_APP_SITE_INFO,
   type RemoteAppSite,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ArrowLeft, ArrowRight, Maximize2, MoreVertical } from "lucide-react";
 import type { ReactNode } from "react";
 

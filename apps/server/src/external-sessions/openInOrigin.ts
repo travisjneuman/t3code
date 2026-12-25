@@ -8,7 +8,7 @@
  *
  * @module external-sessions/openInOrigin
  */
-import { ExternalSessionError, externalSessionOpensInOrigin } from "@t3tools/contracts";
+import { ExternalSessionError, externalSessionOpensInOrigin } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as ExternalLauncher from "../process/externalLauncher.ts";

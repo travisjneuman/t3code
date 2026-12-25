@@ -1,4 +1,4 @@
-import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts";
+import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts/ipc";
 import { type M, mSource, msg } from "gt-react";
 
 import { FORK_CONTEXT_MENU_ICON_PATHS } from "./forkContextMenuIcons"; // Fork add-on(core): menu icons.

@@ -9,7 +9,8 @@
  *
  * @module external-sessions/sessionOutputs
  */
-import type { ExternalSessionOutputFile, ProviderDriverKind } from "@t3tools/contracts";
+import type { ExternalSessionOutputFile } from "@t3tools/contracts/forkExports";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 

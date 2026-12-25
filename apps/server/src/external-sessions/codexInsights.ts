@@ -13,8 +13,8 @@ import type {
   SessionMcpServer,
   SessionRateLimit,
   SessionRecord,
-  UsageTokenTotals,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import { tokenCount, totalTokens, type UsageSpeed } from "@t3tools/provider-core/server/usage";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";

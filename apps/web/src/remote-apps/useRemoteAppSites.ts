@@ -1,5 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { REMOTE_APP_SITES, RemoteAppSiteSchema, type RemoteAppSite } from "@t3tools/contracts";
+import {
+  REMOTE_APP_SITES,
+  RemoteAppSiteSchema,
+  type RemoteAppSite,
+} from "@t3tools/contracts/forkExports";
 import * as Schema from "effect/Schema";
 
 import {

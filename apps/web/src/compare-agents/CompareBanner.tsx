@@ -2,7 +2,8 @@
  * Composer note in a Compare agents thread, with the way back to both sides.
  * Fork add-on: compare agents, mounted through forkComposerBanners.
  */
-import { comparePairOf, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { comparePairOf } from "@t3tools/contracts/forkExports";
 import { useNavigate } from "@tanstack/react-router";
 import { Columns2Icon } from "lucide-react";
 

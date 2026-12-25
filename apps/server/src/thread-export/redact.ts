@@ -11,7 +11,7 @@ import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 
 /** Counts of what was removed, reported in the export itself. */
 export interface ThreadExportOmissions {

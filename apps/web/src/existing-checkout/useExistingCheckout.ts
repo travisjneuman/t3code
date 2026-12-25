@@ -4,11 +4,9 @@ import {
   createEnvironmentRpcQueryAtomFamily, // Fork add-on(existing-checkout)
   executeAtomQuery,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  EXISTING_CHECKOUT_WS_METHODS,
-  repositoryGroupingKeyOf, // Fork add-on(existing-checkout)
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment"; // Fork add-on(existing-checkout)
+import { EXISTING_CHECKOUT_WS_METHODS } from "@t3tools/contracts/forkExports";
 import { connectionAtomRuntime } from "../connection/runtime"; // Fork add-on(existing-checkout)
 import { appAtomRegistry } from "../rpc/atomRegistry"; // Fork add-on(existing-checkout)
 import { useEnvironmentQuery } from "../state/query";

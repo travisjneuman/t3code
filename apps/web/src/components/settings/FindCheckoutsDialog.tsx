@@ -10,11 +10,9 @@ import {
   projectSubdirectory,
 } from "@t3tools/client-runtime/operations/projects";
 import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  repositoryGroupingKeyOf,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import { FolderSearchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { create } from "zustand";

@@ -1,4 +1,8 @@
-import type { RemoteAppSite, RemoteAppTheme, RemoteAppThemeColors } from "@t3tools/contracts";
+import type {
+  RemoteAppSite,
+  RemoteAppTheme,
+  RemoteAppThemeColors,
+} from "@t3tools/contracts/forkExports";
 
 import { normalizeRemoteAppTheme } from "./RemoteAppTheme.ts";
 

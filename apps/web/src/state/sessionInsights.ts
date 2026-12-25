@@ -6,11 +6,9 @@ import {
 } from "@t3tools/client-runtime/state/entities";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  type OrchestrationV2ThreadProjection,
-  type ScopedThreadRef,
-  WS_METHODS,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 

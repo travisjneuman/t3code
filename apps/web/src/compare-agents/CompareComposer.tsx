@@ -9,18 +9,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import { deriveThreadRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { threadSupportsProviderHandoff } from "@t3tools/client-runtime/state/thread-workflows";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  DEFAULT_PROVIDER_INTERACTION_MODE,
-  DEFAULT_RUNTIME_MODE,
-  type EnvironmentId,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
-  type ProviderInstanceId,
+} from "@t3tools/contracts/chatAttachment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  DEFAULT_PROVIDER_INTERACTION_MODE,
+  DEFAULT_RUNTIME_MODE,
   type RuntimeMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerPolicy";
 import { createModelSelection } from "@t3tools/shared/model";
 import { ArrowLeftRightIcon, FileIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { type ClipboardEvent, type DragEvent, useRef, useState } from "react";

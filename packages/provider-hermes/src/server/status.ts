@@ -1,4 +1,4 @@
-import type { ServerProviderModel } from "@t3tools/contracts";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import {
   buildServerProvider,
   providerModelsFromSettings,

@@ -1,13 +1,12 @@
 import * as NodeOS from "node:os";
 
+import type { ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type OrchestrationV2ProviderThread,
-  type ProviderThreadId,
   SessionInsightsError,
   type SessionInsights as SessionInsightsResult,
   type SessionInsightsInput,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

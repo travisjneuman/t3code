@@ -11,7 +11,8 @@
  */
 import { timingSafeEqual } from "node:crypto";
 
-import { ProviderDriverKind, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { HermesSettings } from "@t3tools/provider-hermes/settings";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

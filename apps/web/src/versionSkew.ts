@@ -1,11 +1,11 @@
-import {
-  environmentRuntimeVersion, // Fork add-on(host-releases): same-nightly fork builds.
-  type EnvironmentId,
-  type ExecutionEnvironmentDescriptor, // Fork add-on(host-releases)
-  type ServerConfig,
-  type ServerInstallation,
-  type ServerSelfUpdateCapability,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ServerInstallation,
+  ServerSelfUpdateCapability,
+} from "@t3tools/contracts/environment";
+import { environmentRuntimeVersion } from "@t3tools/contracts/environment"; // Fork add-on(host-releases): same-nightly fork builds.
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment"; // Fork add-on(host-releases)
+import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import * as Schema from "effect/Schema";

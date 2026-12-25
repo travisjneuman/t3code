@@ -1,5 +1,5 @@
 /**
- * Every fork contracts module, re-exported from `index.ts` with one line.
+ * Every fork contracts module, imported as `@t3tools/contracts/forkExports`.
  * Fork add-on; see docs/internals/fork-add-ons.md.
  */
 // fork-addons:begin export only

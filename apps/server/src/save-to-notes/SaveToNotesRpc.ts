@@ -4,7 +4,7 @@
  *
  * @module save-to-notes/SaveToNotesRpc
  */
-import { SAVE_TO_NOTES_WS_METHODS, type SaveToNotesInput } from "@t3tools/contracts";
+import { SAVE_TO_NOTES_WS_METHODS, type SaveToNotesInput } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as SaveToNotes from "./SaveToNotes.ts";

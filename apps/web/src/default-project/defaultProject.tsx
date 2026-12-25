@@ -2,7 +2,8 @@
  * The project new threads start in, chosen in Settings → Projects and kept on this device.
  * Without one, New thread starts without a project. Fork add-on: default project.
  */
-import type { EnvironmentId, ScopedProjectRef } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import * as Schema from "effect/Schema";
 
 import { SettingsRow } from "../components/settings/settingsLayout";

@@ -1,5 +1,6 @@
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
-import type { EnvironmentId, ExternalSessionSummary, SessionRecord } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExternalSessionSummary, SessionRecord } from "@t3tools/contracts/forkExports";
 import { memo, type RefObject } from "react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";

@@ -5,13 +5,12 @@
  *
  * @module thread-retention/ThreadRetentionStorage
  */
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  ProjectId,
-  ThreadId,
   ThreadRetentionError,
   type ThreadRetentionStorageResult,
   type ThreadRetentionStorageThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

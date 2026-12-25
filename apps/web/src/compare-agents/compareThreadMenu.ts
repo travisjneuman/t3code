@@ -3,12 +3,10 @@
  * chat header), the way back to both sides. Fork add-on: compare agents,
  * added through forkThreadMenu.
  */
-import {
-  comparePairOf,
-  type ContextMenuItem,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { comparePairOf } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
 import type { AppRouter } from "../router";
 

@@ -2,7 +2,7 @@
  * Which real model a usage row belongs to, whatever harness or gateway route carried it,
  * so one model reads and prices as one row. Fork add-on: one usage row per model.
  */
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 
 import { formatModelSlugName } from "./model.ts";
 import { brandProviderName } from "./modelBrandNames.ts";

@@ -307,8 +307,8 @@ Checkouts that were given different icons keep their own.
 
 ## Built-in providers can be removed from the list
 
-Built-in providers other than Codex and Claude, such as Cursor, OpenCode, Muse Code or Grok, have a
-delete button in their settings under **Settings → Providers**. Deleting one clears its settings,
+Built-in providers other than Codex and Claude, such as Cursor, OpenCode, Muse Code or Grok, have
+**Remove provider** in their menu under **Settings → Providers**. Removing one clears its settings,
 turns it off and takes it out of the list. To bring it back, choose it under **Add provider**.
 
 ## All environments in Settings → Providers

@@ -22,6 +22,7 @@ export const UsageProviderKind = Schema.Literals([
   "antigravity",
   "pi",
   "muse",
+  "githubCopilot",
   "hermes", // Fork add-on(hermes)
   "openbot", // Fork add-on(openbot)
 ]);

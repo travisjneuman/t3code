@@ -1,4 +1,4 @@
-import { isRemoteAppSite, type RemoteAppSite } from "@t3tools/contracts";
+import { isRemoteAppSite, type RemoteAppSite } from "@t3tools/contracts/forkExports";
 
 /**
  * A built-in web app shown as a right-panel tab beside a thread. One live page

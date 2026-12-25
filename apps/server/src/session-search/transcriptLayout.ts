@@ -5,7 +5,7 @@
  *
  * @module session-search/transcriptLayout
  */
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 export interface TranscriptLayout {
   /**

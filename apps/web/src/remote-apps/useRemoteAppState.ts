@@ -1,4 +1,8 @@
-import type { DesktopRemoteAppBridge, RemoteAppSite, RemoteAppState } from "@t3tools/contracts";
+import type {
+  DesktopRemoteAppBridge,
+  RemoteAppSite,
+  RemoteAppState,
+} from "@t3tools/contracts/forkExports";
 import { useSyncExternalStore } from "react";
 
 import {

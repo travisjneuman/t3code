@@ -2,14 +2,9 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { resolveSubagentMetadata } from "@t3tools/client-runtime/state/subagent-display";
 import { formatModelSelectionEffort } from "@t3tools/client-runtime/state/thread-execution";
-import {
-  type EnvironmentId,
-  type RunId,
-  type ScopedThreadRef,
-  SessionInsightsError,
-  type SessionRecord,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { SessionInsightsError, type SessionRecord } from "@t3tools/contracts/forkExports";
 import { getModelSelectionBooleanOptionValue } from "@t3tools/shared/model";
 import { useMessages } from "gt-react";
 import { memo } from "react";

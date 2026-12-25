@@ -1,4 +1,4 @@
-import type { RemoteAppState } from "@t3tools/contracts";
+import type { RemoteAppState } from "@t3tools/contracts/forkExports";
 
 export type RemoteAppStateListener = (state: RemoteAppState) => void;
 

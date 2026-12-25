@@ -6,7 +6,8 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
-import type { EnvironmentId, OrchestrationV2ShellSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ShellSnapshot } from "@t3tools/contracts/orchestrationV2";
 import { Atom } from "effect/reactivity";
 import { useEffect } from "react";
 

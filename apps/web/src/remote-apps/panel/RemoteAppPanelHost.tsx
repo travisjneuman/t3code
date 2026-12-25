@@ -3,7 +3,7 @@ import {
   type DesktopRemoteAppBridge,
   REMOTE_APP_PARTITIONS,
   type RemoteAppSite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 

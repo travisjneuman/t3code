@@ -1,4 +1,4 @@
-import { remoteAppSiteForPartition } from "@t3tools/contracts";
+import { remoteAppSiteForPartition } from "@t3tools/contracts/forkExports";
 
 import * as Electron from "electron";
 

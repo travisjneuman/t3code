@@ -1,9 +1,7 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import type {
-  DesktopHostReleaseStatus,
-  ExecutionEnvironmentDescriptor,
-  ServerConfig,
-} from "@t3tools/contracts";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
+import type { DesktopHostReleaseStatus } from "@t3tools/contracts/forkExports";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { mSource, msg, useMessages } from "gt-react";

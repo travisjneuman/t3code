@@ -1,4 +1,5 @@
-import { AuthMcpClientAccess, mcpClientScopes, TrimmedNonEmptyString } from "@t3tools/contracts";
+import { AuthMcpClientAccess, mcpClientScopes } from "@t3tools/contracts/auth";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as DateTime from "effect/DateTime";

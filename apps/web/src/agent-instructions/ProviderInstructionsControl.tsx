@@ -4,7 +4,8 @@
  * by driver kind, so every instance of a provider shares one text.
  * Fork add-on: agent instructions.
  */
-import { PROVIDER_DISPLAY_NAMES, type ServerProvider } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 

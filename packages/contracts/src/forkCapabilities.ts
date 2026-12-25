@@ -67,7 +67,6 @@ export const FORK_ADDONS = [
   "vpn-lan",
   "antigravity-helper-warnings",
   "windows-taskkill",
-  "stdio-eio",
   "bootstrap-retry",
   "clipboard-focus",
   "route-crash-escape",

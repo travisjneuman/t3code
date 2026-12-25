@@ -1,4 +1,8 @@
-import { isRemoteAppSite, REMOTE_APP_SITE_INFO, type RemoteAppSite } from "@t3tools/contracts";
+import {
+  isRemoteAppSite,
+  REMOTE_APP_SITE_INFO,
+  type RemoteAppSite,
+} from "@t3tools/contracts/forkExports";
 
 import { MenuItem, MenuSeparator } from "~/components/ui/menu";
 

@@ -1,4 +1,4 @@
-import type { DesktopSourceSyncProgress } from "@t3tools/contracts";
+import type { DesktopSourceSyncProgress } from "@t3tools/contracts/forkExports";
 import { GitMergeIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 

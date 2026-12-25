@@ -1,4 +1,4 @@
-import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 

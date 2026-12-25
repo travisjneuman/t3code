@@ -2,8 +2,8 @@
 import type {
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ThreadShell,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 /**
  * Names the subagents among `rows` that the trimmed `snapshot` leaves out, under the parent it

@@ -1,4 +1,4 @@
-import type { ServerReleaseSource } from "@t3tools/contracts";
+import type { ServerReleaseSource } from "@t3tools/contracts/environment";
 
 // A server installs updates from the source it was built or configured with, not from
 // wherever this client learned the target version. Only fork hosts are safe to update in bulk

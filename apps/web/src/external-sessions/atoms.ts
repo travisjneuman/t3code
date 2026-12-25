@@ -2,15 +2,15 @@
  * External sessions: agent sessions running outside T3, streamed live from each environment,
  * with the commands that continue, archive and hand back one. Fork add-on.
  */
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
-  EnvironmentId,
   EXTERNAL_SESSIONS_WS_METHODS,
-  PROVIDER_DISPLAY_NAMES,
   type ExternalSessionDetails,
   type ExternalSessionEvent,
   type ExternalSessionMessage,
   type ExternalSessionSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,

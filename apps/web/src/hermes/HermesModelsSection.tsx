@@ -5,13 +5,11 @@
  * model (the instance's hidden models). Both only change what T3 offers;
  * Hermes itself is untouched. Fork add-on: Hermes provider.
  */
-import {
-  type EnvironmentId,
-  HERMES_DEFAULT_MODEL,
-  type HermesProviderSummary,
-  type ProviderInstanceId,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HermesProviderSummary } from "@t3tools/contracts/forkExports";
+import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 

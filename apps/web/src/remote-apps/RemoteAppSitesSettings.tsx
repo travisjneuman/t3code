@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   REMOTE_APP_SITE_INFO,
   REMOTE_APP_SITES,
-  type EnvironmentId,
   type RemoteAppSite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 
 import { providerClients } from "~/components/settings/providerDriverMeta";
 import { SettingsRow, SettingsSection } from "~/components/settings/settingsLayout";

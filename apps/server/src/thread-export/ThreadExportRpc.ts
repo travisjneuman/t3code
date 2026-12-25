@@ -5,7 +5,7 @@
  *
  * @module thread-export/ThreadExportRpc
  */
-import { THREAD_EXPORT_WS_METHODS, type ThreadExportInput } from "@t3tools/contracts";
+import { THREAD_EXPORT_WS_METHODS, type ThreadExportInput } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as ThreadExport from "./ThreadExport.ts";

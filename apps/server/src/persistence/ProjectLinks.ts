@@ -4,7 +4,7 @@
  * fork's `fork_project_links` table; `ProjectStoreV2` reads it as a column and
  * writes it when a `project.meta-updated` event carries one.
  */
-import type { ApplicationProjectMetaUpdatedPayload } from "@t3tools/contracts";
+import type { ApplicationProjectMetaUpdatedPayload } from "@t3tools/contracts/applicationEvent";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 

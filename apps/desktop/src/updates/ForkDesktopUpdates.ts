@@ -1,13 +1,13 @@
 // Fork add-on: replaces DesktopUpdates.layer. A packaged macOS build that
 // records a source checkout updates by merging the official nightly into that
 // checkout and building it; every other build uses upstream's updater as is.
-import {
-  DESKTOP_UPDATE_RESTART_MARKER_FILE,
-  type DesktopSourceSyncResult,
-  type DesktopUpdateActionResult,
-  type DesktopUpdateChannel,
-  type DesktopUpdateState,
-} from "@t3tools/contracts";
+import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
+import type { DesktopSourceSyncResult } from "@t3tools/contracts/forkExports";
+import type {
+  DesktopUpdateActionResult,
+  DesktopUpdateChannel,
+  DesktopUpdateState,
+} from "@t3tools/contracts/ipc";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";

@@ -14,14 +14,11 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
-import {
-  type ContextMenuItem,
-  type EnvironmentId,
-  HERMES_DEFAULT_MODEL,
-  HERMES_SESSIONS_WINDOW_MS,
-  type HermesSessionSummary,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { HERMES_SESSIONS_WINDOW_MS, type HermesSessionSummary } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";

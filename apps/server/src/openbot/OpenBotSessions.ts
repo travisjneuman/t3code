@@ -6,24 +6,25 @@
  *
  * @module openbot/OpenBotSessions
  */
+import { CommandId, EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
-  CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
-  EventId,
+} from "@t3tools/contracts/providerPolicy";
+import {
   type OpenBotConversationSummary,
   OpenBotSessionsError,
   type OpenBotSessionsListInput,
   type OpenBotSessionsListResult,
   type OpenBotSessionsOpenInput,
   type OpenBotSessionsOpenResult,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { OpenBotApi, OpenBotDb } from "@t3tools/provider-openbot/server";
 import { OpenBotSettings } from "@t3tools/provider-openbot/settings";
 import * as Cache from "effect/Cache";

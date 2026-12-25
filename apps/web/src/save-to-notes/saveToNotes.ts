@@ -13,12 +13,10 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type ContextMenuItem,
-  type EnvironmentId,
-  SAVE_TO_NOTES_WS_METHODS,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { SAVE_TO_NOTES_WS_METHODS } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";

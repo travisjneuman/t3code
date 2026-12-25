@@ -6,7 +6,7 @@ import {
   DesktopSourceSyncResultSchema,
   type DesktopSourceSyncProgress,
   type DesktopSourceSyncResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";

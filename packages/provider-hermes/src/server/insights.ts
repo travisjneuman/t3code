@@ -13,7 +13,7 @@ import type {
   SessionContextCategory,
   SessionMcpServer,
   SessionRecord,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 

@@ -11,12 +11,8 @@ import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
 } from "@t3tools/client-runtime/state/thread-execution";
-import {
-  type EnvironmentId,
-  modelSelectionLabel,
-  providerInstanceLabel,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { modelSelectionLabel, providerInstanceLabel } from "@t3tools/contracts/forkExports";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon } from "lucide-react";
 import { useState } from "react";

@@ -5,9 +5,9 @@
 // MAINTENANCE_QUEUE_IDLE_MS. See docs/user/fork-updating.md.
 import {
   type DesktopUpdateGateState,
-  type DesktopUpdateState,
   MAINTENANCE_QUEUE_IDLE_MS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

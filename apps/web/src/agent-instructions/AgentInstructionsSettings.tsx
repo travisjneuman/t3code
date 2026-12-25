@@ -25,9 +25,9 @@ import {
   isBuiltinAgentPreset,
   MAX_AGENT_DELEGATION_DEPTH,
   MIN_AGENT_DELEGATION_DEPTH,
-  type ModelSelection,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useRef } from "react";
 
 import {

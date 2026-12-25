@@ -18,8 +18,8 @@ import {
   type CompareAgentsFollowUpInput,
   type CompareAgentsStartInput,
   comparePairOf,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";

@@ -8,7 +8,7 @@
  *
  * @module usageModelGroups
  */
-import type { UsageProviderKind, UsageTokenTotals } from "@t3tools/contracts";
+import type { UsageProviderKind, UsageTokenTotals } from "@t3tools/contracts/usage";
 
 import type { MergedUsage, ModelTotals } from "./usageMerge.ts";
 import {

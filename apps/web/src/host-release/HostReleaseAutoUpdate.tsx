@@ -5,7 +5,10 @@
  * Fork add-on: local host builds.
  */
 import { useAtomValue } from "@effect/atom-react";
-import type { DesktopHostReleaseBridge, DesktopHostReleaseStatus } from "@t3tools/contracts";
+import type {
+  DesktopHostReleaseBridge,
+  DesktopHostReleaseStatus,
+} from "@t3tools/contracts/forkExports";
 import { mSource, msg } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 

@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
@@ -54,19 +55,15 @@ function SettingsProvidersRoute() {
             projectIds: projectIdsOn(environmentId),
           })); // Fork add-on(all-environments-providers)
   return (
-    <ProviderMirrorProvider
-      leadId={environment.environmentId}
-      leadLabel={environment.label}
-      targets={mirrorTargets}
+    <ProviderMirrorProvider // Fork add-on(all-environments-providers)
+      leadId={environment.environmentId} // Fork add-on(all-environments-providers)
+      leadLabel={environment.label} // Fork add-on(all-environments-providers)
+      targets={mirrorTargets} // Fork add-on(all-environments-providers)
     >
-      {/* Fork add-on(all-environments-providers) */}
       <ProviderSettingsPanel
         environmentId={environment.environmentId}
-        {...(target.instanceId ? { instanceId: target.instanceId } : {})}
-        projectIds={
-          projectIdsOn(environment.environmentId) /* Fork add-on(all-environments-providers) */
-        }
-        scoped
+        instanceId={target.instanceId}
+        projectIds={projectIdsOn(environment.environmentId)} // Fork add-on(all-environments-providers)
       />
     </ProviderMirrorProvider> // Fork add-on(all-environments-providers)
   );

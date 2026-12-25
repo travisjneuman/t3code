@@ -9,7 +9,7 @@ import {
   repairAgentsFromSettings,
   repairSessionTitle,
   UPSTREAM_SYNC_PROMPT_PREFIX,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import {
   buildEnvironmentCaptureCommand,
   listLoginShellCandidates,

@@ -1,4 +1,4 @@
-import type { DesktopRemoteAppBridge, RemoteAppSite } from "@t3tools/contracts";
+import type { DesktopRemoteAppBridge, RemoteAppSite } from "@t3tools/contracts/forkExports";
 import { create } from "zustand";
 
 import { effectiveRemoteAppChatMode, useRemoteAppPanelMemory } from "./remoteAppPanelMemory";

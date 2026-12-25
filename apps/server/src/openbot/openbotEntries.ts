@@ -5,14 +5,11 @@
  *
  * @module openbot/openbotEntries
  */
-import {
-  EventId,
-  MessageId,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2TurnItem,
-  type ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+import { EventId, MessageId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { OpenBotDb } from "@t3tools/provider-openbot/server";
 import * as DateTime from "effect/DateTime";
 

@@ -5,7 +5,7 @@
  *
  * @module forkUsagePeriods
  */
-import type { ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 
 const MINUTE = 60_000;
 const WEEK_MINS = 7 * 24 * 60;

@@ -3,7 +3,8 @@
  * `thread/tokenUsage/updated` carries the last request's tokens and the model
  * window, and `skills/list` names the skills offered to the session.
  */
-import type { OrchestrationV2ProviderThread, SessionContextContributor } from "@t3tools/contracts";
+import type { SessionContextContributor } from "@t3tools/contracts/forkExports";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import {
   sessionInsightText,
   sessionTotalsBreakdown,

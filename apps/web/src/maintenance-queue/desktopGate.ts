@@ -5,7 +5,8 @@
  *
  * @module maintenance-queue/desktopGate
  */
-import type { DesktopBridge, DesktopUpdateGateState } from "@t3tools/contracts";
+import type { DesktopUpdateGateState } from "@t3tools/contracts/forkExports";
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import { useSyncExternalStore } from "react";
 
 import {

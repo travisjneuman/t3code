@@ -4,8 +4,8 @@
  * @module auth/forkRpcScopes
  */
 // fork-addons:begin
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth"; // Fork add-on(session-search,thread-export)
 import {
-  AuthOrchestrationReadScope, // Fork add-on(session-search,thread-export)
   COMPARE_AGENTS_RPC_SCOPES, // Fork add-on(compare-agents)
   EXISTING_CHECKOUT_RPC_SCOPES, // Fork add-on(existing-checkout)
   EXTERNAL_SESSIONS_RPC_SCOPES, // Fork add-on(other-agents)
@@ -17,7 +17,7 @@ import {
   SESSION_SEARCH_WS_METHODS, // Fork add-on(session-search)
   THREAD_EXPORT_WS_METHODS, // Fork add-on(thread-export)
   THREAD_RETENTION_RPC_SCOPES, // Fork add-on(thread-retention)
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 
 export const FORK_RPC_REQUIRED_SCOPES = {
   ...EXTERNAL_SESSIONS_RPC_SCOPES, // Fork add-on(other-agents)

@@ -1,4 +1,4 @@
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 // fork-addons:begin
 import { readHermesInsights } from "./hermes/hermesInsightsReader.ts"; // Fork add-on(hermes)

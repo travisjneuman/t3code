@@ -3,7 +3,7 @@
  * archived sections, which add-ons register in FORK_ARCHIVED_SECTIONS. Mounted
  * by the one-line import in routes/_chat.settings.archived.tsx.
  */
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ComponentType } from "react";
 
 import { ArchivedThreadsPanel as UpstreamArchivedThreadsPanel } from "./components/settings/ArchivedThreadsPanel";

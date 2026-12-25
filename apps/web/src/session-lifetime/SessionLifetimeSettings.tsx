@@ -6,7 +6,7 @@ import {
   DEFAULT_SESSION_LIFETIME_DAYS,
   MAX_SESSION_LIFETIME_DAYS,
   MIN_SESSION_LIFETIME_DAYS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { useState } from "react";
 
 import {

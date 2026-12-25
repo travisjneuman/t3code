@@ -4,7 +4,10 @@
  *
  * @module session-search/matcher
  */
-import type { SessionSearchMatchSource, SessionSearchSnippet } from "@t3tools/contracts";
+import type {
+  SessionSearchMatchSource,
+  SessionSearchSnippet,
+} from "@t3tools/contracts/forkExports";
 
 export interface Match {
   readonly index: number;

@@ -1,4 +1,4 @@
-import type { EnvironmentMachineKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
 import { FolderGit2Icon } from "lucide-react";
 import type { ReactNode } from "react";
 

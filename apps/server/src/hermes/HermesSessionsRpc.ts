@@ -15,7 +15,7 @@ import {
   type HermesSessionsUnarchiveInput,
   type HermesSessionsUpdateInput,
   type HermesT3ToolsInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as HermesSessions from "./HermesSessions.ts";

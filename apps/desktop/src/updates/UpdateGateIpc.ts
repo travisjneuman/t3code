@@ -1,7 +1,8 @@
 // Fork add-on: IPC for the maintenance queue's hold on update restarts. The
 // handlers need DesktopUpdateGate and DesktopUpdates, which
 // ForkDesktopUpdates.layer provides.
-import { DesktopUpdateActionResultSchema, DesktopUpdateGateStateSchema } from "@t3tools/contracts";
+import { DesktopUpdateGateStateSchema } from "@t3tools/contracts/forkExports";
+import { DesktopUpdateActionResultSchema } from "@t3tools/contracts/ipc";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

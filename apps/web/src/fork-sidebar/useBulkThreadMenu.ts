@@ -17,13 +17,11 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  comparePairOf,
-  type ContextMenuItem,
-  type EnvironmentId,
-  type ScopedProjectRef,
-} from "@t3tools/contracts";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import { comparePairOf } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { useRouter } from "@tanstack/react-router";
 
 import { openComparisonOf } from "../compare-agents/compareThreadMenu";

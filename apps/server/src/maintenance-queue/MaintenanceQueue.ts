@@ -12,9 +12,8 @@ import {
   type MaintenanceQueueStatusResult,
   type MaintenanceReleaseProviderSessionsInput,
   type MaintenanceReleaseProviderSessionsResult,
-  ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { HermesApi } from "@t3tools/provider-hermes/server";
 import { HermesSettings } from "@t3tools/provider-hermes/settings";
 import * as Context from "effect/Context";

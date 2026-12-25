@@ -8,7 +8,7 @@ import {
   DEFAULT_AGENT_PARALLEL_WORKERS,
   MAX_AGENT_PARALLEL_WORKERS,
   MIN_AGENT_PARALLEL_WORKERS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { useState } from "react";
 
 import {

@@ -1,10 +1,7 @@
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import {
-  type EnvironmentId,
-  HOST_BACKUPS_WS_METHODS,
-  type HostBackupEntry,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { HOST_BACKUPS_WS_METHODS, type HostBackupEntry } from "@t3tools/contracts/forkExports";
 import { mSource } from "gt-react";
 
 import {

@@ -2,7 +2,7 @@
  * Mints a pairing credential on a connected environment, so another device can pair with that
  * environment directly instead of only through this client. Fork add-on: pair remote devices.
  */
-import type { AuthPairingCredentialResult } from "@t3tools/contracts";
+import type { AuthPairingCredentialResult } from "@t3tools/contracts/auth";
 import * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
 

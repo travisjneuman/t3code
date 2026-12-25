@@ -10,14 +10,11 @@
  *
  * @module external-sessions/handBack
  */
-import {
-  type ContextMenuItem,
-  continuedThreadOriginInstanceId,
-  type EnvironmentId,
-  type ModelSelection,
-  type ScopedThreadRef,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { continuedThreadOriginInstanceId } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,

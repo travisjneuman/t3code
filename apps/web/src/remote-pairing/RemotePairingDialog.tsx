@@ -4,14 +4,15 @@
  * Fork add-on: pair remote devices.
  */
 import { useAtomValue } from "@effect/atom-react";
+import { resolveDirectPairingUrl } from "@t3tools/client-runtime/environment-access";
 import { mintRemotePairingCredential } from "@t3tools/client-runtime/state/remotePairing";
-import type { EnvironmentId, ServerDirectEndpoint } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
-import { resolveDesktopPairingUrl } from "~/components/settings/pairingUrls";
 import { Button } from "~/components/ui/button";
 import {
   Dialog,
@@ -68,7 +69,7 @@ function PairingLink({
   if (!AsyncResult.isSuccess(result)) {
     return <p className="text-muted-foreground text-sm">Creating a pairing link…</p>;
   }
-  const pairingUrl = resolveDesktopPairingUrl(endpointUrl, result.value.credential);
+  const pairingUrl = resolveDirectPairingUrl(endpointUrl, result.value.credential);
   const expiresAt = new Date(DateTime.toEpochMillis(result.value.expiresAt)).toLocaleTimeString(
     [],
     {

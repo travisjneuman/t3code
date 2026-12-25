@@ -12,7 +12,7 @@ import {
   SAVE_TO_NOTES_WS_METHODS, // Fork add-on(save-to-notes)
   SESSION_SEARCH_WS_METHODS, // Fork add-on(session-search)
   THREAD_EXPORT_WS_METHODS, // Fork add-on(thread-export)
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 
 const label = <const M extends Record<string, string>, const A extends string>(
   methods: M,

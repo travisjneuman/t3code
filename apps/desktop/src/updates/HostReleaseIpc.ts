@@ -1,6 +1,6 @@
 // Fork add-on: IPC for the host release the Mac app starts for its installed
 // build. fork/layers.ts provides HostReleasePublisher.
-import { DesktopHostReleaseStatusSchema } from "@t3tools/contracts";
+import { DesktopHostReleaseStatusSchema } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

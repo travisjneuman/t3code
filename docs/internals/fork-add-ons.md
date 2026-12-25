@@ -106,7 +106,7 @@ Where several add-ons plug into the same upstream spot, the spot gets one fork-o
 registry and the upstream file hooks it once, marked `Fork add-on(core)`. Adding or dropping an
 add-on there edits the registry, not the upstream file. `extensionPoints` in
 [`fork/addons.json`](../../fork/addons.json) lists all 25 with the registry file, the upstream file
-that hooks it, and the add-ons registered there. They cover the contracts barrel and wire
+that hooks it, and the add-ons registered there. They cover the contracts exports and wire
 (exports, RPC definitions, capability flags, settings, client RPC guards), the server (RPC
 handlers, scopes, span labels, background workers, orchestration services, session-insights
 readers, fork migrations), the web client (root hosts, fallback slots, composer banners, thread
@@ -152,7 +152,7 @@ always added, and an unknown id is an error.
   [`forkCapabilities.ts`](../../packages/contracts/src/forkCapabilities.ts) and the README table.
   Commit its output with the config. The selection is compiled in: changing it needs a rebuild of
   every surface.
-- A region marked `fork-addons:begin export only` (the contracts barrel, the settings fields, the
+- A region marked `fork-addons:begin export only` (the contracts exports, the settings fields, the
   capability fields, the desktop artifact hooks) is kept whole in the tree, so stored settings
   and wire fields still decode, and is filtered only by the exporter below.
 - Fork migrations are never left out (see above). Before leaving out an add-on whose migration a
@@ -313,7 +313,7 @@ changes the OAuth grant. `stdio` wraps `runAcpMcpStdioBridge` and takes the toke
 ## Marker exceptions
 
 - JSON: `package.json`, `apps/server/package.json`, `packages/client-runtime/package.json`,
-  `packages/provider-core/package.json`, `packages/shared/package.json`, and
+  `packages/contracts/package.json`, `packages/provider-core/package.json`, `packages/shared/package.json`, and
   `apps/web/public/manifest.webmanifest`. `tsconfig.json` and `knip.jsonc` accept comments, so
   their fork lines carry markers.
 - Generated output: `pnpm-lock.yaml`, `apps/web/src/routeTree.gen.ts`, the web translation

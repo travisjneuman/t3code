@@ -9,12 +9,12 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   externalSessionDeletable,
-  PROVIDER_DISPLAY_NAMES,
-  type EnvironmentId,
   type ExternalSessionArchivedSession,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { ArchiveX, Trash2 } from "lucide-react";

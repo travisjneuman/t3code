@@ -3,7 +3,8 @@
  * renders it when the slot is empty, so leaving the add-on out restores upstream's UI. An upstream
  * change to a slotted block merges into the kept block; port it into the add-on's component too.
  */
-import type { EnvironmentMachineKind, UsageProviderKind } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
 import type { ComponentType, ReactNode } from "react";
 

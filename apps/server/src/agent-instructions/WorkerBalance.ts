@@ -1,16 +1,15 @@
 /** Picks worker models by each subscription's weekly pace, and refuses ones at a usage stop.
  * Fork add-on: agent instructions; see docs/user/agent-instructions.md.
  */
+import type { AgentSettings } from "@t3tools/contracts/forkExports";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type AgentSettings,
-  isProviderAvailable,
-  type ModelSelection,
   type OrchestratorMcpTarget,
   OrchestratorMcpFailure,
-  type ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import {
   elapsedShare,
   exhaustedUsageWindow,

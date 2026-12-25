@@ -6,7 +6,8 @@
  *
  * @module hermesAccountCodexModels
  */
-import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { withAccountCodexModels } from "@t3tools/provider-hermes/server";
 
 const CODEX = ProviderDriverKind.make("codex");

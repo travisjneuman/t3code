@@ -14,7 +14,7 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 

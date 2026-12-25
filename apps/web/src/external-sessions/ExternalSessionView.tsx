@@ -8,11 +8,10 @@ import {
   EXTERNAL_SESSION_UNSUPPORTED_MESSAGES,
   externalSessionOpensInOrigin,
   externalSessionUnsupportedReason,
-  MessageId,
-  type EnvironmentId,
   type ExternalSessionMessage,
   type ExternalSessionSummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";

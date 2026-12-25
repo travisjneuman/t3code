@@ -2,7 +2,7 @@
  * Read-only reader for openbot.db, OpenBot's conversation of record. The
  * Local scripts API cannot read history, so T3 reads it here and never writes.
  */
-import { openBotAgentLabel } from "@t3tools/contracts";
+import { openBotAgentLabel } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import { query, type OpenBotLocation, type OpenBotQuery, type OpenBotRow as Row } from "./host.ts";

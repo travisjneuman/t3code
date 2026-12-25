@@ -4,7 +4,10 @@
  *
  * @module existing-checkout/ExistingCheckoutRpc
  */
-import { EXISTING_CHECKOUT_WS_METHODS, type ExistingCheckoutFindInput } from "@t3tools/contracts";
+import {
+  EXISTING_CHECKOUT_WS_METHODS,
+  type ExistingCheckoutFindInput,
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as ExistingCheckout from "./ExistingCheckout.ts";

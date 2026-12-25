@@ -4,7 +4,10 @@
  *
  * @module session-search/SessionSearchRpc
  */
-import { SESSION_SEARCH_WS_METHODS, type SessionSearchInput } from "@t3tools/contracts";
+import {
+  SESSION_SEARCH_WS_METHODS,
+  type SessionSearchInput,
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as SessionSearch from "./SessionSearch.ts";

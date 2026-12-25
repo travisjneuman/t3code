@@ -1,4 +1,7 @@
-import type { DesktopRemoteAppBridge, RemoteAppChatImportResult } from "@t3tools/contracts";
+import type {
+  DesktopRemoteAppBridge,
+  RemoteAppChatImportResult,
+} from "@t3tools/contracts/forkExports";
 import { useState } from "react";
 
 import { SettingsRow } from "~/components/settings/settingsLayout";

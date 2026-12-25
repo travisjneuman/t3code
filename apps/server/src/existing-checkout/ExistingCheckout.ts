@@ -11,8 +11,8 @@
 import {
   type ExistingCheckoutFindInput,
   type ExistingCheckoutFindResult,
-  repositoryGroupingKeyOf,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";

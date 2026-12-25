@@ -5,7 +5,8 @@
  *
  * @module orchestration-v2/Adapters/codexInsightsHooks
  */
-import type { OrchestrationV2ProviderThread, SessionMcpServer } from "@t3tools/contracts";
+import type { SessionMcpServer } from "@t3tools/contracts/forkExports";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   sessionInsightText,

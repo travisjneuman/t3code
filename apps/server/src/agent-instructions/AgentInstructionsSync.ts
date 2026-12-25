@@ -10,9 +10,9 @@ import {
   type AgentSettings,
   applyAgentThreadPreset,
   buildAgentInstructionsText,
-  type ProjectId,
-  type ServerSettings as ServerSettingsValues,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerSettings as ServerSettingsValues } from "@t3tools/contracts/settings";
 import {
   type ForkAgentResolution,
   type ForkAgentResolvedScope,

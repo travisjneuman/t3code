@@ -7,12 +7,12 @@
  *
  * @module thread-export/ThreadExport
  */
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  type ProjectId,
   ThreadExportError,
   type ThreadExportInput,
   type ThreadExportResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

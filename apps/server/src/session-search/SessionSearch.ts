@@ -17,7 +17,7 @@ import {
   type SessionSearchInput,
   type SessionSearchResult,
   type SessionSearchSnippet,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

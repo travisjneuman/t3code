@@ -1,4 +1,5 @@
-import type { ProviderDriverKind, ProviderInstanceId, ServerSettings } from "@t3tools/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import {
   HERMES_DRIVER,
   hermesAgentName,

@@ -1,6 +1,6 @@
+import { PositiveInt } from "@t3tools/contracts/baseSchemas";
 import {
   DesktopSurfaceSchema,
-  PositiveInt,
   RemoteAppAvailabilitySchema,
   RemoteAppChatImportResultSchema,
   RemoteAppDownloadIdSchema,
@@ -13,7 +13,7 @@ import {
   RemoteAppStateSchema,
   RemoteAppThemeSchema,
   type RemoteAppState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

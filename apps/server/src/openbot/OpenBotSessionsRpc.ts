@@ -8,7 +8,7 @@ import {
   OPENBOT_SESSIONS_WS_METHODS,
   type OpenBotSessionsListInput,
   type OpenBotSessionsOpenInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as OpenBotSessions from "./OpenBotSessions.ts";

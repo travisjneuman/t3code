@@ -3,7 +3,7 @@ import {
   REMOTE_APP_TRANSFER_TEXT_MAX_LENGTH,
   type DesktopRemoteAppBridge,
   type RemoteAppSite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { SendIcon } from "lucide-react";
 
 import { resolveAssistantMessageCopyState } from "~/components/chat/MessagesTimeline.logic";

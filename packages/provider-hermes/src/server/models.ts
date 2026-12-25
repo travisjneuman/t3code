@@ -4,7 +4,8 @@
  * which sends no model so Hermes uses its own configured one.
  * Hermes reports ids only, so names come from `@t3tools/shared/modelBrandNames`.
  */
-import { HERMES_DEFAULT_MODEL, type ServerProviderModel } from "@t3tools/contracts";
+import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { brandModelName, brandProviderName } from "@t3tools/shared/modelBrandNames";
 

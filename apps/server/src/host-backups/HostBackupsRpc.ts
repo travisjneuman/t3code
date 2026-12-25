@@ -4,7 +4,7 @@
  *
  * @module host-backups/HostBackupsRpc
  */
-import { HOST_BACKUPS_WS_METHODS } from "@t3tools/contracts";
+import { HOST_BACKUPS_WS_METHODS } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as HostBackups from "./HostBackups.ts";

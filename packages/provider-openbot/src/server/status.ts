@@ -1,4 +1,4 @@
-import type { ServerProviderModel } from "@t3tools/contracts";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelCapabilities, formatModelSlugName } from "@t3tools/shared/model";
 import { brandModelName } from "@t3tools/shared/modelBrandNames";
 import {

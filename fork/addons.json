@@ -13,7 +13,7 @@
     {
       "name": "contracts exports",
       "registry": "packages/contracts/src/forkExports.ts",
-      "hookedFrom": ["packages/contracts/src/index.ts"],
+      "hookedFrom": ["packages/contracts/package.json"],
       "addons": [
         "web-apps",
         "other-agents",
@@ -317,13 +317,16 @@
         "apps/web/src/routes/_chat.settings.archived.tsx",
         "docs/user/README.md",
         "knip.jsonc",
+        "packages/contracts/package.json",
         "packages/contracts/src/clientRpcPermissions.ts",
         "packages/contracts/src/environment.ts",
-        "packages/contracts/src/index.ts",
         "packages/contracts/src/rpc.ts",
         "packages/contracts/src/settings.ts",
         "scripts/build-desktop-artifact.ts"
       ],
+      "unmarkedUpstreamEdits": {
+        "packages/contracts/package.json": "export ./forkExports"
+      },
       "data": {
         "migrations": [
           "apps/server/src/persistence/ForkMigrations.ts runs fork migrations in their own ledger, after upstream's"
@@ -533,7 +536,7 @@
         "apps/web/src/components/chat/ModelPickerContent.tsx",
         "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
         "apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
-        "apps/web/src/components/settings/ProviderInstanceCard.tsx",
+        "apps/web/src/components/settings/ProviderInstanceDetail.tsx",
         "apps/web/src/components/usage/usageProviders.ts",
         "docs/user/README.md",
         "packages/client-runtime/package.json",
@@ -1116,20 +1119,10 @@
         "apps/web/src/routes/_chat.settings.tsx",
         "apps/web/src/routes/_chat.settings.providers.tsx",
         "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
-        "apps/web/src/components/settings/ProviderInstanceCard.tsx",
+        "apps/web/src/components/settings/ProviderInstanceDetail.tsx",
         "apps/web/src/components/settings/ProviderSetupSection.tsx"
       ],
       "upstreamDeletions": [
-        {
-          "file": "apps/web/src/components/settings/ProviderInstanceCard.tsx",
-          "line": "Model preferences and custom models are saved on the selected environment and shared",
-          "why": "replaced by modelPreferencesScopeNote"
-        },
-        {
-          "file": "apps/web/src/components/settings/ProviderInstanceCard.tsx",
-          "line": "across connected devices.",
-          "why": "replaced by modelPreferencesScopeNote"
-        },
         {
           "file": "apps/web/src/routes/_chat.settings.tsx",
           "line": "singleEnvironment={pathname === \"/settings/providers\" || pathname === \"/settings/secrets\"}",
@@ -1491,18 +1484,6 @@
       "surfaces": ["server"],
       "files": ["packages/provider-acp/src/server/windowsTaskkillExit.ts"],
       "hooks": ["packages/provider-acp/src/server/AcpSessionRuntime.ts"]
-    },
-    {
-      "id": "stdio-eio",
-      "tier": "fix",
-      "title": "stdio EIO",
-      "summary": "An EIO on a closed stdout pipe does not crash the desktop app on macOS.",
-      "upstream": "Not fixed upstream.",
-      "docs": ["docs/user/fork-behavior.md"],
-      "dependsOn": [],
-      "surfaces": ["desktop"],
-      "files": [],
-      "hooks": ["apps/desktop/src/main.ts"]
     },
     {
       "id": "bootstrap-retry",
@@ -1967,7 +1948,7 @@
         },
         {
           "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
-          "line": "import { Atom } from \"effect/reactivity\";",
+          "line": "import * as Atom from \"effect/reactivity/Atom\";",
           "why": "lookUpNewest's registry lookup is replaced by the staged host build"
         },
         {

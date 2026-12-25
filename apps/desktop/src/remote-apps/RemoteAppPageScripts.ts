@@ -5,7 +5,7 @@
  * and keep no interval.
  */
 
-import { REMOTE_APP_SURFACE_ICON_SVGS } from "@t3tools/contracts";
+import { REMOTE_APP_SURFACE_ICON_SVGS } from "@t3tools/contracts/forkExports";
 
 // Shared by every remote site; each document gets its own copy of the world.
 export const REMOTE_APP_PAGE_WORLD_ID = 1_101;

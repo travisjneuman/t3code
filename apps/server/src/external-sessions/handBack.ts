@@ -12,16 +12,14 @@
  *
  * @module external-sessions/handBack
  */
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   continuedThreadOriginInstanceId,
   ExternalSessionError,
-  MessageId,
-  PROVIDER_DISPLAY_NAMES,
-  type ModelSelection,
-  type OrchestrationV2ThreadProjection,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

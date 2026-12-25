@@ -3,7 +3,7 @@
  * counters per session and lists sessions most recently active first, so a
  * refresh pages only until it reaches sessions the cache already holds.
  */
-import { resolveProviderInstanceEnabled } from "@t3tools/contracts";
+import { resolveProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import {
   tokenCount,
   totalTokens,

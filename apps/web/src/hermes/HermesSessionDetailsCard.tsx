@@ -4,12 +4,9 @@
  * card has, read from Hermes without importing the session. Opened from the
  * row's "Details" menu item. Fork add-on: Hermes provider.
  */
-import type {
-  EnvironmentId,
-  HermesSessionSummary,
-  ProviderInstanceId,
-  SessionRecord,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HermesSessionSummary, SessionRecord } from "@t3tools/contracts/forkExports";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { memo } from "react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";

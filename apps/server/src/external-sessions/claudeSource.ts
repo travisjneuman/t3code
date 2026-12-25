@@ -11,7 +11,10 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { type ExternalSessionMessage, UPSTREAM_SYNC_PROMPT_PREFIX } from "@t3tools/contracts";
+import {
+  type ExternalSessionMessage,
+  UPSTREAM_SYNC_PROMPT_PREFIX,
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import { makeClaudeContextWindow } from "./claudeContextWindow.ts";

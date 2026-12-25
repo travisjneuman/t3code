@@ -1,5 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { RemoteAppSite, ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { RemoteAppSite } from "@t3tools/contracts/forkExports";
 
 import {
   type RightPanelSurface,

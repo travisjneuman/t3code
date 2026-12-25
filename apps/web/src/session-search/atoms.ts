@@ -5,11 +5,8 @@
  */
 import { useAtomValue } from "@effect/atom-react";
 import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
-import {
-  SESSION_SEARCH_WS_METHODS,
-  type EnvironmentId,
-  type SessionSearchHit,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { SESSION_SEARCH_WS_METHODS, type SessionSearchHit } from "@t3tools/contracts/forkExports";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 

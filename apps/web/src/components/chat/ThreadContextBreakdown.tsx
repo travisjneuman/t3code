@@ -1,5 +1,5 @@
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
-import type { SessionContextBreakdown } from "@t3tools/contracts";
+import type { SessionContextBreakdown } from "@t3tools/contracts/forkExports";
 import { Minimize2Icon } from "lucide-react";
 import { memo, useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";

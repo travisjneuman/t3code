@@ -4,7 +4,7 @@ import {
   type UsageResolution,
   type UsageSource,
   type UsageSummaryInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/usage";
 
 import { allTimeWindow } from "./forkUsageAllTime.ts"; // Fork add-on(usage-all-time)
 import { sourceIdentity } from "./usageMerge.ts";

@@ -3,12 +3,9 @@
  * blocked storage keeps them only for this session. Fork add-on: maintenance queue.
  * @module maintenance-queue/queueStore
  */
-import {
-  EnvironmentId,
-  PROVIDER_DISPLAY_NAMES,
-  ServerProviderUpdateInput,
-  ServerSelfUpdateInput,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
+import { ServerProviderUpdateInput, ServerSelfUpdateInput } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";

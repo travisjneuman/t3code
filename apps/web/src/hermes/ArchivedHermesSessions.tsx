@@ -3,7 +3,8 @@
  * come back. Fork add-on: Hermes provider.
  */
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, HermesArchivedSession } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HermesArchivedSession } from "@t3tools/contracts/forkExports";
 import { ArchiveX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";

@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { ScrollArea } from "../ui/scroll-area";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
@@ -20,6 +20,34 @@ import {
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+
+// Environment and workspace stay visible at compact density so they remain reachable by scrolling
+// without pushing previously compact cards into essential density.
+function compactRetainedWorkspaceHeight(element: HTMLElement) {
+  const ignoredUnits = new Set<HTMLElement>();
+  let total = 0;
+  for (const block of element.querySelectorAll<HTMLElement>(
+    "[data-thread-details-block-id='environment'], [data-thread-details-block-id='workspace']",
+  )) {
+    const unit = block.closest<HTMLElement>("[data-thread-details-unit]");
+    if (unit && ignoredUnits.has(unit)) continue;
+    const hasOtherVisibleBlock =
+      unit !== null &&
+      Array.from(unit.querySelectorAll<HTMLElement>("[data-thread-details-block-id]")).some(
+        (candidate) =>
+          candidate.dataset.threadDetailsBlockId !== "environment" &&
+          candidate.dataset.threadDetailsBlockId !== "workspace" &&
+          candidate.offsetHeight > 0,
+      );
+    if (unit && !hasOtherVisibleBlock) {
+      ignoredUnits.add(unit);
+      total += unit.offsetHeight;
+    } else {
+      total += block.offsetHeight;
+    }
+  }
+  return total;
+}
 
 export function ThreadDetailsCard({
   threadRef,
@@ -93,10 +121,13 @@ export function ThreadDetailsCard({
       // Fork add-on(session-details): They are long and render only at full density, so
       // counting them would hide themselves.
       const sessionDetails = element.querySelector<HTMLElement>("[data-thread-session-details]"); // Fork add-on(session-details)
-      const fittingHeight = // Fork add-on(session-details)
+      const fittingHeight = Math.max(
+        0,
         next -
-        Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0) -
-        (sessionDetails?.offsetHeight ?? 0); // Fork add-on(session-details)
+          Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0) -
+          (sessionDetails?.offsetHeight ?? 0) - // Fork add-on(session-details)
+          (density === "compact" ? compactRetainedWorkspaceHeight(element) : 0),
+      );
       setMeasurements((current) => {
         const heights = current.key === measurementKey ? current.heights : { full: 0, compact: 0 };
         return current.key === measurementKey && heights[density] === fittingHeight

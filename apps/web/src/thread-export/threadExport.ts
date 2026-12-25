@@ -13,12 +13,9 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  type ContextMenuItem,
-  type ScopedThreadRef,
-  THREAD_EXPORT_WS_METHODS,
-  type ThreadExportFormat,
-} from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { THREAD_EXPORT_WS_METHODS, type ThreadExportFormat } from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";

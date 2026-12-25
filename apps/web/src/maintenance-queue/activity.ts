@@ -7,16 +7,18 @@
 import type { ConnectionTarget } from "@t3tools/client-runtime/connection";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import { createEnvironmentRpcCommand, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  defaultInstanceIdForDriver,
-  type EnvironmentId,
   isMaintenanceBusyThread,
   MAINTENANCE_QUEUE_WS_METHODS,
   type MaintenanceHermesStatus,
+} from "@t3tools/contracts/forkExports";
+import {
+  defaultInstanceIdForDriver,
   ProviderDriverKind,
   type ProviderInstanceId,
-  type ServerConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { Atom } from "effect/reactivity";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";

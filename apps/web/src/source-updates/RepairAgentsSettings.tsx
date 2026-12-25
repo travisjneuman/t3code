@@ -8,13 +8,13 @@ import {
   DEFAULT_REPAIR_AGENTS,
   formatRepairAgents,
   isRepairAgentEffort,
-  type ModelSelection,
   parseRepairAgents,
-  type ProviderDriverKind,
   type RepairAgent,
   type RepairAgentKind,
   repairAgentLabel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import {
   createModelSelection,
   getModelSelectionStringOptionValue,

@@ -7,7 +7,7 @@
  */
 import { Buffer } from "node:buffer";
 
-import type { ExternalSessionMessage } from "@t3tools/contracts";
+import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 

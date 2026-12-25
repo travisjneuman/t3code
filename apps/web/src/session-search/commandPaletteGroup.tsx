@@ -3,7 +3,7 @@
  * sidebar runs, listed after T3's own results. The server already matched the
  * query, so the palette appends the group after its own filtering. Fork add-on.
  */
-import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { useNavigate } from "@tanstack/react-router";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { mSource } from "gt-react";

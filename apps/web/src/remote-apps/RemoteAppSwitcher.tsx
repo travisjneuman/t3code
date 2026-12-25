@@ -1,4 +1,4 @@
-import { REMOTE_APP_SITE_INFO } from "@t3tools/contracts";
+import { REMOTE_APP_SITE_INFO } from "@t3tools/contracts/forkExports";
 import { ChevronDownIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 

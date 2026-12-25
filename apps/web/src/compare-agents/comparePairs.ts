@@ -4,7 +4,8 @@
  * the title rules a comparison's threads follow. Fork add-on: compare agents.
  */
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { comparePairOf, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { comparePairOf } from "@t3tools/contracts/forkExports";
 
 const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",

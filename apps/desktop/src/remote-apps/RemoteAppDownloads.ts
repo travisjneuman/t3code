@@ -9,7 +9,7 @@ import {
   REMOTE_APP_DOWNLOAD_TEXT_MAX_BYTES,
   type RemoteAppDownloadCapture,
   type RemoteAppSite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

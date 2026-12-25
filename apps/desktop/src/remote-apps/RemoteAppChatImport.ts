@@ -3,7 +3,7 @@
  * ChatGPT, Claude, or Open WebUI and picked from disk. Parse locally into Markdown
  * conversations and an index; never access the network or a site's pages.
  */
-import type { RemoteAppChatImportResult } from "@t3tools/contracts";
+import type { RemoteAppChatImportResult } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";

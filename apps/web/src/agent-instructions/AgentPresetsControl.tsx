@@ -10,7 +10,7 @@ import {
   agentSettingsDifferences,
   BUILTIN_AGENT_PRESETS,
   isBuiltinAgentPreset,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Schema from "effect/Schema";
 import { useState } from "react";
 

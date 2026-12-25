@@ -6,13 +6,12 @@
  * Hermes provider.
  */
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  AdvertisedEndpoint,
-  EnvironmentId,
-  HermesDashboardInput,
-  ProviderInstanceId,
-  ServerProviderModel,
-} from "@t3tools/contracts";
+import { withProviderConfig } from "@t3tools/client-runtime/provider-instance-settings";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { HermesDashboardInput } from "@t3tools/contracts/forkExports";
+import type { ProviderInstanceConfig, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { useEffect, useState } from "react";
 
 import { FoldedSettingsSection } from "../components/settings/FoldedSettingsSection";
@@ -97,7 +96,44 @@ function NeedsManageAccessRow(props: { readonly title: string }) {
   return <SettingsRow title={props.title} description={NEEDS_MANAGE_ACCESS} />;
 }
 
-export function HermesSettingsSection(props: {
+/** The Hermes part of a provider's page, reading and saving `hiddenProviders` in its config. */
+export function HermesInstanceSettings({
+  instance,
+  onUpdate,
+  onHiddenModelsChange,
+  ...props
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly instance: ProviderInstanceConfig;
+  readonly models: ReadonlyArray<ServerProviderModel>;
+  readonly onUpdate: (next: ProviderInstanceConfig) => Promise<boolean>;
+  readonly hiddenModels: ReadonlyArray<string>;
+  readonly onHiddenModelsChange: (
+    next: ReadonlyArray<string>,
+    affectedModels: ReadonlyArray<string>,
+  ) => Promise<boolean>;
+  readonly readOnly: boolean;
+  readonly canWritePreferences: boolean;
+}) {
+  const config = isRecord(instance.config) ? instance.config : {};
+  const hiddenProviders = Array.isArray(config.hiddenProviders)
+    ? config.hiddenProviders.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  return (
+    <HermesSettingsSection
+      {...props}
+      config={instance.config}
+      hiddenProviders={hiddenProviders}
+      onHiddenProvidersChange={(next) =>
+        void onUpdate(withProviderConfig(instance, { ...config, hiddenProviders: next }))
+      }
+      onHiddenModelsChange={(next, affected) => void onHiddenModelsChange(next, affected ?? [])}
+    />
+  );
+}
+
+function HermesSettingsSection(props: {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   /** The instance's stored config, for the T3 tools switch. */

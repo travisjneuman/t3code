@@ -10,7 +10,7 @@ import {
   type CompareAgentsReviewSwapInput,
   type CompareAgentsStartInput,
   type CompareAgentsStopInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as CompareAgents from "./CompareAgents.ts";

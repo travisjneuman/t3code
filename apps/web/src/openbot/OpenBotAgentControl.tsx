@@ -3,13 +3,9 @@
  * T3, so picking another agent opens its main conversation and takes the typed message along. A
  * new thread starts on the Chief of Staff. Fork add-on: OpenBot provider.
  */
-import {
-  type EnvironmentId,
-  type OpenBotSessionsListResult,
-  openBotAgentLabel,
-  type ProviderInstanceId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { type OpenBotSessionsListResult, openBotAgentLabel } from "@t3tools/contracts/forkExports";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { BotIcon } from "lucide-react";

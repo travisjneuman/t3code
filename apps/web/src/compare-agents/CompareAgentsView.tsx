@@ -13,14 +13,13 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   COMPARE_REVIEW_MESSAGE_PREFIX,
   compareThreadIds,
-  type EnvironmentId,
-  type ModelSelection,
   threadExchanges,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { ChevronDownIcon, ChevronRightIcon, EllipsisIcon, PlusIcon } from "lucide-react";

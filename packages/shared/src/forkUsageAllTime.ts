@@ -1,4 +1,4 @@
-import { UsageDay, type UsageSummaryInput } from "@t3tools/contracts";
+import { UsageDay, type UsageSummaryInput } from "@t3tools/contracts/usage";
 
 /** Asks every server for all the usage it has kept; servers read no history before it. */
 const ALL_TIME_SINCE_DAY = "2000-01-01";

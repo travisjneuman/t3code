@@ -1,4 +1,5 @@
-import type { EnvironmentId, RunId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, RunId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { FileDiffIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { memo, useState } from "react";
 

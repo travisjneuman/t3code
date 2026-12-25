@@ -1,8 +1,8 @@
 // Fork add-on desktop bridge members. The preload spreads these into the
 // upstream desktopBridge object, so this file imports only channel constants
 // and contract types, never Effect services.
+import type { DesktopBridge } from "@t3tools/contracts/ipc";
 import type {
-  DesktopBridge,
   DesktopHostReleaseStatus,
   DesktopSourceSyncProgress,
   DesktopUpdateGateState,
@@ -11,7 +11,7 @@ import type {
   RemoteAppSendToThread,
   RemoteAppSite,
   RemoteAppState,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 
 import * as IpcChannels from "./channels.ts";
 

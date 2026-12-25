@@ -4,7 +4,7 @@
  * lists, quotes, tables, rules, and TeX math. Text is not Markdown-escaped, so
  * a reply's literal asterisks stay as written.
  */
-import { remoteAppMarkdownFence } from "@t3tools/contracts";
+import { remoteAppMarkdownFence } from "@t3tools/contracts/forkExports";
 
 export interface RemoteAppSelectionElement {
   readonly tag: string;

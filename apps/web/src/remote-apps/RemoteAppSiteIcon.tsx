@@ -1,4 +1,7 @@
-import { REMOTE_APP_SURFACE_ICON_SVGS, type DesktopSurface } from "@t3tools/contracts";
+import {
+  REMOTE_APP_SURFACE_ICON_SVGS,
+  type DesktopSurface,
+} from "@t3tools/contracts/forkExports";
 
 import { cn } from "~/lib/utils";
 

@@ -4,20 +4,27 @@
  * has the same provider instance with the same driver.
  */
 import { useAtomValue } from "@effect/atom-react";
+import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
+import { buildProviderInstanceOverridePatch } from "@t3tools/client-runtime/provider-instance-settings";
+import { getProviderVersionLabel } from "@t3tools/client-runtime/provider-status";
+import { canUpdateProvider, isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import {
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
-  type EnvironmentId,
-  type ProjectId,
-  type ProviderDriverKind,
-  type ProviderInstanceConfig,
-  type ProviderInstanceId,
-  type ServerProvider,
+} from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ProviderDriverKind,
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
   type ServerSettings,
   type ServerSettingsPatch,
   resolveProviderInstanceEnabled,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -35,20 +42,13 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { serverEnvironment } from "../../state/server";
 import { environmentSession, readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
-import {
-  isProviderSettingsUpdateCandidate,
-  isProviderUpdateActive,
-} from "../ProviderUpdateLaunchNotification.logic";
 import { providerInstallStateAtom } from "../providerRuntimeUpdates";
 import { isRuntimeInstallActive, runtimeNeedsInstall } from "../providerRuntimeUpdates.logic";
 import { ensureLocalApi } from "../../localApi";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
-import { getProviderVersionLabel } from "./providerStatus";
 import { readProviderAuthCallbackMode } from "./providerSignInRouting";
-import { backgroundActivityOverrideSettings } from "./SettingsPanels.logic";
-import { buildProviderInstanceOverridePatch } from "./ProviderSettingsPanel.logic";
 import { SettingsRow } from "./settingsLayout";
 
 export interface ProviderMirrorTarget {
@@ -339,7 +339,7 @@ function useCreateProviderMirror(
     targetsWith(targets, instanceId, driver)
       .filter(({ target }) => mayUse(target.environmentId, AuthProvidersManageScope))
       .flatMap(({ target, live }) =>
-        live && isProviderSettingsUpdateCandidate(live) && !isProviderUpdateActive(live)
+        live && canUpdateProvider(live) && !isProviderUpdateActive(live)
           ? [
               outcome(target.label, () =>
                 updateProvider({
@@ -529,17 +529,27 @@ export function useProviderMirror(environmentId: EnvironmentId | undefined): Pro
   return mirror?.leadId === environmentId ? mirror : null;
 }
 
-export function ModelPreferencesScopeNote({ mirrored }: { readonly mirrored: boolean }) {
-  return mirrored ? (
-    <T>
-      Hiding, showing, reordering and favoriting models apply on every connected environment with
-      this provider.
-    </T>
-  ) : (
-    <T>
-      Model preferences and custom models are saved on the selected environment. Choose All
-      environments above to change them everywhere.
-    </T>
+/** Under a provider's models: where changing them applies. */
+export function ModelPreferencesScopeNote({
+  environmentId,
+}: {
+  readonly environmentId: EnvironmentId;
+}) {
+  const mirrored = useProviderMirror(environmentId) !== null;
+  return (
+    <p className="px-3 text-xs text-muted-foreground sm:px-4">
+      {mirrored ? (
+        <T>
+          Hiding, showing, reordering and favoriting models apply on every connected environment with
+          this provider.
+        </T>
+      ) : (
+        <T>
+          Model preferences and custom models are saved on the selected environment. Choose All
+          environments above to change them everywhere.
+        </T>
+      )}
+    </p>
   );
 }
 
@@ -631,7 +641,7 @@ const providerStatusesAtom = Atom.family((key: string) => {
       const running =
         (live !== undefined && isProviderUpdateActive(live)) || isRuntimeInstallActive(install);
       const available =
-        (live !== undefined && isProviderSettingsUpdateCandidate(live)) ||
+        (live !== undefined && canUpdateProvider(live)) ||
         runtimeNeedsInstall({ ...found, install });
       const latestStatus = live?.compatibilityAdvisory?.latestVersionStatus;
       const behind =

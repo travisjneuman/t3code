@@ -5,7 +5,8 @@
  * ChatView through one hook; see docs/internals/external-sessions.md.
  */
 import { useAtomValue } from "@effect/atom-react";
-import { type EnvironmentId, PROVIDER_DISPLAY_NAMES, type ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { MonitorUpIcon } from "lucide-react";

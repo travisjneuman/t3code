@@ -3,11 +3,8 @@
  * are rows for virtualization and keyboard navigation. Fork add-on: Hermes provider.
  * @module hermes/hermesModelGroups
  */
-import {
-  HERMES_DEFAULT_MODEL,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import { getTriggerDisplayModelName, type ModelEsque } from "../components/chat/providerIconUtils";
 import { HERMES_DRIVER, hermesModelProvider } from "./hermesSessions";

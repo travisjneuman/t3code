@@ -16,10 +16,22 @@ import { createHash } from "node:crypto";
 
 import {
   CommandId,
+  EventId,
+  ProviderThreadId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2ProviderThread,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DEFAULT_RUNTIME_MODE,
-  EventId,
-  HERMES_DEFAULT_MODEL,
+} from "@t3tools/contracts/providerPolicy";
+import {
   HERMES_SESSIONS_PAGE,
   HERMES_SESSIONS_WINDOW_MS,
   type HermesDashboardInput,
@@ -40,15 +52,8 @@ import {
   type HermesSessionsUpdateInput,
   type HermesT3ToolsInput,
   type HermesT3ToolsResult,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2ProviderThread,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderThreadId,
   type SessionInsights,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import {
   HermesApi,
   HermesInsights,

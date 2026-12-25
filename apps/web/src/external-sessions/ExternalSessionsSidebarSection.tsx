@@ -4,17 +4,16 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EDITORS, type EditorId } from "@t3tools/contracts/editor";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
-  EDITORS,
   externalSessionDeletable,
   externalSessionOpensInOrigin,
   externalSessionUnsupportedReason,
-  type ContextMenuItem,
-  type EditorId,
-  type EnvironmentId,
   type ExternalSessionSummary,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { CircleDashedIcon, ClockIcon, FolderIcon, MonitorIcon } from "lucide-react";

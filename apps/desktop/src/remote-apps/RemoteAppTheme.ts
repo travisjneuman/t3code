@@ -5,7 +5,7 @@ import {
   type RemoteAppMenuTheme,
   type RemoteAppTheme,
   type RemoteAppThemeColors,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { PRODUCT_NAME } from "@t3tools/shared/branding";
 
 import { REMOTE_APP_SURFACE_ICONS } from "./RemoteAppSurfaceIcons.ts";

@@ -3,7 +3,7 @@ import {
   REMOTE_APP_SITES,
   type DesktopSurface,
   type RemoteAppSite,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 
 export interface RemoteAppSiteDefinition {
   readonly entryUrl: string;

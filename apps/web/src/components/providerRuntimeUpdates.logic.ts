@@ -1,28 +1,13 @@
 /**
  * Fork add-on(provider-runtime-updates): Antigravity runs a managed runtime that T3 Code
- * downloads itself, so it never gets a CLI version advisory. Settings and Update everything
- * decide here whether that runtime needs installing and how the install finished.
+ * downloads itself. Its version advisory covers updating an installed one; Settings and Update
+ * everything decide here whether a missing, damaged or unadvised one needs installing.
  */
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  isAtomCommandInterrupted,
-  squashAtomCommandFailure,
-  type AtomCommandResult,
-} from "@t3tools/client-runtime/state/runtime";
-import {
-  PROVIDER_DISPLAY_NAMES,
-  resolveProviderInstanceEnabled,
-  type EnvironmentId,
-  type ProviderDriverKind,
-  type ProviderInstallState,
-  type ProviderInstanceConfig,
-  type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
-import { mSource, msg } from "gt-react";
-
-import type { MessageResolver } from "../i18n/messages";
-import type { ProviderUpdateRunOutcome } from "./ProviderUpdateLaunchNotification.logic";
+import { canUpdateProvider } from "@t3tools/client-runtime/provider-update";
+import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { resolveProviderInstanceEnabled } from "@t3tools/contracts/settings";
 
 const ACTIVE_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -56,6 +41,8 @@ export function runtimeNeedsInstall(found: {
 }): boolean {
   const { instance, live, install } = found;
   if (!live?.setup?.canInstall || install === null) return false;
+  // The provider's own update already replaces the runtime.
+  if (canUpdateProvider(live)) return false;
   if (ACTIVE_PHASES.has(install.phase) || customBinaryPath(instance)) return false;
   if (install.installedVersion !== null) {
     return install.version !== null && install.version !== install.installedVersion;
@@ -63,36 +50,4 @@ export function runtimeNeedsInstall(found: {
   // A legacy (pre-CLI) or damaged runtime still reads as installed but resolves to no version
   // with a failed phase; installing replaces it.
   return resolveProviderInstanceEnabled(instance) && (!live.installed || install.phase === "failed");
-}
-
-export interface RuntimeInstallRun {
-  readonly kind: "runtime";
-  readonly environmentId: EnvironmentId;
-  readonly machineLabel: string;
-  readonly driver: ProviderDriverKind;
-  readonly instanceId: ProviderInstanceId;
-  readonly result: AtomCommandResult<ProviderInstallState, unknown>;
-  /** The install's last reported state, or null when it stopped reporting before finishing. */
-  readonly final: ProviderInstallState | null;
-}
-
-export function getRuntimeInstallRunOutcome(
-  run: RuntimeInstallRun,
-  resolve: MessageResolver = mSource,
-): ProviderUpdateRunOutcome {
-  if (isAtomCommandInterrupted(run.result)) return { status: "interrupted" };
-  const label = `${run.machineLabel} · ${PROVIDER_DISPLAY_NAMES[run.driver] ?? run.driver}`;
-  if (run.result._tag === "Failure") {
-    const error = squashAtomCommandFailure(run.result);
-    return {
-      status: "failed",
-      line: `${label}: ${thrownErrorMessage(error, resolve) ?? resolve(msg("Provider update failed."))}`,
-    };
-  }
-  return run.final?.phase === "succeeded"
-    ? { status: "updated", driver: run.driver, message: null }
-    : {
-        status: "failed",
-        line: `${label}: ${run.final?.message ?? resolve(msg("Provider update did not finish."))}`,
-      };
 }

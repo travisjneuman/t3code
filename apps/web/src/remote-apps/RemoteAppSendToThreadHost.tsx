@@ -5,7 +5,7 @@ import {
   type DesktopRemoteAppBridge,
   type RemoteAppDownloadCapture,
   type RemoteAppSendToThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import { useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useInsertionEffect, useRef } from "react";
 

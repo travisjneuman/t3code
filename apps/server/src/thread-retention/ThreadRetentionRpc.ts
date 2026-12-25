@@ -4,7 +4,7 @@
  *
  * @module thread-retention/ThreadRetentionRpc
  */
-import { THREAD_RETENTION_WS_METHODS } from "@t3tools/contracts";
+import { THREAD_RETENTION_WS_METHODS } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import * as ThreadRetentionStorage from "./ThreadRetentionStorage.ts";

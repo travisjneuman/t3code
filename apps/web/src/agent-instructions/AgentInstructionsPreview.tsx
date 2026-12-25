@@ -9,8 +9,8 @@ import {
   agentPresetForThread,
   applyAgentThreadPreset,
   buildAgentInstructionsText,
-  PROVIDER_DISPLAY_NAMES,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 
 import {
   useScopedSettings,

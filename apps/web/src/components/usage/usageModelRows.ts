@@ -3,7 +3,7 @@
  * bar, and the selection and bucket matching the model dialog uses.
  * Fork add-on: one usage row per model.
  */
-import type { UsageBucket, UsageProviderKind } from "@t3tools/contracts";
+import type { UsageBucket, UsageProviderKind } from "@t3tools/contracts/usage";
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
 import {
   groupUsageModelRows,

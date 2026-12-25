@@ -8,11 +8,9 @@
  *
  * @module provider-acp/acpSessionInsights
  */
-import type {
-  OrchestrationV2ProviderThread,
-  ThreadId,
-  ThreadTokenUsageSnapshot,
-} from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   sessionConfiguredMcpServers,

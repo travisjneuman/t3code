@@ -1,4 +1,4 @@
-import type { ProviderDriverKind } from "@t3tools/contracts";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 // fork-addons:begin
 import { HERMES_DRIVER } from "./hermes/hermesSessions"; // Fork add-on(hermes)

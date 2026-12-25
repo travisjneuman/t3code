@@ -1,4 +1,4 @@
-import type { SessionMcpServer } from "@t3tools/contracts";
+import type { SessionMcpServer } from "@t3tools/contracts/forkExports";
 import { PlugIcon } from "lucide-react";
 import { memo } from "react";
 

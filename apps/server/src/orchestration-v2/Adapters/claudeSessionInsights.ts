@@ -11,7 +11,7 @@ import {
   SessionContextCategoryKind,
   type SessionContextContributor,
   type SessionMcpServer,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import {
   sessionInsightText,
   sessionInsightTokens,

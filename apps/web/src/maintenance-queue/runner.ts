@@ -9,7 +9,7 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts";
+import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts/forkExports";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { appAtomRegistry } from "../rpc/atomRegistry";

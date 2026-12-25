@@ -1,10 +1,10 @@
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import type {
-  OrchestrationProjectShell,
   OrchestrationV2ShellSnapshot,
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadShellPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import { sameData } from "./sameData.ts";
 import * as ForkOmitted from "./forkOmittedSubagents.ts"; // Fork add-on(subagent-tree)
 

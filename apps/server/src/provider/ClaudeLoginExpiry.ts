@@ -1,5 +1,5 @@
 // Fork add-on(fleet-sign-in): reports when the Claude Code login ends, so lapses show before a session fails.
-import type { ServerProvider } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";

@@ -1,4 +1,4 @@
-import type { AgentFeedbackMode } from "@t3tools/contracts";
+import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
 
 import { type ForkAgentScope, forkAgentInstructionsBlock } from "./forkAgentInstructions.ts"; // Fork add-on(agent-instructions)
 import type { ProviderAdapterRuntimePolicy } from "./ProviderAdapter.ts";

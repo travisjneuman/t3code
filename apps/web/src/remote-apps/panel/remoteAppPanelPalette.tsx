@@ -1,4 +1,4 @@
-import { REMOTE_APP_SITE_INFO } from "@t3tools/contracts";
+import { REMOTE_APP_SITE_INFO } from "@t3tools/contracts/forkExports";
 
 import { type CommandPaletteActionItem, ITEM_ICON_CLASS } from "~/components/CommandPalette.logic";
 

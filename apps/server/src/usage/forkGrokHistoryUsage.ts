@@ -3,8 +3,8 @@ import {
   type ProviderInstanceConfig,
   ProviderDriverKind,
   ProviderInstanceId,
-  type UsageAccessRequest,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/providerInstance";
+import type { UsageAccessRequest } from "@t3tools/contracts/usage";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";

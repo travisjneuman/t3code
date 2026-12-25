@@ -4,7 +4,7 @@
  */
 import * as NodePath from "node:path";
 
-import { HermesArchivedSession, HermesSessionsError } from "@t3tools/contracts";
+import { HermesArchivedSession, HermesSessionsError } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

@@ -24,11 +24,13 @@
  * @module thread-export/json
  */
 import {
-  OrchestrationV2ThreadProjectionJson,
   THREAD_EXPORT_JSON_FORMAT,
   THREAD_EXPORT_JSON_VERSION,
+} from "@t3tools/contracts/forkExports";
+import {
+  OrchestrationV2ThreadProjectionJson,
   type OrchestrationV2ThreadProjection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 

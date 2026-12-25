@@ -3,7 +3,8 @@
  * from Claude Code, Codex, Grok, Pi, and Antigravity whose messages match the
  * query. Opening one shows it on the external session route. Fork add-on.
  */
-import { PROVIDER_DISPLAY_NAMES, type SessionSearchSnippet } from "@t3tools/contracts";
+import type { SessionSearchSnippet } from "@t3tools/contracts/forkExports";
+import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";

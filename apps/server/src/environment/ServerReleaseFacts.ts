@@ -4,7 +4,7 @@
  *
  * @module environment/ServerReleaseFacts
  */
-import type { ServerReleaseSource } from "@t3tools/contracts";
+import type { ServerReleaseSource } from "@t3tools/contracts/environment";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_REPOSITORY_ENV,

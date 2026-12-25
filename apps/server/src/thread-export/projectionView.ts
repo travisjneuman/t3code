@@ -7,8 +7,8 @@
 import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
 
 /** Project fields an export names; null when the project row is gone. */
 export interface ExportProject {

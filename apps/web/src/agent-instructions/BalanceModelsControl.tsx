@@ -2,7 +2,7 @@
  * The models T3 balances workers between by subscription pace. Fewer than two
  * means no balancing. Fork add-on: agent instructions.
  */
-import type { ModelSelection } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PlusIcon, XIcon } from "lucide-react";
 
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";

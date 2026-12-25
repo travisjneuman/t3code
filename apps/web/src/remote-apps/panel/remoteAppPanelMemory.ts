@@ -1,4 +1,4 @@
-import { isRemoteAppSite, type RemoteAppSite } from "@t3tools/contracts";
+import { isRemoteAppSite, type RemoteAppSite } from "@t3tools/contracts/forkExports";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 

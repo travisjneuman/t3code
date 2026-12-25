@@ -3,7 +3,7 @@
  * T3 runs the session, since Hermes keeps its own session store. Registered in
  * forkInsightsReaders.ts. Fork add-on; see docs/internals/hermes.md.
  */
-import type { SessionInsights as SessionInsightsResult } from "@t3tools/contracts";
+import type { SessionInsights as SessionInsightsResult } from "@t3tools/contracts/forkExports";
 import { HermesInsights } from "@t3tools/provider-hermes/server";
 import { HermesSettings } from "@t3tools/provider-hermes/settings";
 import * as DateTime from "effect/DateTime";

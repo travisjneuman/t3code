@@ -9,10 +9,9 @@
  *
  * @module save-to-notes/SaveToNotes
  */
+import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ThreadProjection,
   SaveToNotesError,
   type SaveToNotesCopyResult,
   type SaveToNotesInput,
@@ -20,7 +19,7 @@ import {
   modelSelectionLabel,
   providerInstanceLabel,
   threadExchanges,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";

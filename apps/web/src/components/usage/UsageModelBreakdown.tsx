@@ -4,7 +4,7 @@
  * model can claim. The model dialog's route table lives here too.
  * Fork add-on: one usage row per model.
  */
-import type { UsageProviderKind } from "@t3tools/contracts";
+import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 import type { UsageModelRoute, UsageModelRow } from "@t3tools/shared/usageModelGroups";

@@ -6,7 +6,7 @@
 // docs/operations/fork-host-releases.md.
 import * as NodeOS from "node:os";
 
-import type { DesktopHostReleaseStatus } from "@t3tools/contracts";
+import type { DesktopHostReleaseStatus } from "@t3tools/contracts/forkExports";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";

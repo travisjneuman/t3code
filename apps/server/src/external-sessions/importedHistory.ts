@@ -2,7 +2,7 @@
  * native resumes still require "v1_import" in `shouldPrepareLegacyImportHandoff`.
  * @module external-sessions/importedHistory
  */
-import type { OrchestrationV2AppThread } from "@t3tools/contracts";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 
 const carriesImportedHistory = (
   thread: Pick<OrchestrationV2AppThread, "id" | "historyOrigin">,

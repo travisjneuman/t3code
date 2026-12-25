@@ -1,14 +1,14 @@
 // Fork add-on: rewrites saved references to a model the provider retired.
 // It follows a model's `supersedes`, never its `aliases`: an alias such as "opus" or "default" is
 // a floating shorthand the user may have chosen on purpose, while a superseded id no longer exists.
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import type {
-  ModelSelection,
   ProjectSettingsOverrides,
-  ProviderInstanceId,
-  ServerProvider,
   ServerSettings,
   ServerSettingsPatch,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";

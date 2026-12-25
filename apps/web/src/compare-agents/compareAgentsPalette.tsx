@@ -6,7 +6,8 @@
  * "Delete comparison". Fork add-on: compare agents.
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { comparePairOf, compareThreadIds, type EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { comparePairOf, compareThreadIds } from "@t3tools/contracts/forkExports";
 import { useMatch, type useNavigate } from "@tanstack/react-router";
 import { ArchiveIcon, Columns2Icon, FolderSearchIcon, PencilIcon, Trash2Icon } from "lucide-react";
 

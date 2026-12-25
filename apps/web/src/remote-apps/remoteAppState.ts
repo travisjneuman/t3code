@@ -4,8 +4,8 @@ import {
   REMOTE_APP_SITES,
   type RemoteAppSite,
   type RemoteAppState,
-  type ServerProvider,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 export const DEFAULT_REMOTE_APP_STATE: RemoteAppState = {
   schemaVersion: 1,

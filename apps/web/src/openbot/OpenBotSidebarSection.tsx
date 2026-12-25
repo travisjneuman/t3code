@@ -12,14 +12,14 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
-  type ContextMenuItem,
-  type EnvironmentId,
   type OpenBotAgentSummary,
   type OpenBotConversationSummary,
   openBotAgentLabel,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/forkExports";
+import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
