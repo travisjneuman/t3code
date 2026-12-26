@@ -61,7 +61,8 @@ const LINK_REDIRECT_URI = "http://127.0.0.1/t3code-peer-link";
 export const probeTimeout = (origin: string) =>
   isLocalLoopbackHost(new URL(origin).hostname) ? Duration.seconds(3) : Duration.seconds(10);
 /** How long a listing waits on a link's addresses; a real call still gives a waking peer `probeTimeout`. */
-const LIST_PROBE_TIMEOUT = Duration.seconds(3);
+// Fork add-on(link-wake-limit): 3 s upstream. A relayed peer, also behind a loopback hop, can take longer to wake.
+const LIST_PROBE_TIMEOUT = Duration.seconds(10); // Fork add-on(link-wake-limit)
 /**
  * One failing peer holds up the whole listing, so this is shorter than a real call's retry delay.
  * It must still outlast a network drop of up to 0.4 s, or a live peer lists as unreachable.
@@ -301,8 +302,11 @@ const make = Effect.gen(function* () {
     );
 
   /** The environment answering at `origin`, or why nothing there answers as T3 Code. */
-  const probe = (origin: string, retryDelay = Duration.seconds(1)) => {
-    const timeout = probeTimeout(origin);
+  const probe = (
+    origin: string,
+    retryDelay = Duration.seconds(1),
+    timeout = probeTimeout(origin), // Fork add-on(link-wake-limit): a listing passes its own limit
+  ) => {
     return clientFor(origin).pipe(
       Effect.flatMap((client) => client.metadata.descriptor()),
       // A brief network drop must not list a live peer as down; the timeout still bounds both tries.
@@ -322,8 +326,9 @@ const make = Effect.gen(function* () {
     url: string,
     environmentId: EnvironmentId,
     retryDelay?: Duration.Duration,
+    timeout?: Duration.Duration, // Fork add-on(link-wake-limit)
   ) {
-    const found = yield* probe(url, retryDelay).pipe(Effect.option);
+    const found = yield* probe(url, retryDelay, timeout).pipe(Effect.option); // Fork add-on(link-wake-limit)
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
@@ -670,7 +675,8 @@ const make = Effect.gen(function* () {
     if (link.urls.length === 0) return { ...link, status: "unreachable" };
     const answered = yield* Effect.raceAll(
       link.urls.map((url) =>
-        answersAs(url, link.environmentId, LIST_PROBE_RETRY_DELAY).pipe(
+        // Fork add-on(link-wake-limit): the listing's own limit, for loopback hops too.
+        answersAs(url, link.environmentId, LIST_PROBE_RETRY_DELAY, LIST_PROBE_TIMEOUT).pipe(
           Effect.flatMap(Effect.fromOption),
         ),
       ),

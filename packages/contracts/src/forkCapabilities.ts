@@ -78,6 +78,7 @@ export const FORK_ADDONS = [
   "limit-bar-contrast",
   "update-wrappers",
   "telemetry-check-failure",
+  "link-wake-limit",
   "scheduled-tasks-error",
   "serve-efficiency",
   "identity",

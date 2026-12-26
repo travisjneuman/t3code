@@ -1622,6 +1622,18 @@
       "hooks": ["apps/web/src/components/settings/TelemetryExportSettings.tsx"]
     },
     {
+      "id": "link-wake-limit",
+      "tier": "fix",
+      "title": "Link wake limit",
+      "summary": "Linked environment lists wait 10 seconds for a machine, so an idle relayed one isn't shown as not answering.",
+      "upstream": "Waits 3 seconds.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": [],
+      "surfaces": ["server"],
+      "files": [],
+      "hooks": ["apps/server/src/peer/PeerLinks.ts"]
+    },
+    {
       "id": "scheduled-tasks-error",
       "tier": "fix",
       "title": "Scheduled tasks error",

@@ -136,6 +136,12 @@ advertises and pairs with, and keeps the Tailscale address. On Windows, a Hyper-
 that carries the machine's network connection counts as its LAN adapter; only the WSL and Default
 Switch adapters are skipped.
 
+## Linked machines get 10 seconds to answer
+
+A list of linked environments waits up to 10 seconds for each machine before it says **Not
+answering**, so one that was idle has time to wake. When a linked machine is off, the list takes
+that long to load.
+
 ## Tailscale HTTPS needs HTTPS certificates
 
 [Tailscale HTTPS](remote-access.md#tailscale-https) needs **HTTPS Certificates** turned on for your
