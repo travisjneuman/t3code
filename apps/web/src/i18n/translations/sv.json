@@ -673,15 +673,7 @@
   "4ae4eca99dafb0dc": "Den här enheten väntar på godkännande på värden.",
   "c168c9fffdde7ad8": "Miljön kunde inte auktorisera anslutningen.",
   "306dc7a7b3d1ea18": [["host"], " frös i ", ["seconds"], " s"],
-  "d1a577010aad248f": [
-    "T3 Code på ",
-    ["host"],
-    " använde ",
-    ["cpuSeconds"],
-    " s CPU-tid under de ",
-    ["intervalSeconds"],
-    " s som frysningen inföll i."
-  ],
+  "d1a577010aad248f": ["T3 Code på ", ["host"], " använde ", ["cpuSeconds"], " s CPU-tid under de ", ["intervalSeconds"], " s som frysningen inföll i."],
   "3fefb8cc98706b0e": ["Processorn är överbelastad (belastning ", ["load"], " på ", ["cpuCount", "plural", { "one": [["cpuCount"], " kärna"], "other": [["cpuCount"], " kärnor"] }], ")."],
   "c8b5aa11f271a13f": ["T3 Code på ", ["host"], " var för upptagen för att svara."],
   "8abbb805af80b2a5": "Uppgifterna för parkopplingen är ogiltiga.",
@@ -2628,17 +2620,8 @@
   "4dab407e4b5bb516": "Välj en mapp på den andra datorn.",
   "25cb9b33ac151c15": "Could not add the project.",
   "36ece9a6a959f73c": "Kunde inte starta kloningen.",
-  "667788b410c6b09e": [
-    ["machine"],
-    " already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
-  "f5d736d8ab113772": [
-    "That machine already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
+  "667788b410c6b09e": [["machine"], " already has ", ["project"], ". Add its folder as the project there."],
+  "f5d736d8ab113772": ["That machine already has ", ["project"], ". Add its folder as the project there."],
   "26ae99e654c28a70": "Den här datorn",
   "0d8909b6bcb4b1b1": "already there",
   "8758445d11b59f82": "no copy",
@@ -2665,15 +2648,7 @@
   "302c4be415537a44": "Klona till dator",
   "db8a12ebaa37d796": "Över 1 MB",
   "dbb08d8033f0a1a8": "Lägg till på en annan dator",
-  "694aea4f24133418": [
-    "Clone ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and bring the local files git does not track."
-  ],
+  "694aea4f24133418": ["Clone ", { "i": 1, "v": "v" }, " ", "and bring the local files git does not track."],
   "77494a56d6315a2e": "Klona via",
   "1c7a3992dd8e38af": "Kopiera ignorerade filer",
   "7d4bb884e519b298": "Filerna kopieras när kloningen är klar. Mappar som git ignorerar helt, som node_modules, utelämnas.",
@@ -4482,21 +4457,8 @@
   "348af08b0abfeedd": "Lägg till ett projekt",
   "3054a3b9fe618eeb": ["I gruppen ", ["name"]],
   "1bbfd30a652f7e0f": "eller starta utan projekt",
-  "6e24c385e55ff2fc": [
-    "What should ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " work on?"
-  ],
-  "c474f1c106017c6b": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "6e24c385e55ff2fc": ["What should ", { "i": 1, "v": "v" }, " work on?"],
+  "c474f1c106017c6b": ["Runs on ", { "i": 1, "v": "v" }],
   "f003a9f95602d5f5": [{ "i": 1, "v": "v" }, " för att starta"],
   "99c183d2407cd36d": "Lägg till ett projekt för att starta",
   "90f531e74be9f1ea": ["Vad ska vi bygga i ", ["project"], "?"],
@@ -4966,18 +4928,7 @@
   "0d10fae8b000d03a": ["Tilldelade: ", ["names"]],
   "42f634397f3960aa": "Visa i tråddetaljer",
   "e3738ef0423ddfe7": "Återställ till standard",
-  "378baf0052fef265": [
-    ["free"],
-    " ledigt på ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " disk"],
-        "other": [["count"], " diskar"]
-      }
-    ]
-  ],
+  "378baf0052fef265": [["free"], " ledigt på ", ["count", "plural", { "one": [["count"], " disk"], "other": [["count"], " diskar"] }]],
   "0ac46648469c172c": [["used"], " / ", ["total"], " använt (", ["percent"], "%)"],
   "dad537d19fd2b20d": [["free"], " ledigt av ", ["total"]],
   "db135655b9ec1f23": [["percent"], "% använt · 1 disk · ", ["name"]],
@@ -4996,14 +4947,7 @@
   "2a38ecc77815d9a8": "Agenterna väntar hela tiden medan systemet frigör minne.",
   "b4d3e3d43fd03323": "Disk",
   "41301931ddd142c7": [["used"], " av ", ["total"], " använt, ", ["free"], " ledigt"],
-  "a91928c101f898b2": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ", in Hermes's own workspace"
-  ],
+  "a91928c101f898b2": ["Runs on ", { "i": 1, "v": "v" }, ", in Hermes's own workspace"],
   "8ab1235557b08956": "Välj vad som ska visas",
   "d22ff87215e7cd15": "Lös alla diskussioner innan du mergar",
   "f3e7ef7251a8e6f4": "Tillagd i inmatningsfältet",
@@ -5111,6 +5055,7 @@
   "14172f88d51d8511": "Misslyckad",
   "2a61b633ec5035a5": "Inga agenter än",
   "ef739f0494c3851b": ["Öppna tråden ", ["title"]],
+  "d9923c1b9b9b32f5": "Flytta",
   "46a1f59b084a6fbe": "Startar",
   "9d5919ee08628e3e": "Körs",
   "e5a415ec6e6134ad": "I kö",
@@ -5198,18 +5143,12 @@
   "795f6b613f378165": "Ta bort",
   "e5898d81e5421df5": "MCP-servern finns inte längre.",
   "c372405c9b02c6d2": ["Den tas bort från: ", ["environments"]],
-  "16a8dea865f34121": "Målprojekt",
   "0ee67c40e79362f8": "Arbetsmappen saknas",
   "32cfc1bf9dd250a7": "Byt projektmapp",
   "23e7449cfd05fb45": "Välj mapp",
   "9f7c800f44d9f94c": "Fortsätt utan projekt",
-  "8c9cb890056dbc1b": "Flytta tråden till ett projekt",
   "2df76011417604dd": "Tråden fortsätter i en tom mapp. Konversationen finns kvar här.",
-  "9ed416604a3e6a5f": "Konversationen följer med tråden. Filerna ligger kvar i den nuvarande mappen.",
-  "6837963e9a802a65": "Nuvarande mapp",
-  "cf13d3cec58613fb": "Inget projekt",
   "7ac4455553fe632a": "Fortsätt",
-  "dbdefddd97dbdbac": "Flytta tråd",
   "2eb5dc55455e0d27": "(tomt svar)",
   "afe99176d9110617": "Forka från det här svaret",
   "11fc20f20336b19a": "Svara på det här svaret",
@@ -5855,37 +5794,9 @@
   "8b883c038d6b98a6": "Det gick inte att avvisa datorn",
   "d87189f4efe88d9a": "Försök igen om en stund.",
   "cd54512f1e4f9f95": "Datorer som väntar på att ansluta",
-  "d0f0ffdbc8828415": [
-    "Rapporterat: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ", T3 Code ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "e68641b96cc3941d": [
-    "Sett från ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "b8993e80e33c44b6": [
-    "Begärd ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "d0f0ffdbc8828415": ["Rapporterat: ", { "i": 1, "v": "v" }, " ", { "i": 2, "v": "v" }, ", T3 Code ", { "i": 3, "v": "v" }],
+  "e68641b96cc3941d": ["Sett från ", { "i": 1, "v": "v" }],
+  "b8993e80e33c44b6": ["Begärd ", { "i": 1, "v": "v" }],
   "b8cdfff5c128f754": "Avvisa",
   "826346d0d6895dd7": "Lägg till dator",
   "60886391b6fa0380": "Nyckeln i begäran matchar inte. Avvisa den.",
@@ -6602,6 +6513,7 @@
   "c6cd4fa0f73cfbee": "Vem som helst",
   "74f2a3cac928b01b": "Visa alla",
   "012b7628608bc604": "Inga matchande projekt.",
+  "738085a6e9a14231": "Filerna flyttas inte",
   "af7eb4f9c7f0f575": "Filter",
   "08247dd39b0c85ff": "Tilldelad",
   "5cad5a7879c8d38c": "Inga etiketter hittades",
@@ -7279,18 +7191,7 @@
   "24d1d792809b5562": ["Det här repot är på grenen för ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }], ", med en tråd öppen på den."],
   "1692f005d2a22fd0": [["term", "select", { "cr": "Ändringsbegäran", "mr": "Merge requesten", "other": "Pull requesten" }], " finns i en egen worktree, med en tråd öppen på den."],
   "8c5f332ff347a550": "Utcheckningen är redo",
-  "34bb5bc6948a02bf": [
-    "Kunde inte läsa in aktivitet för ",
-    [
-      "term",
-      "select",
-      {
-        "cr": "ändringsbegäran",
-        "mr": "merge requesten",
-        "other": "pull requesten"
-      }
-    ]
-  ],
+  "34bb5bc6948a02bf": ["Kunde inte läsa in aktivitet för ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }]],
   "1517e82329a0bdd1": ["Ta bort grenen ", ["branch"], "?"],
   "c4d6af780a065085": ["Det här tar bort ", ["branch"], " från ", ["repository"], ". Lokala grenar och worktrees ändras inte."],
   "3ae42022232d13ad": ["Urklipps-API:t är inte tillgängligt vid kopiering av checkout-kommandot för ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }], "."],
@@ -7340,7 +7241,8 @@
   "d2b16acc2521e9f2": "En guide är en rundtur genom ändringen: stopp i koden i läsordning, med de beslut som bara en underhållare kan fatta.",
   "67a00ee3872d64a9": "Skriver om guiden. Du får veta när den nya är klar.",
   "2039a182936c952f": "Skriven före den senaste pushen.",
-  "89fe22755a8eca0f": "Kunde inte skriva om guiden. Kontrollera modellen för granskningsguider i Inställningar → Versionshantering.",
+  "82308d8855704225": ["Kunde inte skriva om guiden. Kontrollera modellen för granskningsguider i ", { "t": "Link", "i": 1, "c": "Inställningar → Versionshantering och ärenden" }, "."],
+  "beb4b0b41f673e16": ["Kontrollera modellen för granskningsguider i ", { "t": "Link", "i": 1, "c": "Inställningar → Versionshantering och ärenden" }, "."],
   "d951ede18d88ab8c": "Skriv om",
   "7adad5c4beaec7e8": ["Kunde inte lägga till ", ["names"]],
   "105c3b2b04dec440": ["Kunde inte ta bort ", ["names"]],
@@ -9687,64 +9589,16 @@
   "ae4761ddc038b102": "Datorer du litar på här kan läsa PR-data via varandras åtkomst till versionshantering. Aktivera på båda datorerna. Läs och agera kan använda bredare behörigheter än den dator som äger dem. Gäller bara den här enheten.",
   "06b1ecea7b15828d": ["Läsa upp svar med ", ["name"], "?"],
   "bee4ec4cd3cfddf7": "Uppläsningen förblir på när du uppdaterar nyckeln.",
-  "d714166664a03cf0": [
-    "Alla som använder ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " för diktering eller uppläsning på ",
-    {
-      "c": {
-        "i": 3,
-        "v": "v"
-      },
-      "i": 2,
-      "t": "strong"
-    },
-    " förlorar åtkomsten."
-  ],
-  "6a2aa7285096e11d": [
-    "Svar som du spelar upp skickas till ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " via ",
-    {
-      "c": {
-        "i": 3,
-        "v": "v"
-      },
-      "i": 2,
-      "t": "strong"
-    },
-    ", som debiterar sin API-nyckel. Nyckeln delas med dikteringen."
-  ],
-  "82c3fa468dc6423c": [
-    "Anslut till ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " för att fortsätta."
-  ],
+  "d714166664a03cf0": ["Alla som använder ", { "i": 1, "v": "v" }, " för diktering eller uppläsning på ", { "c": { "i": 3, "v": "v" }, "i": 2, "t": "strong" }, " förlorar åtkomsten."],
+  "6a2aa7285096e11d": ["Svar som du spelar upp skickas till ", { "i": 1, "v": "v" }, " via ", { "c": { "i": 3, "v": "v" }, "i": 2, "t": "strong" }, ", som debiterar sin API-nyckel. Nyckeln delas med dikteringen."],
+  "82c3fa468dc6423c": ["Anslut till ", { "i": 1, "v": "v" }, " för att fortsätta."],
   "b0900f4938210634": "API-nyckel",
   "0387aace40c65bee": ["Sluta använda din ", ["name"], "-fil; filen ligger kvar på disken"],
   "d810ec7c6078968a": ["Ta bort ", ["name"]],
   "d36051f565e7adbe": "Det gick inte att ladda ned modellen. Kontrollera miljöns anslutning och diskutrymme.",
   "0a75e07822f0a9dc": "Det gick inte att ändra modellen. Försök igen.",
   "b04636a77e7686a9": "Rekommenderad",
-  "d7a188a723ac7d5a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " språk"],
-        "other": [["count"], " språk"]
-      }
-    ]
-  ],
+  "d7a188a723ac7d5a": [["count", "plural", { "one": [["count"], " språk"], "other": [["count"], " språk"] }]],
   "382b5d1725db7488": ["Nedladdningsförlopp för ", ["name"]],
   "43585b71a2f6edd2": "Verifierar nedladdningen…",
   "f3df412f1662e110": [["percent"], " % nedladdat"],
@@ -9763,17 +9617,8 @@
   "a895ce2cca36dcc5": "Uppläsningsmodeller",
   "885e0aee8c35a656": "Det gick inte att läsa in talmodeller. Kontrollera den valda miljön och leverantörens konfiguration.",
   "261386581f512a13": "Talleverantör",
-  "9ed2e7d282523c0e": [
-    ["environment"],
-    " har ingen API-nyckel för ",
-    ["company"],
-    ". Lägg till en med nyckelknappen."
-  ],
-  "effc8d20d853fff8": [
-    "Den här miljön har ingen API-nyckel för ",
-    ["company"],
-    ". Lägg till en med nyckelknappen."
-  ],
+  "9ed2e7d282523c0e": [["environment"], " har ingen API-nyckel för ", ["company"], ". Lägg till en med nyckelknappen."],
+  "effc8d20d853fff8": ["Den här miljön har ingen API-nyckel för ", ["company"], ". Lägg till en med nyckelknappen."],
   "281d3070965b1ad3": "Läs upp färdiga svar med uppspelningsknappen bredvid Kopiera. Värdbaserade leverantörer tar emot svarstexten via den valda miljön; en lokal modell körs på den.",
   "6245b7bc0bbe2c25": "Uppläsningsleverantör",
   "2852779774344558": "Vald miljö (inte tillgänglig)",
@@ -9800,43 +9645,14 @@
   "184c28e16922152d": "Det här är T3 Code. Agentens svar är redo att läsas upp.",
   "95be9183d2878d55": "Stoppa förhandsvisningen",
   "92d17671e6a4dff8": "Spela upp förhandsvisning",
-  "41713934f94f2521": [
-    "Använder din fil på ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "41713934f94f2521": ["Använder din fil på ", { "i": 1, "v": "v" }],
   "bff944189ba9c100": "Ladda ned",
   "b3976c9787134fd1": "Vald",
   "f4c5cba0cd5dbb68": "Använd modell",
-  "3b7e02db063aee0c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "c": [
-        "via ",
-        {
-          "i": 3,
-          "v": "v"
-        }
-      ],
-      "i": 2,
-      "t": "span"
-    }
-  ],
+  "3b7e02db063aee0c": [{ "i": 1, "v": "v" }, " ", { "c": ["via ", { "i": 3, "v": "v" }], "i": 2, "t": "span" }],
   "26aafec418058787": "På den här enheten",
   "23196cabaa71f1da": "I en miljö",
-  "0380a55af2abd035": [
-    "Moln via ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "0380a55af2abd035": ["Moln via ", { "i": 1, "v": "v" }],
   "6793112a0a873441": "Hantera nyckel",
   "172bd168010e1783": "Ingen talmodell matchar.",
   "15cf1e5f6faf65ee": "Ingen röst matchar.",

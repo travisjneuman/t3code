@@ -672,15 +672,7 @@
   "4ae4eca99dafb0dc": "Cet appareil attend une approbation sur l’hôte.",
   "c168c9fffdde7ad8": "L’environnement n’a pas pu autoriser la connexion.",
   "306dc7a7b3d1ea18": [["host"], " a été figé pendant ", ["seconds"], " s"],
-  "d1a577010aad248f": [
-    "T3 Code sur ",
-    ["host"],
-    " a utilisé ",
-    ["cpuSeconds"],
-    " s de temps CPU pendant les ",
-    ["intervalSeconds"],
-    " s qui incluaient le gel."
-  ],
+  "d1a577010aad248f": ["T3 Code sur ", ["host"], " a utilisé ", ["cpuSeconds"], " s de temps CPU pendant les ", ["intervalSeconds"], " s qui incluaient le gel."],
   "3fefb8cc98706b0e": ["Son processeur est surchargé (charge ", ["load"], " sur ", ["cpuCount", "plural", { "one": [["cpuCount"], " cœur"], "other": [["cpuCount"], " cœurs"] }], ")."],
   "c8b5aa11f271a13f": ["T3 Code sur ", ["host"], " était trop occupé pour répondre."],
   "8abbb805af80b2a5": "Les informations d’appairage ne sont pas valides.",
@@ -2884,17 +2876,8 @@
   "4dab407e4b5bb516": "Choisissez un dossier sur l’autre machine.",
   "25cb9b33ac151c15": "Could not add the project.",
   "36ece9a6a959f73c": "Impossible de lancer le clonage.",
-  "667788b410c6b09e": [
-    ["machine"],
-    " already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
-  "f5d736d8ab113772": [
-    "That machine already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
+  "667788b410c6b09e": [["machine"], " already has ", ["project"], ". Add its folder as the project there."],
+  "f5d736d8ab113772": ["That machine already has ", ["project"], ". Add its folder as the project there."],
   "26ae99e654c28a70": "Cette machine",
   "0d8909b6bcb4b1b1": "already there",
   "8758445d11b59f82": "no copy",
@@ -2921,15 +2904,7 @@
   "302c4be415537a44": "Cloner sur une machine",
   "db8a12ebaa37d796": "Plus de 1 Mo",
   "dbb08d8033f0a1a8": "Ajouter à une autre machine",
-  "694aea4f24133418": [
-    "Clone ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and bring the local files git does not track."
-  ],
+  "694aea4f24133418": ["Clone ", { "i": 1, "v": "v" }, " ", "and bring the local files git does not track."],
   "77494a56d6315a2e": "Cloner via",
   "1c7a3992dd8e38af": "Copier les fichiers ignorés",
   "7d4bb884e519b298": "Les fichiers sont copiés une fois le clonage terminé. Les dossiers entièrement ignorés par git, comme node_modules, sont exclus.",
@@ -4755,21 +4730,8 @@
   "348af08b0abfeedd": "Ajouter un projet",
   "3054a3b9fe618eeb": ["Dans le groupe ", ["name"]],
   "1bbfd30a652f7e0f": "ou commencer sans projet",
-  "6e24c385e55ff2fc": [
-    "What should ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " work on?"
-  ],
-  "c474f1c106017c6b": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "6e24c385e55ff2fc": ["What should ", { "i": 1, "v": "v" }, " work on?"],
+  "c474f1c106017c6b": ["Runs on ", { "i": 1, "v": "v" }],
   "f003a9f95602d5f5": [{ "i": 1, "v": "v" }, " pour commencer"],
   "99c183d2407cd36d": "Ajoutez un projet pour commencer",
   "90f531e74be9f1ea": ["Que devons-nous construire dans ", ["project"], " ?"],
@@ -5239,18 +5201,7 @@
   "0d10fae8b000d03a": ["Assignés : ", ["names"]],
   "42f634397f3960aa": "Afficher dans les détails du fil",
   "e3738ef0423ddfe7": "Rétablir la valeur par défaut",
-  "378baf0052fef265": [
-    ["free"],
-    " libres sur ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " disque"],
-        "other": [["count"], " disques"]
-      }
-    ]
-  ],
+  "378baf0052fef265": [["free"], " libres sur ", ["count", "plural", { "one": [["count"], " disque"], "other": [["count"], " disques"] }]],
   "0ac46648469c172c": [["used"], " / ", ["total"], " utilisés (", ["percent"], "%)"],
   "dad537d19fd2b20d": [["free"], " libres sur ", ["total"]],
   "db135655b9ec1f23": [["percent"], " % utilisé · 1 disque · ", ["name"]],
@@ -5269,14 +5220,7 @@
   "2a38ecc77815d9a8": "Les agents attendent sans cesse que le système libère de la mémoire.",
   "b4d3e3d43fd03323": "Disque",
   "41301931ddd142c7": [["used"], " sur ", ["total"], " utilisés, ", ["free"], " libres"],
-  "a91928c101f898b2": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ", in Hermes's own workspace"
-  ],
+  "a91928c101f898b2": ["Runs on ", { "i": 1, "v": "v" }, ", in Hermes's own workspace"],
   "8ab1235557b08956": "Choisir ce qui s’affiche",
   "d22ff87215e7cd15": "Résolvez toutes les discussions avant de fusionner",
   "f3e7ef7251a8e6f4": "Ajouté à la zone de saisie",
@@ -5384,6 +5328,7 @@
   "14172f88d51d8511": "Échec",
   "2a61b633ec5035a5": "Pas encore d’agent",
   "ef739f0494c3851b": ["Ouvrir le fil ", ["title"]],
+  "d9923c1b9b9b32f5": "Déplacer",
   "46a1f59b084a6fbe": "Démarrage",
   "9d5919ee08628e3e": "En cours",
   "e5a415ec6e6134ad": "En file d’attente",
@@ -5471,18 +5416,12 @@
   "795f6b613f378165": "Supprimer",
   "e5898d81e5421df5": "Ce serveur MCP n’existe plus.",
   "c372405c9b02c6d2": ["Il est retiré de : ", ["environments"]],
-  "16a8dea865f34121": "Projet de destination",
   "0ee67c40e79362f8": "Dossier de travail introuvable",
   "32cfc1bf9dd250a7": "Changer le dossier du projet",
   "23e7449cfd05fb45": "Choisir un dossier",
   "9f7c800f44d9f94c": "Continuer sans projet",
-  "8c9cb890056dbc1b": "Déplacer la conversation vers un projet",
   "2df76011417604dd": "Cette conversation continuera dans un dossier vide. Son historique reste ici.",
-  "9ed416604a3e6a5f": "L’historique de la conversation est conservé. Les fichiers restent dans leur dossier actuel.",
-  "6837963e9a802a65": "Dossier actuel",
-  "cf13d3cec58613fb": "Aucun projet",
   "7ac4455553fe632a": "Continuer",
-  "dbdefddd97dbdbac": "Déplacer le fil",
   "2eb5dc55455e0d27": "(réponse vide)",
   "afe99176d9110617": "Créer un fork depuis cette réponse",
   "11fc20f20336b19a": "Répondre à cette réponse",
@@ -6141,37 +6080,9 @@
   "8b883c038d6b98a6": "Impossible de refuser la machine",
   "d87189f4efe88d9a": "Réessayez dans un instant.",
   "cd54512f1e4f9f95": "Machines en attente d'ajout",
-  "d0f0ffdbc8828415": [
-    "Indiqué : ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ", T3 Code ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "e68641b96cc3941d": [
-    "Vu depuis ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "b8993e80e33c44b6": [
-    "Demandé ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "d0f0ffdbc8828415": ["Indiqué : ", { "i": 1, "v": "v" }, " ", { "i": 2, "v": "v" }, ", T3 Code ", { "i": 3, "v": "v" }],
+  "e68641b96cc3941d": ["Vu depuis ", { "i": 1, "v": "v" }],
+  "b8993e80e33c44b6": ["Demandé ", { "i": 1, "v": "v" }],
   "b8cdfff5c128f754": "Refuser",
   "826346d0d6895dd7": "Ajouter la machine",
   "60886391b6fa0380": "La clé de cette demande ne correspond pas. Refusez-la.",
@@ -6888,6 +6799,7 @@
   "c6cd4fa0f73cfbee": "N’importe qui",
   "74f2a3cac928b01b": "Tout afficher",
   "012b7628608bc604": "Aucun projet correspondant.",
+  "738085a6e9a14231": "Les fichiers ne bougent pas",
   "af7eb4f9c7f0f575": "Filtres",
   "08247dd39b0c85ff": "Assigné",
   "5cad5a7879c8d38c": "Aucun libellé trouvé",
@@ -7565,18 +7477,7 @@
   "24d1d792809b5562": ["Ce dépôt est sur la branche de la ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], ", avec un fil ouvert dessus."],
   "1692f005d2a22fd0": ["La ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], " est dans son propre worktree, avec un fil ouvert dessus."],
   "8c5f332ff347a550": "Checkout prêt",
-  "34bb5bc6948a02bf": [
-    "Impossible de charger l’activité de la ",
-    [
-      "term",
-      "select",
-      {
-        "cr": "demande de modification",
-        "mr": "merge request",
-        "other": "pull request"
-      }
-    ]
-  ],
+  "34bb5bc6948a02bf": ["Impossible de charger l’activité de la ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }]],
   "1517e82329a0bdd1": ["Supprimer la branche ", ["branch"], " ?"],
   "c4d6af780a065085": ["Cela supprime ", ["branch"], " de ", ["repository"], ". Les branches locales et les worktrees ne sont pas modifiés."],
   "3ae42022232d13ad": ["L’API Presse-papiers n’est pas disponible pour copier la commande d’extraction de la ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], "."],
@@ -7626,7 +7527,8 @@
   "d2b16acc2521e9f2": "Un guide est une visite de la modification : des étapes dans le code dans l’ordre de lecture, avec les décisions que seul un mainteneur peut prendre.",
   "67a00ee3872d64a9": "Réécriture de ce guide. Vous serez prévenu quand le nouveau sera prêt.",
   "2039a182936c952f": "Rédigé avant le dernier push.",
-  "89fe22755a8eca0f": "Impossible de réécrire ce guide. Vérifiez le modèle du guide de revue dans Paramètres → Gestion de versions.",
+  "82308d8855704225": ["Impossible de réécrire ce guide. Vérifiez le modèle du guide de revue dans ", { "t": "Link", "i": 1, "c": "Paramètres → Gestion de versions et tickets" }, "."],
+  "beb4b0b41f673e16": ["Vérifiez le modèle du guide de revue dans ", { "t": "Link", "i": 1, "c": "Paramètres → Gestion de versions et tickets" }, "."],
   "d951ede18d88ab8c": "Réécrire",
   "7adad5c4beaec7e8": ["Impossible d’ajouter ", ["names"]],
   "105c3b2b04dec440": ["Impossible de retirer ", ["names"]],
@@ -9992,68 +9894,16 @@
   "ae4761ddc038b102": "Les machines auxquelles vous faites confiance ici peuvent lire les données des PR via l’accès à la gestion de versions des unes et des autres. Activez les deux machines. Lire et agir peut utiliser des autorisations plus larges que celles de la machine qui les possède. Ne s’applique qu’à cet appareil.",
   "06b1ecea7b15828d": ["Lire les réponses à voix haute avec ", ["name"], " ?"],
   "bee4ec4cd3cfddf7": "La mise à jour de la clé garde la lecture à voix haute activée.",
-  "d714166664a03cf0": [
-    "Toutes les personnes qui utilisent ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pour la dictée ou la lecture à voix haute sur ",
-    {
-      "c": {
-        "i": 3,
-        "v": "v"
-      },
-      "i": 2,
-      "t": "strong"
-    },
-    " perdront l’accès."
-  ],
-  "6a2aa7285096e11d": [
-    "Les réponses que vous lisez sont envoyées à ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " via ",
-    {
-      "c": {
-        "i": 3,
-        "v": "v"
-      },
-      "i": 2,
-      "t": "strong"
-    },
-    ", qui facture sa clé d’API. La clé est partagée avec la dictée."
-  ],
-  "82c3fa468dc6423c": [
-    "Connectez-vous à ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pour continuer."
-  ],
+  "d714166664a03cf0": ["Toutes les personnes qui utilisent ", { "i": 1, "v": "v" }, " pour la dictée ou la lecture à voix haute sur ", { "c": { "i": 3, "v": "v" }, "i": 2, "t": "strong" }, " perdront l’accès."],
+  "6a2aa7285096e11d": ["Les réponses que vous lisez sont envoyées à ", { "i": 1, "v": "v" }, " via ", { "c": { "i": 3, "v": "v" }, "i": 2, "t": "strong" }, ", qui facture sa clé d’API. La clé est partagée avec la dictée."],
+  "82c3fa468dc6423c": ["Connectez-vous à ", { "i": 1, "v": "v" }, " pour continuer."],
   "b0900f4938210634": "Clé API",
-  "0387aace40c65bee": [
-    "Cesser d’utiliser votre fichier ",
-    ["name"],
-    " ; le fichier reste sur le disque"
-  ],
+  "0387aace40c65bee": ["Cesser d’utiliser votre fichier ", ["name"], " ; le fichier reste sur le disque"],
   "d810ec7c6078968a": ["Supprimer ", ["name"]],
   "d36051f565e7adbe": "Impossible de télécharger le modèle. Vérifiez la connexion et l’espace disque de l’environnement.",
   "0a75e07822f0a9dc": "Impossible de modifier le modèle. Réessayez.",
   "b04636a77e7686a9": "Recommandé",
-  "d7a188a723ac7d5a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " langue"],
-        "other": [["count"], " langues"]
-      }
-    ]
-  ],
+  "d7a188a723ac7d5a": [["count", "plural", { "one": [["count"], " langue"], "other": [["count"], " langues"] }]],
   "382b5d1725db7488": ["Progression du téléchargement de ", ["name"]],
   "43585b71a2f6edd2": "Vérification du téléchargement…",
   "f3df412f1662e110": [["percent"], " % téléchargé"],
@@ -10072,17 +9922,8 @@
   "a895ce2cca36dcc5": "Modèles de lecture à voix haute",
   "885e0aee8c35a656": "Impossible de charger les modèles vocaux. Vérifiez l’environnement sélectionné et la configuration du fournisseur.",
   "261386581f512a13": "Fournisseur vocal",
-  "9ed2e7d282523c0e": [
-    ["environment"],
-    " n’a pas de clé d’API ",
-    ["company"],
-    ". Ajoutez-en une avec le bouton de clé."
-  ],
-  "effc8d20d853fff8": [
-    "Cet environnement n’a pas de clé d’API ",
-    ["company"],
-    ". Ajoutez-en une avec le bouton de clé."
-  ],
+  "9ed2e7d282523c0e": [["environment"], " n’a pas de clé d’API ", ["company"], ". Ajoutez-en une avec le bouton de clé."],
+  "effc8d20d853fff8": ["Cet environnement n’a pas de clé d’API ", ["company"], ". Ajoutez-en une avec le bouton de clé."],
   "281d3070965b1ad3": "Lisez les réponses terminées avec le bouton de lecture à côté de Copier. Les fournisseurs hébergés reçoivent le texte via l’environnement sélectionné ; un modèle local s’y exécute.",
   "6245b7bc0bbe2c25": "Fournisseur de lecture à voix haute",
   "2852779774344558": "Environnement choisi (indisponible)",
@@ -10109,43 +9950,14 @@
   "184c28e16922152d": "Voici T3 Code. La réponse de votre agent est prête à être lue à voix haute.",
   "95be9183d2878d55": "Arrêter l’aperçu",
   "92d17671e6a4dff8": "Lire l’aperçu",
-  "41713934f94f2521": [
-    "Utilise votre fichier dans ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "41713934f94f2521": ["Utilise votre fichier dans ", { "i": 1, "v": "v" }],
   "bff944189ba9c100": "Télécharger",
   "b3976c9787134fd1": "Sélectionné",
   "f4c5cba0cd5dbb68": "Utiliser le modèle",
-  "3b7e02db063aee0c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "c": [
-        "via ",
-        {
-          "i": 3,
-          "v": "v"
-        }
-      ],
-      "i": 2,
-      "t": "span"
-    }
-  ],
+  "3b7e02db063aee0c": [{ "i": 1, "v": "v" }, " ", { "c": ["via ", { "i": 3, "v": "v" }], "i": 2, "t": "span" }],
   "26aafec418058787": "Sur cet appareil",
   "23196cabaa71f1da": "Dans un environnement",
-  "0380a55af2abd035": [
-    "Cloud via ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "0380a55af2abd035": ["Cloud via ", { "i": 1, "v": "v" }],
   "6793112a0a873441": "Gérer la clé",
   "172bd168010e1783": "Aucun modèle vocal ne correspond.",
   "15cf1e5f6faf65ee": "Aucune voix ne correspond.",

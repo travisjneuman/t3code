@@ -670,15 +670,7 @@
   "4ae4eca99dafb0dc": "This device is waiting for approval on the host.",
   "c168c9fffdde7ad8": "The environment could not authorize the connection.",
   "306dc7a7b3d1ea18": [["host"], " froze for ", ["seconds"], "s"],
-  "d1a577010aad248f": [
-    "T3 Code on ",
-    ["host"],
-    " used ",
-    ["cpuSeconds"],
-    "s of CPU time in the ",
-    ["intervalSeconds"],
-    "s that included the freeze."
-  ],
+  "d1a577010aad248f": ["T3 Code on ", ["host"], " used ", ["cpuSeconds"], "s of CPU time in the ", ["intervalSeconds"], "s that included the freeze."],
   "3fefb8cc98706b0e": ["Its CPU is overloaded (load ", ["load"], " on ", ["cpuCount", "plural", { "one": [["cpuCount"], " core"], "other": [["cpuCount"], " cores"] }], ")."],
   "c8b5aa11f271a13f": ["T3 Code on ", ["host"], " was too busy to answer."],
   "8abbb805af80b2a5": "The pairing details are invalid.",
@@ -2382,17 +2374,8 @@
   "4dab407e4b5bb516": "Choose a folder on the other machine.",
   "25cb9b33ac151c15": "Could not add the project.",
   "36ece9a6a959f73c": "Could not start the clone.",
-  "667788b410c6b09e": [
-    ["machine"],
-    " already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
-  "f5d736d8ab113772": [
-    "That machine already has ",
-    ["project"],
-    ". Add its folder as the project there."
-  ],
+  "667788b410c6b09e": [["machine"], " already has ", ["project"], ". Add its folder as the project there."],
+  "f5d736d8ab113772": ["That machine already has ", ["project"], ". Add its folder as the project there."],
   "26ae99e654c28a70": "This machine",
   "0d8909b6bcb4b1b1": "already there",
   "8758445d11b59f82": "no copy",
@@ -2419,15 +2402,7 @@
   "302c4be415537a44": "Clone to machine",
   "db8a12ebaa37d796": "Over 1 MB",
   "dbb08d8033f0a1a8": "Add to another machine",
-  "694aea4f24133418": [
-    "Clone ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "and bring the local files git does not track."
-  ],
+  "694aea4f24133418": ["Clone ", { "i": 1, "v": "v" }, " ", "and bring the local files git does not track."],
   "77494a56d6315a2e": "Clone over",
   "1c7a3992dd8e38af": "Copy ignored files",
   "7d4bb884e519b298": "Files are copied after the clone finishes. Folders git ignores whole, like node_modules, are left out.",
@@ -4236,21 +4211,8 @@
   "348af08b0abfeedd": "Add a project",
   "3054a3b9fe618eeb": ["In group ", ["name"]],
   "1bbfd30a652f7e0f": "or start without a project",
-  "6e24c385e55ff2fc": [
-    "What should ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " work on?"
-  ],
-  "c474f1c106017c6b": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "6e24c385e55ff2fc": ["What should ", { "i": 1, "v": "v" }, " work on?"],
+  "c474f1c106017c6b": ["Runs on ", { "i": 1, "v": "v" }],
   "f003a9f95602d5f5": [{ "i": 1, "v": "v" }, " to start"],
   "99c183d2407cd36d": "Add a project to start",
   "90f531e74be9f1ea": ["What should we build in ", ["project"], "?"],
@@ -4720,18 +4682,7 @@
   "0d10fae8b000d03a": ["Assignees: ", ["names"]],
   "42f634397f3960aa": "Show in thread details",
   "e3738ef0423ddfe7": "Reset to default",
-  "378baf0052fef265": [
-    ["free"],
-    " free across ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " disk"],
-        "other": [["count"], " disks"]
-      }
-    ]
-  ],
+  "378baf0052fef265": [["free"], " free across ", ["count", "plural", { "one": [["count"], " disk"], "other": [["count"], " disks"] }]],
   "0ac46648469c172c": [["used"], " / ", ["total"], " used (", ["percent"], "%)"],
   "dad537d19fd2b20d": [["free"], " free of ", ["total"]],
   "db135655b9ec1f23": [["percent"], "% used · 1 disk · ", ["name"]],
@@ -4750,14 +4701,7 @@
   "2a38ecc77815d9a8": "Agents keep waiting while the system frees up memory.",
   "b4d3e3d43fd03323": "Disk",
   "41301931ddd142c7": [["used"], " of ", ["total"], " used, ", ["free"], " free"],
-  "a91928c101f898b2": [
-    "Runs on ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ", in Hermes's own workspace"
-  ],
+  "a91928c101f898b2": ["Runs on ", { "i": 1, "v": "v" }, ", in Hermes's own workspace"],
   "8ab1235557b08956": "Choose what to show",
   "d22ff87215e7cd15": "Resolve all threads before merging",
   "f3e7ef7251a8e6f4": "Added to the composer",
@@ -4865,6 +4809,7 @@
   "14172f88d51d8511": "Failed",
   "2a61b633ec5035a5": "No agents yet",
   "ef739f0494c3851b": ["Open thread ", ["title"]],
+  "d9923c1b9b9b32f5": "Move",
   "46a1f59b084a6fbe": "Starting",
   "9d5919ee08628e3e": "Running",
   "e5a415ec6e6134ad": "Queued",
@@ -4952,18 +4897,12 @@
   "795f6b613f378165": "Remove",
   "e5898d81e5421df5": "This MCP server no longer exists.",
   "c372405c9b02c6d2": ["It's removed from: ", ["environments"]],
-  "16a8dea865f34121": "Destination project",
   "0ee67c40e79362f8": "Workspace folder missing",
   "32cfc1bf9dd250a7": "Change project folder",
   "23e7449cfd05fb45": "Choose folder",
   "9f7c800f44d9f94c": "Continue without project",
-  "8c9cb890056dbc1b": "Move thread to project",
   "2df76011417604dd": "This thread will continue in an empty folder. Its conversation stays here.",
-  "9ed416604a3e6a5f": "The conversation stays with the thread. Files stay in their current folder.",
-  "6837963e9a802a65": "Current folder",
-  "cf13d3cec58613fb": "No project",
   "7ac4455553fe632a": "Continue",
-  "dbdefddd97dbdbac": "Move thread",
   "2eb5dc55455e0d27": "(empty response)",
   "afe99176d9110617": "Fork from this response",
   "11fc20f20336b19a": "Reply to this response",
@@ -5598,38 +5537,9 @@
   "8b883c038d6b98a6": "Could not reject machine",
   "d87189f4efe88d9a": "Try again in a moment.",
   "cd54512f1e4f9f95": "Machines waiting to join",
-  "d0f0ffdbc8828415": [
-    "Reported: ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    ", T3 Code",
-    " ",
-    {
-      "i": 3,
-      "v": "v"
-    }
-  ],
-  "e68641b96cc3941d": [
-    "Seen from ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "b8993e80e33c44b6": [
-    "Requested ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "d0f0ffdbc8828415": ["Reported: ", { "i": 1, "v": "v" }, " ", { "i": 2, "v": "v" }, ", T3 Code", " ", { "i": 3, "v": "v" }],
+  "e68641b96cc3941d": ["Seen from ", { "i": 1, "v": "v" }],
+  "b8993e80e33c44b6": ["Requested ", { "i": 1, "v": "v" }],
   "b8cdfff5c128f754": "Reject",
   "826346d0d6895dd7": "Add machine",
   "60886391b6fa0380": "This request's key does not match. Reject it.",
@@ -6346,6 +6256,7 @@
   "c6cd4fa0f73cfbee": "Anyone",
   "74f2a3cac928b01b": "Show all",
   "012b7628608bc604": "No matching projects.",
+  "738085a6e9a14231": "Files don't move",
   "af7eb4f9c7f0f575": "Filters",
   "08247dd39b0c85ff": "Assignee",
   "5cad5a7879c8d38c": "No labels found",
@@ -7020,19 +6931,7 @@
   "24d1d792809b5562": ["This repository is on the ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], "'s branch, with a thread open on it."],
   "1692f005d2a22fd0": ["The ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " is in its own worktree, with a thread open on it."],
   "8c5f332ff347a550": "Checkout ready",
-  "34bb5bc6948a02bf": [
-    "Could not load ",
-    [
-      "term",
-      "select",
-      {
-        "cr": "change request",
-        "mr": "merge request",
-        "other": "pull request"
-      }
-    ],
-    " activity"
-  ],
+  "34bb5bc6948a02bf": ["Could not load ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " activity"],
   "1517e82329a0bdd1": ["Delete branch ", ["branch"], "?"],
   "c4d6af780a065085": ["This deletes ", ["branch"], " from ", ["repository"], ". Local branches and worktrees are not changed."],
   "3ae42022232d13ad": ["Clipboard API is unavailable while copying ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " checkout command."],
@@ -7082,7 +6981,8 @@
   "d2b16acc2521e9f2": "A guide is a tour of the change: stops through the code in reading order, with the calls only a maintainer can make.",
   "67a00ee3872d64a9": "Rewriting this guide. You will be told when the new one is ready.",
   "2039a182936c952f": "Written before the latest push.",
-  "89fe22755a8eca0f": "Could not rewrite this guide. Check the review guide model in Settings → Source control.",
+  "82308d8855704225": ["Could not rewrite this guide. Check the review guide model in", " ", { "t": "Link", "i": 1, "c": "Settings → Source control & issues" }, "."],
+  "beb4b0b41f673e16": ["Check the review guide model in", " ", { "t": "Link", "i": 1, "c": "Settings → Source control & issues" }, "."],
   "d951ede18d88ab8c": "Rewrite",
   "7adad5c4beaec7e8": ["Could not put ", ["names"], " on"],
   "105c3b2b04dec440": ["Could not take ", ["names"], " off"],
@@ -9423,67 +9323,16 @@
   "ae4761ddc038b102": "Machines you trust here can read PR data through each other's source control access. Enable both machines. Read and act may use broader permissions than the machine that owns them. This applies only to this device.",
   "06b1ecea7b15828d": ["Read replies aloud with ", ["name"], "?"],
   "bee4ec4cd3cfddf7": "Updating the key keeps read aloud on.",
-  "d714166664a03cf0": [
-    "Everyone using ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " for dictation or read aloud on",
-    " ",
-    {
-      "t": "strong",
-      "i": 2,
-      "c": {
-        "i": 3,
-        "v": "v"
-      }
-    },
-    " ",
-    "will lose access."
-  ],
-  "6a2aa7285096e11d": [
-    "Replies you play are sent to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " through",
-    " ",
-    {
-      "t": "strong",
-      "i": 2,
-      "c": {
-        "i": 3,
-        "v": "v"
-      }
-    },
-    ", which bills its API key. The key is shared with dictation."
-  ],
-  "82c3fa468dc6423c": [
-    "Connect to ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " to continue."
-  ],
+  "d714166664a03cf0": ["Everyone using ", { "i": 1, "v": "v" }, " for dictation or read aloud on", " ", { "t": "strong", "i": 2, "c": { "i": 3, "v": "v" } }, " ", "will lose access."],
+  "6a2aa7285096e11d": ["Replies you play are sent to ", { "i": 1, "v": "v" }, " through", " ", { "t": "strong", "i": 2, "c": { "i": 3, "v": "v" } }, ", which bills its API key. The key is shared with dictation."],
+  "82c3fa468dc6423c": ["Connect to ", { "i": 1, "v": "v" }, " to continue."],
   "b0900f4938210634": "API key",
   "0387aace40c65bee": ["Stop using your ", ["name"], " file; the file stays on disk"],
   "d810ec7c6078968a": ["Delete ", ["name"]],
   "d36051f565e7adbe": "Could not download the model. Check the environment’s connection and disk space.",
   "0a75e07822f0a9dc": "Could not change the model. Try again.",
   "b04636a77e7686a9": "Recommended",
-  "d7a188a723ac7d5a": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " language"],
-        "other": [["count"], " languages"]
-      }
-    ]
-  ],
+  "d7a188a723ac7d5a": [["count", "plural", { "one": [["count"], " language"], "other": [["count"], " languages"] }]],
   "382b5d1725db7488": [["name"], " download progress"],
   "43585b71a2f6edd2": "Verifying download…",
   "f3df412f1662e110": [["percent"], "% downloaded"],
@@ -9502,17 +9351,8 @@
   "a895ce2cca36dcc5": "Read-aloud models",
   "885e0aee8c35a656": "Could not load speech models. Check the selected environment and provider configuration.",
   "261386581f512a13": "Speech provider",
-  "9ed2e7d282523c0e": [
-    ["environment"],
-    " has no ",
-    ["company"],
-    " API key. Add one with the key button."
-  ],
-  "effc8d20d853fff8": [
-    "This environment has no ",
-    ["company"],
-    " API key. Add one with the key button."
-  ],
+  "9ed2e7d282523c0e": [["environment"], " has no ", ["company"], " API key. Add one with the key button."],
+  "effc8d20d853fff8": ["This environment has no ", ["company"], " API key. Add one with the key button."],
   "281d3070965b1ad3": "Read completed replies with the play button beside Copy. Hosted providers receive the response text through the selected environment; a local model runs on it.",
   "6245b7bc0bbe2c25": "Read-aloud provider",
   "2852779774344558": "Chosen environment (unavailable)",
@@ -9539,44 +9379,14 @@
   "184c28e16922152d": "This is T3 Code. Your agent’s response is ready to read aloud.",
   "95be9183d2878d55": "Stop preview",
   "92d17671e6a4dff8": "Play preview",
-  "41713934f94f2521": [
-    "Using your file at ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "41713934f94f2521": ["Using your file at ", { "i": 1, "v": "v" }],
   "bff944189ba9c100": "Download",
   "b3976c9787134fd1": "Selected",
   "f4c5cba0cd5dbb68": "Use model",
-  "3b7e02db063aee0c": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    {
-      "t": "span",
-      "i": 2,
-      "c": [
-        "via",
-        " ",
-        {
-          "i": 3,
-          "v": "v"
-        }
-      ]
-    }
-  ],
+  "3b7e02db063aee0c": [{ "i": 1, "v": "v" }, " ", { "t": "span", "i": 2, "c": ["via", " ", { "i": 3, "v": "v" }] }],
   "26aafec418058787": "On this device",
   "23196cabaa71f1da": "On an environment",
-  "0380a55af2abd035": [
-    "Cloud via ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "0380a55af2abd035": ["Cloud via ", { "i": 1, "v": "v" }],
   "6793112a0a873441": "Manage key",
   "172bd168010e1783": "No speech model matches.",
   "15cf1e5f6faf65ee": "No voice matches.",

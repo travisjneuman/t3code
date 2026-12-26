@@ -1600,8 +1600,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {environmentIcon}
       </SharedTooltipTrigger>
     );
+  const worktreePath = props.project?.isScratch
+    ? null
+    : checkoutThread.worktreePath?.trim() || null;
   // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
-  const compactBranch = checkoutThread.worktreePath?.trim() ? (
+  const compactBranch = worktreePath ? (
     <ThreadWorktreeIndicator thread={checkoutThread} />
   ) : checkoutThread.branch ? (
     <SharedTooltipTrigger
@@ -1618,10 +1621,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
     </SharedTooltipTrigger>
   ) : null;
-  const worktreeIndicator = <ThreadWorktreeIndicator thread={checkoutThread} />;
-  const branchName = checkoutThread.branch ? (
-    <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
+  const worktreeIndicator = worktreePath ? (
+    <ThreadWorktreeIndicator thread={checkoutThread} />
   ) : null;
+  const branchLabel =
+    checkoutThread.branch ||
+    (worktreePath
+      ? visibleGitStatus?.isRepo === false
+        ? formatWorktreePathForDisplay(worktreePath)
+        : gt`Detached HEAD`
+      : null);
+  const branchName = branchLabel ? <MiddleTruncate value={branchLabel} showTitle={false} /> : null;
   const providerIcon = (
     <SidebarProviderStack
       thread={thread}
@@ -1695,7 +1705,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         );
       case "branch":
-        if (!checkoutThread.branch) return null;
+        if (!checkoutThread.branch && !worktreePath) return null;
         return token.form === "compact" ? (
           compactBranch
         ) : (
@@ -2376,20 +2386,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {titleLineItems}
             </div>
           )}
-          {forkSlots.threadCardMeta && titleLine !== "bottom" ? ( // Fork add-on(core): the slot stands in for the meta line, never the title's line.
-            <forkSlots.threadCardMeta // Fork add-on(core)
-              thread={thread} // Fork add-on(core)
-              threadKey={threadKey} // Fork add-on(core)
-              subagentCount={props.subagentCount} // Fork add-on(subagent-tree)
-              environmentLabel={props.environmentLabel} // Fork add-on(core)
-              environmentMachine={props.environmentMachine} // Fork add-on(core)
-              terminalStatusIcon={terminalStatusIcon} // Fork add-on(core)
-              prBadge={prBadge} // Fork add-on(core)
-              providerStack={providerIcon} // Fork add-on(core)
-            /> // Fork add-on(core)
-          ) : ( // Fork add-on(core)
-            metaLine
-          ) /* Fork add-on(core) */}
+          {
+            forkSlots.threadCardMeta && titleLine !== "bottom" ? ( // Fork add-on(core): the slot stands in for the meta line, never the title's line.
+              <forkSlots.threadCardMeta // Fork add-on(core)
+                thread={thread} // Fork add-on(core)
+                threadKey={threadKey} // Fork add-on(core)
+                subagentCount={props.subagentCount} // Fork add-on(subagent-tree)
+                environmentLabel={props.environmentLabel} // Fork add-on(core)
+                environmentMachine={props.environmentMachine} // Fork add-on(core)
+                terminalStatusIcon={terminalStatusIcon} // Fork add-on(core)
+                prBadge={prBadge} // Fork add-on(core)
+                providerStack={providerIcon} // Fork add-on(core)
+              /> // Fork add-on(core)
+            ) : (
+              // Fork add-on(core)
+              metaLine
+            ) /* Fork add-on(core) */
+          }
         </div>
       </ThreadHoverCardTrigger>
     </li>
