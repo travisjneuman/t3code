@@ -22,9 +22,15 @@ type ExistingDatabaseResolution =
   | { readonly kind: "missing" }
   | { readonly kind: "error"; readonly reason: string };
 
+/** `untilRestart` as in `ServicePreflightResult`: false when a read failed, so a retry can pass. */
+interface LedgerProblem {
+  readonly reason: string;
+  readonly untilRestart: boolean;
+}
+
 type LedgerReadResult =
   | { readonly kind: "ok"; readonly forkRecorded: ReadonlyArray<ForkMigrationRow> }
-  | { readonly kind: "blocked"; readonly reason: string };
+  | ({ readonly kind: "blocked" } & LedgerProblem);
 
 /**
  * Resolves the live SQLite database that startup will open or import, distinguishing an existing
@@ -81,7 +87,10 @@ function resolveExistingDatabase(
 
 // Check raw rows before coercion or Map deduplication can hide malformed values
 // or duplicate V2 IDs. Preserve legacy and preview histories through ID 54.
-function validateUpstreamLedger(db: NodeSqlite.DatabaseSync, version: string): string | undefined {
+function validateUpstreamLedger(
+  db: NodeSqlite.DatabaseSync,
+  version: string,
+): LedgerProblem | undefined {
   try {
     const hasTable = db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
@@ -103,18 +112,27 @@ function validateUpstreamLedger(db: NodeSqlite.DatabaseSync, version: string): s
         row.name_type !== "text" ||
         typeof row.name !== "string"
       ) {
-        return `This database's upstream migration ledger (${UPSTREAM_MIGRATIONS_TABLE}) contains an invalid entry and cannot be verified for t3@${version}. Start the build that wrote it or repair the migration history before switching builds.`;
+        return {
+          reason: `This database's upstream migration ledger (${UPSTREAM_MIGRATIONS_TABLE}) contains an invalid entry and cannot be verified for t3@${version}. Start the build that wrote it or repair the migration history before switching builds.`,
+          untilRestart: true,
+        };
       }
       if (row.migration_id >= FIRST_V2_MIGRATION_ID) {
         if (seenV2Ids.has(row.migration_id)) {
-          return `This database's migration history (${UPSTREAM_MIGRATIONS_TABLE}) has a duplicate entry for ${row.migration_id}_${row.name}. Start the build that wrote it or repair the migration history before switching builds.`;
+          return {
+            reason: `This database's migration history (${UPSTREAM_MIGRATIONS_TABLE}) has a duplicate entry for ${row.migration_id}_${row.name}. Start the build that wrote it or repair the migration history before switching builds.`,
+            untilRestart: true,
+          };
         }
         seenV2Ids.add(row.migration_id);
       }
     }
     return undefined;
   } catch {
-    return `Could not read this database's upstream migration ledger (${UPSTREAM_MIGRATIONS_TABLE}) to confirm t3@${version} supports it.`;
+    return {
+      reason: `Could not read this database's upstream migration ledger (${UPSTREAM_MIGRATIONS_TABLE}) to confirm t3@${version} supports it.`,
+      untilRestart: false,
+    };
   }
 }
 
@@ -134,6 +152,7 @@ function readAndValidateLedgers(databasePath: string, version: string): LedgerRe
   } catch {
     return {
       kind: "blocked",
+      untilRestart: false,
       reason: `Could not read this database's fork migration ledger (${FORK_MIGRATIONS_TABLE}) to confirm t3@${version} supports it.`,
     };
   }
@@ -158,6 +177,7 @@ function readAndValidateLedgers(databasePath: string, version: string): LedgerRe
         ) {
           return {
             kind: "blocked",
+            untilRestart: true,
             reason: `Could not read this database's fork migration ledger (${FORK_MIGRATIONS_TABLE}) to confirm t3@${version} supports it.`,
           };
         }
@@ -167,13 +187,14 @@ function readAndValidateLedgers(databasePath: string, version: string): LedgerRe
 
     const upstreamBlocked = validateUpstreamLedger(db, version);
     if (upstreamBlocked !== undefined) {
-      return { kind: "blocked", reason: upstreamBlocked };
+      return { kind: "blocked", ...upstreamBlocked };
     }
 
     return { kind: "ok", forkRecorded };
   } catch {
     return {
       kind: "blocked",
+      untilRestart: false,
       reason: `Could not read this database's fork migration ledger (${FORK_MIGRATIONS_TABLE}) to confirm t3@${version} supports it.`,
     };
   } finally {
@@ -194,21 +215,36 @@ export function checkForkServicePreflight(input: {
   readonly upstreamLatest: number;
   readonly upstreamPreview: boolean;
   readonly rejectPendingMigrations?: boolean | undefined;
-}): { readonly status: "blocked"; readonly version: string; readonly reason: string } | undefined {
+}): ({ readonly status: "blocked"; readonly version: string } & LedgerProblem) | undefined {
   const existing = resolveExistingDatabase(input.databasePath);
   if (existing.kind === "error") {
-    return { status: "blocked", version: input.version, reason: existing.reason };
+    return {
+      status: "blocked",
+      version: input.version,
+      reason: existing.reason,
+      untilRestart: false,
+    };
   }
 
   let forkLatest = 0;
   if (existing.kind === "exists") {
     const ledgers = readAndValidateLedgers(existing.path, input.version);
     if (ledgers.kind === "blocked") {
-      return { status: "blocked", version: input.version, reason: ledgers.reason };
+      return {
+        status: "blocked",
+        version: input.version,
+        reason: ledgers.reason,
+        untilRestart: ledgers.untilRestart,
+      };
     }
     const forkCheck = checkForkMigrationHistory(ledgers.forkRecorded);
     if (forkCheck.reason !== undefined) {
-      return { status: "blocked", version: input.version, reason: forkCheck.reason };
+      return {
+        status: "blocked",
+        version: input.version,
+        reason: forkCheck.reason,
+        untilRestart: true,
+      };
     }
     forkLatest = forkCheck.latest;
   }
@@ -218,6 +254,7 @@ export function checkForkServicePreflight(input: {
       status: "blocked",
       version: input.version,
       reason: `Could not verify this database's upstream migration head (${String(input.upstreamLatest)}) for t3@${input.version}.`,
+      untilRestart: false,
     };
   }
 
@@ -253,6 +290,8 @@ export function checkForkServicePreflight(input: {
   return {
     status: "blocked",
     version: input.version,
+    // The Update queue can still install this release, so clients must keep offering it.
+    untilRestart: false,
     reason: [
       `Refusing direct service-install of t3@${input.version} over existing database ${databaseLabel} because it would run pending ${pending.join(" and ")} without a database backup.`,
       "Nothing was stopped or changed.",

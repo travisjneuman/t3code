@@ -1935,7 +1935,12 @@
         },
         {
           "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
-          "line": "import { APP_VERSION } from \"~/branding\";",
+          "line": "import { useRunningAppVersion } from \"~/state/desktopUpdate\";",
+          "why": "the target comes from the host release check"
+        },
+        {
+          "file": "apps/web/src/components/sidebar/useUpdateEverything.ts",
+          "line": "const appVersion = useRunningAppVersion();",
           "why": "the target comes from the host release check"
         },
         {

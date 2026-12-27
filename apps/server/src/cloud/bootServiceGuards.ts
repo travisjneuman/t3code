@@ -53,5 +53,5 @@ export function forkLauncherProtocolBlocked(launcherProtocol: number, version: s
     "From the fork checkout on the Mac, run `node scripts/tjn-hosts.ts service-install <host> --confirm-idle` (if database migrations are also pending over an existing database, `service-install` will refuse and point to the manual paired recovery steps in `docs/operations/fork-host-releases.md`).",
     `Without the fleet tool, on Linux or macOS run \`"${process.execPath}" service install\` on this machine.`,
   ].join(" ");
-  return { status: "blocked" as const, version, reason };
+  return { status: "blocked" as const, version, reason, untilRestart: true };
 }

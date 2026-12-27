@@ -3,7 +3,8 @@ import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environm
 import type { DesktopHostReleaseStatus } from "@t3tools/contracts/forkExports";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, useMessages } from "gt-react";
 
 import type { ServerUpdateOutcome } from "~/components/ServerUpdateAction";
@@ -50,15 +51,11 @@ const hostReleaseAtom = Atom.make(
         ? { _tag: "local-build-required" }
         : hostBuildLookup(await bridge.getStatus());
     },
-    catch: (error) => error,
-  }).pipe(
-    Effect.catch((error): Effect.Effect<HostBuildLookup> =>
-      Effect.succeed({
-        _tag: "failed",
-        reason: error instanceof Error ? error.message : "desktop host build status unavailable",
-      }),
-    ),
-  ),
+    catch: (error): HostBuildLookup => ({
+      _tag: "failed",
+      reason: error instanceof Error ? error.message : "desktop host build status unavailable",
+    }),
+  }).pipe(Effect.catch(Effect.succeed)),
 ).pipe(Atom.keepAlive, Atom.withLabel("local-fork-host-build"));
 
 /**
@@ -220,21 +217,22 @@ export function collectHostUpdateTargets(
     };
   }
   if (check?.status !== "failed") {
-    return { targets: [], skipped: [], following: [], retryBuild: false };
+    return { targets: [], skipped: [], hasRefusal: false, following: [], retryBuild: false };
   }
   const remote = machines
     .filter((machine) => !machine.hostedByThisApp)
     .map(({ environmentId, label }) => ({ environmentId, label }));
   if (localUpdatePending) {
-    return { targets: [], skipped: [], following: remote, retryBuild: false };
+    return { targets: [], skipped: [], hasRefusal: false, following: remote, retryBuild: false };
   }
   if (check.retryable && remote.length > 0) {
-    return { targets: [], skipped: [], following: remote, retryBuild: true };
+    return { targets: [], skipped: [], hasRefusal: false, following: remote, retryBuild: true };
   }
   const reason = checkFailure(check.reason, resolve);
   return {
     targets: [],
     skipped: remote.map((machine) => ({ ...machine, reason })),
+    hasRefusal: false,
     following: [],
     retryBuild: false,
   };
