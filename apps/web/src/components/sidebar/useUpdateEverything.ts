@@ -19,7 +19,7 @@ import {
   getProviderUpdateRunOutcome,
   type ProviderUpdateRunOutcome,
 } from "@t3tools/client-runtime/provider-update-all";
-import { useProviderUpdates } from "../ProviderUpdatesAction";
+import { useProviderUpdates, useUncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
 import {
   type ChannelSwitchRelease,
@@ -88,11 +88,13 @@ export function useUpdateEverything(
   const {
     targets: servers,
     skipped,
+    hasRefusal,
     following, // Fork add-on(host-releases): hosts this app's Update builds for.
     retryBuild, // Fork add-on(host-releases): Update rebuilds a failed host build first.
   } = channelSwitch
     ? {
         ...collectChannelSwitchTargets(machines, channelSwitch, resolve),
+        hasRefusal: false,
         following: [], // Fork add-on(host-releases)
         retryBuild: false, // Fork add-on(host-releases)
       }
@@ -110,6 +112,7 @@ export function useUpdateEverything(
   const providerUpdates = useProviderUpdates();
   // A track switch moves app and servers only; provider updates stay a separate choice.
   const providers = channelSwitch ? { machines: [], updateAll: async () => [] } : providerUpdates;
+  const uncheckedProvidersNote = useUncheckedProvidersNote();
   const updateServer = skippedAsFailed(useServerUpdate()); // Fork add-on(host-releases): skipped updates stay retryable.
   const stageServerUpdate = useAtomCommand(serverEnvironment.stageServerUpdate, {
     reportFailure: false,
@@ -131,10 +134,12 @@ export function useUpdateEverything(
 
   return {
     hasUpdates: servers.length > 0 || providers.machines.length > 0 || retryBuild, // Fork add-on(host-releases)
+    hasRefusedServer: hasRefusal,
     machines,
     ...view,
     ...(retryOnly ? { summary: resolve(msg("Rebuild and update the fork hosts")) } : {}), // Fork add-on(host-releases)
     restarts,
+    uncheckedProvidersNote: channelSwitch ? null : uncheckedProvidersNote,
     run: async ({
       downloadLocal,
       resolveInstallVersion,
