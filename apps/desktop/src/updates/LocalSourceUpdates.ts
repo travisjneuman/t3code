@@ -1642,6 +1642,16 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Stages the new files repair agents created; other new files may belong to another writer. */
+  const stageAgentCreated = Effect.fn("desktop.localSourceUpdates.stageAgentCreated")(function* (
+    repo: string,
+  ) {
+    const created = yield* Ref.get(agentCreatedRef);
+    for (const path of yield* listUntrackedPaths(repo)) {
+      if (created.has(path)) yield* gitMerge(repo, ["--literal-pathspecs", "add", "--", path]);
+    }
+  });
+
   /** Hands conflicts to the agent and returns the paths it left unresolved. */
   const resolveWithAgent = Effect.fn("desktop.localSourceUpdates.resolveWithAgent")(function* (
     repo: string,
@@ -1668,6 +1678,12 @@ const make = Effect.gen(function* () {
         repo,
         text._tag === "Some" ? ["add", "--", path] : ["rm", "--quiet", "--", path],
       );
+    }
+    // The agent also adapts files that merged cleanly. Left out of the merge commit, those edits
+    // make the next inspect refuse the checkout.
+    if (left.length === 0) {
+      yield* gitMerge(repo, ["add", "-u"]);
+      yield* stageAgentCreated(repo);
     }
     return left;
   });
@@ -2298,15 +2314,8 @@ const make = Effect.gen(function* () {
       Effect.andThen(fileSystem.remove(buildsDir, { recursive: true, force: true })),
       Effect.ignore,
     );
-    // Stashes tracked fixes and the files repair agents created; other new files may belong
-    // to another writer.
-    const stageAgentCreated = Effect.gen(function* () {
-      const created = yield* Ref.get(agentCreatedRef);
-      for (const path of yield* listUntrackedPaths(repo)) {
-        if (created.has(path)) yield* gitMerge(repo, ["--literal-pathspecs", "add", "--", path]);
-      }
-    });
-    const restoreCheckout = stageAgentCreated.pipe(
+    // Stashes tracked fixes and the files repair agents created.
+    const restoreCheckout = stageAgentCreated(repo).pipe(
       Effect.andThen(
         runChecked({
           operation: "build",

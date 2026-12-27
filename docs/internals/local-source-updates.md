@@ -87,7 +87,8 @@ that nightly built from `HEAD`, it reports that there is nothing to update. Othe
 it builds `HEAD` without merging.
 
 Post-repair and build-finalization staging uses `git add -u`, never blanket staging
-of untracked files. Conflict resolutions still stage only their explicit paths, and
+of untracked files. Once an agent settles every conflict, its edits to files that merged
+cleanly are staged the same way, so the merge commit holds all of them, and
 files added by Git's merge are already in the index. The only additional new files
 allowed are exact destinations of accepted `moved` dispositions and files that appeared
 while a repair agent ran (an agent often splits a reshaped module into a new file);
