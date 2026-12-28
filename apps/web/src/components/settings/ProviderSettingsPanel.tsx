@@ -132,7 +132,7 @@ import { ProviderSetupSection, useProviderProgramActions } from "./ProviderSetup
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { providerClients } from "./providerDriverMeta";
-import { useSearchableSetting } from "./settingsSearch";
+import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { CompactIdleThreadsRow } from "./SettingsPanels";
 import { durationToSeconds, PROVIDER_HEALTH_INTERVAL_STEP_SECONDS } from "./SettingsPanels.logic";
 import {
@@ -150,7 +150,8 @@ async function confirmProviderInstanceRemoval(
 ): Promise<boolean> {
   const { question, consequence } = providerInstanceRemovalPrompt(row, await getMessages());
   const confirmed = await settlePromise(() =>
-    ensureLocalApi().dialogs.confirm(`${question}\n${consequence}${alsoChanged}`, { // Fork add-on(all-environments-providers)
+    ensureLocalApi().dialogs.confirm(`${question}\n${consequence}${alsoChanged}`, {
+      // Fork add-on(all-environments-providers)
       variant: "destructive",
     }),
   );
@@ -377,6 +378,7 @@ export function EnvironmentProviderSettings({
   readonly readOnly?: boolean;
 }) {
   const resolveNow = useMessages();
+  const subsection = useSettingsSubsection();
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const registry = useContext(RegistryContext);
@@ -586,9 +588,11 @@ export function EnvironmentProviderSettings({
   );
 
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
-    const alsoChanged = alsoOn( // Fork add-on(all-environments-providers)
+    const alsoChanged = alsoOn(
+      // Fork add-on(all-environments-providers)
       mirror?.labelsWith(row.instanceId, row.driver), // Fork add-on(all-environments-providers)
-      (environments) => // Fork add-on(all-environments-providers)
+      (environments) =>
+        // Fork add-on(all-environments-providers)
         row.isDefault // Fork add-on(all-environments-providers)
           ? gt`It will also be reset on ${{ environments }}.` // Fork add-on(all-environments-providers)
           : gt`It will also be removed from ${{ environments }}.`, // Fork add-on(all-environments-providers)
@@ -658,7 +662,8 @@ export function EnvironmentProviderSettings({
   );
 
   // Fork add-on(all-environments-providers): the lead's own update, which also mirrors to the others.
-  const leadUpdateFor = (instanceId: ProviderInstanceId) => { // Fork add-on(all-environments-providers)
+  const leadUpdateFor = (instanceId: ProviderInstanceId) => {
+    // Fork add-on(all-environments-providers)
     const live = serverProviders.find((provider) => provider.instanceId === instanceId); // Fork add-on(all-environments-providers)
     return live && canUpdateProvider(live) && !isProviderUpdateActive(live) // Fork add-on(all-environments-providers)
       ? () => void runProviderUpdate(live) // Fork add-on(all-environments-providers)
@@ -827,15 +832,17 @@ export function EnvironmentProviderSettings({
                 className="@min-[48rem]/providers:h-full"
               >
                 <div className="space-y-6 py-4">
-                  {mirror ? ( // Fork add-on(all-environments-providers)
-                    <AllEnvironmentsProviderSummary // Fork add-on(all-environments-providers)
-                      mirror={mirror} // Fork add-on(all-environments-providers)
-                      instanceId={openRow.instanceId} // Fork add-on(all-environments-providers)
-                      driver={openRow.driver} // Fork add-on(all-environments-providers)
-                      readOnly={readOnly} // Fork add-on(all-environments-providers)
-                      onUpdateLead={leadUpdateFor(openRow.instanceId)} // Fork add-on(all-environments-providers)
-                    /> // Fork add-on(all-environments-providers)
-                  ) : null /* Fork add-on(all-environments-providers) */}
+                  {
+                    mirror ? ( // Fork add-on(all-environments-providers)
+                      <AllEnvironmentsProviderSummary // Fork add-on(all-environments-providers)
+                        mirror={mirror} // Fork add-on(all-environments-providers)
+                        instanceId={openRow.instanceId} // Fork add-on(all-environments-providers)
+                        driver={openRow.driver} // Fork add-on(all-environments-providers)
+                        readOnly={readOnly} // Fork add-on(all-environments-providers)
+                        onUpdateLead={leadUpdateFor(openRow.instanceId)} // Fork add-on(all-environments-providers)
+                      /> // Fork add-on(all-environments-providers)
+                    ) : null /* Fork add-on(all-environments-providers) */
+                  }
                   {renderOpenProvider(openRow)}
                 </div>
               </ScrollArea>
@@ -870,8 +877,7 @@ export function EnvironmentProviderSettings({
           readOnly={readOnly}
         />
       ) : null}
-
-      <SettingsSection title={gt`Advanced`}>
+      <SettingsSection {...subsection("providers-advanced")}>
         <SettingsRow
           {...searchableSetting("provider-auto-update")}
           settingKeys={["autoUpdateProviders"]}

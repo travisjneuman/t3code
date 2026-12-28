@@ -310,6 +310,19 @@ is configurable, because OAuth's issuer fixes it at 30 days. Keep the two in ste
 changes the OAuth grant. `stdio` wraps `runAcpMcpStdioBridge` and takes the token only from
 `T3_MCP_TOKEN`. User guide: [MCP hub](../user/mcp-hub.md).
 
+## Manual worktree deletion warning
+
+[`useThreadActions.ts`](../../apps/web/src/hooks/useThreadActions.ts) adds a `Fork add-on(core)`
+warning line to the manual `Delete the worktree too?` confirmation dialog (with its web-only
+translation key `b83017028381a162` in `apps/web/src/i18n/translations/*.json`). Confirming that
+dialog passes `force: true` to `removeWorktree`, which skips the dirty-file and submodule checks in
+[`worktreeRemoval.ts`](../../apps/server/src/vcs/worktreeRemoval.ts) and does not check detached
+HEAD commits, so it permanently deletes uncommitted, untracked, and ignored files (including `.env`)
+and may lose detached commits or submodule work. Default local workspaces, shared-worktree and
+scratch-project safeguards, automatic cleanup behavior, and the `force: true` removal flow remain
+unchanged. The warning stays after the question line without a trailing `?` so
+`resolveConfirmDialogCopy` keeps `Delete the worktree too?` as the dialog title.
+
 ## Marker exceptions
 
 - JSON: `package.json`, `apps/server/package.json`, `packages/client-runtime/package.json`,

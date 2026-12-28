@@ -313,6 +313,7 @@
         "apps/web/src/components/usage/UsagePage.tsx",
         "apps/web/src/contextMenuFallback.ts",
         "apps/web/src/hooks/useThreadActionMenu.ts",
+        "apps/web/src/hooks/useThreadActions.ts",
         "apps/web/src/routes/__root.tsx",
         "apps/web/src/routes/_chat.settings.archived.tsx",
         "docs/user/README.md",

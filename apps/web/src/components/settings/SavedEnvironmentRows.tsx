@@ -281,11 +281,17 @@ export function SavedBackendListRow({
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
   const routeCount = connectionRoutes(environment.entry).length;
+  const lastKnownVersion =
+    serverVersion === null ? null : gt`Last known host version ${{ version: serverVersion }}`;
   const subtitleText = [
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
-    enabled && serverVersion ? hostRowSubtitle(serverVersion, hostEnvironment) : null, // Fork add-on(host-releases): row facts.
+    enabled && serverVersion
+      ? isConnected
+        ? hostRowSubtitle(serverVersion, hostEnvironment)
+        : lastKnownVersion
+      : null, // Fork add-on(host-releases): row facts.
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -305,7 +311,7 @@ export function SavedBackendListRow({
         : gt`Switched off`
   }${
     versionMismatch
-      ? `\n${gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}`}`
+      ? `\n${isConnected ? gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}` : lastKnownVersion}`
       : ""
   }${hostRowTooltipFacts(hostEnvironment, releaseCheck)}`; // Fork add-on(host-releases): row facts.
 
@@ -567,14 +573,16 @@ export function SavedBackendListRow({
           ) : null}
           {isConnected && hostEnvironment?.capabilities.hostBackups === true ? ( // Fork add-on(host-backups)
             <MenuItem onClick={() => setBackupsOpen(true)} /* Fork add-on(host-backups) */>
-              <T>Backups…</T>{/* Fork add-on(host-backups) */}
+              <T>Backups…</T>
+              {/* Fork add-on(host-backups) */}
             </MenuItem> // Fork add-on(host-backups)
           ) : /* Fork add-on(host-backups) */ null}
           {isConnected && // Fork add-on(remote-pairing)
           pairingEndpoint !== null && // Fork add-on(remote-pairing)
           readEnvironmentScope(environmentId, AuthAccessWriteScope) ? ( // Fork add-on(remote-pairing)
             <MenuItem onClick={() => setPairingOpen(true)} /* Fork add-on(remote-pairing) */>
-              <T>Pair a device…</T>{/* Fork add-on(remote-pairing) */}
+              <T>Pair a device…</T>
+              {/* Fork add-on(remote-pairing) */}
             </MenuItem> // Fork add-on(remote-pairing)
           ) : /* Fork add-on(remote-pairing) */ null}
           <MenuSeparator />

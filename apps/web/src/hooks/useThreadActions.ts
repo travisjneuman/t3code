@@ -755,6 +755,11 @@ export function useThreadActions() {
             displayWorktreePath ?? orphanedWorktreePath,
             "",
             m(msg("Delete the worktree too?")),
+            m(
+              msg(
+                "This permanently deletes uncommitted, untracked, and ignored files (including .env), and may lose detached commits or submodule work.",
+              ),
+            ), // Fork add-on(core): manual worktree removal passes force: true.
           ].join("\n"),
           { variant: "destructive" },
         ),
