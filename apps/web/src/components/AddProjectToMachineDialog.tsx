@@ -6,8 +6,10 @@ import {
   getAddProjectInitialQuery,
   getCloneDestinationPath,
   getCloneDirectoryPath,
+  projectPathWhitespaceMessage,
   projectSubdirectory,
 } from "@t3tools/client-runtime/operations/projects";
+import { hasUnrepresentableProjectPathWhitespace } from "@t3tools/client-runtime/state/projects";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
@@ -49,6 +51,7 @@ import { holdProjectCloneToasts, silenceProjectCloneToasts } from "../state/proj
 import { projectEnvironment } from "../state/projects";
 import { useDebouncedValue } from "../state/queries";
 import { useEnvironmentQuery } from "../state/query";
+import { getEnvironmentBrowsePlatform } from "./CommandPalette.logic";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -259,11 +262,19 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
 
   const submit = async () => {
     if (!project || !target || submitting) return;
-    if (folderPath.trim().length === 0) {
-      // Fork add-on(existing-checkout)
-      setError(gt`Choose a folder on the other machine.`); // Fork add-on(existing-checkout)
-      return; // Fork add-on(existing-checkout)
-    } // Fork add-on(existing-checkout)
+    if (folderPath.trim().length === 0 /* Fork add-on(existing-checkout) */) {
+      setError(gt`Choose a folder on the other machine.`);
+      return;
+    }
+    if (
+      hasUnrepresentableProjectPathWhitespace(
+        folderPath.trim(), // Fork add-on(existing-checkout)
+        getEnvironmentBrowsePlatform(targetEnvironment?.serverConfig?.environment.platform.os),
+      )
+    ) {
+      setError(m(projectPathWhitespaceMessage));
+      return;
+    }
     setSubmitting(true);
     setError(null);
     const requestedId = newProjectId();
