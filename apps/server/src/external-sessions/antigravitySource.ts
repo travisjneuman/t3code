@@ -1,38 +1,55 @@
 /**
  * Antigravity conversations across App, IDE, CLI, Backup, and custom homes
- * (`~/.gemini/antigravity.../conversation_summaries.db`), including subagents.
+ * (`~/.gemini/antigravity.../conversation_summaries.db`), with live JSONL
+ * transcripts from `brain/<id>/.system_generated/logs/transcript.jsonl`.
  *
  * @module external-sessions/antigravitySource
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous transcript checks inside ExternalSessionSource factory.
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- pure synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
+import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import {
   asCount,
+  asRecord,
   asString,
+  clipMessage,
   type ExternalSessionInfo,
   type ExternalSessionSource,
   firstLine,
+  isoTimestamp,
+  parseJsonObject,
   resolveHomeDirs,
   sessionDetails,
   timestampMs,
+  toolLine,
 } from "./ExternalSessionSource.ts";
 import { makeAntigravityUsage } from "./antigravityInsights.ts";
 
 const DATABASE = "conversation_summaries.db";
+const TRANSCRIPT_FILE = "transcript.jsonl";
 const MAX_ROWS = 250;
+const FIRST_LINE_READ_BYTES = 8 * 1024;
 
 interface AntigravityRootSpec {
   readonly root: string;
   readonly database: string;
+  readonly brainDir: string;
   readonly conversationsDir: string;
   readonly origin: string;
+}
+
+interface StoredAntigravityEntry {
+  readonly info: ExternalSessionInfo;
+  readonly transcriptPath: string | null;
 }
 
 const firstWorkspace = (value: unknown): string | null => {
@@ -45,22 +62,146 @@ const firstWorkspace = (value: unknown): string | null => {
   }
 };
 
-const readSummaries = (path: string, baseOrigin: string): ReadonlyArray<ExternalSessionInfo> => {
+const extractUserRequestText = (raw: string): string => {
+  const userReq = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(raw);
+  if (userReq?.[1] !== undefined) return userReq[1].trim();
+  const sysContent =
+    /<SYSTEM_MESSAGE>[\s\S]*?\bcontent=([\s\S]*?)(?:\s*<\/SYSTEM_MESSAGE>|$)/i.exec(raw);
+  if (sysContent?.[1] !== undefined) return sysContent[1].trim();
+  return raw
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, "")
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, "")
+    .trim();
+};
+
+const readFirstPromptTitle = (transcriptPath: string): string | null => {
+  let fd: number | undefined;
+  try {
+    fd = NodeFS.openSync(transcriptPath, "r");
+    const buf = Buffer.alloc(FIRST_LINE_READ_BYTES);
+    const bytesRead = NodeFS.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return null;
+    const chunk = buf.toString("utf8", 0, bytesRead);
+    const nl = chunk.indexOf("\n");
+    const line = nl === -1 ? chunk : chunk.slice(0, nl);
+    const record = parseJsonObject(line);
+    const content = asString(record?.content);
+    if (content === null) return null;
+    const cleaned = extractUserRequestText(content);
+    const title = firstLine(cleaned);
+    return title === "" ? null : title;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // Ignore close failures on read-only transcript probe.
+      }
+    }
+  }
+};
+
+const formatToolArg = (args: unknown): string | null => {
+  const record = asRecord(args);
+  if (record === null) return null;
+  for (const key of ["CommandLine", "Path", "Role", "query", "focus", "toolSummary"]) {
+    const raw = asString(record[key]);
+    if (raw !== null) return raw.replace(/^"|"$/g, "");
+  }
+  const firstVal = Object.values(record).find((v) => typeof v === "string" && v.trim() !== "");
+  return typeof firstVal === "string" ? firstVal.replace(/^"|"$/g, "") : null;
+};
+
+const parseTranscriptLine = (line: string): ReadonlyArray<ExternalSessionMessage> => {
+  const record = parseJsonObject(line);
+  if (record === null) return [];
+  const stepIndex = asCount(record.step_index) ?? 0;
+  const type = asString(record.type) ?? "";
+  const createdAt = isoTimestamp(record.created_at);
+
+  if (type === "USER_INPUT") {
+    const content = asString(record.content);
+    if (content === null) return [];
+    const cleaned = extractUserRequestText(content);
+    if (cleaned === "") return [];
+    return [
+      {
+        id: `ag-user:${stepIndex}`,
+        role: "user",
+        text: clipMessage(cleaned),
+        createdAt,
+      },
+    ];
+  }
+
+  if (type === "SYSTEM_MESSAGE" && stepIndex === 0) {
+    const content = asString(record.content);
+    if (content === null) return [];
+    const cleaned = extractUserRequestText(content);
+    if (cleaned === "") return [];
+    return [
+      {
+        id: `ag-brief:${stepIndex}`,
+        role: "user",
+        text: clipMessage(cleaned),
+        createdAt,
+      },
+    ];
+  }
+
+  if (type === "PLANNER_RESPONSE") {
+    const out: Array<ExternalSessionMessage> = [];
+    const content = asString(record.content);
+    if (content !== null && content.trim() !== "") {
+      out.push({
+        id: `ag-assistant:${stepIndex}`,
+        role: "assistant",
+        text: clipMessage(content.trim()),
+        createdAt,
+      });
+    }
+    const calls = Array.isArray(record.tool_calls) ? record.tool_calls : [];
+    for (let idx = 0; idx < calls.length; idx += 1) {
+      const call = asRecord(calls[idx]);
+      const name = asString(call?.name);
+      if (name === null) continue;
+      const summary = toolLine(name, formatToolArg(call?.args));
+      out.push({
+        id: `ag-tool:${stepIndex}:${idx}`,
+        role: "tool",
+        text: clipMessage(summary),
+        createdAt,
+      });
+    }
+    return out;
+  }
+
+  return [];
+};
+
+const readRootEntries = (
+  spec: AntigravityRootSpec,
+  titleCache: Map<string, string>,
+): ReadonlyArray<{ readonly sessionPath: string; readonly entry: StoredAntigravityEntry }> => {
   let database: NodeSqlite.DatabaseSync | undefined;
   try {
-    database = new NodeSqlite.DatabaseSync(path, { readOnly: true });
+    database = new NodeSqlite.DatabaseSync(spec.database, { readOnly: true });
     // Antigravity owns the writer; never wait on it.
     database.exec("PRAGMA busy_timeout = 100");
     const rows = database
       .prepare(
-        `SELECT conversation_id, title, preview, last_modified_time, last_user_input_time,
-                workspace_uris, status, step_count, nesting_depth
-           FROM conversation_summaries
-          ORDER BY COALESCE(last_user_input_time, last_modified_time) DESC
+        `SELECT c.conversation_id, c.title, c.preview, c.last_modified_time,
+                c.last_user_input_time, c.workspace_uris, c.status, c.step_count,
+                c.nesting_depth, p.title AS parent_title
+           FROM conversation_summaries c
+           LEFT JOIN conversation_summaries p ON p.conversation_id = c.parent_conversation_id
+          ORDER BY COALESCE(c.last_user_input_time, c.last_modified_time) DESC
           LIMIT ${MAX_ROWS}`,
       )
       .all();
-    const infos: Array<ExternalSessionInfo> = [];
+    const out: Array<{ readonly sessionPath: string; readonly entry: StoredAntigravityEntry }> = [];
     for (const row of rows) {
       const id = asString(row.conversation_id);
       if (id === null) continue;
@@ -70,19 +211,52 @@ const readSummaries = (path: string, baseOrigin: string): ReadonlyArray<External
       );
       const status = asString(row.status) ?? "";
       const nestingDepth = asCount(row.nesting_depth) ?? 0;
-      const origin = nestingDepth > 0 ? `${baseOrigin} · Subagent` : baseOrigin;
-      infos.push({
+      const origin = nestingDepth > 0 ? `${spec.origin} · Subagent` : spec.origin;
+      const candidateTx = NodePath.join(
+        spec.brainDir,
         id,
-        title: firstLine(asString(row.title) ?? asString(row.preview) ?? "Untitled conversation"),
+        ".system_generated",
+        "logs",
+        TRANSCRIPT_FILE,
+      );
+      const hasTranscript = NodeFS.existsSync(candidateTx);
+      const transcriptPath = hasTranscript ? candidateTx : null;
+      const rawTitle = asString(row.title) ?? asString(row.preview);
+      let resolvedTitle = rawTitle === null ? "" : firstLine(rawTitle);
+      if (resolvedTitle === "" && transcriptPath !== null) {
+        const cached = titleCache.get(id);
+        if (cached !== undefined) {
+          resolvedTitle = cached;
+        } else {
+          const derived = readFirstPromptTitle(transcriptPath);
+          if (derived !== null) {
+            if (titleCache.size > 2_000) titleCache.clear();
+            titleCache.set(id, derived);
+            resolvedTitle = derived;
+          }
+        }
+      }
+      if (resolvedTitle === "") {
+        const parentTitle = asString(row.parent_title);
+        resolvedTitle =
+          parentTitle !== null && nestingDepth > 0
+            ? `Subagent · ${firstLine(parentTitle)}`
+            : "Untitled conversation";
+      }
+      const info: ExternalSessionInfo = {
+        id,
+        title: resolvedTitle,
         cwd: firstWorkspace(row.workspace_uris),
         model: null,
         origin,
         updatedAtMs,
         busy: status.includes("RUNNING"),
         details: sessionDetails(id, { stepCount: asCount(row.step_count) }),
-      });
+      };
+      const sessionPath = transcriptPath ?? `${spec.database}#${id}`;
+      out.push({ sessionPath, entry: { info, transcriptPath } });
     }
-    return infos;
+    return out;
   } catch {
     return [];
   } finally {
@@ -104,6 +278,7 @@ export const makeAntigravitySource = (): ExternalSessionSource => {
     rootByPath.set(root, {
       root,
       database: NodePath.join(root, DATABASE),
+      brainDir: NodePath.join(root, "brain"),
       conversationsDir: NodePath.join(root, "conversations"),
       origin,
     });
@@ -113,41 +288,54 @@ export const makeAntigravitySource = (): ExternalSessionSource => {
       rootByPath.set(custom, {
         root: custom,
         database: NodePath.join(custom, DATABASE),
+        brainDir: NodePath.join(custom, "brain"),
         conversationsDir: NodePath.join(custom, "conversations"),
         origin: "App",
       });
     }
   }
   const specs = [...rootByPath.values()];
-  const specByDatabase = new Map(specs.map((spec) => [spec.database, spec]));
   const usage = makeAntigravityUsage(specs.map((spec) => spec.conversationsDir));
+  const entriesByPath = new Map<string, StoredAntigravityEntry>();
+  const titleCache = new Map<string, string>();
+
+  const reloadRoot = (spec: AntigravityRootSpec): ReadonlyArray<string> => {
+    const items = readRootEntries(spec, titleCache);
+    const paths: Array<string> = [];
+    for (const { sessionPath, entry } of items) {
+      entriesByPath.set(sessionPath, entry);
+      paths.push(sessionPath);
+    }
+    return paths;
+  };
 
   return {
     driver: ProviderDriverKind.make("antigravity"),
     roots: specs.map((spec) => ({ path: spec.root, recursive: false })),
+    writesHeldOpen: true,
     sessionPathsFor: (changed) => {
       const parent = NodePath.dirname(changed);
       const spec = rootByPath.get(parent);
-      return Effect.succeed(
-        spec !== undefined && NodePath.basename(changed).startsWith(DATABASE)
-          ? [spec.database]
-          : [],
-      );
+      if (spec !== undefined && NodePath.basename(changed).startsWith(DATABASE)) {
+        return Effect.succeed(reloadRoot(spec));
+      }
+      if (NodePath.basename(changed) === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
+        return Effect.succeed([changed]);
+      }
+      return Effect.succeed([]);
     },
-    discover: () => Effect.succeed(specs.map((spec) => spec.database)),
-    summarize: Effect.fn("AntigravitySource.summarize")(function* (path) {
-      const spec = specByDatabase.get(path);
-      const infos = readSummaries(path, spec?.origin ?? "CLI");
+    discover: () => Effect.succeed(specs.flatMap(reloadRoot)),
+    summarize: Effect.fn("AntigravitySource.summarize")(function* (sessionPath) {
+      const entry = entriesByPath.get(sessionPath);
+      if (entry === undefined) return [];
+      const { info } = entry;
       // The summary database names no model; the conversation's own does.
-      // Only a new idle conversation triggers a decode here.
-      if (infos.some((info) => !info.busy && !usage.attempted(info.id))) yield* usage.refresh;
-      return infos.map((info) => {
-        const model = usage.model(info.id);
-        return model === null ? info : { ...info, model };
-      });
+      if (!info.busy && !usage.attempted(info.id)) yield* usage.refresh;
+      const model = usage.model(info.id);
+      return [model === null ? info : { ...info, model }];
     }),
-    transcriptPath: () => null,
+    transcriptPath: (sessionPath) => entriesByPath.get(sessionPath)?.transcriptPath ?? null,
     readInsights: usage.readInsights,
-    createParser: () => ({ push: () => [] }),
+    createParser: () => ({ push: parseTranscriptLine }),
   };
 };
