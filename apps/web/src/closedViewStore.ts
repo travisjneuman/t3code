@@ -10,7 +10,6 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
 import { createMemoryStorage, resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
-import { isRemoteAppPanelSurface } from "./remote-apps/panel/remoteAppPanelSurface"; // Fork add-on(web-apps)
 import { decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";
 
 export type ClosedView =
@@ -118,8 +117,6 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         typeof surface.runId === "string" &&
         typeof surface.title === "string"
       );
-    case "remote-app": // Fork add-on(web-apps)
-      return isRemoteAppPanelSurface(surface); // Fork add-on(web-apps)
     default:
       return false;
   }

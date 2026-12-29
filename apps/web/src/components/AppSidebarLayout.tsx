@@ -66,7 +66,6 @@ import {
   useSidebar,
   useSidebarVisibility,
 } from "./ui/sidebar";
-import { RemoteAppTitlebar } from "../remote-apps/RemoteAppTitlebar"; // Fork add-on(web-apps)
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
@@ -521,7 +520,6 @@ export function AppSidebarLayout({
           </>
         ) : null}
         {children}
-        <RemoteAppTitlebar /> {/* Fork add-on(web-apps) */}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
         <SidebarControl showSidebar={showSidebar} />

@@ -15,10 +15,9 @@ export interface RepairAgent {
   readonly effort: string;
 }
 
-/** Pi on the Anthropic API key first (spends credit), then Claude Code's sign-in, then OpenAI. */
+/** Pi on the Anthropic API key first (spends credit), then OpenAI. */
 export const DEFAULT_REPAIR_AGENTS = [
   "pi anthropic/claude-opus-5-6 medium",
-  "claude claude-opus-5-6 high",
   "pi openai/gpt-6.2-sol medium",
 ].join("\n");
 

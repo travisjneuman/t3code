@@ -1761,7 +1761,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   const foregroundResubscriptions = Option.match(wakeups, {
     onNone: () => Stream.never,
     onSome: (service) =>
-      service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+      service.changes.pipe(
+        Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
+        Stream.filterEffect(() => // Fork add-on(serve-efficiency)
+          SubscriptionRef.get(state).pipe( // Fork add-on(serve-efficiency)
+            Effect.map((current) => current.status !== "live" || Option.isSome(current.error)), // Fork add-on(serve-efficiency)
+          ), // Fork add-on(serve-efficiency)
+        ), // Fork add-on(serve-efficiency)
+      ),
   });
 
   // Only the first subscription after a warm live resume keeps the retained

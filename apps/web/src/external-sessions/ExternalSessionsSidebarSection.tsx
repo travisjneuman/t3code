@@ -1024,7 +1024,6 @@ export function ExternalSessionsSidebarSection() {
   const rowProps = {
     activeKey,
     selectedKeys: selection.keys,
-    nowMinute,
     onClick: handleRowClick,
     onContextMenu: handleRowContextMenu,
   };
@@ -1083,7 +1082,6 @@ function ExternalSessionRows(props: {
   entries: ReadonlyArray<ExternalSessionEntry>;
   activeKey: string | null;
   selectedKeys: ReadonlySet<string>;
-  nowMinute: string;
   onClick: (entry: ExternalSessionEntry, event: MouseEvent) => void;
   onContextMenu: (entry: ExternalSessionEntry, position: MenuPosition) => void;
 }) {
@@ -1098,7 +1096,6 @@ function ExternalSessionRows(props: {
             entry={entry}
             isActive={props.activeKey === key}
             isSelected={props.selectedKeys.has(key)}
-            nowMinute={props.nowMinute}
             onClick={props.onClick}
             onContextMenu={props.onContextMenu}
           />
@@ -1108,19 +1105,21 @@ function ExternalSessionRows(props: {
   );
 }
 
+function ExternalSessionHoverActivity(props: { session: ExternalSessionSummary }) {
+  const { session } = props;
+  const nowMinute = useNowMinute();
+  const now = Date.parse(`${nowMinute}Z`);
+  const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, mSource, now)}`;
+  const activity =
+    session.liveness === "idle" ? `${LIVENESS_LABEL.idle} · ${lastActive.toLowerCase()}` : lastActive;
+  return <div className="min-w-0 truncate text-foreground/75">{activity}</div>;
+}
+
 /** The thread rows' hover card, for a session: where it runs, its folder and how recently it moved. */
-function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry; nowMinute: string }) {
+function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry }) {
   const { environmentLabel, session } = props.entry;
   const model = shortModelLabel(session.model);
   const origin = externalSessionOriginLabel(session);
-  const now = Date.parse(`${props.nowMinute}Z`);
-  const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, mSource, now)}`;
-  const activity =
-    session.liveness === "running"
-      ? LIVENESS_LABEL.running
-      : session.liveness === "idle"
-        ? `${LIVENESS_LABEL.idle} · ${lastActive.toLowerCase()}`
-        : lastActive;
   return (
     <ThreadHoverCardPopup side="right" align="start" sideOffset={4}>
       <ThreadHoverCard title={externalSessionTitle(session)}>
@@ -1148,11 +1147,16 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry; nowMinut
         ) : null}
         <div className="flex min-w-0 items-center gap-2">
           {session.liveness === "running" ? (
-            <CircleDashedIcon className="size-3 shrink-0 text-info-foreground" />
+            <>
+              <CircleDashedIcon className="size-3 shrink-0 text-info-foreground" />
+              <div className="min-w-0 truncate text-foreground/75">{LIVENESS_LABEL.running}</div>
+            </>
           ) : (
-            <ClockIcon className="size-3 shrink-0 stroke-muted-foreground" />
+            <>
+              <ClockIcon className="size-3 shrink-0 stroke-muted-foreground" />
+              <ExternalSessionHoverActivity session={session} />
+            </>
           )}
-          <div className="min-w-0 truncate text-foreground/75">{activity}</div>
         </div>
       </ThreadHoverCard>
     </ThreadHoverCardPopup>
@@ -1164,6 +1168,15 @@ function compactTimeLabel(iso: string, nowMinute: string): string {
   const label = formatRelativeTimeLabel(iso, mSource, Date.parse(`${nowMinute}Z`));
   if (label === "just now") return "now";
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
+}
+
+function ExternalSessionAgeLabel(props: { updatedAt: string }) {
+  const nowMinute = useNowMinute();
+  return (
+    <span className="shrink-0 tabular-nums text-secondary-label">
+      {compactTimeLabel(props.updatedAt, nowMinute)}
+    </span>
+  );
 }
 
 /** What a screen reader hears for a session row. */
@@ -1184,14 +1197,11 @@ function sessionRowLabel({ environmentLabel, session }: ExternalSessionEntry): s
  * One external session on a single line: harness icon, title, its host while
  * more than one is connected, then its age or a running spinner. Sessions that
  * are not running or idle recede the way settled threads do; the hover card holds the folder, model and machine.
- * `nowMinute` only exists to refresh the age once a minute; the other props
- * keep their identity across unrelated pushes.
  */
 const ExternalSessionLine = memo(function ExternalSessionLine(props: {
   entry: ExternalSessionEntry;
   isActive: boolean;
   isSelected: boolean;
-  nowMinute: string;
   onClick: (entry: ExternalSessionEntry, event: MouseEvent) => void;
   onContextMenu: (entry: ExternalSessionEntry, position: MenuPosition) => void;
 }) {
@@ -1244,12 +1254,10 @@ const ExternalSessionLine = memo(function ExternalSessionLine(props: {
               className={cn(AGENT_LINE_ICON_CLASS, "text-info-foreground")}
             />
           ) : (
-            <span className="shrink-0 tabular-nums text-secondary-label">
-              {compactTimeLabel(session.updatedAt, props.nowMinute)}
-            </span>
+            <ExternalSessionAgeLabel updatedAt={session.updatedAt} />
           )}
         </TooltipTrigger>
-        <ExternalSessionHoverCard entry={props.entry} nowMinute={props.nowMinute} />
+        <ExternalSessionHoverCard entry={props.entry} />
       </Tooltip>
     </li>
   );

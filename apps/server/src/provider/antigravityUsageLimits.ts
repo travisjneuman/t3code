@@ -158,8 +158,8 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
-  /** The real home, whose CLI sign-in the instance falls back to without a token file of its own. */
-  readonly userHome: string;
+  /** The real home, whose CLI sign-in the instance falls back to without a token file of its own. */ // Fork add-on(provider-runtime-updates)
+  readonly userHome?: string; // Fork add-on(provider-runtime-updates)
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly environment: NodeJS.ProcessEnv;
   /** The executable sessions use, held for the duration of the read. */
@@ -169,6 +169,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     Scope.Scope
   >;
 }) {
+  const _userHome = input.userHome ?? input.environment.HOME ?? (yield* HostProcess.HomeDirectory); // Fork add-on(provider-runtime-updates)
   const fs = yield* FileSystem.FileSystem;
   const digest = yield* Digest.Digest;
   const path = yield* Path.Path;

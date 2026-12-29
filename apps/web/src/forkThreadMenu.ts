@@ -1,19 +1,13 @@
 /**
  * The fork's thread action menu items, added to both thread menus (sidebar
- * row and chat header) through one hook each: Export, Save to notes, the
- * ways back for continued threads, and Open comparison. Fork add-on.
+ * row and chat header) through one hook each: Export, Save to notes, and the
+ * ways back for continued threads. Fork add-on.
  *
  * @module forkThreadMenu
  */
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
-import {
-  type CompareThreadMenuId,
-  isCompareThreadMenuId,
-  openComparisonOf,
-  withCompareMenuItem,
-} from "./compare-agents/compareThreadMenu";
 import {
   handBackThread,
   isHandBackMenuId,
@@ -35,21 +29,14 @@ import {
 import { buildSidebarThreadMenuItems } from "./components/threadActionMenu.logic";
 import type { AppRouter } from "./router";
 
-export type ForkThreadMenuId =
-  | ThreadExportMenuId
-  | SaveToNotesMenuId
-  | HandBackMenuId
-  | CompareThreadMenuId;
+export type ForkThreadMenuId = ThreadExportMenuId | SaveToNotesMenuId | HandBackMenuId;
 
 export const withForkThreadMenuItems = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
   thread: Parameters<typeof withHandBackMenuItem>[1],
 ): ReadonlyArray<ContextMenuItem<T | ForkThreadMenuId>> =>
-  withCompareMenuItem(
-    withHandBackMenuItem(
-      withSaveToNotesMenuItem(withExportMenuItem(items), thread.environmentId),
-      thread,
-    ),
+  withHandBackMenuItem(
+    withSaveToNotesMenuItem(withExportMenuItem(items), thread.environmentId),
     thread,
   );
 
@@ -64,18 +51,14 @@ export const forkSidebarThreadMenuBuilder =
     withForkThreadMenuItems(buildSidebarThreadMenuItems(...args), thread);
 
 export const isForkThreadMenuId = (value: string | null): value is ForkThreadMenuId =>
-  isExportMenuId(value) ||
-  isSaveToNotesMenuId(value) ||
-  isHandBackMenuId(value) ||
-  isCompareThreadMenuId(value);
+  isExportMenuId(value) || isSaveToNotesMenuId(value) || isHandBackMenuId(value);
 
 export const runForkThreadMenuItem = (
   threadRef: ScopedThreadRef,
   menuId: ForkThreadMenuId,
-  router: Pick<AppRouter, "navigate">,
+  _router?: Pick<AppRouter, "navigate">,
 ): Promise<void> => {
   if (isExportMenuId(menuId)) return exportThread(threadRef, menuId);
   if (isSaveToNotesMenuId(menuId)) return saveThreadToNotes(threadRef, menuId);
-  if (isCompareThreadMenuId(menuId)) return openComparisonOf(router, threadRef);
   return handBackThread(threadRef, menuId);
 };

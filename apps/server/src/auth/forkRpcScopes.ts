@@ -6,13 +6,11 @@
 // fork-addons:begin
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth"; // Fork add-on(session-search,thread-export)
 import {
-  COMPARE_AGENTS_RPC_SCOPES, // Fork add-on(compare-agents)
   EXISTING_CHECKOUT_RPC_SCOPES, // Fork add-on(existing-checkout)
   EXTERNAL_SESSIONS_RPC_SCOPES, // Fork add-on(other-agents)
   HERMES_SESSIONS_RPC_SCOPES, // Fork add-on(hermes)
   HOST_BACKUPS_RPC_SCOPES, // Fork add-on(host-backups)
   MAINTENANCE_QUEUE_RPC_SCOPES, // Fork add-on(maintenance-queue)
-  OPENBOT_SESSIONS_RPC_SCOPES, // Fork add-on(openbot)
   SAVE_TO_NOTES_RPC_SCOPES, // Fork add-on(save-to-notes)
   SESSION_SEARCH_WS_METHODS, // Fork add-on(session-search)
   THREAD_EXPORT_WS_METHODS, // Fork add-on(thread-export)
@@ -24,9 +22,7 @@ export const FORK_RPC_REQUIRED_SCOPES = {
   [SESSION_SEARCH_WS_METHODS.search]: AuthOrchestrationReadScope, // Fork add-on(session-search)
   [THREAD_EXPORT_WS_METHODS.export]: AuthOrchestrationReadScope, // Fork add-on(thread-export)
   ...SAVE_TO_NOTES_RPC_SCOPES, // Fork add-on(save-to-notes)
-  ...COMPARE_AGENTS_RPC_SCOPES, // Fork add-on(compare-agents)
   ...HERMES_SESSIONS_RPC_SCOPES, // Fork add-on(hermes)
-  ...OPENBOT_SESSIONS_RPC_SCOPES, // Fork add-on(openbot)
   ...MAINTENANCE_QUEUE_RPC_SCOPES, // Fork add-on(maintenance-queue)
   ...HOST_BACKUPS_RPC_SCOPES, // Fork add-on(host-backups)
   ...EXISTING_CHECKOUT_RPC_SCOPES, // Fork add-on(existing-checkout)

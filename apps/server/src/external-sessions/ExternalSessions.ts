@@ -79,6 +79,7 @@ import {
   statMtimeMs,
 } from "./ExternalSessionSource.ts";
 import { makeGrokSource } from "./grokSource.ts";
+import { makeOpenBotSource } from "./openbotSource.ts";
 import { makePiSource } from "./piSource.ts";
 import { findSessionPaths } from "./sessionHistory.ts";
 import { makeSessionOutputsReader, readsSessionOutputs } from "./sessionOutputs.ts";
@@ -246,13 +247,21 @@ interface Registry {
 
 const sessionKey = (source: ExternalSessionSource, id: string) => `${source.driver}:${id}`;
 
-// Whole milliseconds, as `updatedAt` carries them, so a cursor read back from
-// the wire lands exactly where its session sorts.
-const listedMs = (entry: Entry) => Math.trunc(entry.info.updatedAtMs);
+const MINUTE_MS = 60 * 1000;
+
+// Whole milliseconds as `updatedAt` carries them: floored to the minute while
+// running so live writes don't churn the list every second, and exact otherwise.
+const displayedUpdatedAtMs = (entry: Entry, now: number) => {
+  const ms = Math.trunc(entry.info.updatedAtMs);
+  return liveness(entry.info, now) === "running" ? Math.floor(ms / MINUTE_MS) * MINUTE_MS : ms;
+};
 
 /** List order: newest first, then by key so equal times keep a stable order for paging. */
-const listOrder = ([leftKey, left]: [string, Entry], [rightKey, right]: [string, Entry]) =>
-  listedMs(right) - listedMs(left) || (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0);
+const listOrder =
+  (now: number) =>
+  ([leftKey, left]: [string, Entry], [rightKey, right]: [string, Entry]) =>
+    displayedUpdatedAtMs(right, now) - displayedUpdatedAtMs(left, now) ||
+    (leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0);
 
 const wireBytes = (message: ExternalSessionMessage) => Buffer.byteLength(JSON.stringify(message));
 
@@ -380,6 +389,7 @@ const make = Effect.gen(function* () {
     makeGrokSource(),
     makePiSource(),
     makeAntigravitySource(),
+    makeOpenBotSource({ stateDir: config.stateDir }),
   ];
   // Runs for the server's lifetime, apart from the listing's watchers.
   const sync = yield* ExternalSessionSync.make((driver) => {
@@ -439,10 +449,18 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => new Set<string>()),
     );
   const readProviderThreadOwned = sql<{ readonly native_id: string | null }>`
-    SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native_id
+    SELECT
+      CASE
+        WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+      END AS native_id
     FROM orchestration_v2_projection_provider_threads p
     LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
-    WHERE json_valid(p.payload_json) AND t.deleted_at IS NULL
+    WHERE (
+      CASE
+        WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+      END
+    ) IS NOT NULL
+      AND t.deleted_at IS NULL
       AND NOT (p.thread_id LIKE 'import:%' AND t.archived_at IS NOT NULL)
   `.pipe(
     Effect.map((rows) => {
@@ -488,7 +506,7 @@ const make = Effect.gen(function* () {
       title: entry.info.title,
       cwd: entry.info.cwd,
       model: entry.info.model,
-      updatedAt: new Date(entry.info.updatedAtMs).toISOString(),
+      updatedAt: new Date(displayedUpdatedAtMs(entry, now)).toISOString(),
       liveness: liveness(entry.info, now),
     });
 
@@ -507,6 +525,7 @@ const make = Effect.gen(function* () {
     const ownershipChecked = new Set<string>();
     // Every listed session in list order as of the last publish; older pages read it.
     let ordered: ReadonlyArray<[string, Entry]> = [];
+    let orderedNow = 0;
 
     const publish = Effect.gen(function* () {
       yield* ownedSessionIds;
@@ -549,9 +568,12 @@ const make = Effect.gen(function* () {
         .filter(
           ([key, entry]) => archive.get(key) === undefined && claudeArchivedAt(entry) === undefined,
         )
-        .sort(listOrder);
+        .sort(listOrder(now));
+      orderedNow = now;
       // A prefix of `ordered`, so `listOlder` pages on from its last row.
-      const live = ordered.findIndex(([, entry]) => now - listedMs(entry) >= LIVE_WINDOW_MS);
+      const live = ordered.findIndex(
+        ([, entry]) => now - entry.info.updatedAtMs >= LIVE_WINDOW_MS,
+      );
       const sessions = ordered
         .slice(0, Math.min(MAX_LISTED, live === -1 ? ordered.length : live))
         .map(([key, entry]) => toSummary(key, entry, now));
@@ -718,16 +740,16 @@ const make = Effect.gen(function* () {
           : { ...toSummary(key, entry, Date.now()), details: entry.info.details };
       },
       listOlder: (beforeMs, beforeKey) => {
+        const cursorNow = orderedNow || Date.now();
         const start = ordered.findIndex(([key, entry]) => {
-          const ms = listedMs(entry);
+          const ms = displayedUpdatedAtMs(entry, cursorNow);
           return ms < beforeMs || (ms === beforeMs && key > beforeKey);
         });
         if (start === -1) return { sessions: [], more: false };
-        const now = Date.now();
         return {
           sessions: ordered
             .slice(start, start + MAX_LISTED)
-            .map(([key, entry]) => toSummary(key, entry, now)),
+            .map(([key, entry]) => toSummary(key, entry, cursorNow)),
           more: start + MAX_LISTED < ordered.length,
         };
       },

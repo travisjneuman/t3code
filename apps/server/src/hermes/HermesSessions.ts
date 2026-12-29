@@ -331,7 +331,9 @@ const make = Effect.gen(function* () {
       readonly last_run: string | null;
     }>`
       SELECT p.thread_id AS thread_id,
-        json_extract(p.payload_json, '$.nativeThreadRef.nativeId') AS native_id,
+        CASE
+          WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+        END AS native_id,
         t.archived_at AS archived_at,
         (
           SELECT r.ordinal || ':' || r.status FROM orchestration_v2_projection_runs r
@@ -341,9 +343,13 @@ const make = Effect.gen(function* () {
         ) AS last_run
       FROM orchestration_v2_projection_provider_threads p
       JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
-      WHERE json_valid(p.payload_json)
-        AND json_extract(p.payload_json, '$.driver') = ${HERMES_DRIVER}
-        AND json_extract(p.payload_json, '$.providerInstanceId') = ${instanceId}
+      WHERE p.driver = ${HERMES_DRIVER}
+        AND p.provider_instance_id = ${instanceId}
+        AND (
+          CASE
+            WHEN json_valid(p.payload_json) THEN json_extract(p.payload_json, '$.nativeThreadRef.nativeId')
+          END
+        ) IS NOT NULL
         AND t.deleted_at IS NULL
     `.pipe(
       Effect.map((rows) => {
@@ -660,7 +666,7 @@ const make = Effect.gen(function* () {
     const connection = HermesApi.connectionOf(settings);
     // Hermes may be on another machine, so the session (then its cron report)
     // and its messages are fetched side by side rather than one after another.
-    const [{ session, report }, messages] = yield* Effect.all(
+    const [{ session, report }, { messages, truncated }] = yield* Effect.all(
       [
         HermesApi.getSession(connection, sessionId).pipe(
           Effect.mapError(fromApi),
@@ -670,7 +676,7 @@ const make = Effect.gen(function* () {
               : cronReportOf(settings, session).pipe(Effect.map((report) => ({ session, report }))),
           ),
         ),
-        HermesApi.listMessages(connection, sessionId).pipe(Effect.mapError(fromApi)),
+        HermesApi.listMessagesBounded(connection, sessionId).pipe(Effect.mapError(fromApi)),
       ],
       { concurrency: "unbounded" },
     );
@@ -678,6 +684,19 @@ const make = Effect.gen(function* () {
       ended: session.endedAt !== null,
       fallbackMs: toMs(session.startedAt),
     });
+    const truncationNotice: ReadonlyArray<HermesSessionEntry> = truncated
+      ? [
+          {
+            kind: "notice",
+            key: `truncated:${session.id}`,
+            atMs: Math.max(
+              toMs(session.lastActive),
+              entries.at(-1)?.atMs ?? toMs(session.startedAt),
+            ),
+            text: "Older part only: this Hermes session hit the 10,000-message read cap, so newer messages stay in Hermes.",
+          },
+        ]
+      : NO_ENTRIES;
     const lastText = entries.findLast(
       (entry) => entry.kind === "message" && entry.role === "assistant",
     );
@@ -688,7 +707,7 @@ const make = Effect.gen(function* () {
         lastText?.kind !== "message" ||
         lastText.text.trim() !== entry.text.trim(),
     );
-    return { session, entries: [...entries, ...reportEntries] };
+    return { session, entries: [...entries, ...truncationNotice, ...reportEntries] };
   });
 
   /** One write for a batch of new entries, each placed after the T3 run before it. */
@@ -1048,18 +1067,21 @@ const make = Effect.gen(function* () {
    * Its messages carry the chain as Hermes walks it, branches left out.
    */
   const chainOf = (connection: HermesApi.HermesConnection, id: string) =>
-    HermesApi.listMessages(connection, id).pipe(
-      Effect.map((messages) => [
-        ...new Set([
-          id,
-          ...messages
-            .flatMap((message) => (message.sessionId === null ? [] : [message.sessionId]))
-            .reverse(),
-        ]),
-      ]),
+    HermesApi.listMessagesBounded(connection, id).pipe(
+      Effect.map(({ messages, truncated }) => ({
+        sessionIds: [
+          ...new Set([
+            id,
+            ...messages
+              .flatMap((message) => (message.sessionId === null ? [] : [message.sessionId]))
+              .reverse(),
+          ]),
+        ],
+        truncated,
+      })),
       Effect.catchIf(
         (error) => error.status === 404,
-        () => Effect.succeed([id]),
+        () => Effect.succeed({ sessionIds: [id], truncated: false }),
       ),
       Effect.mapError(fromApi),
     );
@@ -1075,8 +1097,30 @@ const make = Effect.gen(function* () {
         (id) => id,
         (id) =>
           Effect.gen(function* () {
+            const { sessionIds, truncated } = yield* chainOf(connection, id);
+            // Past the 10,000-message cap, intermediate compression segments may be unseen;
+            // refuse compressed deletes rather than leaving orphaned segments behind.
+            const isCompressed =
+              truncated &&
+              (sessionIds.length > 1 ||
+                (yield* HermesApi.getSession(connection, id).pipe(
+                  Effect.map(
+                    (session) =>
+                      session !== undefined &&
+                      (session.parentSessionId !== null ||
+                        session.lineageRootId !== null ||
+                        session.endReason === "compression"),
+                  ),
+                  Effect.orElseSucceed(() => true),
+                )));
+            if (isCompressed) {
+              return yield* new HermesSessionsError({
+                message:
+                  "This compressed Hermes session exceeded the 10,000-message read cap, so T3 cannot confirm all of its compression segments. Delete it in Hermes directly to avoid leaving partial segments behind.",
+              });
+            }
             // Newest first, so a refusal part way leaves the rest listed to delete again.
-            for (const sessionId of yield* chainOf(connection, id)) {
+            for (const sessionId of sessionIds) {
               yield* HermesApi.deleteSession(connection, sessionId).pipe(
                 // Already gone in Hermes; the T3 side still goes.
                 Effect.catchIf(
@@ -1221,20 +1265,33 @@ const make = Effect.gen(function* () {
       );
 
       if (!input.enabled) {
-        yield* call("DELETE", serverPath, undefined, true);
-        yield* call("DELETE", "/api/env", { key: T3_TOOLS_ENV_KEY }, true);
-        const restore = parseT3ToolsRestore(config.t3ToolsRestore);
-        if (restore !== undefined) {
-          yield* call("PUT", "/api/config", {
-            config: {
-              platform_toolsets: restore.platforms,
-              ...("disabledToolsets" in restore
-                ? { agent: { disabled_toolsets: restore.disabledToolsets ?? null } }
-                : {}),
-            },
-          });
-        }
-        yield* save({ t3Tools: false, t3ToolsKey: "", t3ToolsRestore: "" });
+        // Cut off T3's bridge key first while preserving t3ToolsRestore so cleanup can be retried.
+        yield* save({ t3Tools: false, t3ToolsKey: "" });
+        const cleanup = Effect.gen(function* () {
+          yield* call("DELETE", serverPath, undefined, true);
+          yield* call("DELETE", "/api/env", { key: T3_TOOLS_ENV_KEY }, true);
+          const restore = parseT3ToolsRestore(config.t3ToolsRestore);
+          if (restore !== undefined) {
+            yield* call("PUT", "/api/config", {
+              config: {
+                platform_toolsets: restore.platforms,
+                ...("disabledToolsets" in restore
+                  ? { agent: { disabled_toolsets: restore.disabledToolsets ?? null } }
+                  : {}),
+              },
+            });
+          }
+        });
+        yield* cleanup.pipe(
+          Effect.mapError(
+            (error) =>
+              new HermesSessionsError({
+                message: `T3 access is off; Hermes still has the old entry (${error.message}).`,
+                cause: error,
+              }),
+          ),
+        );
+        yield* save({ t3ToolsRestore: "" });
         return yield* restartGateway;
       }
 

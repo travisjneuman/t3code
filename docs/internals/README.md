@@ -43,11 +43,8 @@ upstream and what each other page plugs into.
 - [External sessions](external-sessions.md): Other Agents, sessions started outside T3 Code.
 - [Session search](session-search.md): searching other agents' session messages.
 - [Session insights](session-insights.md): the thread details card's live session report.
-- [Desktop remote apps](remote-apps.md): web app tabs such as ChatGPT and Claude in the desktop
-  app.
 - [Hermes Agent provider](hermes.md): a remote Hermes over HTTP, its sidebar section and settings.
-- [OpenBot provider](openbot.md): OpenBot's database and local scripts API, conversation binding
-  and import.
+- [OpenBot archive](openbot.md): read-only OpenBot historical database usage and Other Agents archive.
 - [Antigravity skill counts](antigravity.md): the owner's best-effort count of the skills
   Antigravity opens in T3.
 

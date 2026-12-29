@@ -3,8 +3,10 @@
  * its dashboard (config, keys, custom endpoints). Both speak JSON over plain
  * `fetch`, so a tailnet URL works the same as a local one.
  */
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Schema from "effect/Schema";
 
@@ -341,12 +343,19 @@ const decodeMessage = (entry: unknown, index: number): HermesMessage | undefined
       }
     : undefined;
 
-/** A session's messages, oldest first, page by page. */
-export const listMessages = Effect.fn("HermesApi.listMessages")(function* (
+export interface HermesMessageList {
+  readonly messages: ReadonlyArray<HermesMessage>;
+  /** True when the session hit the 20-page / 10,000-message cap and newer messages stay in Hermes. */
+  readonly truncated: boolean;
+}
+
+/** A session's messages, oldest first, page by page, reporting when the 20-page cap was hit. */
+export const listMessagesBounded = Effect.fn("HermesApi.listMessagesBounded")(function* (
   connection: HermesConnection,
   id: string,
-) {
+): Effect.fn.Return<HermesMessageList, HermesApiError> {
   const messages: HermesMessage[] = [];
+  let truncated = false;
   for (let page = 0; page < MAX_MESSAGE_PAGES; page++) {
     const body = yield* apiRequest(
       connection,
@@ -359,8 +368,19 @@ export const listMessages = Effect.fn("HermesApi.listMessages")(function* (
       if (message) messages.push(message);
     });
     if (data.length < MESSAGES_PAGE) break;
+    if (page === MAX_MESSAGE_PAGES - 1) {
+      truncated = isRecord(body) && typeof body.has_more === "boolean" ? body.has_more : true;
+    }
   }
-  return messages;
+  return { messages, truncated };
+});
+
+/** A session's messages, oldest first, page by page. */
+export const listMessages = Effect.fn("HermesApi.listMessages")(function* (
+  connection: HermesConnection,
+  id: string,
+) {
+  return [...(yield* listMessagesBounded(connection, id)).messages];
 });
 
 // ── Models ────────────────────────────────────────────────────────────
@@ -449,11 +469,37 @@ export const answerApproval = (
 export type HermesRunEvent = Record<string, unknown> & { readonly event: string };
 
 const RECONNECT_ATTEMPTS = 5;
+const RUN_POLL_INTERVAL_MS = 2_000;
+
+const isRetryableRunError = (cause: unknown): boolean =>
+  !isHermesApiError(cause) ||
+  cause.status === undefined ||
+  cause.status === 429 ||
+  cause.status >= 500;
+
+const sleepAbortable = async (ms: number, signal: AbortSignal): Promise<boolean> => {
+  try {
+    await Effect.runPromise(Effect.sleep(ms), { signal });
+    return !signal.aborted;
+  } catch {
+    return false;
+  }
+};
+
+const lostRunContactError = (cause: unknown) =>
+  new HermesApiError({
+    ...(isHermesApiError(cause) && cause.status !== undefined ? { status: cause.status } : {}),
+    ...(isHermesApiError(cause) && cause.code !== undefined ? { code: cause.code } : {}),
+    detail: `Lost contact with Hermes while following this run (the run may still be running in Hermes): ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`,
+  });
 
 /**
  * Follows a run's SSE stream until a terminal event, resuming with
  * `Last-Event-ID` when the connection drops. When the stream closes without
- * one (the run outlived its replay buffer), the run's status stands in for it.
+ * one (the run outlived its replay buffer), polls the run's status until it
+ * finishes. Gives up without stopping a healthy run in Hermes.
  */
 export async function* runEvents(
   connection: HermesConnection,
@@ -486,7 +532,6 @@ export async function* runEvents(
       for (;;) {
         const chunk = await reader.read();
         if (chunk.done) break;
-        failures = 0;
         buffer += decoder.decode(chunk.value, { stream: true });
         let newline: number;
         while ((newline = buffer.indexOf("\n")) >= 0) {
@@ -497,6 +542,7 @@ export async function* runEvents(
               const payload = JSON.parse(data.join("\n")) as unknown;
               if (id !== undefined) lastId = id;
               if (isRecord(payload) && typeof payload.event === "string") {
+                failures = 0;
                 yield payload as HermesRunEvent;
                 if (TERMINAL_EVENTS.has(payload.event)) return;
               }
@@ -516,34 +562,61 @@ export async function* runEvents(
       }
     } catch (cause) {
       if (signal.aborted) return;
-      if (isHermesApiError(cause) && cause.status !== undefined) throw cause;
-      if (++failures > RECONNECT_ATTEMPTS) throw cause;
-      try {
-        await Effect.runPromise(Effect.sleep(1000 * failures), { signal });
-      } catch {
-        if (signal.aborted) return;
-      }
+      if (!isRetryableRunError(cause)) throw cause;
+      if (++failures > RECONNECT_ATTEMPTS) throw lostRunContactError(cause);
+      if (!(await sleepAbortable(1000 * failures, signal))) return;
       continue;
     }
     if (closedCleanly) break;
+    if (signal.aborted) return;
+    if (++failures > RECONNECT_ATTEMPTS) {
+      throw lostRunContactError(
+        new HermesApiError({
+          detail: "Hermes ended the run's event stream without a final event.",
+        }),
+      );
+    }
+    if (!(await sleepAbortable(1000 * failures, signal))) return;
   }
   if (signal.aborted) return;
-  // The stream ended without a terminal event; read the run's own status.
-  const status = await Effect.runPromise(getRun(connection, runId));
-  const state = typeof status.status === "string" ? status.status : "failed";
-  yield {
-    ...status,
-    event: TERMINAL_RUN_STATUSES.has(state) ? `run.${state}` : "run.failed",
-    ...(TERMINAL_RUN_STATUSES.has(state)
-      ? {}
-      : { error: "Hermes closed the run's event stream before it finished." }),
-  };
+  // The stream ended without a terminal event; poll the run's own status until it finishes.
+  let pollFailures = 0;
+  while (!signal.aborted) {
+    const exit = await Effect.runPromiseExit(getRun(connection, runId), { signal });
+    if (Exit.isFailure(exit)) {
+      if (signal.aborted || Cause.hasInterruptsOnly(exit.cause)) return;
+      const cause = Cause.squash(exit.cause);
+      if (!isRetryableRunError(cause)) throw cause;
+      if (++pollFailures > RECONNECT_ATTEMPTS) throw lostRunContactError(cause);
+      if (!(await sleepAbortable(1000 * pollFailures, signal))) return;
+      continue;
+    }
+    const status = exit.value;
+    pollFailures = 0;
+    const state = typeof status.status === "string" ? status.status : "";
+    if (TERMINAL_RUN_STATUSES.has(state)) {
+      yield { ...status, event: `run.${state}` };
+      return;
+    }
+    if (!state) {
+      yield {
+        ...status,
+        event: "run.failed",
+        error: "Hermes returned no status for the run (the run may still be running in Hermes).",
+      };
+      return;
+    }
+    if (!(await sleepAbortable(RUN_POLL_INTERVAL_MS, signal))) return;
+  }
 }
 
 // ── Dashboard ─────────────────────────────────────────────────────────
 
 const DASHBOARD_TOKEN_TTL_MS = 11 * 60 * 60 * 1000;
-const dashboardTokens = new Map<string, { readonly token: string; readonly expiresAt: number }>();
+const dashboardTokens = new Map<
+  string,
+  { readonly token: string; readonly password: string; readonly expiresAt: number }
+>();
 
 const dashboardLogin = Effect.fn("HermesApi.dashboardLogin")(function* (
   connection: HermesDashboardConnection,
@@ -592,11 +665,14 @@ const dashboardToken = Effect.fn("HermesApi.dashboardToken")(function* (
   const cached = dashboardTokens.get(key);
   if (!fresh && cached) {
     const now = yield* Clock.currentTimeMillis;
-    if (cached.expiresAt > now) return cached.token;
+    if (cached.password === connection.password && cached.expiresAt > now) {
+      return cached.token;
+    }
   }
+  dashboardTokens.delete(key);
   const token = yield* dashboardLogin(connection);
   const expiresAt = (yield* Clock.currentTimeMillis) + DASHBOARD_TOKEN_TTL_MS;
-  dashboardTokens.set(key, { token, expiresAt });
+  dashboardTokens.set(key, { token, password: connection.password, expiresAt });
   return token;
 });
 

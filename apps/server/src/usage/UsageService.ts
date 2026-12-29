@@ -54,6 +54,8 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import { openBotUsageReader } from "@t3tools/provider-openbot/server"; // Fork add-on(openbot)
+import { OpenBotSettings } from "@t3tools/provider-openbot/settings"; // Fork add-on(openbot)
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import { grokHistoryAccess } from "./forkGrokHistoryUsage.ts"; // Fork add-on(grok-history-usage)
 import {
@@ -141,6 +143,14 @@ const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
 );
 transcriptFormats.set("grok", grokUsageFormat);
+
+// Fork add-on(usage-all-time): map usage providers back to driver kinds for explicit-denial checks.
+const driverKindByProvider = new Map<UsageProviderKind, string>(
+  transcriptReaders.map(({ driver, reader }) => [reader.provider, driver.driverKind] as const),
+);
+driverKindByProvider.set("grok", "grok");
+
+const decodeOpenBotSettings = Schema.decodeUnknownOption(OpenBotSettings); // Fork add-on(openbot)
 
 interface TranscriptSource {
   readonly provider: UsageProviderKind;
@@ -799,7 +809,8 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  // Only enabled instances, and only those the user allowed; the rest are never read.
+  // Fork add-on(usage-all-time): disabled instances with usageAccess === "allowed" still count
+  // their historical usage; unasked disabled instances are never prompted.
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettingsValue,
@@ -816,18 +827,11 @@ export const make = Effect.gen(function* () {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
-    // Fork add-on(openbot): a reader may count disabled instances' history; never asks access.
-    const readsDisabled = // Fork add-on(openbot)
-      access === "allowed" && // Fork add-on(openbot)
-      driver.usage?.kind === "scan" && // Fork add-on(openbot)
-      driver.usage.readsDisabledInstances === true; // Fork add-on(openbot)
     return yield* Effect.forEach(
-      entries.filter(
-        ([, instance]) =>
-          (usageInstanceEnabled(instance) || readsDisabled) && // Fork add-on(openbot)
-          (access === "allowed"
-            ? instance.usageAccess === "allowed"
-            : instance.usageAccess === undefined),
+      entries.filter(([, instance]) =>
+        access === "allowed"
+          ? instance.usageAccess === "allowed"
+          : usageInstanceEnabled(instance) && instance.usageAccess === undefined,
       ),
       Effect.fnUntraced(function* ([id, instance]) {
         const instanceConfig: ProviderUsageInstance<Config> = {
@@ -849,10 +853,15 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
   ) {
     const requests: Array<UsageAccessRequest> = [];
+    const cachedProviders = new Set<UsageProviderKind>(); // Fork add-on(usage-all-time)
+    for (const entry of fileCache.values()) cachedProviders.add(entry.provider); // Fork add-on(usage-all-time)
     for (const driver of BUILT_IN_USAGE_DRIVERS) {
       const reader = driver.usage;
       if (reader === undefined) continue;
       for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+        // Fork add-on(usage-all-time): a removed default provider with retained cached history
+        // stays counted without re-prompting in Settings -> Providers.
+        if (!instance.configured && cachedProviders.has(reader.provider)) continue;
         const paths =
           reader.kind === "transcripts"
             ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
@@ -867,7 +876,9 @@ export const make = Effect.gen(function* () {
         });
       }
     }
-    requests.push(...(yield* grokHistoryAccess(settings, hostEnvironment, fileSystem, path))); // Fork add-on(grok-history-usage)
+    if (!cachedProviders.has("grok")) {
+      requests.push(...(yield* grokHistoryAccess(settings, hostEnvironment, fileSystem, path))); // Fork add-on(grok-history-usage)
+    }
     return requests;
   });
 
@@ -906,13 +917,11 @@ export const make = Effect.gen(function* () {
         };
       }),
     );
-    // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
+    // The retired ACP driver still has transcripts on disk. Honor existing usage grants
+    // regardless of enabled state.
     const grokDirectories = yield* Effect.forEach(
       Object.values(settings.providerInstances).filter(
-        (instance) =>
-          instance.driver === "grok" &&
-          instance.usageAccess === "allowed" &&
-          usageInstanceEnabled(instance),
+        (instance) => instance.driver === "grok" && instance.usageAccess === "allowed", // Fork add-on(usage-all-time)
       ),
       (instance) =>
         Effect.gen(function* () {
@@ -931,6 +940,96 @@ export const make = Effect.gen(function* () {
         }),
     );
     sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
+
+    // Fork add-on(usage-all-time): preserve historical usage when a provider instance (e.g.
+    // claudeAgent, grok) is removed from settings.providerInstances, as long as usage is not
+    // explicitly denied on all remaining instances of that driver.
+    const providerDenied = (provider: UsageProviderKind): boolean => {
+      const driverKind = driverKindByProvider.get(provider);
+      if (driverKind === undefined) return false;
+      const instances = Object.values(settings.providerInstances).filter(
+        (instance) => instance.driver === driverKind,
+      );
+      return instances.length > 0 && instances.every((instance) => instance.usageAccess === "denied");
+    };
+    const cachedPathsByProvider = new Map<UsageProviderKind, Array<string>>();
+    for (const [filePath, entry] of fileCache) {
+      if (!transcriptFormats.has(entry.provider)) continue;
+      const list = cachedPathsByProvider.get(entry.provider);
+      if (list === undefined) cachedPathsByProvider.set(entry.provider, [filePath]);
+      else list.push(filePath);
+    }
+    for (const [provider, cachedPaths] of cachedPathsByProvider) {
+      if (cachedPaths.length === 0 || providerDenied(provider)) continue;
+      const format = transcriptFormats.get(provider);
+      if (format === undefined) continue;
+      const sourceIndex = sources.findIndex((candidate) => candidate.provider === provider);
+      const existingEntry = sourceIndex === -1 ? undefined : sources[sourceIndex];
+      const existingRoots = new Set<string>();
+      for (const dirEntry of existingEntry?.directories ?? []) {
+        existingRoots.add(dirEntry.dir);
+        for (const root of dirEntry.transcriptDirs ?? []) existingRoots.add(root);
+      }
+      const recovered: Array<{
+        readonly dir: string;
+        readonly transcriptDirs?: readonly string[];
+        readonly fileName?: string;
+      }> = [];
+      const addRecovered = (dir: string, transcriptDirs?: readonly string[]) => {
+        if (existingRoots.has(dir)) return;
+        existingRoots.add(dir);
+        for (const root of transcriptDirs ?? []) existingRoots.add(root);
+        recovered.push({
+          dir,
+          ...(transcriptDirs === undefined ? {} : { transcriptDirs }),
+          ...(provider === "grok" ? { fileName: "updates.jsonl" } : {}),
+        });
+      };
+      const prefix = `${provider}\0`;
+      for (const [sourceKey, cachedSource] of sourceCache) {
+        if (!sourceKey.startsWith(prefix)) continue;
+        const originalDir = sourceKey.slice(prefix.length);
+        const roots = cachedSource.transcriptDirs
+          ? Object.values(cachedSource.transcriptDirs)
+          : undefined;
+        const checkRoots = roots && roots.length > 0 ? roots : [cachedSource.dir, originalDir];
+        if (cachedPaths.some((fp) => checkRoots.some((root) => isWithinDirectory(fp, root)))) {
+          addRecovered(originalDir, roots);
+        }
+      }
+      const isCovered = (filePath: string) =>
+        [...existingRoots].some((root) => isWithinDirectory(filePath, root));
+      if (cachedPaths.some((fp) => !isCovered(fp))) {
+        const home = yield* HostProcess.HomeDirectory;
+        if (provider === "claude") {
+          const claudeHome =
+            hostEnvironment.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+          const defaultDir = path.resolve(expandHomePath(claudeHome, home), "projects");
+          if (cachedPaths.some((fp) => isWithinDirectory(fp, defaultDir))) {
+            addRecovered(defaultDir);
+          }
+        } else if (provider === "grok") {
+          const grokHome = hostEnvironment.GROK_HOME?.trim() || path.join(home, ".grok");
+          const defaultDir = path.resolve(expandHomePath(grokHome, home), "sessions");
+          if (cachedPaths.some((fp) => isWithinDirectory(fp, defaultDir))) {
+            addRecovered(defaultDir);
+          }
+        }
+      }
+      for (const filePath of cachedPaths) {
+        if (!isCovered(filePath)) addRecovered(path.dirname(filePath));
+      }
+      if (recovered.length > 0) {
+        if (existingEntry === undefined) {
+          sources.push({ provider, format, directories: recovered });
+        } else {
+          sources[sourceIndex] = {
+            ...existingEntry,
+            directories: [...existingEntry.directories, ...recovered],
+          };
+        }
+      }
+    }
     for (const { provider, format, directories } of sources) {
       for (const { dir: directory, transcriptDirs, fileName, refreshing } of directories) {
         if (refreshing) {
@@ -1444,11 +1543,14 @@ export const make = Effect.gen(function* () {
       ),
       Effect.andThen(
         Effect.forEach(
-          scanReaders,
-          ({ reader }) =>
-            reader.awaitPersisted === undefined
+          [
+            ...scanReaders.map(({ reader }) => reader.awaitPersisted),
+            openBotUsageReader.awaitPersisted, // Fork add-on(openbot)
+          ],
+          (flush) =>
+            flush === undefined
               ? Effect.void
-              : reader.awaitPersisted(config.stateDir).pipe(Effect.provideContext(readerContext)),
+              : flush(config.stateDir).pipe(Effect.provideContext(readerContext)),
           { concurrency: "unbounded", discard: true },
         ),
       ),
@@ -1853,7 +1955,59 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
 
-    const [transcripts, scanDirs] = yield* Effect.all(
+    // Fork add-on(openbot): keep reading historical OpenBot usage even when OpenBot is
+    // removed as a live driver and/or removed from settings.providerInstances (zero polling).
+    const openBotScan = Effect.forEach(
+      Object.entries(settings.providerInstances).filter(
+        ([, instance]) => instance.driver === "openbot" && instance.usageAccess !== "denied",
+      ),
+      Effect.fnUntraced(function* ([id, instance]) {
+        const instanceConfig: ProviderUsageInstance<OpenBotSettings> = {
+          instanceId: ProviderInstanceId.make(id),
+          config: Option.getOrUndefined(decodeOpenBotSettings(instance.config ?? {})),
+          environment: yield* mergeProviderInstanceEnvironment(
+            instance.environment,
+            hostEnvironment,
+          ),
+          configured: true,
+        };
+        return instanceConfig;
+      }),
+    ).pipe(
+      Effect.flatMap((instances) =>
+        openBotUsageReader.scan({
+          instances,
+          settings,
+          windowStartMs,
+          retentionCutoffMs,
+          awaitRefresh,
+          fromMemory: scansFromMemory,
+          ...(scanReadersCouldReuse && maxStaleMs !== undefined ? { maxStaleMs } : {}),
+          stateDir: config.stateDir,
+        }),
+      ),
+      Effect.flatMap((sources) =>
+        Effect.forEach(sources, ({ volumeId, ...source }) =>
+          Effect.map(
+            volumeId === undefined
+              ? Effect.all([
+                  Effect.promise(() => readDirectoryVolumeId(source.dir)),
+                  physicalSourceId(source.dir),
+                ])
+              : Effect.succeed<[string, string | undefined]>([volumeId, undefined]),
+            ([resolved, sourceId]): ScannedDir => ({
+              ...source,
+              files: source.files?.map((file) => ({ ...file, malformedRecords: [] })) ?? null,
+              provider: "openbot",
+              volumeId: resolved,
+              ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
+            }),
+          ),
+        ),
+      ),
+    );
+
+    const [transcripts, scanDirs, openBotDirs] = yield* Effect.all(
       [
         Effect.forEach(dirs, (dir) => {
           const freshAt =
@@ -1882,10 +2036,11 @@ export const make = Effect.gen(function* () {
           );
         }),
         scans,
+        openBotScan,
       ],
       { concurrency: "unbounded" },
     );
-    const flattenedScanDirs = scanDirs.flat();
+    const flattenedScanDirs = [...scanDirs.flat(), ...openBotDirs];
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
@@ -2073,11 +2228,11 @@ export const make = Effect.gen(function* () {
         resolved.dirs.every(
           (source) => (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
         );
-      // With no enabled usage grant, no reader can return history, so a cold provisional answer
-      // skips the remote pricing fetch while still loading saved rates and their background refresh.
-      const hasAllowedUsageInstance = Object.values(settings.providerInstances).some(
-        (instance) => instance.usageAccess === "allowed" && usageInstanceEnabled(instance),
-      );
+      // Fork add-on(usage-all-time): disabled allowed instances and retained cached history also need pricing.
+      const hasAllowedUsageInstance =
+        Object.values(settings.providerInstances).some(
+          (instance) => instance.usageAccess === "allowed",
+        ) || fileCache.size > 0;
       const skipsPricing = provisional && !fromMemory && !hasAllowedUsageInstance;
       const [, collected] = yield* Effect.all(
         [

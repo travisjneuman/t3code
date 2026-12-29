@@ -120,8 +120,6 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { AllEnvironmentsProviderSummary, useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
-// Fork add-on(web-apps): desktop web-app (remote app) visibility settings.
-import { RemoteAppSitesSettings } from "../../remote-apps/RemoteAppSitesSettings"; // Fork add-on(web-apps)
 import { ProviderInstanceDetail } from "./ProviderInstanceDetail";
 import { ProviderInstanceRow } from "./ProviderInstanceRow";
 import { useSecretSources } from "./SecretSourceInput";
@@ -177,7 +175,7 @@ function modelListChanges(current: ReadonlyArray<string>, next: ReadonlyArray<st
 // Fork add-on(removable-providers): these default slots run before they are configured, so they always stay listed.
 // Every other built-in leaves the list once its explicit instance is removed and
 // comes back through Add provider, which reuses the free default slot id.
-const ALWAYS_LISTED_DEFAULT_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]); // Fork add-on(removable-providers)
+const ALWAYS_LISTED_DEFAULT_DRIVERS: ReadonlySet<string> = new Set(["codex"]); // Fork add-on(removable-providers)
 
 function configuredBinaryPath(config: unknown): string {
   if (config === null || typeof config !== "object" || !("binaryPath" in config)) return "";
@@ -865,8 +863,6 @@ export function EnvironmentProviderSettings({
         sources={settings.usageLimitSources}
         readOnly={readOnly}
       />
-      {/* Fork add-on(web-apps): choose which provider web apps the desktop app switcher lists. */}
-      <RemoteAppSitesSettings environmentId={environmentId} /> {/* Fork add-on(web-apps) */}
       {/* The server drops text generators under a provider allow-list. */}
       {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
         <TextGeneratorsSettings

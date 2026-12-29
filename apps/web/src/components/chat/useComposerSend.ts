@@ -80,7 +80,6 @@ import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
 import { buildThreadRouteParams } from "../../threadRoutes";
-import { OPENBOT_DRIVER, sendOpenBotDraft } from "../../openbot/openbotSessions"; // Fork add-on(openbot)
 import {
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
@@ -463,62 +462,6 @@ export function useComposerSend(input: ComposerSendInput) {
     pendingApprovalsRef.current = pendingApprovals;
     respondingRequestIdsRef.current = respondingRequestIds;
   }, [pendingApprovals, respondingRequestIds]);
-
-  // Fork add-on(openbot): a new thread's message goes to the agent's main conversation.
-  const sendOpenBotDraftMessage = async (
-    prompt: string, // Fork add-on(openbot)
-    attachmentCount: number, // Fork add-on(openbot)
-    selectedModelSelection: ModelSelection, // Fork add-on(openbot)
-    interactionMode: ProviderInteractionMode, // Fork add-on(openbot)
-  ) => {
-    const text = prompt.trim(); // Fork add-on(openbot)
-    if (!text) return; // Fork add-on(openbot)
-    if (attachmentCount > 0) {
-      toastManager.add(
-        stackedThreadToast({ type: "warning", title: m(msg("OpenBot takes text messages only")) }), // Fork add-on(openbot)
-      ); // Fork add-on(openbot)
-      return; // Fork add-on(openbot)
-    } // Fork add-on(openbot)
-    sendInFlightRef.current = true; // Fork add-on(openbot)
-    try {
-      const threadRef = await sendOpenBotDraft(
-        environmentId, // Fork add-on(openbot)
-        selectedModelSelection.instanceId, // Fork add-on(openbot)
-        async (threadId) => {
-          const result = await startThreadTurn({
-            environmentId, // Fork add-on(openbot)
-            input: {
-              threadId, // Fork add-on(openbot)
-              message: { messageId: newMessageId(), role: "user", text, attachments: [] }, // Fork add-on(openbot)
-              modelSelection: selectedModelSelection, // Fork add-on(openbot)
-              runtimeMode, // Fork add-on(openbot)
-              interactionMode, // Fork add-on(openbot)
-              dispatchMode: "queue", // Fork add-on(openbot)
-            }, // Fork add-on(openbot)
-          }); // Fork add-on(openbot)
-          if (result._tag === "Success") return true; // Fork add-on(openbot)
-          const failure = squashAtomCommandFailure(result); // Fork add-on(openbot)
-          toastManager.add(
-            stackedThreadToast({
-              type: "error", // Fork add-on(openbot)
-              title: m(msg("Could not send to OpenBot")), // Fork add-on(openbot)
-              description: failure instanceof Error ? failure.message : undefined, // Fork add-on(openbot)
-            }), // Fork add-on(openbot)
-          ); // Fork add-on(openbot)
-          return false; // Fork add-on(openbot)
-        }, // Fork add-on(openbot)
-      ); // Fork add-on(openbot)
-      if (threadRef === null) return; // Fork add-on(openbot)
-      clearComposerDraftContent(composerDraftTarget); // Fork add-on(openbot)
-      writeToEditor(""); // Fork add-on(openbot)
-      await navigate({
-        to: "/$environmentId/$threadId", // Fork add-on(openbot)
-        params: buildThreadRouteParams(threadRef), // Fork add-on(openbot)
-      }); // Fork add-on(openbot)
-    } finally {
-      sendInFlightRef.current = false; // Fork add-on(openbot)
-    } // Fork add-on(openbot)
-  }; // Fork add-on(openbot)
 
   // After a wait the composer can show another draft: another thread's, a question's answer, or a
   // queued message opened for an edit. Then only the store takes the prompt.
@@ -1017,17 +960,6 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    if (isLocalDraftThread && ctxSelectedProvider === OPENBOT_DRIVER) {
-      // Fork add-on(openbot)
-      await sendOpenBotDraftMessage(
-        // Fork add-on(openbot)
-        promptForSend, // Fork add-on(openbot)
-        composerImages.length + composerFiles.length, // Fork add-on(openbot)
-        ctxSelectedModelSelection, // Fork add-on(openbot)
-        DEFAULT_INTERACTION_MODE, // Fork add-on(openbot)
-      ); // Fork add-on(openbot)
-      return; // Fork add-on(openbot)
-    } // Fork add-on(openbot)
     const {
       trimmedPrompt: trimmed,
       sendableTerminalContexts: sendableComposerTerminalContexts,

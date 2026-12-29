@@ -1719,6 +1719,7 @@ const make = Effect.gen(function* () {
       command: "vp",
       args: ["i", "--lockfile-only"],
       cwd: repo,
+      env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
     });
     yield* gitMerge(repo, ["add", "--", LOCKFILE_PATH]);
   });
@@ -2389,7 +2390,12 @@ const make = Effect.gen(function* () {
             makeError("build", `could not create build scratch ${scratchDir}`, cause, repo),
           ),
         );
-      const scratchEnv = { TMPDIR: scratchDir, TMP: scratchDir, TEMP: scratchDir };
+      const scratchEnv = {
+        TMPDIR: scratchDir,
+        TMP: scratchDir,
+        TEMP: scratchDir,
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+      };
       // Upstream nightlies change dependencies, so install before building.
       yield* runChecked({
         operation: "build",
@@ -2426,6 +2432,7 @@ const make = Effect.gen(function* () {
         T3CODE_FORK_BUILD: forkBuild,
         // An inherited skip would package an old server bundle, with no migration list to check.
         T3CODE_DESKTOP_SKIP_BUILD: "false",
+        T3CODE_WEB_SOURCEMAP: "0",
       };
       const repairDispositions = yield* Effect.gen(function* () {
         const reports: Array<string> = [];

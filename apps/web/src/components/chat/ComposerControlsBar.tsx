@@ -11,8 +11,6 @@ import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
   AgentThreadPresetControl, // Fork add-on(agent-instructions)
   AgentThreadPresetMenuItems, // Fork add-on(agent-instructions)
 } from "../../agent-instructions/AgentThreadPresetControl"; // Fork add-on(agent-instructions)
-import { OpenBotAgentControl } from "../../openbot/OpenBotAgentControl"; // Fork add-on(openbot)
-import { OPENBOT_DRIVER } from "../../openbot/openbotSessions"; // Fork add-on(openbot)
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -148,7 +146,6 @@ export function ComposerControlsBar(props: {
     if (composerControlsHidden && pickerOpen) modelPickerOpen.setState(false);
   }, [composerControlsHidden, pickerOpen, modelPickerOpen]);
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
-  const openBotThread = selectedProvider === OPENBOT_DRIVER; // Fork add-on(openbot): OpenBot's own delegation rules and access apply.
   const {
     accessDisplay,
     showModeBlock,
@@ -157,7 +154,7 @@ export function ComposerControlsBar(props: {
     overflowShowsPermissions,
     pickerOwnsModeShortcut,
   } = resolveComposerControlsOwnership({
-    matchesDefault: accessMatchesDefault || props.permissionsShownInStrip || openBotThread, // Fork add-on(openbot)
+    matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
     collapsed: composerControlsCollapsed,
     measuredHiddenBlockCount,
   });
@@ -182,7 +179,7 @@ export function ComposerControlsBar(props: {
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
   const agentPresetControl =
-    activeThreadId && !openBotThread ? ( // Fork add-on(agent-instructions)
+    activeThreadId ? ( // Fork add-on(agent-instructions)
       <AgentThreadPresetControl // Fork add-on(agent-instructions)
         environmentId={environmentId} // Fork add-on(agent-instructions)
         threadId={activeThreadId} // Fork add-on(agent-instructions)
@@ -262,7 +259,7 @@ export function ComposerControlsBar(props: {
         <ComposerPickerFooter
           traits={traitsInput}
           runtimeMode={compatibleRuntimeMode}
-          runtimeModeOptions={openBotThread ? [] : compatibleRuntimeModeOptions} // Fork add-on(openbot)
+          runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
         />
       }
@@ -299,18 +296,6 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
-      {
-        selectedProvider === OPENBOT_DRIVER && activeThreadId ? ( // Fork add-on(openbot)
-          <OpenBotAgentControl // Fork add-on(openbot)
-            environmentId={environmentId} // Fork add-on(openbot)
-            instanceId={selectedInstanceId} // Fork add-on(openbot)
-            threadId={activeThreadId} // Fork add-on(openbot)
-            draftTarget={routeKind === "draft" && draftId ? draftId : routeThreadRef} // Fork add-on(openbot)
-            size={controlSize} // Fork add-on(openbot)
-            hidden={composerControlsHidden} // Fork add-on(openbot)
-          /> // Fork add-on(openbot)
-        ) : null /* Fork add-on(openbot) */
-      }
       {composerModelPicker}
 
       <>
@@ -353,7 +338,7 @@ export function ComposerControlsBar(props: {
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
             forkMenuContent /* Fork add-on(agent-instructions) */={
-              activeThreadId && !openBotThread && hiddenRestingBlockIds.length > 0 ? ( // Fork add-on(agent-instructions)
+              activeThreadId && hiddenRestingBlockIds.length > 0 ? ( // Fork add-on(agent-instructions)
                 <AgentThreadPresetMenuItems // Fork add-on(agent-instructions)
                   environmentId={environmentId} // Fork add-on(agent-instructions)
                   threadId={activeThreadId} // Fork add-on(agent-instructions)

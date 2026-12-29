@@ -277,7 +277,6 @@ const layerDesktopApplication = Layer.mergeAll(
   Layer.provideMerge(layerDesktopSsh),
   Layer.provideMerge(layerDesktopWslBackend),
   Layer.provideMerge(layerDesktopLocalEnvironmentAuth),
-  Layer.provideMerge(ForkLayers.remoteApps.pipe(Layer.provideMerge(layerDesktopFoundation))), // Fork add-on(web-apps)
 );
 
 // Clerk resolves userData before Electron is ready, so it gets the synchronous FileSystem.

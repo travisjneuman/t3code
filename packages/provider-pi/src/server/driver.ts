@@ -174,6 +174,8 @@ export const PiDriver: ProviderDriver<PiSettings, PiDriverEnv, PiUsageReaderEnv>
       initialSnapshot: (settings) =>
         buildInitialPiProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
+      refreshOnInterval: (s) => // Fork add-on(serve-efficiency)
+        s.status !== "ready" || Date.now() - Date.parse(s.checkedAt) >= 30 * 60_000 - 10_000, // Fork add-on(serve-efficiency)
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
         resolveMaintenance().pipe(

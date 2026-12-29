@@ -1,13 +1,19 @@
 /**
- * OpenBot usage from openbot.db (tokens and list-price estimate per turn); a refresh
- * reads only new rows in one batched query. Disabled instances are still read so a
- * retired OpenBot's history counts; an unreachable database waits for the next scan.
+ * Read-only historical OpenBot usage from openbot.db (tokens and list-price estimate per turn),
+ * persisted to a disk cache under `stateDir` so historical usage is never lost when OpenBot is
+ * disabled, removed from Settings -> Providers, or temporarily unreachable over SSH.
+ * Zero live polling: once loaded, queries `openbot.db` only on explicit refresh or widened window.
  */
+import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
+
 import {
   tokenCount,
   totalTokens,
   type ProviderUsageReader,
   type ProviderUsageScan,
+  type ProviderUsageScanInput,
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import * as Clock from "effect/Clock";
@@ -15,15 +21,23 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
 import type { OpenBotSettings } from "../settings.ts";
-import { describeLocation, query, type OpenBotLocation } from "./host.ts";
+import {
+  describeLocation,
+  OPENBOT_USAGE_CACHE_FILE_NAME,
+  openBotLocationKey,
+  query,
+  resolveOpenBotLocations,
+  type OpenBotLocation,
+} from "./host.ts";
 
 const PAGE_ROWS = 20_000;
 const MAX_PAGES = 10;
-const REFRESH_TTL_MS = 60_000;
+const FAILURE_RETRY_MS = 10 * 60 * 1000;
 const UNREADABLE = "OpenBot's usage could not be read.";
 const NO_USAGE_TABLE = "This OpenBot version does not record token usage.";
 
 interface SourceCache {
+  readonly location: OpenBotLocation;
   readonly records: Map<string, UsageRecord>;
   /** Highest rowid read; Infinity depth means no read has succeeded yet. */
   afterRowId: number;
@@ -32,9 +46,25 @@ interface SourceCache {
   error: string | null;
 }
 
+interface PersistedSourceEntry {
+  readonly location: OpenBotLocation;
+  readonly afterRowId: number;
+  readonly depthMs: number;
+  readonly records: ReadonlyArray<UsageRecord>;
+}
+
+interface PersistedCacheFile {
+  readonly version: 1;
+  readonly sources: Readonly<Record<string, PersistedSourceEntry>>;
+}
+
 const caches = new Map<string, SourceCache>();
 const refreshes = new Map<string, Deferred.Deferred<void>>();
+const loadedStateDirs = new Map<string, Promise<void>>();
+const pendingPersists = new Map<string, Promise<void>>();
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 const str = (value: unknown) => (typeof value === "string" ? value : "");
 
 const recordOf = (row: Record<string, unknown>): UsageRecord | null => {
@@ -66,10 +96,99 @@ const recordOf = (row: Record<string, unknown>): UsageRecord | null => {
   };
 };
 
+const isValidUsageRecord = (value: unknown): value is UsageRecord => {
+  if (!isRecord(value)) return false;
+  if (value.provider !== "openbot") return false;
+  if (typeof value.timestampMs !== "number" || !Number.isFinite(value.timestampMs)) return false;
+  if (typeof value.model !== "string" || typeof value.sessionId !== "string") return false;
+  if (!isRecord(value.totals)) return false;
+  return typeof value.dedupeKey === "string" && value.dedupeKey.length > 0;
+};
+
+const loadDiskCache = (stateDir: string): Promise<void> => {
+  const existing = loadedStateDirs.get(stateDir);
+  if (existing !== undefined) return existing;
+  const loading = (async () => {
+    try {
+      const raw = await NodeFs.readFile(
+        NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME),
+        "utf8",
+      );
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.sources)) return;
+      for (const [key, entry] of Object.entries(parsed.sources)) {
+        if (caches.has(key) || !isRecord(entry) || !isRecord(entry.location)) continue;
+        const sshHost = typeof entry.location.sshHost === "string" ? entry.location.sshHost : "";
+        const configDir =
+          typeof entry.location.configDir === "string" ? entry.location.configDir : "";
+        const afterRowId =
+          typeof entry.afterRowId === "number" && Number.isFinite(entry.afterRowId)
+            ? entry.afterRowId
+            : 0;
+        const depthMs =
+          typeof entry.depthMs === "number" && Number.isFinite(entry.depthMs)
+            ? entry.depthMs
+            : Infinity;
+        if (!Array.isArray(entry.records)) continue;
+        const records = new Map<string, UsageRecord>();
+        for (const record of entry.records) {
+          if (isValidUsageRecord(record) && record.dedupeKey !== null) {
+            records.set(record.dedupeKey, record);
+          }
+        }
+        caches.set(key, {
+          location: { sshHost, configDir },
+          records,
+          afterRowId,
+          depthMs,
+          checkedAtMs: 0,
+          error: null,
+        });
+      }
+    } catch {
+      // Missing or unreadable cache is harmless; next scan will read openbot.db.
+    }
+  })();
+  loadedStateDirs.set(stateDir, loading);
+  return loading;
+};
+
+const persistDiskCache = (stateDir: string): Promise<void> => {
+  const previous = pendingPersists.get(stateDir) ?? Promise.resolve();
+  const next = previous
+    .catch(() => undefined)
+    .then(async () => {
+      const sources: Record<string, PersistedSourceEntry> = {};
+      for (const [key, entry] of caches) {
+        if (entry.depthMs === Infinity) continue;
+        sources[key] = {
+          location: entry.location,
+          afterRowId: entry.afterRowId,
+          depthMs: entry.depthMs,
+          records: [...entry.records.values()],
+        };
+      }
+      if (Object.keys(sources).length === 0) return;
+      const payload: PersistedCacheFile = { version: 1, sources };
+      const targetPath = NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME);
+      const tempPath = `${targetPath}.${NodeCrypto.randomUUID()}.tmp`;
+      try {
+        await NodeFs.mkdir(stateDir, { recursive: true });
+        await NodeFs.writeFile(tempPath, JSON.stringify(payload), "utf8");
+        await NodeFs.rename(tempPath, targetPath);
+      } catch {
+        await NodeFs.rm(tempPath, { force: true }).catch(() => undefined);
+      }
+    });
+  pendingPersists.set(stateDir, next);
+  return next;
+};
+
 const readRecords = Effect.fn("openBotUsageReader.readRecords")(function* (
   location: OpenBotLocation,
   cache: SourceCache,
   retentionCutoffMs: number,
+  stateDir: string | undefined,
 ) {
   // A wider window than the cache covers re-reads from the start.
   if (cache.depthMs > retentionCutoffMs) cache.afterRowId = 0;
@@ -109,6 +228,9 @@ const readRecords = Effect.fn("openBotUsageReader.readRecords")(function* (
     if (record.timestampMs < retentionCutoffMs) cache.records.delete(key);
   cache.depthMs = Math.min(cache.depthMs, retentionCutoffMs);
   cache.error = null;
+  if (stateDir !== undefined) {
+    yield* Effect.promise(() => persistDiskCache(stateDir));
+  }
 });
 
 const startRefresh = (key: string, refresh: Effect.Effect<void>) =>
@@ -139,20 +261,34 @@ const scanSource = Effect.fn("openBotUsageReader.scanSource")(function* (
   windowStartMs: number,
   retentionCutoffMs: number,
   awaitRefresh: boolean,
+  fromMemory: boolean,
+  stateDir: string | undefined,
 ) {
   let cache = caches.get(key);
   if (cache === undefined) {
-    cache = { records: new Map(), afterRowId: 0, depthMs: Infinity, checkedAtMs: 0, error: null };
+    cache = {
+      location,
+      records: new Map(),
+      afterRowId: 0,
+      depthMs: Infinity,
+      checkedAtMs: 0,
+      error: null,
+    };
     caches.set(key, cache);
   }
   const held = cache;
   const nowMs = yield* Clock.currentTimeMillis;
   let refreshing = false;
-  if (
-    nowMs - held.checkedAtMs >= REFRESH_TTL_MS ||
-    (held.error === null && held.depthMs > retentionCutoffMs)
-  ) {
-    const refresh = readRecords(location, held, retentionCutoffMs).pipe(
+
+  // Historical archive reader: zero live polling. Query openbot.db only on explicit refresh,
+  // first uncached load, or widened retention window (with backoff on failures).
+  const needsLoad =
+    held.depthMs === Infinity || (held.error === null && held.depthMs > retentionCutoffMs);
+  const retryAllowed = held.checkedAtMs === 0 || nowMs - held.checkedAtMs >= FAILURE_RETRY_MS;
+  const shouldQuery = awaitRefresh || (!fromMemory && needsLoad && retryAllowed);
+
+  if (shouldQuery) {
+    const refresh = readRecords(location, held, retentionCutoffMs, stateDir).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
           held.error = error.message.includes("no such table")
@@ -198,32 +334,51 @@ const scanSource = Effect.fn("openBotUsageReader.scanSource")(function* (
   } satisfies ProviderUsageScan;
 });
 
-export const openBotUsageReader: ProviderUsageReader<OpenBotSettings, never> = {
-  kind: "scan",
-  provider: "openbot",
-  // A disabled instance still counts its past usage: read-only database reads, nothing else runs.
-  readsDisabledInstances: true,
+export const openBotUsageReader = {
+  kind: "scan" as const,
+  provider: "openbot" as const,
+  // A disabled or removed instance still counts its past usage: read-only archive reads, zero polling.
+  readsDisabledInstances: true as const,
+  awaitPersisted: (stateDir: string) =>
+    Effect.promise(() => pendingPersists.get(stateDir) ?? Promise.resolve()),
   scan: Effect.fn("openBotUsageReader.scan")(function* ({
     instances,
     settings,
     windowStartMs,
     retentionCutoffMs,
     awaitRefresh,
-  }) {
-    // Instances pointing at one OpenBot share its database; read each once.
-    const locations = new Map<string, OpenBotLocation>();
-    for (const { instanceId, config, configured } of instances) {
-      const entry = settings.providerInstances[instanceId];
-      if (!configured || entry === undefined || config === undefined) continue;
-      const key = `${config.sshHost}\u0000${config.configDir}`;
-      if (!locations.has(key))
-        locations.set(key, { sshHost: config.sshHost, configDir: config.configDir });
+    fromMemory = false,
+    stateDir,
+  }: ProviderUsageScanInput<OpenBotSettings>) {
+    if (stateDir !== undefined) {
+      yield* Effect.promise(() => loadDiskCache(stateDir));
     }
+
+    // Collect any configured non-denied instances, persisted cache locations, or fallback host config.
+    const cachedLocations: Array<OpenBotLocation> = [];
+    for (const entry of caches.values()) cachedLocations.push(entry.location);
+    for (const { config, configured } of instances) {
+      if (configured && config !== undefined) {
+        cachedLocations.push({ sshHost: config.sshHost, configDir: config.configDir });
+      }
+    }
+    const resolved = yield* resolveOpenBotLocations({
+      settings,
+      ...(stateDir === undefined ? {} : { stateDir }),
+      cachedLocations,
+    });
+
+    const locations = new Map<string, OpenBotLocation>();
+    for (const location of resolved) {
+      const key = openBotLocationKey(location);
+      if (!locations.has(key)) locations.set(key, location);
+    }
+
     return yield* Effect.forEach(
       locations,
       ([key, location]) =>
-        scanSource(key, location, windowStartMs, retentionCutoffMs, awaitRefresh),
+        scanSource(key, location, windowStartMs, retentionCutoffMs, awaitRefresh, fromMemory, stateDir),
       { concurrency: "unbounded" },
     );
   }),
-};
+} satisfies Extract<ProviderUsageReader<OpenBotSettings, never>, { readonly kind: "scan" }>;

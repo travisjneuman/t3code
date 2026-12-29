@@ -1,11 +1,30 @@
 /**
- * Read-only reader for openbot.db, OpenBot's conversation of record. The
- * Local scripts API cannot read history, so T3 reads it here and never writes.
+ * Read-only reader for openbot.db, OpenBot's conversation of record.
  */
-import { openBotAgentLabel } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 
 import { query, type OpenBotLocation, type OpenBotQuery, type OpenBotRow as Row } from "./host.ts";
+
+const MINOR_ROLE_WORDS = new Set(["of", "and", "the", "for", "to", "in"]);
+
+/** A role of two or more words as its initials, minor words in lower case: "Chief of Staff" is "CoS". */
+const abbreviateOpenBotRole = (role: string) => {
+  const words = role.trim().split(/\s+/);
+  if (words.length < 2) return role.trim();
+  return words
+    .filter((word) => word !== "&")
+    .map((word) => {
+      const initial = word.charAt(0);
+      return MINOR_ROLE_WORDS.has(word.toLowerCase())
+        ? initial.toLowerCase()
+        : initial.toUpperCase();
+    })
+    .join("");
+};
+
+/** "Name - Role" with the role abbreviated, or the name alone when the agent has no role. */
+export const openBotAgentLabel = (name: string, role: string | undefined) =>
+  role?.trim() ? `${name} - ${abbreviateOpenBotRole(role)}` : name;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -273,6 +292,26 @@ export const readHistory = (location: OpenBotLocation, threadId: string) =>
   query(location, [messagesQuery(threadId, -1), AGENT_NAMES]).pipe(
     Effect.map(([rows = [], names = []]) => ({ rows: messageRows(rows), names: namesFrom(names) })),
   );
+
+/** Several threads' settled histories in one batched read-only query. */
+export const readMessagesForThreads = (
+  location: OpenBotLocation,
+  threadIds: ReadonlyArray<string>,
+) =>
+  threadIds.length === 0
+    ? Effect.succeed(new Map<string, ReadonlyArray<OpenBotMessageRow>>())
+    : query(
+        location,
+        threadIds.map((threadId) => messagesQuery(threadId, -1)),
+      ).pipe(
+        Effect.map((results) => {
+          const byThread = new Map<string, ReadonlyArray<OpenBotMessageRow>>();
+          for (let index = 0; index < threadIds.length; index += 1) {
+            byThread.set(threadIds[index]!, messageRows(results[index] ?? []));
+          }
+          return byThread;
+        }),
+      );
 
 export type OpenBotEntry =
   | {

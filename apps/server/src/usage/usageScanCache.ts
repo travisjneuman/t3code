@@ -261,13 +261,13 @@ function serializeFile(
   };
 }
 
-/** Yields the document in pieces so large caches never become one string; growing intern tables preserve indexes, retaining unused strings until restart. */
+// Fork add-on(serve-efficiency): fresh intern tables per snapshot release obsolete strings from RAM.
 export function makeScanCacheWriter(): (
   cache: ScanCache,
   extra: Readonly<Record<string, unknown>>,
 ) => Iterable<string> {
-  const tables = makeInternTables();
   function* encode(entries: readonly (readonly [string, CachedFile])[], extra: object) {
+    const tables = makeInternTables(); // Fork add-on(serve-efficiency)
     const locations = entries.some(([, entry]) => entry.sessionId !== undefined)
       ? new Map<UsageRecord, CopyRange>()
       : undefined;

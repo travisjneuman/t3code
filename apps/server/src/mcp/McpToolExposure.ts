@@ -106,11 +106,16 @@ export const make = (
     const listed = loaded.get(providerSessionId) ?? new Set<string>();
     loaded.delete(providerSessionId);
     loaded.set(providerSessionId, listed);
-    for (const name of names) listed.add(name);
+    let changed = false; // Fork add-on(serve-efficiency)
+    for (const name of names) { // Fork add-on(serve-efficiency)
+      if (!DIRECT_TOOLS.has(name) && !listed.has(name)) changed = true; // Fork add-on(serve-efficiency)
+      listed.add(name); // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
     for (const oldest of loaded.keys()) {
       if (loaded.size <= MAX_SESSIONS) break;
       loaded.delete(oldest);
     }
+    return changed; // Fork add-on(serve-efficiency)
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
@@ -166,11 +171,13 @@ export const make = (
         }
         return searchResult(results, matches.length);
       }
-      if (found.length > 0) {
-        load(
+      if ( // Fork add-on(serve-efficiency)
+        found.length > 0 && // Fork add-on(serve-efficiency)
+        load( // Fork add-on(serve-efficiency)
           providerSessionId,
           found.map((tool) => tool.name),
-        );
+        ) // Fork add-on(serve-efficiency)
+      ) { // Fork add-on(serve-efficiency)
         yield* announceListChanged();
       }
       return searchResult(

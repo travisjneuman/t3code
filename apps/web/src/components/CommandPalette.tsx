@@ -294,7 +294,6 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { useSessionSearchPaletteGroup } from "../session-search/commandPaletteGroup"; // Fork add-on(session-search)
-import { useCompareAgentsPaletteItems } from "../compare-agents/compareAgentsPalette"; // Fork add-on(compare-agents)
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -2163,13 +2162,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  /* Fork add-on(compare-agents) */ actionItems.push(
-    /* Fork add-on(compare-agents) */ ...useCompareAgentsPaletteItems({
-      navigate, // Fork add-on(compare-agents)
-      environmentId: currentProjectEnvironmentId ?? primaryEnvironmentId, // Fork add-on(compare-agents)
-      activeThread: activeThread ?? null, // Fork add-on(compare-agents)
-    }), // Fork add-on(compare-agents)
-  ); // Fork add-on(compare-agents)
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;

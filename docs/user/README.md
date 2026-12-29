@@ -72,7 +72,6 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Built-in browser](./browser.md) — Preview tabs, profiles, viewports, element picker, annotations, recordings, and agent browser access.
 - [Import browser sessions](./browser-import.md) — Copying cookies from Chrome, Safari, Firefox, Zen, or Helium into the desktop preview browser.
 - [Use T3 Code as your default browser](./default-browser.md) — Opening links and HTML files in T3 Code on macOS.
-- [Web apps in ndev.t3code](./desktop-remote-apps.md) — _Fork add-on_; ChatGPT, Claude and other web tabs in the desktop app. <!-- Fork add-on(web-apps) -->
 - [Devices](./devices.md) — Live iOS Simulators, Android Emulators, physical Android devices, SSH device hosts, and Simlock pools.
 - [Visual replies and MCP apps](./html-renders.md) — Inline HTML charts/diagrams/mockups and interactive MCP Apps.
 - [SnapShots](./snap-shot.md) — Desktop window capture with accessibility text attached to drafts.
@@ -106,7 +105,7 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [GitHub Copilot](./providers-copilot.md) — Copilot CLI sign-in, context window, permissions, and moving from ACP.
 - [ACP providers](./providers-acp.md) — ACP Registry agents and local ACP commands.
 - [Hermes Agent](./hermes.md) — _Fork add-on_; chat with a Hermes Agent over its API. <!-- Fork add-on(hermes) -->
-- [OpenBot](./openbot.md) — _Fork add-on_; chat with OpenBot agents and follow their conversations. <!-- Fork add-on(openbot) -->
+- [OpenBot](./openbot.md) — _Fork add-on_; read-only historical OpenBot usage and archive sessions in Other Agents. <!-- Fork add-on(openbot) -->
 
 ### Remote, mobile & integrations
 
@@ -118,7 +117,6 @@ T3 Code is an open-source control plane for coding agents. It gives the coding a
 - [Outside agents](./outside-agents.md) — Connecting Claude Code, Codex, ChatGPT, or bots to T3 Code over MCP, plus `t3 thread` host scripting.
 - [MCP hub](./mcp-hub.md) — _Fork add-on_; connect OAuth, header-only, and stdio agents with revocable access. <!-- Fork add-on(mcp-hub) -->
 - [Sessions from other agents](./other-agents.md) — _Fork add-on_; follow and continue outside sessions. <!-- Fork add-on(other-agents) -->
-- [Compare agents](./compare-agents.md) — _Fork add-on_; one prompt, two models. <!-- Fork add-on(compare-agents) -->
 - [Agent instructions](./agent-instructions.md) — _Fork add-on_; delegation, worker models and agent rules as settings. <!-- Fork add-on(agent-instructions) -->
 - [Secrets](./secrets.md) — 1Password CLI references and private in-thread agent secret cards.
 - [1Password service account](./secrets-1password-service-account.md) — Headless 1Password setup with a service account token.

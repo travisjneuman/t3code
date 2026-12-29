@@ -427,6 +427,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       checkProvider,
       checkUsageLimits,
+      refreshOnInterval: (s) => // Fork add-on(serve-efficiency)
+        s.status !== "ready" || // Fork add-on(serve-efficiency)
+        s.auth.status !== "authenticated" || // Fork add-on(serve-efficiency)
+        s.usageLimits === undefined || // Fork add-on(serve-efficiency)
+        s.usageLimits.unavailable !== undefined || // Fork add-on(serve-efficiency)
+        Date.now() - Date.parse(s.checkedAt) >= 5 * 60_000 - 10_000, // Fork add-on(serve-efficiency)
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       awaitEnrichmentOnRefresh: true,
       // Counted from creation, the first check would land before the startup usage reading expires.

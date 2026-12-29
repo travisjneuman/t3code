@@ -846,6 +846,7 @@ export const disableOwnedTailscaleServe = Effect.fn("tailscale.disableOwnedTails
 );
 
 const TAILSCALE_SERVE_REPAIR_INTERVAL = Duration.seconds(30);
+const TAILSCALE_SERVE_HEALTHY_REPAIR_INTERVAL = Duration.minutes(2); // Fork add-on(serve-efficiency)
 
 /**
  * Publishes `localHost:localPort` on Tailscale Serve's HTTPS `servePort` for the lifetime of the
@@ -946,10 +947,15 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
 
   // Startup can fail to publish and the route can go stale later, so whoever finds the port
   // empty or holding only dead routes takes it.
-  yield* Effect.sleep(TAILSCALE_SERVE_REPAIR_INTERVAL).pipe(
+  let repairDelay = TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
+  yield* Effect.suspend(() => Effect.sleep(repairDelay)).pipe( // Fork add-on(serve-efficiency)
     Effect.andThen(readHolder),
-    Effect.flatMap((holder) =>
-      holder === "none" || holder === "dead"
+    Effect.flatMap((holder) => { // Fork add-on(serve-efficiency)
+      repairDelay = // Fork add-on(serve-efficiency)
+        holder === "ours" // Fork add-on(serve-efficiency)
+          ? TAILSCALE_SERVE_HEALTHY_REPAIR_INTERVAL // Fork add-on(serve-efficiency)
+          : TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
+      return holder === "none" || holder === "dead" // Fork add-on(serve-efficiency)
         ? ensureTailscaleServe({
             localPort: configured.route.localPort,
             servePort: configured.route.servePort,
@@ -962,8 +968,13 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
               }),
             ),
           )
-        : Effect.void,
-    ),
+        : Effect.void; // Fork add-on(serve-efficiency)
+    }), // Fork add-on(serve-efficiency)
+    Effect.tapError(() => // Fork add-on(serve-efficiency)
+      Effect.sync(() => { // Fork add-on(serve-efficiency)
+        repairDelay = TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
+      }), // Fork add-on(serve-efficiency)
+    ), // Fork add-on(serve-efficiency)
     Effect.ignore,
     Effect.forever,
     Effect.forkScoped,

@@ -160,7 +160,6 @@ export function useSidebarSubagents(input: {
   useOmittedSubagentFamilies(
     expandedKeys.filter((key) => [key, ...rowKeys(key)].some((parent) => omitted.has(parent))),
   );
-  const nowMinute = useNowMinute();
   const { archiveThread, deleteThread } = useThreadActions();
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
@@ -263,7 +262,6 @@ export function useSidebarSubagents(input: {
         providerEntryByInstanceId={
           input.providerEntriesByEnvironment.get(environmentId) ?? NO_PROVIDER_ENTRIES
         }
-        nowMinute={nowMinute}
         onOpen={input.onOpen}
         onContextMenu={onContextMenu}
       />,
@@ -380,7 +378,6 @@ function SidebarSubagentRows(props: {
   capped: boolean;
   activeThreadKey: string | null;
   providerEntryByInstanceId: ReadonlyMap<string, SubagentProviderEntry>;
-  nowMinute: string;
   onOpen: (threadRef: ScopedThreadRef) => void;
   onContextMenu: (
     thread: EnvironmentThreadShell,
@@ -413,7 +410,6 @@ function SidebarSubagentRows(props: {
                     entry.thread.modelSelection.instanceId,
                 ) ?? null
               }
-              nowMinute={props.nowMinute}
               onOpen={props.onOpen}
               onContextMenu={props.onContextMenu}
             />
@@ -447,10 +443,28 @@ function SidebarSubagentRows(props: {
   );
 }
 
+function SubagentAgeLabel(props: { updatedAt: string }) {
+  const nowMinute = useNowMinute();
+  return (
+    <span className="shrink-0 tabular-nums text-secondary-label">
+      {compactTimeLabel(props.updatedAt, Date.parse(`${nowMinute}:00Z`))}
+    </span>
+  );
+}
+
+function SubagentHoverStatus(props: { status: string; updatedAt: string }) {
+  const nowMinute = useNowMinute();
+  const now = Date.parse(`${nowMinute}:00Z`);
+  return (
+    <div className="min-w-0 truncate text-foreground/75">
+      {`${props.status} · last active ${formatRelativeTimeLabel(props.updatedAt, mSource, now)}`}
+    </div>
+  );
+}
+
 /**
  * One subagent on a single line: harness icon, title, then its age or a
  * running spinner. Finished ones recede; the hover card holds model and status.
- * `nowMinute` only exists to refresh the age once a minute.
  */
 const SubagentLine = memo(function SubagentLine(props: {
   thread: EnvironmentThreadShell;
@@ -458,7 +472,6 @@ const SubagentLine = memo(function SubagentLine(props: {
   depth: number;
   isActive: boolean;
   providerEntry: SubagentProviderEntry | null;
-  nowMinute: string;
   onOpen: (threadRef: ScopedThreadRef) => void;
   onContextMenu: (
     thread: EnvironmentThreadShell,
@@ -467,7 +480,6 @@ const SubagentLine = memo(function SubagentLine(props: {
   ) => void;
 }) {
   const { thread, depth } = props;
-  const now = Date.parse(`${props.nowMinute}:00Z`);
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const running = threadRuntimeIsActive(thread.runtime);
   const status = statusLabel(thread);
@@ -537,9 +549,7 @@ const SubagentLine = memo(function SubagentLine(props: {
               {status === "Failed" ? (
                 <CircleAlertIcon aria-hidden className={cn(AGENT_LINE_ICON_CLASS, "text-error")} />
               ) : null}
-              <span className="shrink-0 tabular-nums text-secondary-label">
-                {compactTimeLabel(thread.updatedAt, now)}
-              </span>
+              <SubagentAgeLabel updatedAt={thread.updatedAt} />
             </>
           )}
         </TooltipTrigger>
@@ -554,11 +564,11 @@ const SubagentLine = memo(function SubagentLine(props: {
               ) : (
                 <ClockIcon className="size-3 shrink-0 stroke-muted-foreground" />
               )}
-              <div className="min-w-0 truncate text-foreground/75">
-                {running
-                  ? status
-                  : `${status} · last active ${formatRelativeTimeLabel(thread.updatedAt, mSource, now)}`}
-              </div>
+              {running ? (
+                <div className="min-w-0 truncate text-foreground/75">{status}</div>
+              ) : (
+                <SubagentHoverStatus status={status} updatedAt={thread.updatedAt} />
+              )}
             </div>
           </ThreadHoverCard>
         </ThreadHoverCardPopup>

@@ -31,7 +31,6 @@ import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
-import { RemoteAppSendMessageAction } from "~/remote-apps/RemoteAppSendMessageAction"; // Fork add-on(web-apps): send replies to desktop web apps.
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
@@ -302,10 +301,6 @@ function AssistantMessageMeta({
         message={message}
         showCopyButton={showCopyButton}
         streaming={copyStreaming}
-      />
-      <RemoteAppSendMessageAction // Fork add-on(web-apps)
-        message={message} // Fork add-on(web-apps)
-        visible={showCopyButton && !copyStreaming} // Fork add-on(web-apps)
       />
       {projectedItem?.item.type === "assistant_message" ? (
         <AssistantForkButton projectedItem={projectedItem} />

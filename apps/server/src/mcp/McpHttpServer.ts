@@ -488,7 +488,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
-    const invocation =
+    let invocation = // Fork add-on(hermes)
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
@@ -504,7 +504,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
           ? undefined // Fork add-on(hermes)
           : yield* HermesMcpBridge.refuseUnboundRequest(request, bridged.refusal); // Fork add-on(hermes)
       if (refused !== undefined) return refused; // Fork add-on(hermes)
-      return bridged.scope; // Fork add-on(hermes)
+      invocation = bridged.scope; // Fork add-on(hermes)
     } // Fork add-on(hermes)
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {

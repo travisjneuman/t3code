@@ -3,7 +3,6 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OpenPreviewMutation } from "./browser/openFileInPreview";
 import type { ClosedView, ClosedViewEntry } from "./closedViewStore";
 import { openPreviewSession } from "./components/preview/openPreviewSession";
-import { reopenRemoteAppPanelTab } from "./remote-apps/panel/remoteAppPanelTabs"; // Fork add-on(web-apps)
 import {
   openPanelInPlace,
   rightPanelHostRef,
@@ -177,8 +176,6 @@ function reopenPanelTab(
       break;
     case "workflow-run":
       return false;
-    case "remote-app": // Fork add-on(web-apps)
-      return reopenRemoteAppPanelTab(ref, surface); // Fork add-on(web-apps)
     default:
       panels.open(ref, surface.kind);
   }

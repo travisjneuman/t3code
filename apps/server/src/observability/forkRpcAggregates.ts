@@ -6,7 +6,6 @@
  */
 // fork-addons:begin
 import {
-  COMPARE_AGENTS_WS_METHODS, // Fork add-on(compare-agents)
   EXTERNAL_SESSIONS_WS_METHODS, // Fork add-on(other-agents)
   HERMES_SESSIONS_WS_METHODS, // Fork add-on(hermes)
   SAVE_TO_NOTES_WS_METHODS, // Fork add-on(save-to-notes)
@@ -28,7 +27,6 @@ export const FORK_RPC_AGGREGATES = {
   ...label(SESSION_SEARCH_WS_METHODS, "sessionSearch"), // Fork add-on(session-search)
   ...label(THREAD_EXPORT_WS_METHODS, "threadExport"), // Fork add-on(thread-export)
   ...label(SAVE_TO_NOTES_WS_METHODS, "saveToNotes"), // Fork add-on(save-to-notes)
-  ...label(COMPARE_AGENTS_WS_METHODS, "compareAgents"), // Fork add-on(compare-agents)
   ...label(HERMES_SESSIONS_WS_METHODS, "hermesSessions"), // Fork add-on(hermes)
 };
 // fork-addons:end

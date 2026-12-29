@@ -306,13 +306,13 @@ export const make = Effect.gen(function* () {
   });
 
   /** Running workers under `top`, at every level. Finished workers' threads are walked too. */
-  const activeWorkersUnder = (top: DelegationParent) => {
+  const activeWorkersUnder = (top: DelegationParent, maxDepth: number) => {
     const count = Effect.fn("DelegationPolicy.countActiveWorkers")(function* (
       subagents: DelegationSubagents,
       level: number,
     ): Effect.fn.Return<number, OrchestratorMcpFailure> {
       let total = activeWorkerCount(subagents);
-      if (level >= MAX_AGENT_DELEGATION_DEPTH) return total;
+      if (level >= maxDepth) return total;
       for (const task of subagents) {
         if (task.origin !== "app_owned" || task.childThreadId === null) continue;
         const child = yield* readThread(task.childThreadId);
@@ -369,7 +369,9 @@ export const make = Effect.gen(function* () {
     };
     const { chain, top, settings } = yield* resolveParent(parent);
     const activeWorkers =
-      input.isRetry || settings.agentDelegationMode === "off" ? 0 : yield* activeWorkersUnder(top);
+      input.isRetry || settings.agentDelegationMode === "off"
+        ? 0
+        : yield* activeWorkersUnder(top, settings.agentMaxDelegationDepth);
     const policy = yield* applyDelegationPolicy({
       ...input,
       parent,

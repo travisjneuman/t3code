@@ -194,30 +194,31 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
 
   const summary = data?.summary ?? null;
   const liveMessages = data?.messages ?? EMPTY_MESSAGES;
-  // Pages read with Load more, oldest first. Their ids get a prefix when shown, since some
-  // stores number messages from where a read starts and a page's ids could repeat a live one.
-  const [earlier, setEarlier] = useState<ReadonlyArray<ExternalSessionMessage>>(EMPTY_MESSAGES);
+  // Pages read with Load more, oldest first. Their ids are prefixed once on store so live
+  // updates keep object identity for the entry cache; `oldestRawId` preserves the server cursor.
+  const [earlier, setEarlier] = useState<{
+    readonly messages: ReadonlyArray<ExternalSessionMessage>;
+    readonly oldestRawId: string | null;
+  }>({ messages: EMPTY_MESSAGES, oldestRawId: null });
   const [earlierMore, setEarlierMore] = useState<boolean | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const readEarlier = useAtomCommand(externalSessionReadEarlier, { reportFailure: false });
   const hasEarlier = earlierMore ?? data?.truncated ?? false;
   const messages =
-    earlier.length === 0
-      ? liveMessages
-      : [
-          ...earlier.map((message) => ({ ...message, id: `earlier:${message.id}` })),
-          ...liveMessages,
-        ];
+    earlier.messages.length === 0 ? liveMessages : [...earlier.messages, ...liveMessages];
   const loadEarlier = async () => {
-    const oldest = earlier[0] ?? liveMessages[0];
-    if (oldest === undefined || loadingEarlier) return;
+    const oldest = earlier.messages[0] ?? liveMessages[0];
+    const oldestId = earlier.messages.length > 0 ? earlier.oldestRawId : liveMessages[0]?.id;
+    if (oldest === undefined || oldestId === null || oldestId === undefined || loadingEarlier) {
+      return;
+    }
     setLoadingEarlier(true);
     const result = await readEarlier({
       environmentId,
       input: {
         key: sessionKey,
         before: {
-          id: oldest.id,
+          id: oldestId,
           createdAt: oldest.createdAt,
           role: oldest.role,
           textStart: oldest.text.slice(0, 80),
@@ -226,7 +227,14 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
     });
     setLoadingEarlier(false);
     if (result._tag !== "Success") return;
-    setEarlier((held) => [...result.value.messages, ...held]);
+    const page = result.value.messages;
+    if (page.length > 0) {
+      const prefixed = page.map((message) => ({ ...message, id: `earlier:${message.id}` }));
+      setEarlier((held) => ({
+        messages: [...prefixed, ...held.messages],
+        oldestRawId: page[0]!.id,
+      }));
+    }
     setEarlierMore(result.value.more);
   };
   const running = summary?.liveness === "running";

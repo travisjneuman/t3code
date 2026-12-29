@@ -33,6 +33,7 @@ import type {
   ExternalSessionSource,
 } from "../external-sessions/ExternalSessionSource.ts";
 import { makeGrokSource } from "../external-sessions/grokSource.ts";
+import { makeOpenBotSource } from "../external-sessions/openbotSource.ts";
 import { makePiSource } from "../external-sessions/piSource.ts";
 import { HISTORY_WINDOW_MS } from "../external-sessions/sessionHistory.ts";
 import { type Candidates, listCandidates } from "./candidates.ts";
@@ -70,6 +71,7 @@ const make = Effect.gen(function* () {
     makeGrokSource(),
     makePiSource(),
     makeAntigravitySource(),
+    makeOpenBotSource({ stateDir: config.stateDir }),
   ];
   // Sessions T3 started itself (scratch threads, worktrees) are T3 threads.
   const excludedRoots = [

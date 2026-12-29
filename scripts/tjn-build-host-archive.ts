@@ -376,6 +376,8 @@ async function main() {
       // Empty values override ignored env files too, keeping the client single-origin.
       VITE_HTTP_URL: "",
       VITE_WS_URL: "",
+      T3CODE_WEB_SOURCEMAP: "0",
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
       TMPDIR: scratch,
       TMP: scratch,
       TEMP: scratch,

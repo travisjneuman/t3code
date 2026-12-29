@@ -125,18 +125,19 @@ const make = Effect.gen(function* () {
   const releaseProviderSessions = Effect.fn("MaintenanceQueue.releaseProviderSessions")(function* (
     input: MaintenanceReleaseProviderSessionsInput,
   ) {
-    const snapshot = yield* threadManagement
-      .getShellSnapshot({ location: "active" })
-      .pipe(Effect.mapError(failed("Could not read the threads.")));
-    // Rechecked here, after the client's idle wait, so a turn that started in
-    // between keeps its session; closeInstance would release it mid-turn.
-    const busyInstances = new Set<string>(
-      snapshot.threads.filter(isMaintenanceBusyThread).map((thread) => thread.providerInstanceId),
-    );
     const released: Array<ProviderInstanceId> = [];
     const busy: Array<ProviderInstanceId> = [];
     for (const instanceId of input.instanceIds) {
-      if (busyInstances.has(instanceId)) {
+      // Rechecked immediately before each closeInstance so a turn that started while
+      // an earlier provider was closing keeps its session.
+      const snapshot = yield* threadManagement
+        .getShellSnapshot({ location: "active" })
+        .pipe(Effect.mapError(failed("Could not read the threads.")));
+      if (
+        snapshot.threads.some(
+          (thread) => thread.providerInstanceId === instanceId && isMaintenanceBusyThread(thread),
+        )
+      ) {
         busy.push(instanceId);
         continue;
       }

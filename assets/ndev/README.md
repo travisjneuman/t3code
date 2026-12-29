@@ -4,13 +4,11 @@ The fork identity pairs the neumux-inspired blue/cyan/violet ribbon with a silve
 `nt3` / `code` lockup on a midnight navy tile. A continuous bright white rim is the
 fixed Dock signifier; it does not change with the app theme.
 
-The canonical master is kept in Proton Drive at
-`Desktop/Logos/ndev/t3code/ndev.t3code-master.png` and must never be altered.
-`source/master.png` is its authorized repository working copy (SHA-256
-`022db933b35e8bfb71f3fee7a89e2892e6601169bc0ff8ad95035c18631a8d00`). Make
-future adaptations from the repository copy and keep them in the repository;
-never write generated or edited files back to the canonical master or let
-automatic syncing overwrite it.
+`source/master.png` is the authorized repository working copy of the canonical
+master artwork (SHA-256
+`022db933b35e8bfb71f3fee7a89e2892e6601169bc0ff8ad95035c18631a8d00`). Keep the
+original master unchanged, make future adaptations from the repository copy,
+and keep derived assets in the repository.
 
 The master is a native 1254×1254 raster. The image generator was asked for
 2048×2048 but returned 1254×1254; no enlarged output is presented as additional

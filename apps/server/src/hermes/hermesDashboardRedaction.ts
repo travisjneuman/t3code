@@ -200,6 +200,53 @@ export const restoreSecrets = (
   unresolved: Array<string>,
 ): unknown => restoreNode(incoming, current, false, "", unresolved);
 
+const containsPlaceholder = (value: unknown): boolean => {
+  if (typeof value === "string") return value.includes(REDACTED);
+  if (Array.isArray(value)) return value.some(containsPlaceholder);
+  if (isRecord(value)) return Object.values(value).some(containsPlaceholder);
+  return false;
+};
+
+const deepEqual = (left: unknown, right: unknown): boolean => {
+  if (Object.is(left, right)) return true;
+  if (Array.isArray(left) && Array.isArray(right)) {
+    return (
+      left.length === right.length && left.every((item, index) => deepEqual(item, right[index]))
+    );
+  }
+  if (isRecord(left) && isRecord(right)) {
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    return (
+      leftKeys.length === rightKeys.length &&
+      leftKeys.every((key) => key in right && deepEqual(left[key], right[key]))
+    );
+  }
+  return false;
+};
+
+/** Match an array item to storage by unique `id` or `name` so reorders never cross-attach secrets. */
+const findUniqueStoredItem = (
+  child: unknown,
+  incomingItems: ReadonlyArray<unknown>,
+  storedItems: ReadonlyArray<unknown>,
+): { readonly matched: true; readonly item: unknown } | { readonly matched: false } => {
+  if (!isRecord(child)) return { matched: false };
+  for (const field of ["id", "name"] as const) {
+    const key = child[field];
+    if (typeof key !== "string" || key === "") continue;
+    const incomingMatches = incomingItems.filter(
+      (entry) => isRecord(entry) && entry[field] === key,
+    );
+    const storedMatches = storedItems.filter((entry) => isRecord(entry) && entry[field] === key);
+    if (incomingMatches.length === 1 && storedMatches.length === 1) {
+      return { matched: true, item: storedMatches[0] };
+    }
+    if (incomingMatches.length > 1 || storedMatches.length > 1) return { matched: false };
+  }
+  return { matched: false };
+};
+
 const restoreNode = (
   incoming: unknown,
   current: unknown,
@@ -208,15 +255,28 @@ const restoreNode = (
   unresolved: Array<string>,
 ): unknown => {
   if (Array.isArray(incoming)) {
-    return incoming.map((child, index) =>
-      restoreNode(
-        child,
-        Array.isArray(current) ? current[index] : undefined,
-        secret,
-        `${path}[${index}]`,
-        unresolved,
-      ),
-    );
+    const storedItems = Array.isArray(current) ? current : undefined;
+    const listUnchanged =
+      storedItems !== undefined &&
+      incoming.length === storedItems.length &&
+      incoming.every((child, index) => deepEqual(child, redactNode(storedItems[index], secret)));
+    return incoming.map((child, index) => {
+      const itemPath = `${path}[${index}]`;
+      if (!containsPlaceholder(child)) return child;
+      if (storedItems === undefined) {
+        unresolved.push(itemPath);
+        return child;
+      }
+      const unique = findUniqueStoredItem(child, incoming, storedItems);
+      if (unique.matched) {
+        return restoreNode(child, unique.item, secret, itemPath, unresolved);
+      }
+      if (listUnchanged) {
+        return restoreNode(child, storedItems[index], secret, itemPath, unresolved);
+      }
+      unresolved.push(itemPath);
+      return child;
+    });
   }
   if (isRecord(incoming)) {
     return restoreRecord(
@@ -228,7 +288,9 @@ const restoreNode = (
     );
   }
   if (typeof incoming !== "string" || !incoming.includes(REDACTED)) return incoming;
-  if (incoming === REDACTED || redactLeaf(current, secret) === incoming) return current;
+  if (current !== undefined && (incoming === REDACTED || redactLeaf(current, secret) === incoming)) {
+    return current;
+  }
   unresolved.push(path || "(root)");
   return incoming;
 };

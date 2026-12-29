@@ -109,9 +109,8 @@ const make = Effect.gen(function* () {
       SELECT DISTINCT t.thread_id AS thread_id
       FROM orchestration_v2_projection_provider_threads p
       JOIN orchestration_v2_projection_threads t ON t.thread_id = p.thread_id
-      WHERE json_valid(p.payload_json)
-        AND json_extract(p.payload_json, '$.driver') = ${HERMES_DRIVER}
-        AND json_extract(p.payload_json, '$.providerInstanceId') = ${instanceId}
+      WHERE p.driver = ${HERMES_DRIVER}
+        AND p.provider_instance_id = ${instanceId}
         AND t.active_provider_thread_id = p.provider_thread_id
         AND t.deleted_at IS NULL
         AND t.archived_at IS NULL

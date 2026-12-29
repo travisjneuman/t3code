@@ -21,7 +21,6 @@ import { Kbd } from "./components/ui/kbd";
 import { isMacPlatform } from "./lib/utils";
 import { I18nProvider } from "./i18n/I18nProvider";
 import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
-import { RemoteAppSync } from "./remote-apps/RemoteAppSync"; // Fork add-on(web-apps)
 import type { AppRouter } from "./router";
 
 function AppNotifications({ router }: { readonly router: AppRouter }) {
@@ -95,7 +94,6 @@ export function AppRoot({ router }: { readonly router: AppRouter }) {
   return (
     <I18nProvider>
       <AppAtomRegistryProvider>
-        <RemoteAppSync /* Fork add-on(web-apps) */ />
         <AppNotifications router={router} />
         <RouterProvider router={router} />
         <ElectronBrowserHost />

@@ -1119,12 +1119,12 @@ export const AntigravityDriver: ProviderDriver<
 
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
-      userHome,
+      userHome, // Fork add-on(provider-runtime-updates)
       authMethod: auth.authMethod,
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
     }).pipe(
-      Effect.provideService(Digest.Digest, digest),
+      Effect.provideService(Digest.Digest, digest), // Fork add-on(provider-runtime-updates)
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

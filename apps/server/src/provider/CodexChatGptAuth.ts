@@ -607,8 +607,8 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
       codexAuthReturnUrl(context.returnUrl) ?? codexAuthReturnUrl(options.defaultReturnUrl);
     const pageNonce = yield* randomToken(24);
     const callback = Promise.withResolvers<{ url: URL; response?: NodeHttp.ServerResponse }>();
-    // Only a client on this machine can reach this listener, so callers must ask for it.
-    const clientCallback = context.callbackMode !== "server";
+    // Fork add-on(fleet-sign-in): Only a client on this machine can reach this listener, so callers must ask for it.
+    const clientCallback = context.callbackMode !== "server"; // Fork add-on(fleet-sign-in)
     let used = false;
     const server = clientCallback
       ? undefined
@@ -1085,7 +1085,7 @@ export const makeCodexChatGptAuth = Effect.fn("makeCodexChatGptAuth")(function* 
                   : method.startsWith("chatgpt-profile:")
                     ? "saved_profile"
                     : "default",
-            callbackMode: context.callbackMode ?? "client",
+            callbackMode: context.callbackMode ?? "client", // Fork add-on(fleet-sign-in)
           },
           authenticate(method, context),
           context.expiresAt,

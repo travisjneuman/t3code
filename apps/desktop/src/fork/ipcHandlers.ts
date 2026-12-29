@@ -1,7 +1,6 @@
 import * as Effect from "effect/Effect";
 
 import * as DesktopIpc from "../ipc/DesktopIpc.ts";
-import * as RemoteAppIpc from "../remote-apps/RemoteAppIpc.ts";
 import * as HostReleaseIpc from "../updates/HostReleaseIpc.ts";
 import * as LocalSourceIpc from "../updates/LocalSourceIpc.ts";
 import * as UpdateGateIpc from "../updates/UpdateGateIpc.ts";
@@ -14,9 +13,6 @@ export const installForkIpcHandlers = Effect.fn("desktop.ipc.installForkHandlers
   yield* ipc.handle(confirm);
   for (const sourceSyncMethod of yield* LocalSourceIpc.makeMethods) {
     yield* ipc.handle(sourceSyncMethod);
-  }
-  for (const remoteAppMethod of RemoteAppIpc.methods) {
-    yield* ipc.handle(remoteAppMethod);
   }
   for (const updateGateMethod of UpdateGateIpc.methods) {
     yield* ipc.handle(updateGateMethod);

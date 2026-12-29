@@ -780,13 +780,19 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
        * Hermes moves a session to a new id when it compresses the conversation.
        * The finished run names the session it ended in; T3 follows it there.
        */
-      const followSessionRotation = Effect.fnUntraced(function* (turn: ActiveTurn) {
+      const followSessionRotation = Effect.fnUntraced(function* (
+        turn: ActiveTurn,
+        eventSessionId?: string,
+      ) {
         if (!turn.runId) return;
-        const record = yield* HermesApi.getRun(connection, turn.runId).pipe(
-          Effect.timeout(5_000),
-          Effect.orElseSucceed(() => ({}) as Record<string, unknown>),
-        );
-        const rotated = str(record.session_id);
+        const rotated =
+          eventSessionId ??
+          str(
+            (yield* HermesApi.getRun(connection, turn.runId).pipe(
+              Effect.timeout(5_000),
+              Effect.orElseSucceed(() => ({}) as Record<string, unknown>),
+            )).session_id,
+          );
         if (!rotated || rotated === nativeSessionId) return;
         nativeSessionId = rotated;
         yield* updateThread({ nativeThreadRef: nativeRef(rotated, "strong") });
@@ -874,17 +880,17 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
             if (turn.segment) yield* closeSegment(turn, output || undefined);
             else if (!turn.textSinceTool && output.trim())
               yield* publishMessage(turn, nextId(turn, "message"), output, false);
-            yield* followSessionRotation(turn);
+            yield* followSessionRotation(turn, str(event.session_id));
             yield* finish(turn, "completed");
             return;
           }
           case "run.failed":
-            yield* followSessionRotation(turn);
+            yield* followSessionRotation(turn, str(event.session_id));
             yield* finish(turn, "failed", errorText(event.error, "Hermes run failed."));
             return;
           case "run.cancelled":
           case "run.interrupted":
-            yield* followSessionRotation(turn);
+            yield* followSessionRotation(turn, str(event.session_id));
             yield* finish(turn, "interrupted");
             return;
           default:
@@ -892,11 +898,17 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         }
       });
 
-      /** Follows one run's events until it ends; a lost stream fails the turn, not the session. */
+      /** Follows one run's events until it ends; a lost stream fails the turn without stopping Hermes. */
       const followRun = (turn: ActiveTurn, runId: string) =>
         Stream.fromAsyncIterable(
           HermesApi.runEvents(connection, runId, turn.abort.signal),
-          (cause) => protocolError("Hermes run stream failed", cause),
+          (cause) =>
+            protocolError(
+              cause instanceof Error
+                ? cause.message
+                : "Lost contact with Hermes while following this run (the run may still be running in Hermes).",
+              cause,
+            ),
         ).pipe(
           Stream.runForEach((event) => eventPermit.withPermits(1)(handleEvent(turn, event))),
           Effect.catchCause((cause) =>
@@ -906,7 +918,11 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
                   finish(
                     turn,
                     "failed",
-                    error instanceof Error ? error.message : "Lost the Hermes run stream.",
+                    error instanceof ProviderAdapter.ProviderAdapterProtocolError
+                      ? error.detail
+                      : error instanceof Error
+                        ? error.message
+                        : "Lost contact with Hermes while following this run (the run may still be running in Hermes).",
                   ),
                 ),
               ),
@@ -914,7 +930,11 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
           ),
           Effect.andThen(
             eventPermit.withPermits(1)(
-              finish(turn, "failed", "The Hermes run stream ended without a result."),
+              finish(
+                turn,
+                "failed",
+                "The Hermes run stream ended without a result (the run may still be running in Hermes).",
+              ),
             ),
           ),
           Effect.forkIn(scope),

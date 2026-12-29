@@ -437,8 +437,7 @@ import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
-import { useForkComposerBanners } from "../forkComposerBanners"; // Fork add-on(other-agents,compare-agents)
-import { useRemoteAppPanelThread } from "../remote-apps/panel/remoteAppPanelThread"; // Fork add-on(web-apps)
+import { useForkComposerBanners } from "../forkComposerBanners"; // Fork add-on(other-agents)
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -479,7 +478,6 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
 import { resolveHermesChatPresentation } from "../fork-chat/hermesChatPresentation"; // Fork add-on(hermes)
-import { OPENBOT_DRIVER, withoutOpenBot } from "../openbot/openbotSessions"; // Fork add-on(openbot)
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
@@ -1265,7 +1263,6 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
-  useRemoteAppPanelThread(activeThreadRef); // Fork add-on(web-apps)
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -1558,20 +1555,12 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
-  const environmentProviders /* Fork add-on(openbot) */ = resolveProvidersForCwd(
+  const providerStatuses = resolveProvidersForCwd(
     (providerEnvironmentId === undefined
       ? undefined
       : providersByEnvironment.get(providerEnvironmentId)) ?? EMPTY_PROVIDERS,
     gitCwd,
   );
-  const providerStatuses = // Fork add-on(openbot): a new thread or an OpenBot thread offers it.
-    !isServerThread || // Fork add-on(openbot)
-    environmentProviders.find(
-      // Fork add-on(openbot)
-      (provider) => provider.instanceId === activeThread?.modelSelection.instanceId, // Fork add-on(openbot)
-    )?.driver === OPENBOT_DRIVER // Fork add-on(openbot)
-      ? environmentProviders // Fork add-on(openbot)
-      : withoutOpenBot(environmentProviders); // Fork add-on(openbot)
   const composerModelSelectionApplies = draftModelSelectionApplies(
     { modelSelectionExplicit: composerModelSelectionExplicit },
     threadHasStarted(activeThread),
@@ -3377,7 +3366,7 @@ export default function ChatView(props: ChatViewProps) {
       ),
     ];
   })() as ComposerBannerStackItem[];
-  const bannerStack = useForkComposerBanners(composerBannerItems, environmentId, threadId); // Fork add-on(other-agents,compare-agents)
+  const bannerStack = useForkComposerBanners(composerBannerItems, environmentId, threadId); // Fork add-on(other-agents)
 
   if (
     terminalUiLaunchContext !== null &&
@@ -4818,7 +4807,7 @@ export default function ChatView(props: ChatViewProps) {
                                   }
                                   availableEnvironments={logicalProjectEnvironments}
                                   fixedRunLocation={hermesFixedRunLocation} // Fork add-on(hermes)
-                                  {...(isServerThread || selectedProvider === OPENBOT_DRIVER // Fork add-on(openbot): access is OpenBot's setting.
+                                  {...(isServerThread
                                     ? {}
                                     : {
                                         trailing: (

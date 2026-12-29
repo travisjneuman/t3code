@@ -40,7 +40,6 @@ import {
   loadPullRequestDetailPanel,
   ThreadPullRequestsPanel,
 } from "./rightPanelSurfacePreload";
-import { renderRemoteAppPanel } from "../../remote-apps/panel/RemoteAppPanelView"; // Fork add-on(web-apps)
 
 const PreviewPanel = lazyPanel(async () => ({
   default: (await import("../preview/PreviewPanel")).PreviewPanel,
@@ -458,7 +457,5 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
     case "files":
     case "file":
       return null;
-    case "remote-app": // Fork add-on(web-apps)
-      return renderRemoteAppPanel(surface, visible, threadRef); // Fork add-on(web-apps)
   }
 }

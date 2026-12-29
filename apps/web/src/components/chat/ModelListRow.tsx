@@ -38,8 +38,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   notice?: string | undefined;
   jumpLabel?: string | null;
   disabledReason?: string | null;
-  /** A favorite that can't be picked here still needs its star, or it could never be cleared. */
-  canUnfavoriteWhileDisabled?: boolean;
+  /** A favorite that can't be picked here still needs its star, or it could never be cleared. */ // Fork add-on(retired-models)
+  canUnfavoriteWhileDisabled?: boolean; // Fork add-on(retired-models)
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
   const gt = useGT();
@@ -136,7 +136,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
               onKeyDown={(event) => {
                 if (event.key !== "Escape") event.stopPropagation();
               }}
-              disabled={Boolean(props.disabledReason) && !props.canUnfavoriteWhileDisabled}
+              disabled={Boolean(props.disabledReason) && !props.canUnfavoriteWhileDisabled} // Fork add-on(retired-models)
               aria-label={props.isFavorite ? gt`Remove from favorites` : gt`Add to favorites`}
             >
               <StarIcon

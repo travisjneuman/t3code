@@ -370,7 +370,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // those fibers first and this flush sees a stable latestLiveSnapshot.
   yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
 
-  yield* runCachePersistence(persistence, persist).pipe(Effect.forkScoped);
+  yield* runCachePersistence(persistence, persist, "60 seconds").pipe(Effect.forkScoped); // Fork add-on(serve-efficiency)
 
   // Server items and deferred link fills both read the snapshot and write it back; one at a
   // time, so neither can overwrite what the other wrote in between.
@@ -1040,7 +1040,14 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     Option.match(wakeups, {
       onNone: () => Stream.never,
       onSome: (service) =>
-        service.changes.pipe(Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup)),
+        service.changes.pipe(
+          Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
+          Stream.filterEffect(() => // Fork add-on(serve-efficiency)
+            SubscriptionRef.get(state).pipe( // Fork add-on(serve-efficiency)
+              Effect.map((current) => current.status !== "live" || Option.isSome(current.error)), // Fork add-on(serve-efficiency)
+            ), // Fork add-on(serve-efficiency)
+          ), // Fork add-on(serve-efficiency)
+        ),
     }),
   );
 

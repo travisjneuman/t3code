@@ -47,7 +47,6 @@ import {
 import { trackHostComposition } from "../preview/GuestInput.ts";
 import * as PreviewManager from "../preview/Manager.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
-import * as ForkWindow from "../fork/window.ts"; // Fork add-on(web-apps)
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -551,7 +550,6 @@ export const make = Effect.gen(function* () {
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
   const runSync = Effect.runSyncWith(context);
-  const fork = yield* ForkWindow.make; // Fork add-on(web-apps)
   const mainWindowMutex = yield* Semaphore.make(1);
   const pendingMainReveals = new WeakMap<Electron.BrowserWindow, Effect.Effect<void>>();
   const revealMain = Effect.fn("desktop.window.revealMain")((window: Electron.BrowserWindow) =>
@@ -600,7 +598,6 @@ export const make = Effect.gen(function* () {
     }
     // App zoom propagates to guests; restore each preview's own zoom.
     yield* previewManager.reapplyZoom();
-    yield* fork.afterZoom; // Fork add-on(web-apps)
   });
 
   const createWindow = Effect.fn("desktop.window.createWindow")(function* (): Effect.fn.Return<
@@ -670,7 +667,6 @@ export const make = Effect.gen(function* () {
     if (isWsl) WslImagePaste.trackWslImagePaste(window.webContents);
     pendingMainReveals.set(window, Effect.void);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
-    yield* fork.attach(window); // Fork add-on(web-apps)
     if (environment.platform === "darwin") {
       window.setAutoHideCursor(false);
     }
@@ -764,7 +760,6 @@ export const make = Effect.gen(function* () {
       void trackHostComposition(window.webContents).catch(() => {});
     });
     window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
-      if (fork.guardWebview(event, webPreferences, params)) return; // Fork add-on(web-apps)
       if (
         typeof params.partition !== "string" ||
         !previewManager.isBrowserPartition(params.partition)
@@ -920,7 +915,6 @@ export const make = Effect.gen(function* () {
     };
     installContextMenu(window, window.webContents);
     window.webContents.on("did-attach-webview", (_event, contents) => {
-      if (fork.isRemoteAppWebview(contents)) return; // Fork add-on(web-apps): RemoteAppManager.attachPanel adopts it.
       installContextMenu(window, contents, true);
       void runPromise(previewManager.prepareWebview(contents));
     });
@@ -1298,7 +1292,6 @@ export const make = Effect.gen(function* () {
       }
       clearDevelopmentLoadRetry();
       developmentLoadRetryIndex = 0;
-      fork.reassertSurface(); // Fork add-on(web-apps)
       if (environment.platform === "darwin") syncMacosWindowButtons(window);
     });
     window.webContents.on(
@@ -1379,7 +1372,6 @@ export const make = Effect.gen(function* () {
     if (environment.platform === "linux") {
       revealSubscribers.push((fire) => window.webContents.once("did-finish-load", fire));
     }
-    revealSubscribers.push(...fork.revealSubscribers(window)); // Fork add-on(web-apps): reveal fallbacks.
     let rendererReady = false;
     let firstRevealComplete = false;
     const revealWhenReady = Effect.gen(function* () {
@@ -1396,7 +1388,6 @@ export const make = Effect.gen(function* () {
       if (persistedSettings.mainWindowMaximized) window.maximize();
       yield* electronWindow.reveal(window);
       yield* dismissConnectingSplash;
-      fork.reassertSurface(); // Fork add-on(web-apps): put the active remote app surface back on top.
     });
     pendingMainReveals.set(window, revealWhenReady);
     bindFirstRevealTrigger(revealSubscribers, () => {

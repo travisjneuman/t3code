@@ -20,11 +20,8 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import { comparePairOf } from "@t3tools/contracts/forkExports";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
-import { useRouter } from "@tanstack/react-router";
 
-import { openComparisonOf } from "../compare-agents/compareThreadMenu";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { handBackThread, withHandBackMenuItem } from "../external-sessions/handBack";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
@@ -130,7 +127,6 @@ function byOfferedId(
 }
 
 export function useBulkThreadMenu() {
-  const router = useRouter();
   const { pinThread, unsettleThread, unsnoozeThread, setThreadAutoSettle, archiveThread } =
     useThreadActions();
   const { handleNewThread } = useHandleNewThread();
@@ -180,10 +176,6 @@ export function useBulkThreadMenu() {
       ) === null
         ? null
         : (threads[0] ?? null);
-    const comparison =
-      shared(threads, (thread) => comparePairOf(thread.id)?.pairId ?? null) === null
-        ? null
-        : (threads[0] ?? null);
     const waysBack = byOfferedId(threads, (thread) =>
       withHandBackMenuItem([], thread).map((item) => item.id),
     );
@@ -201,9 +193,6 @@ export function useBulkThreadMenu() {
       items: ReadonlyArray<ContextMenuItem<T>>,
     ): ReadonlyArray<ContextMenuItem<T | BulkThreadMenuId>> => {
       const lead: Array<ContextMenuItem<BulkThreadMenuId>> = [
-        ...(comparison
-          ? [{ id: "fork-bulk:open-comparison" as const, label: "Open comparison" }]
-          : []),
         ...(handingBack.length > 0
           ? [{ id: "fork-bulk:hand-back" as const, label: `Hand back (${handingBack.length})` }]
           : []),
@@ -384,9 +373,6 @@ export function useBulkThreadMenu() {
 
     const run = async (id: BulkThreadMenuId): Promise<void> => {
       switch (id) {
-        case "fork-bulk:open-comparison":
-          if (comparison) await openComparisonOf(router, refOf(comparison));
-          return;
         case "fork-bulk:hand-back":
         case "fork-bulk:move-back": {
           const action = id === "fork-bulk:hand-back" ? "hand-back" : "move-back";

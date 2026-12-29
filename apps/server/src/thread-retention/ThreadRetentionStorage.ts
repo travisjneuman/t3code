@@ -82,30 +82,49 @@ const make = Effect.gen(function* () {
         json_extract(payload_json, '$.lineage.parentThreadId') AS parent_thread_id
       FROM orchestration_v2_projection_threads
     `;
+    // Materialize header-only `octet_length(payload_json)` before grouping so SQLite avoids
+    // reading overflow pages, and query purgeable v2 events separately via the v2 partial index.
+    const eventBytes = yield* sql<BytesRow>`
+      WITH sized AS MATERIALIZED (
+        SELECT stream_id AS thread_id, octet_length(payload_json) AS bytes
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread'
+      )
+      SELECT thread_id, SUM(bytes) AS bytes FROM sized GROUP BY thread_id
+    `;
     // Purge keeps thread.created and the last thread.deleted, so deleted threads count the rest.
-    const events = yield* sql<BytesRow & { readonly purgeable: number | null }>`
-      SELECT stream_id AS thread_id,
-        SUM(length(CAST(payload_json AS BLOB))) AS bytes,
-        SUM(CASE WHEN application_event_version = 2
+    const purgeableEventBytes = yield* sql<BytesRow>`
+      WITH sized AS MATERIALIZED (
+        SELECT stream_id AS thread_id, octet_length(payload_json) AS bytes
+        FROM orchestration_events
+        WHERE application_event_version = 2
+          AND aggregate_kind = 'thread'
           AND event_type NOT IN ('thread.created', 'thread.deleted')
-          THEN length(CAST(payload_json AS BLOB)) ELSE 0 END) AS purgeable
-      FROM orchestration_events
-      WHERE aggregate_kind = 'thread'
-      GROUP BY stream_id
+      )
+      SELECT thread_id, SUM(bytes) AS bytes FROM sized GROUP BY thread_id
     `;
     const turnItems = yield* sql<BytesRow>`
-      SELECT thread_id, SUM(length(CAST(payload_json AS BLOB))) AS bytes
-      FROM orchestration_v2_projection_turn_items GROUP BY thread_id
+      WITH sized AS MATERIALIZED (
+        SELECT thread_id, octet_length(payload_json) AS bytes
+        FROM orchestration_v2_projection_turn_items
+      )
+      SELECT thread_id, SUM(bytes) AS bytes FROM sized GROUP BY thread_id
     `;
     const nodes = yield* sql<BytesRow>`
-      SELECT thread_id, SUM(length(CAST(payload_json AS BLOB))) AS bytes
-      FROM orchestration_v2_projection_nodes GROUP BY thread_id
+      WITH sized AS MATERIALIZED (
+        SELECT thread_id, octet_length(payload_json) AS bytes
+        FROM orchestration_v2_projection_nodes
+      )
+      SELECT thread_id, SUM(bytes) AS bytes FROM sized GROUP BY thread_id
     `;
     const messages = yield* sql<BytesRow>`
-      SELECT thread_id, SUM(length(CAST(payload_json AS BLOB))) AS bytes
-      FROM orchestration_v2_projection_messages GROUP BY thread_id
+      WITH sized AS MATERIALIZED (
+        SELECT thread_id, octet_length(payload_json) AS bytes
+        FROM orchestration_v2_projection_messages
+      )
+      SELECT thread_id, SUM(bytes) AS bytes FROM sized GROUP BY thread_id
     `;
-    return { databaseBytes, threads, events, turnItems, nodes, messages };
+    return { databaseBytes, threads, eventBytes, purgeableEventBytes, turnItems, nodes, messages };
   }).pipe(NodeSqliteClient.readOnly);
 
   const readAttachments = Effect.gen(function* () {
@@ -136,7 +155,10 @@ const make = Effect.gen(function* () {
     for (const rows of [db.turnItems, db.nodes, db.messages]) {
       for (const row of rows) add(row.thread_id, row.bytes ?? 0);
     }
-    const eventBytes = new Map(db.events.map((row) => [row.thread_id, row] as const));
+    const eventBytes = new Map(db.eventBytes.map((row) => [row.thread_id, row.bytes ?? 0] as const));
+    const purgeableEventBytes = new Map(
+      db.purgeableEventBytes.map((row) => [row.thread_id, row.bytes ?? 0] as const),
+    );
 
     const threadBySegment = new Map<string, string>();
     for (const thread of db.threads) {
@@ -160,12 +182,11 @@ const make = Effect.gen(function* () {
     let deletedPendingPurgeBytes = 0;
     for (const thread of db.threads) {
       const projected = bytesByThread.get(thread.thread_id) ?? 0;
-      const events = eventBytes.get(thread.thread_id);
       if (thread.deleted_at !== null) {
-        deletedPendingPurgeBytes += projected + (events?.purgeable ?? 0);
+        deletedPendingPurgeBytes += projected + (purgeableEventBytes.get(thread.thread_id) ?? 0);
         continue;
       }
-      const bytes = projected + (events?.bytes ?? 0);
+      const bytes = projected + (eventBytes.get(thread.thread_id) ?? 0);
       const owner = families.row(families.ownerOf(thread.thread_id));
       const state =
         owner === undefined || owner.deleted_at !== null || owner.relationship === "subagent"

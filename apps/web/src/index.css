@@ -150,7 +150,6 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      the player so it paints over the player's top layer), then dialogs and popovers
      (50 and up), including the thread details card when it opens as a popover and the
      composer suggestion menu. */
-  /* Fork add-on(web-apps): web pages placed in a sheet use 47 (BrowserSurfaceSlot.tsx). */
   --z-sheet: 46;
   --z-navigation-sheet: 49;
   --glass-blur: 12px;

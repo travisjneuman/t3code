@@ -18,7 +18,6 @@ import {
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
-import type { RemoteAppPanelSurface } from "./remote-apps/panel/remoteAppPanelSurface"; // Fork add-on(web-apps)
 import type { ChatFileAttachment } from "./types";
 
 const RIGHT_PANEL_KINDS = [
@@ -35,7 +34,6 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
-  "remote-app", // Fork add-on(web-apps)
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -51,7 +49,6 @@ export interface DeviceTabTarget {
 }
 
 export type RightPanelSurface =
-  | RemoteAppPanelSurface // Fork add-on(web-apps)
   | { id: `browser:${string}`; kind: "preview"; resourceId: string }
   | { id: "browser:new"; kind: "preview"; resourceId: null }
   | { id: "device" | `device:${string}`; kind: "device"; target?: DeviceTabTarget; title?: string }
@@ -217,14 +214,7 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      | "file"
-      | "terminal"
-      | "pull-request"
-      | "issue"
-      | "thread"
-      | "linked-thread"
-      | "workflow-run"
-      | "remote-app" // Fork add-on(web-apps)
+      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
     >,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
@@ -361,7 +351,6 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
-    | "remote-app" // Fork add-on(web-apps)
   >,
 ): RightPanelSurface => {
   switch (kind) {

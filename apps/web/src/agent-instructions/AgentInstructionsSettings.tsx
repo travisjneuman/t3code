@@ -1,5 +1,5 @@
 /**
- * Settings, General, Agents: how agents T3 Code runs delegate work, how they
+ * Settings → Threads, Agents: how agents T3 Code runs delegate work, how they
  * verify, ask and report, plus free-form and per-provider instructions. The
  * server builds the instructions every provider receives from these rows and
  * enforces the worker target, worker limit, delegation depth, worker worktrees
@@ -28,7 +28,7 @@ import {
 } from "@t3tools/contracts/forkExports";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   SettingResetButton,
@@ -45,6 +45,7 @@ import {
 } from "../components/settings/useScopedSettings";
 import { Switch } from "../components/ui/switch";
 import { Textarea } from "../components/ui/textarea";
+import { useStableCallback } from "../hooks/useStableCallback";
 import {
   providerInstanceEntriesFor,
   resolveDefaultProviderModelSelection,
@@ -204,7 +205,6 @@ export function AgentInstructionsSettingsSection() {
   const mixedInstructions = useScopedSettingsMixed(["agentInstructions"]);
   const mixedReserve = useScopedSettingsMixed(["agentMainReservePercent"]);
   const scopeKey = targets.map((entry) => `${entry.environmentId}:${entry.projectId}`).join(",");
-  const instructionsEdited = useRef(false);
 
   const providersByEnvironment = useEnvironmentProviders();
   const providers =
@@ -735,7 +735,7 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentInstructions"]}
         {...searchableSetting("agent-instructions")}
-        description="Anything else every agent should follow, added after the rules above. Running Claude and Pi sessions keep the instructions they started with."
+        description="Anything else every agent should follow, added after the rules above. Claude picks up changes on its next message; running Pi sessions keep the instructions they started with."
         resetAction={
           mixedInstructions || settings.agentInstructions !== "" ? (
             <SettingResetButton
@@ -746,29 +746,11 @@ export function AgentInstructionsSettingsSection() {
         }
       >
         <div className="mt-3 max-w-2xl pb-3.5">
-          <Textarea
-            key={`${scopeKey}:${mixedInstructions}:${settings.agentInstructions}`}
-            aria-label="Additional instructions"
-            onChange={() => {
-              instructionsEdited.current = true;
-            }}
-            rows={4}
-            defaultValue={mixedInstructions ? "" : settings.agentInstructions}
-            placeholder={
-              mixedInstructions
-                ? "Mixed. Enter instructions to apply to all selected targets."
-                : "Run the project's formatter before reporting back."
-            }
-            onBlur={(event) => {
-              const next = event.target.value.trim();
-              if (
-                instructionsEdited.current &&
-                (mixedInstructions || next !== settings.agentInstructions)
-              ) {
-                updateSettings({ agentInstructions: next });
-              }
-              instructionsEdited.current = false;
-            }}
+          <AgentInstructionsTextarea
+            key={scopeKey}
+            savedValue={settings.agentInstructions}
+            mixed={mixedInstructions}
+            onSave={(next) => updateSettings({ agentInstructions: next })}
           />
         </div>
       </SettingsRow>
@@ -802,5 +784,55 @@ export function AgentInstructionsSettingsSection() {
         control={<AgentInstructionsPreview />}
       />
     </SettingsSection>
+  );
+}
+
+/**
+ * Controlled draft textarea keyed by scope so background setting pushes never
+ * remount mid-typing and scope switches reset the edited state cleanly.
+ */
+function AgentInstructionsTextarea({
+  savedValue,
+  mixed,
+  onSave,
+}: {
+  readonly savedValue: string;
+  readonly mixed: boolean;
+  readonly onSave: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const commit = useStableCallback(() => {
+    const currentDraft = draftRef.current;
+    if (currentDraft === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    const next = currentDraft.trim();
+    if (mixed ? next !== "" : next !== savedValue) {
+      onSave(next);
+    }
+  });
+
+  useEffect(() => {
+    window.addEventListener("pagehide", commit);
+    return () => window.removeEventListener("pagehide", commit);
+  }, [commit]);
+
+  return (
+    <Textarea
+      aria-label="Additional instructions"
+      rows={4}
+      value={draft ?? (mixed ? "" : savedValue)}
+      placeholder={
+        mixed
+          ? "Mixed. Enter instructions to apply to all selected targets."
+          : "Run the project's formatter before reporting back."
+      }
+      onChange={(event) => {
+        draftRef.current = event.target.value;
+        setDraft(event.target.value);
+      }}
+      onBlur={commit}
+    />
   );
 }

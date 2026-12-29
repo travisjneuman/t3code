@@ -105,13 +105,15 @@ const make = Effect.gen(function* () {
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const crypto = yield* SecureRandom.SecureRandom;
 
-  // Keep the pass at about 10% duty, like event-store compaction.
-  let sliceStarted = yield* Clock.monotonicTimeNanos;
-  const betweenPages = Effect.gen(function* () {
-    const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
-    if (elapsed < 25_000_000n) return yield* Effect.yieldNow;
-    yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
-    sliceStarted = yield* Clock.monotonicTimeNanos;
+  // Keep each pass or cascade at about 10% duty, like event-store compaction.
+  const makePacer = Effect.gen(function* () {
+    let sliceStarted = yield* Clock.monotonicTimeNanos;
+    return Effect.gen(function* () {
+      const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
+      if (elapsed < 25_000_000n) return yield* Effect.yieldNow;
+      yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
+      sliceStarted = yield* Clock.monotonicTimeNanos;
+    });
   });
 
   // Shared filters: a pinned, subagent, scheduled or working thread is never a candidate.
@@ -276,6 +278,7 @@ const make = Effect.gen(function* () {
   const runStep = Effect.fn("ThreadRetention.runStep")(function* (
     action: RetentionAction,
     days: number,
+    betweenPages: Effect.Effect<void>,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const cutoffMs = nowMs - days * DAY_MS;
@@ -315,6 +318,7 @@ const make = Effect.gen(function* () {
     action: FamilyAction,
     ownerId: ThreadId,
   ) {
+    const betweenPages = yield* makePacer;
     const families = yield* readFamilies;
     const children = families
       .descendantsOf(ownerId)
@@ -329,7 +333,9 @@ const make = Effect.gen(function* () {
   });
 
   /** Brings children of archived or deleted owners in line; it never unarchives. */
-  const familyStep = Effect.fn("ThreadRetention.familyStep")(function* () {
+  const familyStep = Effect.fn("ThreadRetention.familyStep")(function* (
+    betweenPages: Effect.Effect<void>,
+  ) {
     const families = yield* readFamilies;
     const pending = families.rows.flatMap((row) => {
       if (row.relationship !== "subagent" || row.deleted_at !== null) return [];
@@ -354,7 +360,11 @@ const make = Effect.gen(function* () {
     return count;
   });
 
-  const deletePaged = (table: (typeof PURGED_PROJECTION_TABLES)[number], threadId: string) =>
+  const deletePaged = (
+    table: (typeof PURGED_PROJECTION_TABLES)[number],
+    threadId: string,
+    betweenPages: Effect.Effect<void>,
+  ) =>
     Effect.gen(function* () {
       let total = 0;
       while (true) {
@@ -371,7 +381,10 @@ const make = Effect.gen(function* () {
       }
     });
 
-  const purgeThread = Effect.fn("ThreadRetention.purgeThread")(function* (threadId: string) {
+  const purgeThread = Effect.fn("ThreadRetention.purgeThread")(function* (
+    threadId: string,
+    betweenPages: Effect.Effect<void>,
+  ) {
     const anchors = yield* sql<{
       readonly created: number;
       readonly latest_deleted: number | null;
@@ -404,7 +417,7 @@ const make = Effect.gen(function* () {
     let rows = 0;
     for (const table of PURGED_PROJECTION_TABLES) {
       yield* betweenPages;
-      rows += yield* deletePaged(table, threadId);
+      rows += yield* deletePaged(table, threadId, betweenPages);
     }
 
     let events = 0;
@@ -443,14 +456,16 @@ const make = Effect.gen(function* () {
     return { rows, events };
   });
 
-  const purgeStep = Effect.fn("ThreadRetention.purgeStep")(function* () {
+  const purgeStep = Effect.fn("ThreadRetention.purgeStep")(function* (
+    betweenPages: Effect.Effect<void>,
+  ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const rows = yield* purgeCandidates(new Date(nowMs - PURGE_AFTER_MS).toISOString());
     let threads = 0;
     let projectionRows = 0;
     let events = 0;
     for (const row of rows) {
-      const result = yield* purgeThread(row.thread_id);
+      const result = yield* purgeThread(row.thread_id, betweenPages);
       if (result.rows > 0 || result.events > 0) threads += 1;
       projectionRows += result.rows;
       events += result.events;
@@ -459,13 +474,15 @@ const make = Effect.gen(function* () {
   });
 
   const pass = Effect.gen(function* () {
+    const betweenPages = yield* makePacer;
     const settings = yield* settingsService.getSettings;
     const archiveDays = settings.threadRetentionArchiveSettledAfterDays;
     const deleteDays = settings.threadRetentionDeleteArchivedAfterDays;
-    const family = yield* familyStep();
-    const archived = archiveDays === null ? 0 : yield* runStep("archive", archiveDays);
-    const deleted = deleteDays === null ? 0 : yield* runStep("delete", deleteDays);
-    const purged = yield* purgeStep();
+    const family = yield* familyStep(betweenPages);
+    const archived =
+      archiveDays === null ? 0 : yield* runStep("archive", archiveDays, betweenPages);
+    const deleted = deleteDays === null ? 0 : yield* runStep("delete", deleteDays, betweenPages);
+    const purged = yield* purgeStep(betweenPages);
     if (family > 0 || archived > 0 || deleted > 0 || purged.threads > 0) {
       yield* Effect.logInfo("Thread retention pass", {
         family,

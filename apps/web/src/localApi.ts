@@ -10,7 +10,6 @@ import { isWebUrl } from "@t3tools/shared/url";
 import { requestConfirmDialog } from "./confirmDialog";
 import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
-import { confirmAboveRemoteApp } from "./remote-apps/confirmAboveRemoteApp"; // Fork add-on(web-apps)
 
 let cachedApi: LocalApi | undefined;
 
@@ -22,8 +21,6 @@ export function createLocalApi(): LocalApi {
         return window.desktopBridge.pickFolder(options);
       },
       confirm: async (message, options?: ConfirmDialogOptions) => {
-        const nativeAnswer = await confirmAboveRemoteApp(message); // Fork add-on(web-apps)
-        if (nativeAnswer !== null) return nativeAnswer; // Fork add-on(web-apps)
         return requestConfirmDialog(message, options) ?? false;
       },
     },

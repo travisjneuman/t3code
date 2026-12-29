@@ -158,6 +158,11 @@ function HermesSettingsSection(props: {
     isRecord(props.config) && typeof props.config.t3ToolsUrl === "string"
       ? props.config.t3ToolsUrl
       : "";
+  const t3ToolsCleanupPending =
+    !t3Tools &&
+    isRecord(props.config) &&
+    typeof props.config.t3ToolsRestore === "string" &&
+    props.config.t3ToolsRestore !== "";
   return (
     <>
       <HermesModelsSection {...props} target={target} />
@@ -169,11 +174,18 @@ function HermesSettingsSection(props: {
         <FoldedSettingsSection
           id={`${id}-t3-tools`}
           title="T3 tools"
-          summary={t3Tools ? "On · API server only" : "Off"}
+          summary={
+            t3Tools
+              ? "On · API server only"
+              : t3ToolsCleanupPending
+                ? "Off · clean-up unfinished"
+                : "Off"
+          }
         >
           <HermesT3Tools
             target={target}
             enabled={t3Tools}
+            cleanupPending={t3ToolsCleanupPending}
             url={t3ToolsUrl}
             canChange={maySetT3Tools}
           />
@@ -242,6 +254,7 @@ const isHttpUrl = (text: string) => {
 function HermesT3Tools(props: {
   readonly target: Target;
   readonly enabled: boolean;
+  readonly cleanupPending: boolean;
   readonly url: string;
   readonly canChange: boolean;
 }) {
@@ -281,35 +294,74 @@ function HermesT3Tools(props: {
     });
   };
 
+  const finishCleanup = async () => {
+    setBusy(true);
+    const result = await runHermes(
+      hermesT3Tools,
+      props.target.environmentId,
+      { instanceId: props.target.instanceId, enabled: false },
+      "Could not finish Hermes clean-up",
+    );
+    setBusy(false);
+    if (result === null) return;
+    toastManager.add({
+      type: "success",
+      title: "Hermes clean-up finished",
+      description: result.restarted
+        ? "The Hermes gateway is restarting."
+        : "Hermes refused to restart its gateway, so it picks up the change on its own shortly.",
+    });
+  };
+
   return (
-    <SettingsRow
-      title="T3 tools"
-      description={
-        props.canChange
-          ? "Lets Hermes start and steer T3 coworker threads while one of its T3 threads runs a turn. Only Hermes's API server gets them."
-          : NEEDS_MANAGE_ACCESS
-      }
-      control={
-        <div className="flex items-center gap-2">
-          <Input
-            size="sm"
-            className="w-64"
-            placeholder="https://<mac>.ts.net/mcp"
-            aria-label="T3 address Hermes uses"
-            spellCheck={false}
-            disabled={!props.canChange || props.enabled || busy}
-            value={url}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-          <Switch
-            aria-label="T3 tools"
-            checked={props.enabled}
-            disabled={!props.canChange || busy || (!props.enabled && !isHttpUrl(url))}
-            onCheckedChange={(checked) => void toggle(checked)}
-          />
-        </div>
-      }
-    />
+    <>
+      <SettingsRow
+        title="T3 tools"
+        status={props.cleanupPending ? "Clean-up unfinished" : undefined}
+        description={
+          props.canChange
+            ? "Lets Hermes start and steer T3 coworker threads while one of its T3 threads runs a turn. Only Hermes's API server gets them."
+            : NEEDS_MANAGE_ACCESS
+        }
+        control={
+          <div className="flex items-center gap-2">
+            <Input
+              size="sm"
+              className="w-64"
+              placeholder="https://<mac>.ts.net/mcp"
+              aria-label="T3 address Hermes uses"
+              spellCheck={false}
+              disabled={!props.canChange || props.enabled || busy}
+              value={url}
+              onChange={(event) => setDraft(event.target.value)}
+            />
+            <Switch
+              aria-label="T3 tools"
+              checked={props.enabled}
+              disabled={!props.canChange || busy || (!props.enabled && !isHttpUrl(url))}
+              onCheckedChange={(checked) => void toggle(checked)}
+            />
+          </div>
+        }
+      />
+      {props.cleanupPending ? (
+        <SettingsRow
+          title="Clean-up unfinished"
+          description="T3 access is off; Hermes still has the old t3-code entry or pinned toolsets."
+          control={
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!props.canChange || busy}
+              onClick={() => void finishCleanup()}
+            >
+              {busy ? "Cleaning up" : "Finish clean-up"}
+            </Button>
+          }
+        />
+      ) : null}
+    </>
   );
 }
 

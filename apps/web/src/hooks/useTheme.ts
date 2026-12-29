@@ -25,7 +25,6 @@ import {
   type ThemeHalves,
   type ThemePreferenceMode,
 } from "../themePalette";
-import { dispatchThemeChange } from "../remote-apps/themeChangeEvent"; // Fork add-on(web-apps)
 
 type Theme = ThemePreference;
 type ThemeSnapshot = {
@@ -133,7 +132,6 @@ let loggedThemeReadFailure = false;
 
 function emitChange() {
   for (const listener of listeners) listener();
-  dispatchThemeChange(); // Fork add-on(web-apps)
 }
 
 function getSystemDark() {

@@ -1,7 +1,7 @@
 /**
  * Settings rows for Save to notes: the notes folder a summary is filed into,
  * and the folder full copies are written to. Both are paths on the server's
- * machine. Rendered in Settings, General, Projects & threads.
+ * machine. Rendered in Settings → Threads.
  * Fork add-on: save to notes.
  */
 import type { ScopedSettingsPatch } from "../components/settings/scopedSettings";

@@ -8,6 +8,7 @@
  * right-click actions. Fork add-on: Hermes provider.
  */
 import { useAtomValue } from "@effect/atom-react";
+import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
   type EnvironmentThreadShell,
   threadRuntimeIsActive,
@@ -35,6 +36,7 @@ import { useSidebar } from "../components/ui/sidebar";
 import { toastManager } from "../components/ui/toast";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { LIVE_REFRESH_MIN_INTERVAL_MS } from "../hooks/useLiveRefresh";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useScratchProject } from "../hooks/useScratchProject";
@@ -329,6 +331,7 @@ export function HermesSidebarSection() {
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [keepRows] = useState(createRowKeeper);
   const lastListingRef = useRef<LastListing | null>(null);
+  const lastListedAtRef = useRef(0);
   // Instances whose last listing failed. Focus re-lists every instance, so an
   // unreachable Hermes toasts once and stays quiet until a listing succeeds.
   const listFailingRef = useRef(new Set<string>());
@@ -341,8 +344,7 @@ export function HermesSidebarSection() {
   // The session whose details card is open, for a row T3 has not opened.
   const [detailsTarget, setDetailsTarget] = useState<HermesSessionDetailsTarget | null>(null);
   const closeDetails = () => setDetailsTarget(null);
-  const nowMinute = useNowMinute();
-  const now = Date.parse(`${nowMinute}:00Z`);
+  const now = Date.parse(`${minuteTick.getSnapshot()}:00Z`);
   const { isMobile, setOpenMobile } = useSidebar();
   const navigate = useNavigate();
   const { openScratchProject } = useScratchProject();
@@ -442,6 +444,7 @@ export function HermesSidebarSection() {
       );
     });
     if (ready.length === 0) return;
+    if (threadsOnlySignatures === null) lastListedAtRef.current = Date.now();
     let cancelled = false;
     void Promise.all(
       ready.map(async (target) => {
@@ -494,12 +497,17 @@ export function HermesSidebarSection() {
     };
   }, [targetsKey, connectedKey, extra, refreshNonce, threadsSignature]);
 
-  // Sessions from Discord or cron move while T3 is in the background.
+  const refreshIfStale = useStableCallback(() => {
+    if (Date.now() - lastListedAtRef.current < LIVE_REFRESH_MIN_INTERVAL_MS) return;
+    setRefreshNonce((value) => value + 1);
+  });
+
+  // Sessions from Discord or cron move while T3 is in the background; skip while collapsed.
   useEffect(() => {
-    const onFocus = () => setRefreshNonce((value) => value + 1);
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
+    if (!expanded) return;
+    window.addEventListener("focus", refreshIfStale);
+    return () => window.removeEventListener("focus", refreshIfStale);
+  }, [expanded, refreshIfStale]);
 
   const rows = keepRows(
     nestRows(
@@ -895,7 +903,11 @@ export function HermesSidebarSection() {
           <CollapsibleSectionHeader
             expanded={expanded}
             size="sidebar"
-            onClick={() => setExpanded((value) => !value)}
+            onClick={() => {
+              const next = !expanded;
+              setExpanded(next);
+              if (next) refreshIfStale();
+            }}
             onMouseDown={preventMouseFocus}
             accessory={
               <AgentSectionAccessory
@@ -931,7 +943,6 @@ export function HermesSidebarSection() {
               isSelected={selected.has(row.key)}
               isOpening={opening.has(row.key)}
               isNested={row.parentKey !== null && visibleKeys.has(row.parentKey)}
-              nowMinute={nowMinute}
               onClick={handleClick}
               onContextMenu={handleContextMenu}
             />
@@ -976,10 +987,18 @@ function compactTimeLabel(ms: number, nowMinute: string): string {
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
+function HermesAgeLabel(props: { lastActiveAt: number }) {
+  const nowMinute = useNowMinute();
+  return (
+    <span className="shrink-0 tabular-nums text-secondary-label">
+      {compactTimeLabel(props.lastActiveAt, nowMinute)}
+    </span>
+  );
+}
+
 /**
  * One Hermes row: glyph, title, then a pin, a running spinner or its age.
- * Sessions T3 has not opened recede like settled threads. `nowMinute` only
- * refreshes the age once a minute.
+ * Sessions T3 has not opened recede like settled threads.
  */
 const HermesLine = memo(function HermesLine(props: {
   row: HermesRow;
@@ -989,7 +1008,6 @@ const HermesLine = memo(function HermesLine(props: {
   isOpening: boolean;
   /** A subagent shown under its parent row. */
   isNested: boolean;
-  nowMinute: string;
   onClick: (row: HermesRow, event: MouseEvent) => void;
   onContextMenu: (row: HermesRow, position: MenuPosition, anchor: Element) => void;
 }) {
@@ -1023,9 +1041,7 @@ const HermesLine = memo(function HermesLine(props: {
       ) : (
         <>
           {row.pinned ? <PinIcon aria-label="Pinned" className="size-3 shrink-0" /> : null}
-          <span className="shrink-0 tabular-nums text-secondary-label">
-            {compactTimeLabel(row.lastActiveAt, props.nowMinute)}
-          </span>
+          <HermesAgeLabel lastActiveAt={row.lastActiveAt} />
         </>
       )}
     </>

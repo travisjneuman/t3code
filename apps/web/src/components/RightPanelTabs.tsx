@@ -68,7 +68,6 @@ import { isElectron } from "~/env";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
 import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
-import { RemoteAppPanelTab } from "~/remote-apps/panel/RemoteAppPanelTab"; // Fork add-on(web-apps)
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
@@ -653,7 +652,6 @@ function RightPanelEmptyState(props: {
               />
             ),
           )}
-          <RemoteAppPanelTab.LauncherItems /* Fork add-on(web-apps) */ />
         </div>
       </div>
     </div>
@@ -698,8 +696,6 @@ function surfaceTitle(
       return surface.title;
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
-    case "remote-app": // Fork add-on(web-apps)
-      return RemoteAppPanelTab.title(surface); // Fork add-on(web-apps)
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return resolve(msg("Browser"));
@@ -821,8 +817,6 @@ function SurfaceIcon({
       ) : (
         <Smartphone className="size-3 shrink-0" />
       );
-    case "remote-app": // Fork add-on(web-apps)
-      return <RemoteAppPanelTab.Icon surface={surface} />; // Fork add-on(web-apps)
   }
 }
 
@@ -1946,7 +1940,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         </SurfaceMenuItem>
                       );
                     })}
-                    <RemoteAppPanelTab.MenuItems /* Fork add-on(web-apps) */ />
                   </MenuPopup>
                 </Menu>
               ) : null}

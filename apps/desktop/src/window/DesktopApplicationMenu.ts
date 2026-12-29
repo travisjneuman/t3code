@@ -23,7 +23,6 @@ import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
-import * as ForkMenu from "../fork/menu.ts"; // Fork add-on(web-apps)
 import { pickCustomFrontend } from "./DesktopFrontendPicker.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
@@ -227,7 +226,6 @@ export const make = Effect.gen(function* () {
   const frontend = yield* DesktopCustomFrontend.DesktopCustomFrontend;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
-  const forkMenu = yield* ForkMenu.make; // Fork add-on(web-apps)
   const electronApp = yield* ElectronApp.ElectronApp;
   const clientSettings = yield* Effect.serviceOption(DesktopClientSettings.DesktopClientSettings);
   const context = yield* Effect.context<DesktopApplicationMenuRuntimeServices>();
@@ -464,7 +462,6 @@ export const make = Effect.gen(function* () {
             visible: false,
             click: zoomClick("out"),
           },
-          ...forkMenu.viewItems, // Fork add-on(web-apps): web app text size.
           { type: "separator" },
           { role: "togglefullscreen", label: m(msg("Toggle Full Screen")) },
         ],

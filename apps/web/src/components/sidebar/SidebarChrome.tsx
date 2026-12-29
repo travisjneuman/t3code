@@ -52,8 +52,6 @@ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
-import { CompareAgentsSidebarItem } from "~/compare-agents/CompareAgentsSidebarItem"; // Fork add-on(compare-agents)
-import { useT3SurfaceNavigate } from "~/remote-apps/useT3SurfaceNavigate"; // Fork add-on(web-apps)
 import { SidebarSourceSyncButton } from "~/source-updates/SidebarSourceSyncButton"; // Fork add-on(upstream-sync)
 import { MaintenanceQueueCapsule } from "~/maintenance-queue/MaintenanceQueueCapsule"; // Fork add-on(maintenance-queue)
 import "../../sidebar-compact/footerButtons.css"; // Fork add-on(compact-cards)
@@ -249,7 +247,7 @@ function SidebarUtilityItem({
 }
 
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
-  const navigate = useT3SurfaceNavigate(useNavigate()); // Fork add-on(web-apps)
+  const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
   const { isMobile, setOpenMobile } = useSidebarMobile();
@@ -349,7 +347,6 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
               onClick={handleUsageClick}
             />
           ) : null}
-          <CompareAgentsSidebarItem /* Fork add-on(compare-agents) */ />
           <SidebarUtilityItem
             icon={
               <>

@@ -31,7 +31,11 @@ import * as Path from "effect/Path";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { listLoginShellCandidates, readEnvironmentFromLoginShell } from "@t3tools/shared/shell";
+import {
+  listLoginShellCandidates,
+  readEnvironmentFromLoginShell,
+  runPosixProbe,
+} from "@t3tools/shared/shell";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -150,6 +154,7 @@ const ENVIRONMENT_REFERENCE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
  */
 const expandEnvironmentReferences = Effect.fn("SaveToNotes.expandEnvironmentReferences")(function* (
   value: string,
+  shellCache: Map<string, string>,
 ) {
   const names = [
     ...new Set(Array.from(value.matchAll(ENVIRONMENT_REFERENCE), ([, name]) => name ?? "")),
@@ -158,18 +163,30 @@ const expandEnvironmentReferences = Effect.fn("SaveToNotes.expandEnvironmentRefe
   const platform = yield* HostProcess.Platform;
   const known: Partial<Record<string, string>> = {};
   for (const name of names) {
-    if (environment[name]) known[name] = environment[name];
+    const direct = environment[name];
+    if (direct) {
+      known[name] = direct;
+    } else {
+      const cached = shellCache.get(name);
+      if (cached) known[name] = cached;
+    }
   }
   const missing = names.filter((name) => known[name] === undefined);
   if (missing.length > 0 && platform !== "win32") {
     for (const shell of listLoginShellCandidates(platform, environment.SHELL)) {
-      const fromShell = yield* Effect.try(() => readEnvironmentFromLoginShell(shell, missing)).pipe(
+      const fromShell = yield* readEnvironmentFromLoginShell(shell, missing, runPosixProbe).pipe(
         Effect.orElseSucceed((): Partial<Record<string, string>> => ({})),
       );
-      if (missing.some((name) => fromShell[name])) {
-        Object.assign(known, fromShell);
-        break;
+      let foundAny = false;
+      for (const name of missing) {
+        const resolved = fromShell[name];
+        if (resolved) {
+          known[name] = resolved;
+          shellCache.set(name, resolved);
+          foundAny = true;
+        }
       }
+      if (foundAny) break;
     }
   }
   return {
@@ -189,6 +206,7 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const crypto = yield* SecureRandom.SecureRandom;
+  const shellEnvironmentCache = new Map<string, string>();
 
   /** The setting as an existing absolute folder, or an error naming where to set it. */
   const folderSetting = (key: "notesDirectory" | "savedThreadsDirectory", label: string) =>
@@ -202,7 +220,7 @@ const make = Effect.gen(function* () {
           message: `Set the ${label} first (${SETTINGS_PATH}).`,
         });
       }
-      const { expanded, unset } = yield* expandEnvironmentReferences(raw);
+      const { expanded, unset } = yield* expandEnvironmentReferences(raw, shellEnvironmentCache);
       if (unset.length > 0) {
         return yield* new SaveToNotesError({
           message: `The ${label} uses ${unset.map((name) => `\${${name}}`).join(", ")}, which this machine does not set.`,
