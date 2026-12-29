@@ -270,10 +270,6 @@ export const AGENT_MODEL_SELECTION_KEYS = [
   "agentResearchWorkerModelSelection",
 ] as const satisfies ReadonlyArray<keyof typeof AgentSettingsFields>;
 
-export function isAgentModelSelectionKey(key: string): boolean {
-  return (AGENT_MODEL_SELECTION_KEYS as ReadonlyArray<string>).includes(key);
-}
-
 /**
  * What a settings patch replaces instead of deep-merging: worker model
  * selections whole, so a new model doesn't keep the previous one's options,
