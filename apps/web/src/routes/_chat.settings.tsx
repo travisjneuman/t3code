@@ -202,8 +202,7 @@ function SettingsRouteLayout() {
     <SettingsScopeProvider
       search={rawSearch}
       singleEnvironment={
-        pathname === "/settings/secrets" /* Fork add-on(all-environments-providers) */ ||
-        pathname === "/settings/tools"
+        pathname === "/settings/tools" // Fork add-on(all-environments-providers,all-environments-secrets)
       }
       deviceOnly={SETTINGS_DEVICE_ONLY_PATHS.has(pathname)}
       onChange={(next) => {

@@ -21,6 +21,7 @@ import {
   listDirectory,
   parseJsonObject,
   readLines,
+  resolveHomeDirs,
   sessionDetails,
   statMtimeMs,
   toolLine,
@@ -37,30 +38,57 @@ const toolDetail = (args: unknown): string | null => {
   return asString(record.command) ?? asString(record.path) ?? asString(record.pattern);
 };
 
+const resolvePiSessionRoots = (): ReadonlyArray<string> => {
+  const defaultAgentDir = NodePath.join(NodeOS.homedir(), ".pi", "agent");
+  const agentDirs = resolveHomeDirs(
+    [process.env.PI_CODING_AGENT_DIR, process.env.PI_AGENT_DIR],
+    defaultAgentDir,
+  );
+  const candidates: Array<string | undefined> = [process.env.PI_CODING_AGENT_SESSION_DIR];
+  for (const dir of agentDirs) {
+    candidates.push(NodePath.join(dir, "sessions"));
+    // Support custom env values pointed at a `.pi`-style parent root as well as an `agent` dir.
+    if (NodePath.basename(dir) !== "agent") {
+      candidates.push(NodePath.join(dir, "agent", "sessions"));
+    }
+  }
+  return resolveHomeDirs(candidates, NodePath.join(defaultAgentDir, "sessions"));
+};
+
 export const makePiSource = (): ExternalSessionSource => {
-  const sessions = NodePath.join(NodeOS.homedir(), ".pi", "agent", "sessions");
+  const sessionRoots = resolvePiSessionRoots();
+  const sessionRootSet = new Set(sessionRoots);
 
   return {
     driver: "pi",
     sessionFiles: (path) => [path],
-    roots: [{ path: sessions, recursive: true }],
+    roots: sessionRoots.map((path) => ({ path, recursive: true })),
     sessionPathsFor: (changed) =>
       Effect.succeed(
         SESSION_FILE.test(NodePath.basename(changed)) &&
-          NodePath.dirname(NodePath.dirname(changed)) === sessions
+          sessionRootSet.has(NodePath.dirname(NodePath.dirname(changed)))
           ? [changed]
           : [],
       ),
     discover: (sinceMs) =>
       Effect.gen(function* () {
         const found: Array<string> = [];
-        for (const dir of yield* listDirectory(sessions)) {
-          const dirPath = NodePath.join(sessions, dir);
-          for (const name of yield* listDirectory(dirPath)) {
-            if (!SESSION_FILE.test(name)) continue;
-            const path = NodePath.join(dirPath, name);
-            const mtime = yield* statMtimeMs(path);
-            if (mtime !== null && mtime >= sinceMs) found.push(path);
+        const seenIds = new Set<string>();
+        for (const sessions of sessionRoots) {
+          for (const dir of yield* listDirectory(sessions)) {
+            const dirPath = NodePath.join(sessions, dir);
+            for (const name of yield* listDirectory(dirPath)) {
+              const match = SESSION_FILE.exec(name);
+              if (match === null) continue;
+              const id = match[1]!.toLowerCase();
+              if (seenIds.has(id)) continue;
+              const path = NodePath.join(dirPath, name);
+              const mtime = yield* statMtimeMs(path);
+              if (mtime !== null && mtime >= sinceMs) {
+                seenIds.add(id);
+                found.push(path);
+              }
+            }
           }
         }
         return found;

@@ -26,6 +26,7 @@ import {
   parseJsonObject,
   readLines,
   readPrefix,
+  resolveHomeDirs,
   scanLinesBackward,
   sessionDetails,
   statMtimeMs,
@@ -160,30 +161,49 @@ interface CodexHead {
 }
 
 export const makeCodexSource = (): ExternalSessionSource => {
-  const home = NodePath.join(NodeOS.homedir(), ".codex");
-  const sessions = NodePath.join(home, "sessions");
-  const index = NodePath.join(home, "session_index.jsonl");
+  const homes = resolveHomeDirs(
+    [process.env.CODEX_HOME],
+    NodePath.join(NodeOS.homedir(), ".codex"),
+  );
+  const stores = homes.map((home) => ({
+    sessions: NodePath.join(home, "sessions"),
+    archivedSessions: NodePath.join(home, "archived_sessions"),
+    index: NodePath.join(home, "session_index.jsonl"),
+  }));
 
-  // Every summary asks for a name, so the index tail is parsed once per change
-  // to the file rather than once per session. One entry, bounded by INDEX_BYTES.
-  let names: { size: number; mtimeMs: number; byId: Map<string, string> } | null = null;
+  // Every summary asks for a name, so each index tail is parsed once per change
+  // to the file rather than once per session. Bounded by INDEX_BYTES per home.
+  const namesByIndex = new Map<
+    string,
+    { size: number; mtimeMs: number; byId: Map<string, string> }
+  >();
   const threadName = (id: string) =>
     Effect.gen(function* () {
-      const stat = yield* statSizeMtime(index);
-      if (stat === null) return null;
-      if (names === null || names.size !== stat.size || names.mtimeMs !== stat.mtimeMs) {
-        const slice = yield* readLines(index, { fromEnd: true, maxBytes: INDEX_BYTES });
-        const byId = new Map<string, string>();
-        for (const line of slice?.lines ?? []) {
-          const record = parseJsonObject(line);
-          const recordId = asString(record?.id);
-          const name = asString(record?.thread_name);
-          // A later record without a name keeps the earlier name.
-          if (recordId !== null && name !== null) byId.set(recordId, name);
+      for (const { index } of stores) {
+        const stat = yield* statSizeMtime(index);
+        if (stat === null) continue;
+        let cached = namesByIndex.get(index);
+        if (cached === undefined || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+          const slice = yield* readLines(index, { fromEnd: true, maxBytes: INDEX_BYTES });
+          const byId = new Map<string, string>();
+          for (const line of slice?.lines ?? []) {
+            const record = parseJsonObject(line);
+            const recordId = asString(record?.id);
+            const name = asString(record?.thread_name);
+            // A later record without a name keeps the earlier name.
+            if (recordId !== null && name !== null) byId.set(recordId, name);
+          }
+          cached = {
+            size: slice?.size ?? stat.size,
+            mtimeMs: slice?.mtimeMs ?? stat.mtimeMs,
+            byId,
+          };
+          namesByIndex.set(index, cached);
         }
-        names = { size: slice?.size ?? stat.size, mtimeMs: slice?.mtimeMs ?? stat.mtimeMs, byId };
+        const match = cached.byId.get(id);
+        if (match !== undefined) return match;
       }
-      return names.byId.get(id) ?? null;
+      return null;
     });
 
   // A rollout's head never changes once its first prompt is written.
@@ -286,26 +306,58 @@ export const makeCodexSource = (): ExternalSessionSource => {
     listsUntilArchived: true,
     // Codex Desktop holds every loaded thread's rollout open.
     writesHeldOpen: true,
-    roots: [{ path: sessions, recursive: true }],
+    // Active `sessions/` roots come first so active rollouts take precedence over `archived_sessions/`.
+    roots: [
+      ...stores.map(({ sessions }) => ({ path: sessions, recursive: true })),
+      ...stores.map(({ archivedSessions }) => ({ path: archivedSessions, recursive: true })),
+    ],
     sessionPathsFor: (changed) =>
       Effect.succeed(ROLLOUT_FILE.test(NodePath.basename(changed)) ? [changed] : []),
     // A rollout stays in the folder of the day it started, so a thread started
     // weeks ago and used today sits in an old folder: check every file's mtime.
+    // Archived rollouts under `archived_sessions/` are also scanned read-only,
+    // deduped by session ID with active `sessions/` taking precedence.
     discover: (sinceMs) =>
       Effect.gen(function* () {
         const found: Array<string> = [];
-        for (const year of yield* listDirectory(sessions)) {
-          for (const month of yield* listDirectory(NodePath.join(sessions, year))) {
-            for (const day of yield* listDirectory(NodePath.join(sessions, year, month))) {
-              const dir = NodePath.join(sessions, year, month, day);
-              for (const name of yield* listDirectory(dir)) {
-                if (!ROLLOUT_FILE.test(name)) continue;
-                const path = NodePath.join(dir, name);
-                const mtime = yield* statMtimeMs(path);
-                if (mtime !== null && mtime >= sinceMs) found.push(path);
+        const seenIds = new Set<string>();
+        const collectFile = (path: string, name: string, markEvenIfOld: boolean) =>
+          Effect.gen(function* () {
+            const match = ROLLOUT_FILE.exec(name);
+            if (match === null) return;
+            const id = match[1]!.toLowerCase();
+            if (seenIds.has(id)) return;
+            if (markEvenIfOld) seenIds.add(id);
+            const mtime = yield* statMtimeMs(path);
+            if (mtime !== null && mtime >= sinceMs) {
+              seenIds.add(id);
+              found.push(path);
+            }
+          });
+        const scanDatedTree = (root: string, markEvenIfOld: boolean) =>
+          Effect.gen(function* () {
+            for (const year of yield* listDirectory(root)) {
+              if (!/^\d{4}$/.test(year)) continue;
+              for (const month of yield* listDirectory(NodePath.join(root, year))) {
+                for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
+                  const dir = NodePath.join(root, year, month, day);
+                  for (const name of yield* listDirectory(dir)) {
+                    yield* collectFile(NodePath.join(dir, name), name, markEvenIfOld);
+                  }
+                }
               }
             }
+          });
+        for (const { sessions } of stores) {
+          yield* scanDatedTree(sessions, true);
+        }
+        for (const { archivedSessions } of stores) {
+          for (const entry of yield* listDirectory(archivedSessions)) {
+            if (ROLLOUT_FILE.test(entry)) {
+              yield* collectFile(NodePath.join(archivedSessions, entry), entry, false);
+            }
           }
+          yield* scanDatedTree(archivedSessions, false);
         }
         return found;
       }),

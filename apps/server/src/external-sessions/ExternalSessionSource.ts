@@ -5,6 +5,9 @@
  *
  * @module external-sessions/ExternalSessionSource
  */
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import type {
   ExternalSessionDetails,
   ExternalSessionMessage,
@@ -418,3 +421,38 @@ export const listDirectory = (
     const fs = yield* FileSystem.FileSystem;
     return yield* fs.readDirectory(path);
   }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+
+/** Expands a leading `~` or `~/` against the user's home directory. */
+export const expandHomePath = (input: string, home = NodeOS.homedir()): string => {
+  const trimmed = input.trim();
+  if (trimmed === "~") return home;
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return NodePath.join(home, trimmed.slice(2));
+  }
+  return trimmed;
+};
+
+/**
+ * Deduplicated home directories: any non-empty custom paths first (expanded and
+ * resolved), followed by `defaultHome` when distinct.
+ */
+export const resolveHomeDirs = (
+  customValues: ReadonlyArray<string | undefined>,
+  defaultHome: string,
+): ReadonlyArray<string> => {
+  const home = NodeOS.homedir();
+  const seen = new Set<string>();
+  const resolved: Array<string> = [];
+  const add = (candidate: string | undefined) => {
+    if (candidate === undefined) return;
+    const trimmed = candidate.trim();
+    if (trimmed === "") return;
+    const normalized = NodePath.resolve(expandHomePath(trimmed, home));
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    resolved.push(normalized);
+  };
+  for (const value of customValues) add(value);
+  add(defaultHome);
+  return resolved;
+};

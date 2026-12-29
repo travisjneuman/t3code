@@ -104,6 +104,7 @@ import { detachStackFrame } from "./detachStackFrame.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { pushCurrentBranchWithPushSafe } from "../vcs/forkPushSafe.ts"; // Fork add-on(push-safe-git-actions)
 import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDriverCore.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -1094,7 +1095,7 @@ export const make = Effect.gen(function* () {
     branch: string | null,
     expectedBranch?: string,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
+    const result = yield* pushCurrentBranchWithPushSafe({ gitCore, cwd, branch, expectedBranch, fallback: () => gitCore.pushCurrentBranch(cwd, branch, { expectedBranch }) }); // Fork add-on(push-safe-git-actions)
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }

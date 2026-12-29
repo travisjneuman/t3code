@@ -8,6 +8,7 @@ import type { ComponentType } from "react";
 
 // fork-addons:begin
 import { FindCheckoutsDialogHost } from "./components/settings/FindCheckoutsDialog"; // Fork add-on(existing-checkout)
+import { ForkSidebarOrphanCleanup } from "./fork-sidebar/ForkSidebarOrphanCleanup"; // Fork add-on(thread-retention)
 import { HostReleaseAutoUpdate } from "./host-release/HostReleaseAutoUpdate"; // Fork add-on(host-releases)
 import { MaintenanceQueueCoordinator } from "./maintenance-queue/MaintenanceQueueCoordinator"; // Fork add-on(maintenance-queue)
 
@@ -15,6 +16,7 @@ const FORK_ROOT_HOSTS: ReadonlyArray<readonly [key: string, ComponentType]> = [
   ["maintenance-queue", MaintenanceQueueCoordinator], // Fork add-on(maintenance-queue)
   ["host-releases", HostReleaseAutoUpdate], // Fork add-on(host-releases)
   ["existing-checkout", FindCheckoutsDialogHost], // Fork add-on(existing-checkout)
+  ["thread-retention", ForkSidebarOrphanCleanup], // Fork add-on(thread-retention)
 ];
 // fork-addons:end
 

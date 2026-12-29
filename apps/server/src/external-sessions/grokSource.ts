@@ -24,6 +24,7 @@ import {
   parseJsonObject,
   readLines,
   readText,
+  resolveHomeDirs,
   sessionDetails,
   statMtimeMs,
   timestampMs,
@@ -66,18 +67,23 @@ const decodeCwd = (encoded: string): string | null => {
 };
 
 export const makeGrokSource = (): ExternalSessionSource => {
-  const sessions = NodePath.join(NodeOS.homedir(), ".grok", "sessions");
+  const homes = resolveHomeDirs(
+    [process.env.GROK_HOME],
+    NodePath.join(NodeOS.homedir(), ".grok"),
+  );
+  const sessionRoots = homes.map((home) => NodePath.join(home, "sessions"));
+  const sessionRootSet = new Set(sessionRoots);
 
   return {
     driver: "grok",
     // A folder per session.
     sessionFiles: (path) => [path],
-    roots: [{ path: sessions, recursive: true }],
+    roots: sessionRoots.map((path) => ({ path, recursive: true })),
     sessionPathsFor: (changed) => {
       const dir = NodePath.dirname(changed);
       return Effect.succeed(
         SESSION_FILES.has(NodePath.basename(changed)) &&
-          NodePath.dirname(NodePath.dirname(dir)) === sessions
+          sessionRootSet.has(NodePath.dirname(NodePath.dirname(dir)))
           ? [dir]
           : [],
       );
@@ -85,12 +91,19 @@ export const makeGrokSource = (): ExternalSessionSource => {
     discover: (sinceMs) =>
       Effect.gen(function* () {
         const found: Array<string> = [];
-        for (const cwdDir of yield* listDirectory(sessions)) {
-          const cwdPath = NodePath.join(sessions, cwdDir);
-          for (const id of yield* listDirectory(cwdPath)) {
-            const path = NodePath.join(cwdPath, id);
-            const mtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
-            if (mtime !== null && mtime >= sinceMs) found.push(path);
+        const seenIds = new Set<string>();
+        for (const sessions of sessionRoots) {
+          for (const cwdDir of yield* listDirectory(sessions)) {
+            const cwdPath = NodePath.join(sessions, cwdDir);
+            for (const id of yield* listDirectory(cwdPath)) {
+              if (seenIds.has(id)) continue;
+              const path = NodePath.join(cwdPath, id);
+              const mtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
+              if (mtime !== null && mtime >= sinceMs) {
+                seenIds.add(id);
+                found.push(path);
+              }
+            }
           }
         }
         return found;

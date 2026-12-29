@@ -45,6 +45,7 @@ const SERVICES_RESULT_FILE = NodePath.join(
 const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
        node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
        node scripts/tjn-hosts.ts status
+       node scripts/tjn-hosts.ts doctor [<host>] [--sessions]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
@@ -286,8 +287,8 @@ function currentRelease(list: Release[]) {
   return published[0]!;
 }
 
-function remoteCommand(host: Host, request: Request) {
-  const payload = Buffer.from(JSON.stringify(request)).toString("base64");
+function remoteNodeCommand(host: Host, payloadValue: unknown) {
+  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
   const argv = [...host.node, "--input-type=module-typescript", "-", payload];
   let command: string;
   if (host.os === "win32") {
@@ -316,6 +317,10 @@ function remoteCommand(host: Host, request: Request) {
     host.ssh,
     command,
   ];
+}
+
+function remoteCommand(host: Host, request: Request) {
+  return remoteNodeCommand(host, request);
 }
 
 async function remoteSource() {
@@ -1818,6 +1823,410 @@ async function printDryRun(heading: string[], hosts: string[], steps: Step[]) {
   }
 }
 
+interface DoctorMigrationHead {
+  id: number;
+  name: string;
+}
+
+interface DoctorCompanionStatus {
+  name: string;
+  status: string;
+  detail: string | null;
+}
+
+interface DoctorSessionStore {
+  label: string;
+  exists: boolean;
+  files: number;
+  error: string | null;
+}
+
+interface DoctorProbeResult {
+  forkCommit: string | null;
+  checkoutCommit: string | null;
+  database: {
+    exists: boolean;
+    upstream: DoctorMigrationHead | null;
+    fork: DoctorMigrationHead | null;
+    error: string | null;
+  };
+  companions: DoctorCompanionStatus[];
+  sessions: DoctorSessionStore[] | null;
+}
+
+// Read-only probe run on each fleet host by `doctor` over SSH using the host's configured Node.
+const DOCTOR_PROBE_SOURCE = `
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+const SESSION_STORES = [
+  { label: "~/.claude/projects", segments: [".claude", "projects"] },
+  { label: "~/.codex/sessions", segments: [".codex", "sessions"] },
+  { label: "~/.codex/archived_sessions", segments: [".codex", "archived_sessions"] },
+  { label: "~/.grok/sessions", segments: [".grok", "sessions"] },
+  { label: "~/.pi", segments: [".pi"] },
+  { label: "~/.local/share/opencode", segments: [".local", "share", "opencode"] },
+  { label: "~/.copilot", segments: [".copilot"] },
+];
+
+function readActiveVersion(t3Home) {
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "runtime", "service-state.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.activeVersion === "string" ? parsed.activeVersion : null;
+  } catch {
+    return null;
+  }
+}
+
+function readForkCommit(t3Home, activeVersion) {
+  if (!activeVersion) return null;
+  try {
+    const shaFile = NodePath.join(t3Home, "runtime", "versions", activeVersion, ".fork-source-sha");
+    const sha = NodeFS.readFileSync(shaFile, "utf8").trim();
+    if (/^[a-f0-9]{40}$/.test(sha)) return sha;
+  } catch {
+    // Fall back to the +<commit12> build suffix if present.
+  }
+  const plus = activeVersion.indexOf("+");
+  return plus === -1 ? null : activeVersion.slice(plus + 1);
+}
+
+function readCheckoutCommit(checkout) {
+  try {
+    const result = NodeChildProcess.spawnSync("git", ["-C", checkout, "rev-parse", "--short=12", "HEAD"], {
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    if (result.status === 0) {
+      const sha = result.stdout.trim();
+      return sha || null;
+    }
+  } catch {
+    // Checkout may not exist or git may not be on PATH.
+  }
+  return null;
+}
+
+async function readDatabaseMigrations(t3Home) {
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  if (!NodeFS.existsSync(dbPath)) {
+    return { exists: false, upstream: null, fork: null, error: null };
+  }
+  try {
+    const sqlite = await import("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const readHead = (table) => {
+        const exists = db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+          .get(table);
+        if (exists === undefined) return null;
+        const row = db
+          .prepare(\`SELECT migration_id AS id, name FROM \${table} ORDER BY migration_id DESC LIMIT 1\`)
+          .get();
+        return row === undefined ? null : { id: Number(row.id), name: String(row.name) };
+      };
+      return {
+        exists: true,
+        upstream: readHead("effect_sql_migrations"),
+        fork: readHead("fork_sql_migrations"),
+        error: null,
+      };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return {
+      exists: true,
+      upstream: null,
+      fork: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function probeCompanions(configuredServices) {
+  const found = [];
+  const matchedConfigured = new Set();
+  const namesLower = configuredServices.map((name) => name.toLowerCase());
+  const matchesTarget = (candidate) => {
+    const lower = candidate.toLowerCase();
+    if (lower.includes("hermes")) return true;
+    return namesLower.some((name) => lower.includes(name));
+  };
+  const markConfigured = (candidate) => {
+    const lower = candidate.toLowerCase();
+    for (const name of configuredServices) {
+      if (lower.includes(name.toLowerCase())) matchedConfigured.add(name);
+    }
+  };
+
+  if (process.platform === "linux") {
+    const res = NodeChildProcess.spawnSync(
+      "systemctl",
+      ["--user", "list-units", "--type=service", "--all", "--no-legend", "--plain"],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    if (res.status === 0) {
+      for (const line of res.stdout.split(/\\r?\\n/)) {
+        const parts = line.trim().split(/\\s+/);
+        if (parts.length < 4) continue;
+        const [unit, loadState, activeState, subState] = parts;
+        if (!unit || loadState === "not-found" || !matchesTarget(unit)) continue;
+        markConfigured(unit);
+        found.push({
+          name: unit.replace(/\\.service$/, ""),
+          status: \`\${activeState} (\${subState})\`,
+          detail: unit,
+        });
+      }
+    }
+  } else if (process.platform === "win32") {
+    const psScript = [
+      "$ErrorActionPreference='Stop'",
+      "$ProgressPreference='SilentlyContinue'",
+      "Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object { $_.TaskName + [char]9 + $_.State }",
+    ].join("\\n");
+    const ps = [
+      "-NoProfile",
+      "-NonInteractive",
+      "-EncodedCommand",
+      Buffer.from(psScript, "utf16le").toString("base64"),
+    ];
+    const res = NodeChildProcess.spawnSync("powershell.exe", ps, {
+      encoding: "utf8",
+      timeout: 8000,
+    });
+    if (res.status === 0) {
+      for (const line of res.stdout.split(/\\r?\\n/)) {
+        const [taskName, state] = line.split("\\t");
+        if (!taskName || !state || !matchesTarget(taskName)) continue;
+        markConfigured(taskName);
+        found.push({
+          name: taskName.trim(),
+          status: state.trim(),
+          detail: "scheduled task",
+        });
+      }
+    }
+  }
+
+  for (const name of configuredServices) {
+    if (!matchedConfigured.has(name)) {
+      found.push({ name, status: "configured (no matching OS unit/task)", detail: null });
+    }
+  }
+  return found;
+}
+
+function countStoreFiles(rootDir) {
+  let stat;
+  try {
+    stat = NodeFS.lstatSync(rootDir);
+  } catch (error) {
+    if (error && error.code === "ENOENT") {
+      return { exists: false, files: 0, error: null };
+    }
+    return {
+      exists: false,
+      files: 0,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  if (!stat.isDirectory()) {
+    return { exists: true, files: stat.isFile() ? 1 : 0, error: null };
+  }
+  let files = 0;
+  let firstError = null;
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = NodeFS.readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      if (firstError === null) firstError = error instanceof Error ? error.message : String(error);
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isFile()) {
+        files += 1;
+      } else if (entry.isDirectory()) {
+        stack.push(NodePath.join(current, entry.name));
+      }
+    }
+  }
+  return { exists: true, files, error: firstError };
+}
+
+function probeSessions() {
+  const home = NodeOS.homedir();
+  return SESSION_STORES.map(({ label, segments }) => ({
+    label,
+    ...countStoreFiles(NodePath.join(home, ...segments)),
+  }));
+}
+
+try {
+  const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
+  const activeVersion = readActiveVersion(payload.t3Home);
+  const result = {
+    forkCommit: readForkCommit(payload.t3Home, activeVersion),
+    checkoutCommit: readCheckoutCommit(payload.checkout),
+    database: await readDatabaseMigrations(payload.t3Home),
+    companions: probeCompanions(payload.configuredServices ?? []),
+    sessions: payload.includeSessions ? probeSessions() : null,
+  };
+  console.log(JSON.stringify(result));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+`;
+
+async function doctorProbe(
+  host: Host,
+  configuredServices: string[],
+  includeSessions: boolean,
+): Promise<DoctorProbeResult> {
+  const output = await run(
+    "ssh",
+    remoteNodeCommand(host, {
+      t3Home: host.t3Home,
+      checkout: host.checkout,
+      configuredServices,
+      includeSessions,
+    }),
+    { input: DOCTOR_PROBE_SOURCE },
+  );
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) && record(parsed.database) && Array.isArray(parsed.companions),
+    "Invalid host doctor probe response.",
+  );
+  return parsed as unknown as DoctorProbeResult;
+}
+
+const formatMigration = (head: DoctorMigrationHead | null) =>
+  head === null ? "none" : `${head.id}_${head.name}`;
+
+async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeSessions: boolean) {
+  const configuredServices = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
+  const results = await Promise.all(
+    selectedHosts.map(async (name) => {
+      const host = cfg.hosts[name]!;
+      const hostServices = configuredServices
+        .filter((service) => service.host === name)
+        .map((service) => service.name);
+      const [snapResult, probeResult] = await Promise.allSettled([
+        snapshot(host, cfg.repository),
+        doctorProbe(host, hostServices, includeSessions),
+      ]);
+      return { name, host, snapResult, probeResult };
+    }),
+  );
+
+  let failed = false;
+  for (const { name, host, snapResult, probeResult } of results) {
+    writeOut(`[${name}] (${host.os}, ssh ${host.ssh})`);
+    if (snapResult.status === "rejected" && probeResult.status === "rejected") {
+      failed = true;
+      const reason = hostFailureReason(
+        snapResult.reason instanceof Error ? snapResult.reason.message : String(snapResult.reason),
+      );
+      writeOut(`  status:    unreachable / error (${reason})`);
+      continue;
+    }
+
+    const snap = snapResult.status === "fulfilled" ? snapResult.value : null;
+    const probe = probeResult.status === "fulfilled" ? probeResult.value : null;
+    if (snapResult.status === "rejected") {
+      failed = true;
+      const reason = hostFailureReason(
+        snapResult.reason instanceof Error ? snapResult.reason.message : String(snapResult.reason),
+      );
+      writeOut(`  runtime:   snapshot error (${reason})`);
+    } else if (snap !== null) {
+      const commit = probe?.forkCommit ? probe.forkCommit.slice(0, 12) : null;
+      const checkoutDiff =
+        probe?.checkoutCommit && commit && probe.checkoutCommit !== commit
+          ? `, checkout ${probe.checkoutCommit}`
+          : "";
+      const runtimeInfo =
+        snap.runtime !== null
+          ? `pid ${snap.runtime.pid}, server ${snap.runtime.serverVersion}`
+          : "no active server-runtime.json";
+      writeOut(
+        `  runtime:   ${snap.state.activeVersion}${commit ? ` (commit ${commit}${checkoutDiff})` : ""} | ${runtimeInfo}`,
+      );
+      const updateNote =
+        snap.state.update !== undefined
+          ? ` | update ${snap.state.update.status} (${snap.state.update.fromVersion} -> ${snap.state.update.targetVersion})`
+          : "";
+      const launcherMismatch =
+        snap.launcherVersion !== snap.state.activeVersion
+          ? ` [launcher differs from active]`
+          : "";
+      writeOut(
+        `  launcher:  ${snap.serviceStatus} | launcher ${snap.launcherVersion}${launcherMismatch} | protocol ${snap.state.protocol} | ${snap.versions.length} version${snap.versions.length === 1 ? "" : "s"} installed${updateNote}`,
+      );
+    }
+
+    if (probeResult.status === "rejected") {
+      failed = true;
+      const reason = hostFailureReason(
+        probeResult.reason instanceof Error
+          ? probeResult.reason.message
+          : String(probeResult.reason),
+      );
+      writeOut(`  probe:     error (${reason})`);
+      continue;
+    }
+
+    if (probe !== null) {
+      if (!probe.database.exists) {
+        writeOut("  database:  absent (no statev2.sqlite)");
+      } else if (probe.database.error !== null) {
+        failed = true;
+        writeOut(`  database:  error (${probe.database.error})`);
+      } else {
+        writeOut(
+          `  database:  upstream ${formatMigration(probe.database.upstream)} | fork ${formatMigration(probe.database.fork)}`,
+        );
+      }
+
+      if (probe.companions.length === 0) {
+        writeOut("  services:  none configured");
+      } else {
+        const summary = probe.companions
+          .map((item) =>
+            item.detail ? `${item.name}: ${item.status} [${item.detail}]` : `${item.name}: ${item.status}`,
+          )
+          .join("; ");
+        writeOut(`  services:  ${summary}`);
+      }
+
+      if (includeSessions && probe.sessions !== null) {
+        writeOut("  sessions:");
+        for (const store of probe.sessions) {
+          const presence = store.exists ? "present" : "missing";
+          const count = `${String(store.files).padStart(6)} file${store.files === 1 ? "" : "s"}`;
+          const note = store.error ? ` (error: ${store.error})` : "";
+          writeOut(`    ${store.label.padEnd(28)} ${presence.padEnd(8)} ${count}${note}`);
+        }
+      }
+    }
+  }
+
+  if (failed) {
+    throw new Refusal("One or more fleet hosts reported errors during doctor.", 1);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") {
@@ -1838,6 +2247,7 @@ async function main() {
   let all = false;
   let idle = false;
   let dryRun = false;
+  let includeSessions = false;
   while (args.length > 0) {
     const arg = args.shift()!;
     const changingCommand =
@@ -1850,6 +2260,8 @@ async function main() {
       idle = true;
     } else if (arg === "--dry-run" && changingCommand && !dryRun) {
       dryRun = true;
+    } else if (arg === "--sessions" && command === "doctor" && !includeSessions) {
+      includeSessions = true;
     } else if (arg === "--expect-sha" && expectsSha && !expectSha) {
       expectSha = args.shift();
       if (!expectSha || !/^[a-f0-9]{40}$/.test(expectSha)) {
@@ -1865,7 +2277,7 @@ async function main() {
       if (!target || target.startsWith("-")) {
         throw new Refusal("--to needs an exact version.\n" + USAGE, 2);
       }
-    } else if (!arg.startsWith("-") && expectsHost && !hostName) {
+    } else if (!arg.startsWith("-") && (expectsHost || command === "doctor") && !hostName) {
       hostName = arg;
     } else {
       throw new Refusal(USAGE, 2);
@@ -1879,6 +2291,7 @@ async function main() {
       "build-local",
       "stage-host",
       "status",
+      "doctor",
       "prune",
       "rollback",
       "service-install",
@@ -1914,6 +2327,15 @@ async function main() {
   }
   if (command === "stage-host") {
     await stageHost(cfg, hostName!, expectSha!);
+    return;
+  }
+  if (command === "doctor") {
+    const selectedHosts = hostName ? [hostName] : Object.keys(cfg.hosts);
+    requireState(
+      selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
+      "Unknown configured host.",
+    );
+    await doctor(cfg, selectedHosts, includeSessions);
     return;
   }
   if (command === "status") {

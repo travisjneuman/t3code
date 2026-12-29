@@ -52,6 +52,7 @@ import {
   parseJsonObject,
   readLines,
   readText,
+  resolveHomeDirs,
   sessionDetails,
   statMtimeMs,
   timestampMs,
@@ -165,34 +166,45 @@ const mergeModelUsage = (
  * the details card; without it the transcript's alone are shown.
  */
 export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): ExternalSessionSource => {
-  const home = NodePath.join(NodeOS.homedir(), ".claude");
+  const homes = resolveHomeDirs(
+    [process.env.CLAUDE_CONFIG_DIR],
+    NodePath.join(NodeOS.homedir(), ".claude"),
+  );
   const contextWindow = makeClaudeContextWindow();
-  const projects = NodePath.join(home, "projects");
-  const registry = NodePath.join(home, "sessions");
+  const stores = homes.map((home) => ({
+    projects: NodePath.join(home, "projects"),
+    registry: NodePath.join(home, "sessions"),
+  }));
+  const projectRoots = new Set(stores.map((store) => store.projects));
+  const registryToProjects = new Map(stores.map((store) => [store.registry, store.projects]));
 
   const isSessionPath = (path: string) =>
     SESSION_FILE.test(NodePath.basename(path)) &&
-    NodePath.dirname(NodePath.dirname(path)) === projects;
+    projectRoots.has(NodePath.dirname(NodePath.dirname(path)));
 
   // Only `<pid>.json` files: the registry also holds key files that are never read.
   const readRegistry = Effect.gen(function* () {
     const entries = new Map<string, RegistryEntry>();
-    for (const name of yield* listDirectory(registry)) {
-      if (!/^\d+\.json$/.test(name)) continue;
-      const record = parseJsonObject((yield* readText(NodePath.join(registry, name))) ?? "");
-      const sessionId = asString(record?.sessionId);
-      const pid = record?.pid;
-      if (record === null || sessionId === null || typeof pid !== "number") continue;
-      if (!isProcessAlive(pid)) continue;
-      entries.set(sessionId, {
-        pid,
-        busy: record.status === "busy",
-        name: asString(record.name),
-        entrypoint: asString(record.entrypoint),
-        cwd: asString(record.cwd),
-        version: asString(record.version),
-        remoteControl: asString(record.bridgeSessionId) !== null,
-      });
+    for (const { registry } of stores) {
+      for (const name of yield* listDirectory(registry)) {
+        if (!/^\d+\.json$/.test(name)) continue;
+        const record = parseJsonObject((yield* readText(NodePath.join(registry, name))) ?? "");
+        const sessionId = asString(record?.sessionId);
+        const pid = record?.pid;
+        if (record === null || sessionId === null || typeof pid !== "number") continue;
+        if (!isProcessAlive(pid)) continue;
+        if (!entries.has(sessionId)) {
+          entries.set(sessionId, {
+            pid,
+            busy: record.status === "busy",
+            name: asString(record.name),
+            entrypoint: asString(record.entrypoint),
+            cwd: asString(record.cwd),
+            version: asString(record.version),
+            remoteControl: asString(record.bridgeSessionId) !== null,
+          });
+        }
+      }
     }
     return entries;
   });
@@ -211,7 +223,7 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
     return history;
   };
 
-  const transcriptFor = (sessionId: string, cwd: string) =>
+  const transcriptFor = (projects: string, sessionId: string, cwd: string) =>
     NodePath.join(projects, cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`);
 
   return {
@@ -219,30 +231,39 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
     // The transcript, and the folder beside it with its subagents and tool output.
     sessionFiles: (path) =>
       path.endsWith(".jsonl") ? [path, path.slice(0, -".jsonl".length)] : [path],
-    roots: [
+    roots: stores.flatMap(({ projects, registry }) => [
       { path: projects, recursive: true },
       { path: registry, recursive: false },
-    ],
+    ]),
     sessionPathsFor: (changed) =>
       Effect.gen(function* () {
         if (isSessionPath(changed)) return [changed];
-        if (NodePath.dirname(changed) !== registry || !changed.endsWith(".json")) return [];
+        const projects = registryToProjects.get(NodePath.dirname(changed));
+        if (projects === undefined || !changed.endsWith(".json")) return [];
         // A status flip only touches the registry; map it back to the transcript.
         const record = parseJsonObject((yield* readText(changed)) ?? "");
         const sessionId = asString(record?.sessionId);
         const cwd = asString(record?.cwd);
-        return sessionId === null || cwd === null ? [] : [transcriptFor(sessionId, cwd)];
+        return sessionId === null || cwd === null ? [] : [transcriptFor(projects, sessionId, cwd)];
       }),
     discover: (sinceMs) =>
       Effect.gen(function* () {
         const found: Array<string> = [];
-        for (const dir of yield* listDirectory(projects)) {
-          const dirPath = NodePath.join(projects, dir);
-          for (const name of yield* listDirectory(dirPath)) {
-            if (!SESSION_FILE.test(name)) continue;
-            const path = NodePath.join(dirPath, name);
-            const mtime = yield* statMtimeMs(path);
-            if (mtime !== null && mtime >= sinceMs) found.push(path);
+        const seenIds = new Set<string>();
+        for (const { projects } of stores) {
+          for (const dir of yield* listDirectory(projects)) {
+            const dirPath = NodePath.join(projects, dir);
+            for (const name of yield* listDirectory(dirPath)) {
+              if (!SESSION_FILE.test(name)) continue;
+              const id = NodePath.basename(name, ".jsonl").toLowerCase();
+              if (seenIds.has(id)) continue;
+              const path = NodePath.join(dirPath, name);
+              const mtime = yield* statMtimeMs(path);
+              if (mtime !== null && mtime >= sinceMs) {
+                seenIds.add(id);
+                found.push(path);
+              }
+            }
           }
         }
         return found;

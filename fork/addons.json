@@ -30,7 +30,8 @@
         "session-lifetime",
         "host-backups",
         "upstream-sync",
-        "host-releases"
+        "host-releases",
+        "tool-loop-guard"
       ]
     },
     {
@@ -74,7 +75,8 @@
         "save-to-notes",
         "thread-retention",
         "session-lifetime",
-        "upstream-sync"
+        "upstream-sync",
+        "tool-loop-guard"
       ]
     },
     {
@@ -158,7 +160,8 @@
       "addons": [
         "maintenance-queue",
         "existing-checkout",
-        "host-releases"
+        "host-releases",
+        "thread-retention"
       ]
     },
     {
@@ -442,6 +445,7 @@
         "apps/server/src/external-sessions/codexNativeArchive.ts",
         "apps/server/src/external-sessions/codexSource.ts",
         "apps/server/src/external-sessions/continueExternalSession.ts",
+        "apps/server/src/external-sessions/copilotSource.ts",
         "apps/server/src/external-sessions/externalSessionArchive.ts",
         "apps/server/src/external-sessions/externalSessionSync.ts",
         "apps/server/src/external-sessions/grokInsights.ts",
@@ -449,6 +453,7 @@
         "apps/server/src/external-sessions/handBack.ts",
         "apps/server/src/external-sessions/importedHistory.ts",
         "apps/server/src/external-sessions/openInOrigin.ts",
+        "apps/server/src/external-sessions/opencodeSource.ts",
         "apps/server/src/external-sessions/piInsights.ts",
         "apps/server/src/external-sessions/piSource.ts",
         "apps/server/src/external-sessions/sessionHistory.ts",
@@ -616,6 +621,7 @@
       ],
       "hooks": [
         "apps/server/package.json",
+        "apps/server/src/usage/UsageService.ts",
         "apps/web/src/components/usage/usageProviders.ts",
         "docs/user/README.md",
         "packages/client-runtime/package.json",
@@ -660,6 +666,7 @@
         "apps/server/src/agent-instructions/AgentInstructionsSync.ts",
         "apps/server/src/agent-instructions/DelegationPolicy.ts",
         "apps/server/src/agent-instructions/WorkerBalance.ts",
+        "apps/server/src/agent-instructions/fairCompletionNotice.ts",
         "apps/server/src/provider/codexForkAgentContext.ts",
         "apps/web/src/agent-instructions/AgentInstructionsPreview.tsx",
         "apps/web/src/agent-instructions/AgentInstructionsSettings.tsx",
@@ -679,6 +686,7 @@
         "apps/server/src/mcp/OrchestratorMcpService.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",
+        "apps/server/src/orchestration-v2/Orchestrator.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
         "apps/server/src/provider/CodexDeveloperInstructions.ts",
         "apps/web/src/components/chat/ChatComposer.tsx",
@@ -717,6 +725,35 @@
       "data": {
         "settings": [
           "Agents fields in server settings, client settings and project settings (forkAgentSettings.ts)"
+        ]
+      }
+    },
+    {
+      "id": "tool-loop-guard",
+      "tier": "feature",
+      "title": "Tool-loop guard",
+      "summary": "Detects verbatim period 1-8 repeated tool-call cycles on delegated workers (advisory by default, opt-in safe turn interrupt).",
+      "upstream": "Retry watch covers failure loops only, not repeating successful read loops.",
+      "docs": [
+        "docs/user/fork-behavior.md"
+      ],
+      "dependsOn": [
+        "core"
+      ],
+      "surfaces": [
+        "contracts",
+        "server"
+      ],
+      "files": [
+        "apps/server/src/tool-loop-guard/ToolLoopGuard.ts",
+        "packages/contracts/src/toolLoopGuard.ts"
+      ],
+      "hooks": [
+        "apps/server/src/orchestration-v2/ProviderSessionManager.ts"
+      ],
+      "data": {
+        "settings": [
+          "toolLoopGuardMode (off | advisory | interrupt, default advisory)"
         ]
       }
     },
@@ -1048,6 +1085,7 @@
         "apps/server/src/existing-checkout/ExistingCheckoutRpc.ts",
         "apps/web/src/components/settings/FindCheckoutsDialog.tsx",
         "apps/web/src/existing-checkout/CheckoutFolderHint.tsx",
+        "apps/web/src/existing-checkout/ExistingCheckoutDialogFields.tsx",
         "apps/web/src/existing-checkout/useExistingCheckout.ts",
         "packages/contracts/src/existingCheckout.ts"
       ],
@@ -1164,6 +1202,7 @@
         "apps/server/src/thread-retention/ThreadRetentionRpc.ts",
         "apps/server/src/thread-retention/ThreadRetentionStorage.ts",
         "apps/server/src/thread-retention/threadFamily.ts",
+        "apps/web/src/fork-sidebar/ForkSidebarOrphanCleanup.tsx",
         "apps/web/src/thread-retention/ThreadRetentionSections.tsx",
         "apps/web/src/thread-retention/threadRetentionSettingsSearch.ts",
         "packages/contracts/src/threadRetention.ts"
@@ -1281,6 +1320,29 @@
           "line": ".filter((member) => member.environmentId === environment.environmentId)",
           "why": "project ids are resolved per environment by projectIdsOn"
         }
+      ]
+    },
+    {
+      "id": "all-environments-secrets",
+      "tier": "feature",
+      "title": "All environments in secrets settings",
+      "summary": "Settings -> Secrets on All environments creates, updates, and removes secret providers across every connected machine with per-host status.",
+      "upstream": "Secrets edits one machine at a time.",
+      "docs": [
+        "docs/user/fork-behavior.md"
+      ],
+      "dependsOn": [],
+      "surfaces": [
+        "web"
+      ],
+      "files": [
+        "apps/web/src/secrets/AllEnvironmentsSecretProviders.tsx",
+        "apps/web/src/secrets/useAllEnvironmentsSecrets.ts"
+      ],
+      "hooks": [
+        "apps/web/src/components/settings/SecretProviderDialog.tsx",
+        "apps/web/src/components/settings/SecretsSettings.tsx",
+        "apps/web/src/routes/_chat.settings.tsx"
       ]
     },
     {
@@ -2292,6 +2354,7 @@
         "apps/server/src/cloud/runtimeRetention.ts",
         "apps/server/src/cloud/runtimeVersion.ts",
         "apps/server/src/environment/ServerReleaseFacts.ts",
+        "apps/web/src/host-release/ForkEnvironmentRowExtras.tsx",
         "apps/web/src/host-release/HostReleaseAutoUpdate.tsx",
         "apps/web/src/host-release/HostReleaseCheckNotice.tsx",
         "apps/web/src/host-release/hostRelease.ts",
@@ -2439,6 +2502,26 @@
         "apps/server/vite.config.ts",
         "knip.jsonc",
         "scripts/build-cli-archive.ts"
+      ]
+    },
+    {
+      "id": "push-safe-git-actions",
+      "tier": "personal",
+      "title": "Push-safe Git actions",
+      "summary": "When TJN_REPO_SYNC_RUNNER is set, routes T3 Git pushes for owned repos through repo-sync push-safe (auto-pulling all fleet hosts) and blocks non-owned pushes.",
+      "upstream": "Fork-only owner workflow.",
+      "docs": [
+        "docs/user/fork-behavior.md"
+      ],
+      "dependsOn": [],
+      "surfaces": [
+        "server"
+      ],
+      "files": [
+        "apps/server/src/vcs/forkPushSafe.ts"
+      ],
+      "hooks": [
+        "apps/server/src/git/GitManager.ts"
       ]
     },
     {

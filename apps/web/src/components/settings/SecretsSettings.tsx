@@ -6,6 +6,7 @@ import { useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { AllEnvironmentsSecretProviders } from "../../secrets/AllEnvironmentsSecretProviders"; // Fork add-on(all-environments-secrets)
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentSessionState } from "../../state/session";
 import { OnePasswordIcon, type Icon } from "../Icons";
@@ -44,11 +45,14 @@ const SECRET_PROVIDER_KINDS: Readonly<
 
 export function SecretsSettingsPanel() {
   const setting = useSearchableSetting();
-  const { scope, environment, configPending } = useSettingsScope();
+  const { scope, environment, connectedEnvironments, configPending } = useSettingsScope(); // Fork add-on(all-environments-secrets)
+  const allEnvironments = scope.kind === "all" && connectedEnvironments.length > 0; // Fork add-on(all-environments-secrets)
   const connected = environment?.connection.phase === "connected";
   return (
     <SettingsPageContainer>
-      {connected &&
+      {allEnvironments ? ( // Fork add-on(all-environments-secrets)
+        <AllEnvironmentsSecretProviders connectedEnvironments={connectedEnvironments} /> // Fork add-on(all-environments-secrets)
+      ) : connected && // Fork add-on(all-environments-secrets)
       environment.serverConfig !== null &&
       environment.serverConfig.secretProviderSettings !== true ? (
         <SettingsSection {...setting("secret-providers")}>

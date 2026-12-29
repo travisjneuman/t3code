@@ -27,6 +27,7 @@ import * as ServerConfig from "../config.ts";
 import { makeAntigravitySource } from "../external-sessions/antigravitySource.ts";
 import { makeClaudeSource } from "../external-sessions/claudeSource.ts";
 import { makeCodexSource } from "../external-sessions/codexSource.ts";
+import { makeCopilotSource } from "../external-sessions/copilotSource.ts";
 import * as ExternalSessions from "../external-sessions/ExternalSessions.ts";
 import type {
   ExternalSessionInfo,
@@ -34,6 +35,7 @@ import type {
 } from "../external-sessions/ExternalSessionSource.ts";
 import { makeGrokSource } from "../external-sessions/grokSource.ts";
 import { makeOpenBotSource } from "../external-sessions/openbotSource.ts";
+import { makeOpenCodeSource } from "../external-sessions/opencodeSource.ts";
 import { makePiSource } from "../external-sessions/piSource.ts";
 import { HISTORY_WINDOW_MS } from "../external-sessions/sessionHistory.ts";
 import { type Candidates, listCandidates } from "./candidates.ts";
@@ -71,6 +73,8 @@ const make = Effect.gen(function* () {
     makeGrokSource(),
     makePiSource(),
     makeAntigravitySource(),
+    makeOpenCodeSource({ stateDir: config.stateDir }),
+    makeCopilotSource(),
     makeOpenBotSource({ stateDir: config.stateDir }),
   ];
   // Sessions T3 started itself (scratch threads, worktrees) are T3 threads.

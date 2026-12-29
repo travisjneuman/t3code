@@ -64,6 +64,7 @@ import { makeClaudeSource } from "./claudeSource.ts";
 import * as CodexNativeArchive from "./codexNativeArchive.ts";
 import { makeCodexSource } from "./codexSource.ts";
 import * as ContinueExternalSession from "./continueExternalSession.ts";
+import { makeCopilotSource } from "./copilotSource.ts";
 import * as ExternalSessionArchive from "./externalSessionArchive.ts";
 import * as ExternalSessionSync from "./externalSessionSync.ts";
 import {
@@ -80,6 +81,7 @@ import {
 } from "./ExternalSessionSource.ts";
 import { makeGrokSource } from "./grokSource.ts";
 import { makeOpenBotSource } from "./openbotSource.ts";
+import { makeOpenCodeSource } from "./opencodeSource.ts";
 import { makePiSource } from "./piSource.ts";
 import { findSessionPaths } from "./sessionHistory.ts";
 import { makeSessionOutputsReader, readsSessionOutputs } from "./sessionOutputs.ts";
@@ -389,6 +391,8 @@ const make = Effect.gen(function* () {
     makeGrokSource(),
     makePiSource(),
     makeAntigravitySource(),
+    makeOpenCodeSource({ stateDir: config.stateDir }),
+    makeCopilotSource(),
     makeOpenBotSource({ stateDir: config.stateDir }),
   ];
   // Runs for the server's lifetime, apart from the listing's watchers.

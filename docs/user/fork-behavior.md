@@ -189,9 +189,8 @@ session the new one. To end a session sooner, revoke it in **Settings → Sharin
 A connection paired with limited access, for example without operate or provider management
 access, hides the fork's actions the server would refuse instead of letting them fail: continuing,
 archiving, deleting, handing back or opening Other Agents sessions, Hermes session and settings
-changes, opening OpenBot conversations, **Save to notes**, comparisons, and releasing provider
-sessions before an update. Where a whole settings section is unavailable, it says which access it
-needs.
+changes, **Save to notes**, and releasing provider sessions before an update. Where a whole
+settings section is unavailable, it says which access it needs.
 
 ## Compact thread cards that name their machine
 
@@ -313,9 +312,23 @@ Checkouts that were given different icons keep their own.
 
 ## Built-in providers can be removed from the list
 
-Built-in providers other than Codex and Claude, such as Cursor, OpenCode, Muse Code or Grok, have
-**Remove provider** in their menu under **Settings → Providers**. Removing one clears its settings,
-turns it off and takes it out of the list. To bring it back, choose it under **Add provider**.
+Built-in providers other than Codex (including Claude, Cursor, OpenCode, or Muse Code) have
+**Remove provider** in their menu under **Settings → Providers**. Removing one clears its active
+provider entry, turns off live probing, and takes it out of the list while preserving its
+historical usage statistics and sessions on disk. To bring it back, choose it under **Add provider**.
+
+## All environments in Settings → Secrets
+
+Choose **All environments** at the top of **Settings → Secrets** to add, update, or remove secret
+providers across every connected machine at once, with per-host results shown inline.
+
+## Tool-loop guard and push-safe Git actions
+
+- **Tool-loop guard:** watches T3-managed delegated workers for verbatim period 1–8 repeating
+  tool-call cycles without progress (`toolLoopGuardMode` defaults to `"advisory"`; set to
+  `"interrupt"` to stop stuck delegated turns automatically without affecting other sessions).
+- **Push-safe Git actions:** when `TJN_REPO_SYNC_RUNNER` is set, T3's Git push routes owned
+  repositories through `repo-sync push-safe` and blocks pushes to non-owned repositories.
 
 ## All environments in Settings → Providers
 
@@ -456,8 +469,10 @@ still wins for that route.
 All time shows every day any connected machine has kept, starting at the first day with usage.
 
 To make that possible, servers keep scanned usage history forever by default, instead of
-upstream's 92 days. Upgrading doesn't bring back history a server already pruned, and Claude Code
-deletes its own transcripts after 30 days, so Claude usage older than what the server kept is gone.
+upstream's 92 days, and continue counting cached and on-disk historical usage for disabled or
+removed providers (such as Claude, OpenBot, and Grok) without running live provider probes.
+Upgrading doesn't bring back history a server already pruned, and Claude Code deletes its own
+transcripts after 30 days, so Claude usage older than what the server kept is gone.
 A server whose `usageHistoryRetentionDays` in `<T3 home>/userdata/settings.json` is set to a number
 still prunes after that many days; remove the key or set it to `"unlimited"`. The phone apps still
 offer up to 90 days.
@@ -478,8 +493,6 @@ records the answer.
   desktop app's server answers with a temporary error as it starts.
 - **macOS output errors.** The desktop app no longer crashes on macOS when the terminal or pipe its
   output goes to has closed.
-- **Windows sessions stop cleanly.** Stopping an ACP agent on Windows counts as done once all its
-  processes are gone, even when Windows reports a partial failure.
 - **Antigravity behind a proxy.** Installing Antigravity works when proxy settings are in the
   environment.
 - **Scheduled task deliveries.** When a scheduled task's delivery list fails to load, it shows the

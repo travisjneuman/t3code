@@ -7,12 +7,18 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 import type { ComposerBannerStackItem } from "./components/chat/ComposerBannerStack";
-import { useRunningElsewhereBanner } from "./external-sessions/RunningElsewhereBanner";
+// fork-addons:begin
+import { useRunningElsewhereBanner } from "./external-sessions/RunningElsewhereBanner"; // Fork add-on(other-agents)
+// fork-addons:end
 
 export function useForkComposerBanners(
   items: ReadonlyArray<ComposerBannerStackItem>,
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
+  _environmentId: EnvironmentId,
+  _threadId: ThreadId,
 ): ReadonlyArray<ComposerBannerStackItem> {
-  return useRunningElsewhereBanner(items, environmentId, threadId);
+  let result = items;
+  // fork-addons:begin
+  result = useRunningElsewhereBanner(result, _environmentId, _threadId); // Fork add-on(other-agents)
+  // fork-addons:end
+  return result;
 }

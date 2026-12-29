@@ -1,5 +1,7 @@
-// Fork add-on(core): reads fork/addons.json and the build's add-on selection, and filters the
-// registries' generated regions. Used by scripts/fork-addons.ts and scripts/fork-addons-export.ts.
+// Fork add-on(core): reads fork/addons.json and the build's add-on selection, filters the
+// registries' generated regions, and verifies the manifest against the checkout. Used by
+// scripts/fork-addons.ts and scripts/fork-addons-export.ts.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
@@ -23,6 +25,7 @@ const README_TABLE =
 const FORK_ADDONS = /export const FORK_ADDONS = \[[^\]]*\] as const;/;
 /** A multi-line import or export whose every name was dropped. */
 const EMPTY_SPECIFIERS = /^[ \t]*(?:import|export)(?: type)? \{\n[ \t]*\} from [^\n]*\n/gm;
+const TRANSLATION_CATALOG = /^apps\/(?:web|mobile)\/src\/i18n\/translations\/.+\.json$/;
 
 export interface AddOn {
   readonly id: string;
@@ -242,3 +245,274 @@ export const withAddOnTable = (readme: string, manifest: Manifest): string => {
   ].join("\n");
   return readme.replace(README_TABLE, (_, begin: string, end: string) => `${begin}${table}${end}`);
 };
+
+export interface UpstreamOverlap {
+  readonly id: string;
+  readonly title: string;
+  readonly upstream: string;
+  readonly files: ReadonlyArray<string>;
+}
+
+export interface UnknownMarker {
+  readonly file: string;
+  readonly line: number;
+  readonly id: string;
+}
+
+export interface DuplicateFileOwner {
+  readonly file: string;
+  readonly owners: ReadonlyArray<string>;
+}
+
+export interface MissingManifestFile {
+  readonly file: string;
+  readonly source: string;
+}
+
+export interface VerifyManifestOptions {
+  readonly root?: string;
+  readonly manifest?: Manifest;
+  /** Upstream ref or commit to compare against (default: "upstream/main"). */
+  readonly base?: string;
+  /** Git commit range ("a..b") or start ref for the upstream fix-overlap report. */
+  readonly overlapRange?: string;
+}
+
+export interface VerifyManifestResult {
+  readonly ok: boolean;
+  readonly mergeBase: string;
+  readonly unlistedAddedFiles: ReadonlyArray<string>;
+  readonly duplicateOwners: ReadonlyArray<DuplicateFileOwner>;
+  readonly missingFiles: ReadonlyArray<MissingManifestFile>;
+  readonly unknownMarkers: ReadonlyArray<UnknownMarker>;
+  readonly unmarkedModifiedFiles: ReadonlyArray<string>;
+  readonly overlapRange: string | null;
+  readonly upstreamFixOverlaps: ReadonlyArray<UpstreamOverlap>;
+}
+
+/** Fix-tier add-ons whose hooked files intersect `changedFiles`, in manifest order. */
+export function findUpstreamFixOverlaps(
+  manifest: Manifest,
+  changedFiles: ReadonlyIterable<string>,
+): UpstreamOverlap[] {
+  const changed = new Set(changedFiles);
+  const overlaps: UpstreamOverlap[] = [];
+  for (const addOn of manifest.addons) {
+    if (addOn.tier !== "fix") continue;
+    const files = addOn.hooks.filter((hook) => changed.has(hook));
+    if (files.length > 0) {
+      overlaps.push({
+        id: addOn.id,
+        title: addOn.title,
+        upstream: addOn.upstream,
+        files,
+      });
+    }
+  }
+  return overlaps;
+}
+
+function runGit(args: ReadonlyArray<string>, cwd: string): string | null {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) return null;
+  return result.stdout;
+}
+
+function requireGit(args: ReadonlyArray<string>, cwd: string): string {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed:\n${result.stderr.trim()}`);
+  }
+  return result.stdout;
+}
+
+function resolveOverlapRange(
+  root: string,
+  mergeBase: string,
+  upstreamCommit: string | null,
+  requested?: string,
+): string | null {
+  if (requested !== undefined) {
+    return requested.includes("..") ? requested : `${requested}..${upstreamCommit ?? mergeBase}`;
+  }
+  if (upstreamCommit !== null && upstreamCommit !== mergeBase) {
+    return `${mergeBase.slice(0, 12)}..${upstreamCommit.slice(0, 12)}`;
+  }
+  // Fork is caught up with upstream: inspect the most recent upstream merge on first-parent history.
+  const merges = runGit(["log", "--first-parent", "--merges", "-n", "25", "--format=%P", "HEAD"], root);
+  if (merges !== null) {
+    for (const line of merges.split("\n")) {
+      const parents = line.trim().split(/\s+/).filter(Boolean);
+      if (parents.length < 2) continue;
+      const [firstParent, secondParent] = parents;
+      if (!firstParent || !secondParent) continue;
+      if (runGit(["merge-base", "--is-ancestor", secondParent, mergeBase], root) === null) continue;
+      const prevBase = runGit(["merge-base", firstParent, secondParent], root)?.trim();
+      if (prevBase && prevBase !== secondParent) {
+        return `${prevBase.slice(0, 12)}..${secondParent.slice(0, 12)}`;
+      }
+    }
+  }
+  const recent = runGit(["rev-list", "-n", "20", mergeBase], root)
+    ?.trim()
+    .split("\n")
+    .filter(Boolean);
+  if (recent && recent.length > 1) {
+    return `${recent.at(-1)!.slice(0, 12)}..${mergeBase.slice(0, 12)}`;
+  }
+  return null;
+}
+
+/**
+ * Read-only governance verification of `fork/addons.json` against the git checkout:
+ * 1. Every fork-owned added file (outside `fork/`) is listed in exactly one add-on's `files`/`tests`.
+ * 2. Every file listed in `fork/addons.json` exists on disk.
+ * 3. Zero unknown `Fork add-on(<id>)` markers in modified upstream files or registries.
+ * 4. Every modified upstream non-binary/non-translation file has at least one `Fork add-on(...)`
+ *    marker or is listed in `unmarkedUpstreamEdits`.
+ * 5. Upstream fix overlap report for a merge range or recent upstream commits.
+ */
+export function verifyManifest(options: VerifyManifestOptions = {}): VerifyManifestResult {
+  const root = options.root ?? ROOT;
+  const manifest =
+    options.manifest ??
+    (JSON.parse(NodeFS.readFileSync(NodePath.join(root, MANIFEST_PATH), "utf8")) as Manifest);
+  const upstreamRef = options.base ?? "upstream/main";
+  const mergeBase = requireGit(["merge-base", "HEAD", upstreamRef], root).trim();
+  const upstreamCommit =
+    runGit(["rev-parse", "--verify", `${upstreamRef}^{commit}`], root)?.trim() ?? null;
+
+  const ownersByFile = new Map<string, string[]>();
+  const recordOwner = (file: string, id: string) => {
+    const existing = ownersByFile.get(file);
+    if (existing) existing.push(id);
+    else ownersByFile.set(file, [id]);
+  };
+  for (const addOn of manifest.addons) {
+    for (const file of [...addOn.files, ...(addOn.tests ?? [])]) {
+      recordOwner(file, addOn.id);
+    }
+  }
+
+  const duplicateOwners: DuplicateFileOwner[] = [...ownersByFile.entries()]
+    .filter(([, owners]) => owners.length > 1)
+    .map(([file, owners]) => ({ file, owners }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+
+  const addedFiles = requireGit(
+    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", mergeBase],
+    root,
+  )
+    .split("\0")
+    .filter(Boolean);
+  const unlistedAddedFiles = addedFiles
+    .filter((file) => !file.startsWith("fork/") && !ownersByFile.has(file))
+    .sort();
+
+  const missingFiles: MissingManifestFile[] = [];
+  const checkExists = (file: string, source: string) => {
+    if (!NodeFS.existsSync(NodePath.join(root, file))) {
+      missingFiles.push({ file, source });
+    }
+  };
+  for (const addOn of manifest.addons) {
+    for (const file of addOn.files) checkExists(file, `${addOn.id}.files`);
+    for (const file of addOn.tests ?? []) checkExists(file, `${addOn.id}.tests`);
+    for (const file of addOn.hooks) checkExists(file, `${addOn.id}.hooks`);
+    for (const file of Object.keys(addOn.unmarkedUpstreamEdits ?? {})) {
+      checkExists(file, `${addOn.id}.unmarkedUpstreamEdits`);
+    }
+  }
+  for (const point of manifest.extensionPoints) {
+    checkExists(point.registry, `extensionPoints(${point.name})`);
+  }
+
+  const modifiedFiles = requireGit(
+    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=M", mergeBase],
+    root,
+  )
+    .split("\0")
+    .filter(Boolean);
+  const knownIds = new Set(manifest.addons.map(({ id }) => id));
+  const unmarkedAllowed = new Set(
+    manifest.addons.flatMap((addOn) => Object.keys(addOn.unmarkedUpstreamEdits ?? {})),
+  );
+  const registries = manifest.extensionPoints.map(({ registry }) => registry);
+
+  const fileCache = new Map<string, string | null>();
+  const readUtf8NonBinary = (file: string): string | null => {
+    if (fileCache.has(file)) return fileCache.get(file)!;
+    const fullPath = NodePath.join(root, file);
+    if (!NodeFS.existsSync(fullPath)) {
+      fileCache.set(file, null);
+      return null;
+    }
+    const content = NodeFS.readFileSync(fullPath);
+    if (content.includes(0)) {
+      fileCache.set(file, null);
+      return null;
+    }
+    const text = content.toString("utf8");
+    fileCache.set(file, text);
+    return text;
+  };
+
+  const unknownMarkers: UnknownMarker[] = [];
+  for (const file of [...new Set([...registries, ...modifiedFiles])].sort()) {
+    const text = readUtf8NonBinary(file);
+    if (text === null) continue;
+    text.split("\n").forEach((line, index) => {
+      for (const id of markerIds(line)) {
+        if (!knownIds.has(id)) {
+          unknownMarkers.push({ file, line: index + 1, id });
+        }
+      }
+    });
+  }
+
+  const unmarkedModifiedFiles: string[] = [];
+  for (const file of [...modifiedFiles].sort()) {
+    if (TRANSLATION_CATALOG.test(file) || unmarkedAllowed.has(file)) continue;
+    const text = readUtf8NonBinary(file);
+    if (text === null) continue;
+    const hasMarker = text.split("\n").some((line) => markerIds(line).some((id) => id.length > 0));
+    if (!hasMarker) unmarkedModifiedFiles.push(file);
+  }
+
+  const overlapRange = resolveOverlapRange(root, mergeBase, upstreamCommit, options.overlapRange);
+  let upstreamFixOverlaps: UpstreamOverlap[] = [];
+  if (overlapRange !== null) {
+    const diffOut = runGit(["diff", "--name-only", "-z", overlapRange], root);
+    if (diffOut !== null) {
+      upstreamFixOverlaps = findUpstreamFixOverlaps(manifest, diffOut.split("\0").filter(Boolean));
+    }
+  }
+
+  const ok =
+    unlistedAddedFiles.length === 0 &&
+    duplicateOwners.length === 0 &&
+    missingFiles.length === 0 &&
+    unknownMarkers.length === 0 &&
+    unmarkedModifiedFiles.length === 0;
+
+  return {
+    ok,
+    mergeBase,
+    unlistedAddedFiles,
+    duplicateOwners,
+    missingFiles,
+    unknownMarkers,
+    unmarkedModifiedFiles,
+    overlapRange,
+    upstreamFixOverlaps,
+  };
+}

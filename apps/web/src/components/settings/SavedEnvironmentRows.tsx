@@ -13,7 +13,6 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useEffectEvent, useState } from "react";
 import { AuthRelayWriteScope } from "@t3tools/contracts/auth";
-import { AuthAccessWriteScope } from "@t3tools/contracts/auth"; // Fork add-on(remote-pairing)
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   connectReachabilityHelpUrl,
@@ -54,16 +53,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-/* Fork add-on(host-releases) */ import {
-  useHostVersionMismatch, // Fork add-on(host-releases)
-  useHostReleaseCheck, // Fork add-on(host-releases): row facts.
-} from "~/host-release/hostRelease"; // Fork add-on(host-releases)
-import { hostRowSubtitle, hostRowTooltipFacts } from "~/host-release/hostRowFacts"; // Fork add-on(host-releases): row facts.
-import { HostBackupsDialog } from "~/host-release/HostBackupsDialog"; // Fork add-on(host-backups)
-/* Fork add-on(remote-pairing) */ import {
-  RemotePairingDialog, // Fork add-on(remote-pairing)
-  pairingEndpointUrl, // Fork add-on(remote-pairing)
-} from "~/remote-pairing/RemotePairingDialog"; // Fork add-on(remote-pairing)
+import { ForkEnvironmentRowDialogs, ForkEnvironmentRowMenuItems, useForkEnvironmentRowExtras } from "~/host-release/ForkEnvironmentRowExtras"; // Fork add-on(host-releases, host-backups, remote-pairing)
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
@@ -232,12 +222,8 @@ export function SavedBackendListRow({
     copyTraceIdToClipboard(traceId, { traceId });
   };
   const { copyToClipboard: copyMcpUrl } = useCopyMcpUrl();
-  const versionMismatch = useHostVersionMismatch(environment.serverConfig); // Fork add-on(host-releases)
-  const releaseCheck = useHostReleaseCheck(); // Fork add-on(host-releases): row facts.
-  const hostEnvironment = environment.serverConfig?.environment; // Fork add-on(host-releases): row facts.
-  const [backupsOpen, setBackupsOpen] = useState(false); // Fork add-on(host-backups)
-  const [pairingOpen, setPairingOpen] = useState(false); // Fork add-on(remote-pairing)
-  const pairingEndpoint = pairingEndpointUrl(environment.serverConfig?.directEndpoints); // Fork add-on(remote-pairing)
+  const forkExtras = useForkEnvironmentRowExtras(environment, isConnected); // Fork add-on(host-releases, host-backups, remote-pairing)
+  const versionMismatch = forkExtras.versionMismatch; // Fork add-on(host-releases)
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
@@ -287,11 +273,7 @@ export function SavedBackendListRow({
     environmentTransportLabel(environment, connectedTarget, messages),
     // The headline below names the failure in full.
     diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
-    enabled && serverVersion
-      ? isConnected
-        ? hostRowSubtitle(serverVersion, hostEnvironment)
-        : lastKnownVersion
-      : null, // Fork add-on(host-releases): row facts.
+    forkExtras.subtitleVersion(enabled, serverVersion, lastKnownVersion), // Fork add-on(host-releases)
   ]
     .filter((value): value is string => value !== null)
     .join(" · ");
@@ -313,7 +295,7 @@ export function SavedBackendListRow({
     versionMismatch
       ? `\n${isConnected ? gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}` : lastKnownVersion}`
       : ""
-  }${hostRowTooltipFacts(hostEnvironment, releaseCheck)}`; // Fork add-on(host-releases): row facts.
+  }${forkExtras.tooltipFacts}`; // Fork add-on(host-releases)
 
   return (
     <EnvironmentRow
@@ -571,41 +553,14 @@ export function SavedBackendListRow({
               <T>Copy trace ID</T>
             </MenuItem>
           ) : null}
-          {isConnected && hostEnvironment?.capabilities.hostBackups === true ? ( // Fork add-on(host-backups)
-            <MenuItem onClick={() => setBackupsOpen(true)} /* Fork add-on(host-backups) */>
-              <T>Backups…</T>
-              {/* Fork add-on(host-backups) */}
-            </MenuItem> // Fork add-on(host-backups)
-          ) : /* Fork add-on(host-backups) */ null}
-          {isConnected && // Fork add-on(remote-pairing)
-          pairingEndpoint !== null && // Fork add-on(remote-pairing)
-          readEnvironmentScope(environmentId, AuthAccessWriteScope) ? ( // Fork add-on(remote-pairing)
-            <MenuItem onClick={() => setPairingOpen(true)} /* Fork add-on(remote-pairing) */>
-              <T>Pair a device…</T>
-              {/* Fork add-on(remote-pairing) */}
-            </MenuItem> // Fork add-on(remote-pairing)
-          ) : /* Fork add-on(remote-pairing) */ null}
+          <ForkEnvironmentRowMenuItems extras={forkExtras} /> {/* Fork add-on(host-backups, remote-pairing) */}
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
             {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
           </MenuItem>
         </MenuPopup>
       </Menu>
-      {backupsOpen ? ( // Fork add-on(host-backups)
-        <HostBackupsDialog // Fork add-on(host-backups)
-          environmentId={environmentId} // Fork add-on(host-backups)
-          serverLabel={environment.label} // Fork add-on(host-backups)
-          onClose={() => setBackupsOpen(false)} // Fork add-on(host-backups)
-        /> // Fork add-on(host-backups)
-      ) : /* Fork add-on(host-backups) */ null}
-      {pairingOpen && pairingEndpoint !== null ? ( // Fork add-on(remote-pairing)
-        <RemotePairingDialog // Fork add-on(remote-pairing)
-          environmentId={environmentId} // Fork add-on(remote-pairing)
-          serverLabel={environment.label} // Fork add-on(remote-pairing)
-          endpointUrl={pairingEndpoint} // Fork add-on(remote-pairing)
-          onClose={() => setPairingOpen(false)} // Fork add-on(remote-pairing)
-        /> // Fork add-on(remote-pairing)
-      ) : /* Fork add-on(remote-pairing) */ null}
+      <ForkEnvironmentRowDialogs extras={forkExtras} /> {/* Fork add-on(host-backups, remote-pairing) */}
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}

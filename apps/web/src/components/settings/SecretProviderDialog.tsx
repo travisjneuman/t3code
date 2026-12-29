@@ -31,12 +31,14 @@ export function SecretProviderDialog({
   environmentLabel,
   existingIds,
   existing,
+  onSave, // Fork add-on(all-environments-secrets)
 }: {
   readonly onClose: () => void;
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly existingIds: ReadonlySet<string>;
   readonly existing?: { readonly id: SecretProviderId; readonly config: SecretProviderConfig };
+  readonly onSave?: (entry: { readonly id: SecretProviderId; readonly config: SecretProviderConfig }) => void; // Fork add-on(all-environments-secrets)
 }) {
   const messages = useMessages();
   const gt = useGT();
@@ -59,7 +61,8 @@ export function SecretProviderDialog({
   const save = () => {
     setSubmitted(true);
     if (Result.isFailure(result)) return;
-    updateSettings({ secretProviders: { [result.success.id]: result.success.config } });
+    if (onSave) onSave(result.success); // Fork add-on(all-environments-secrets)
+    else updateSettings({ secretProviders: { [result.success.id]: result.success.config } }); // Fork add-on(all-environments-secrets)
     onClose();
   };
 

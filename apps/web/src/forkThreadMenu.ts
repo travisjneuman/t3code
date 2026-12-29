@@ -5,40 +5,46 @@
  *
  * @module forkThreadMenu
  */
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 
-import {
-  handBackThread,
-  isHandBackMenuId,
-  type HandBackMenuId,
-  withHandBackMenuItem,
-} from "./external-sessions/handBack";
-import {
-  isSaveToNotesMenuId,
-  saveThreadToNotes,
-  type SaveToNotesMenuId,
-  withSaveToNotesMenuItem,
-} from "./save-to-notes/saveToNotes";
-import {
-  exportThread,
-  isExportMenuId,
-  type ThreadExportMenuId,
-  withExportMenuItem,
-} from "./thread-export/threadExport";
+// fork-addons:begin
+import { handBackThread, isHandBackMenuId, type HandBackMenuId, withHandBackMenuItem } from "./external-sessions/handBack"; // Fork add-on(other-agents)
+import { isSaveToNotesMenuId, saveThreadToNotes, type SaveToNotesMenuId, withSaveToNotesMenuItem } from "./save-to-notes/saveToNotes"; // Fork add-on(save-to-notes)
+import { exportThread, isExportMenuId, type ThreadExportMenuId, withExportMenuItem } from "./thread-export/threadExport"; // Fork add-on(thread-export)
+// fork-addons:end
 import { buildSidebarThreadMenuItems } from "./components/threadActionMenu.logic";
 import type { AppRouter } from "./router";
 
-export type ForkThreadMenuId = ThreadExportMenuId | SaveToNotesMenuId | HandBackMenuId;
+interface ForkThreadMenuThread {
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly modelSelection: ModelSelection;
+}
+
+export type ForkThreadMenuId =
+  | never
+  // fork-addons:begin
+  | ThreadExportMenuId // Fork add-on(thread-export)
+  | SaveToNotesMenuId // Fork add-on(save-to-notes)
+  | HandBackMenuId // Fork add-on(other-agents)
+  // fork-addons:end
+  ;
 
 export const withForkThreadMenuItems = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
-  thread: Parameters<typeof withHandBackMenuItem>[1],
-): ReadonlyArray<ContextMenuItem<T | ForkThreadMenuId>> =>
-  withHandBackMenuItem(
-    withSaveToNotesMenuItem(withExportMenuItem(items), thread.environmentId),
-    thread,
-  );
+  _thread: ForkThreadMenuThread,
+): ReadonlyArray<ContextMenuItem<T | ForkThreadMenuId>> => {
+  let result: ReadonlyArray<ContextMenuItem<T | ForkThreadMenuId>> = items;
+  // fork-addons:begin
+  result = withExportMenuItem(result); // Fork add-on(thread-export)
+  result = withSaveToNotesMenuItem(result, _thread.environmentId); // Fork add-on(save-to-notes)
+  result = withHandBackMenuItem(result, _thread); // Fork add-on(other-agents)
+  // fork-addons:end
+  return result;
+};
 
 /**
  * `buildSidebarThreadMenuItems` for one thread, with the fork's items added. The
@@ -46,19 +52,28 @@ export const withForkThreadMenuItems = <T extends string>(
  * as upstream wrote it.
  */
 export const forkSidebarThreadMenuBuilder =
-  (thread: Parameters<typeof withHandBackMenuItem>[1]) =>
+  (thread: ForkThreadMenuThread) =>
   (...args: Parameters<typeof buildSidebarThreadMenuItems>) =>
     withForkThreadMenuItems(buildSidebarThreadMenuItems(...args), thread);
 
-export const isForkThreadMenuId = (value: string | null): value is ForkThreadMenuId =>
-  isExportMenuId(value) || isSaveToNotesMenuId(value) || isHandBackMenuId(value);
+export const isForkThreadMenuId = (_value: string | null): _value is ForkThreadMenuId => {
+  // fork-addons:begin
+  if (isExportMenuId(_value)) return true; // Fork add-on(thread-export)
+  if (isSaveToNotesMenuId(_value)) return true; // Fork add-on(save-to-notes)
+  if (isHandBackMenuId(_value)) return true; // Fork add-on(other-agents)
+  // fork-addons:end
+  return false;
+};
 
 export const runForkThreadMenuItem = (
-  threadRef: ScopedThreadRef,
-  menuId: ForkThreadMenuId,
+  _threadRef: ScopedThreadRef,
+  _menuId: ForkThreadMenuId,
   _router?: Pick<AppRouter, "navigate">,
 ): Promise<void> => {
-  if (isExportMenuId(menuId)) return exportThread(threadRef, menuId);
-  if (isSaveToNotesMenuId(menuId)) return saveThreadToNotes(threadRef, menuId);
-  return handBackThread(threadRef, menuId);
+  // fork-addons:begin
+  if (isExportMenuId(_menuId)) return exportThread(_threadRef, _menuId); // Fork add-on(thread-export)
+  if (isSaveToNotesMenuId(_menuId)) return saveThreadToNotes(_threadRef, _menuId); // Fork add-on(save-to-notes)
+  if (isHandBackMenuId(_menuId)) return handBackThread(_threadRef, _menuId); // Fork add-on(other-agents)
+  // fork-addons:end
+  return Promise.resolve();
 };

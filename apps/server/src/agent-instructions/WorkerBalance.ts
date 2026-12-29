@@ -1,4 +1,4 @@
-/** Picks worker models by each subscription's weekly pace, and refuses ones at a usage stop.
+/** Picks worker models by each subscription's quota pace across Codex, Antigravity (Google AI Ultra), Claude, and API targets, and refuses ones at a usage stop.
  * Fork add-on: agent instructions; see docs/user/agent-instructions.md.
  */
 import type { AgentSettings } from "@t3tools/contracts/forkExports";
@@ -13,6 +13,7 @@ import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/ser
 import {
   elapsedShare,
   exhaustedUsageWindow,
+  planUsageWindows,
   remainingPercent,
   windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
@@ -20,51 +21,128 @@ import {
 /** Older readings say nothing about pace; stops still apply until their window resets. */
 const STALE_AFTER_MS = 30 * 60 * 1000;
 const SESSION_STOP_USED_PERCENT = 90;
+/** Protects interactive capacity on every balanced subscription even outside the main reserve. */
+const QUOTA_HARD_STOP_USED_PERCENT = 95;
 /** Another model must beat the role's target by this many points to take the worker. */
 const TIE_BAND_POINTS = 10;
+
+type PaceBasis = "weekly" | "monthly" | "session";
 
 interface Standing {
   readonly selection: ModelSelection;
   /** Why the model takes no workers right now. */
   readonly stop: string | null;
-  /** Weekly percent left minus percent of the week left, on its tightest weekly window. */
+  /** Percent left minus percent of the quota window left, on its governing window. */
   readonly spare: number | null;
+  /** Remaining percent on the governing quota window, when metered. */
+  readonly remaining: number | null;
+  /** Which quota window governs `spare` and `remaining`. */
+  readonly paceBasis: PaceBasis | null;
+  /** True when the provider reports live subscription quota windows for this model. */
+  readonly hasMeteredQuota: boolean;
 }
 
 const label = (selection: Pick<ModelSelection, "instanceId" | "model">) =>
   `${selection.instanceId}/${selection.model}`;
 
-const points = (spare: number) =>
-  `${spare >= 0 ? "+" : ""}${Math.round(spare)} points against weekly pace`;
+const points = (spare: number, basis: PaceBasis = "weekly") =>
+  `${spare >= 0 ? "+" : ""}${Math.round(spare)} points against ${basis} pace`;
+
+const standingSummary = (entry: Standing): string => {
+  if (entry.spare !== null && entry.paceBasis !== null) {
+    const rem = entry.remaining === null ? "" : `${entry.remaining}% left, `;
+    return `${rem}${points(entry.spare, entry.paceBasis)}`;
+  }
+  if (!entry.hasMeteredQuota) {
+    return "unmetered API target";
+  }
+  return "no fresh usage reading";
+};
+
+function resolveAntigravityFamily(
+  provider: ServerProvider,
+  model: string,
+): "gemini" | "3p" | undefined {
+  const matched = provider.models.find(
+    (entry) => entry.slug === model || entry.aliases?.includes(model),
+  );
+  const candidate = (matched?.slug ?? model).trim().toLowerCase();
+  if (/^(?:claude|gpt|o[134](?:$|-)|codex|opus|sonnet|haiku)/.test(candidate)) {
+    return "3p";
+  }
+  if (
+    /^(?:gemini|neon|carbon|helium|hydrogen)/.test(candidate) ||
+    candidate.includes("gemini")
+  ) {
+    return "gemini";
+  }
+  return undefined;
+}
+
+function antigravityWindowMatchesModel(
+  provider: ServerProvider,
+  window: ServerProviderUsageWindow,
+  model: string | null,
+): boolean {
+  if (provider.driver !== "antigravity" || model === null) return true;
+  const pool = /^(gemini|3p)-/i.exec(window.id)?.[1]?.toLowerCase();
+  if (pool === undefined) return true;
+  const family = resolveAntigravityFamily(provider, model);
+  if (family === undefined) return true;
+  return pool === family;
+}
 
 function liveWindows(
   provider: ServerProvider,
   model: string | null,
   now: number,
 ): ReadonlyArray<ServerProviderUsageWindow> {
-  return (provider.usageLimits?.windows ?? []).filter(
+  const windows = planUsageWindows(provider.driver, provider.usageLimits?.windows ?? []);
+  return windows.filter(
     (window) =>
       windowLimitsModel(window, model) &&
+      antigravityWindowMatchesModel(provider, window, model) &&
       (model === null || window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (model === null ||
+        window.providerIds === undefined ||
+        window.providerIds.includes(model.split("/")[0] ?? "")) &&
       !(window.resetsAt !== undefined && Date.parse(window.resetsAt) <= now),
   );
 }
 
-function weeklySpare(windows: ReadonlyArray<ServerProviderUsageWindow>, now: number) {
-  let spare: number | null = null;
-  for (const window of windows) {
-    if (window.kind !== "weekly") continue;
-    const elapsed = elapsedShare(window, now);
-    if (elapsed === null) continue;
-    const value = remainingPercent(window) - (1 - elapsed) * 100;
-    spare = spare === null ? value : Math.min(spare, value);
+function windowSpare(window: ServerProviderUsageWindow, now: number): number | null {
+  const elapsed = elapsedShare(window, now);
+  if (elapsed !== null) {
+    return remainingPercent(window) - (1 - elapsed) * 100;
   }
-  return spare;
+  // An untouched rolling bucket (e.g. Antigravity reporting no reset_time yet) has 100% room.
+  if (window.resetsAt === undefined && window.usedPercent <= 0) {
+    return 0;
+  }
+  return null;
 }
 
-function weeklyRemaining(windows: ReadonlyArray<ServerProviderUsageWindow>): number | null {
-  const weekly = windows.filter((window) => window.kind === "weekly").map(remainingPercent);
-  return weekly.length === 0 ? null : Math.min(...weekly);
+function computeQuotaMetrics(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  now: number,
+): {
+  readonly basis: PaceBasis | null;
+  readonly spare: number | null;
+  readonly remaining: number | null;
+} {
+  for (const basis of ["weekly", "monthly", "session"] as const) {
+    const matching = windows.filter((window) => window.kind === basis);
+    if (matching.length === 0) continue;
+    const remaining = Math.min(...matching.map(remainingPercent));
+    let spare: number | null = null;
+    for (const window of matching) {
+      const value = windowSpare(window, now);
+      if (value === null) continue;
+      spare = spare === null ? value : Math.min(spare, value);
+    }
+    return { basis, spare, remaining };
+  }
+  return { basis: null, spare: null, remaining: null };
 }
 
 interface Context {
@@ -78,9 +156,17 @@ interface Context {
 function standing(context: Context, selection: ModelSelection): Standing {
   const provider = context.providers.find((entry) => entry.instanceId === selection.instanceId);
   if (provider === undefined || !provider.enabled || !isProviderAvailable(provider)) {
-    return { selection, stop: "not available", spare: null };
+    return {
+      selection,
+      stop: "not available",
+      spare: null,
+      remaining: null,
+      paceBasis: null,
+      hasMeteredQuota: false,
+    };
   }
   const windows = liveWindows(provider, selection.model, context.now);
+  const hasMeteredQuota = windows.length > 0;
   const limits = provider.usageLimits;
   const exhausted =
     limits === undefined
@@ -91,35 +177,77 @@ function standing(context: Context, selection: ModelSelection): Standing {
           selection.model,
         );
   if (exhausted !== undefined) {
-    return { selection, stop: `${exhausted.label} limit reached`, spare: null };
+    return {
+      selection,
+      stop: `${exhausted.label} limit reached`,
+      spare: null,
+      remaining: 0,
+      paceBasis: exhausted.kind === "other" ? null : exhausted.kind,
+      hasMeteredQuota,
+    };
   }
   const session = windows.find(
-    (window) => window.kind === "session" && window.usedPercent >= SESSION_STOP_USED_PERCENT,
+    (window) =>
+      window.kind === "session" &&
+      window.overageAllowed !== true &&
+      window.usedPercent >= SESSION_STOP_USED_PERCENT,
   );
   if (session !== undefined) {
     return {
       selection,
-      stop: `${session.label} ${Math.round(session.usedPercent)}% used`,
+      stop: `${session.label} ${Math.round(session.usedPercent)}% used (hard stop at ${SESSION_STOP_USED_PERCENT}%)`,
       spare: null,
+      remaining: remainingPercent(session),
+      paceBasis: "session",
+      hasMeteredQuota,
     };
   }
+  const hardStoppedQuota = windows.find(
+    (window) =>
+      (window.kind === "weekly" || window.kind === "monthly") &&
+      window.overageAllowed !== true &&
+      window.usedPercent >= QUOTA_HARD_STOP_USED_PERCENT,
+  );
+  if (hardStoppedQuota !== undefined) {
+    return {
+      selection,
+      stop: `${hardStoppedQuota.label} ${Math.round(hardStoppedQuota.usedPercent)}% used (hard stop at ${QUOTA_HARD_STOP_USED_PERCENT}%)`,
+      spare: null,
+      remaining: remainingPercent(hardStoppedQuota),
+      paceBasis: hardStoppedQuota.kind,
+      hasMeteredQuota,
+    };
+  }
+  const metrics = computeQuotaMetrics(windows, context.now);
   const reserve = context.settings.agentMainReservePercent;
-  const remaining = weeklyRemaining(windows);
   if (
     reserve > 0 &&
     selection.instanceId === context.mainInstanceId &&
-    remaining !== null &&
-    remaining <= reserve
+    metrics.remaining !== null &&
+    metrics.basis !== null &&
+    metrics.remaining <= reserve
   ) {
+    const periodLabel =
+      metrics.basis === "weekly" ? "week" : metrics.basis === "monthly" ? "month" : "session";
     return {
       selection,
-      stop: `your own subscription has ${remaining}% of its week left (reserve ${reserve}%)`,
+      stop: `your own subscription has ${metrics.remaining}% of its ${periodLabel} left (reserve ${reserve}%)`,
       spare: null,
+      remaining: metrics.remaining,
+      paceBasis: metrics.basis,
+      hasMeteredQuota,
     };
   }
   const checkedAt = limits === undefined ? Number.NaN : Date.parse(limits.checkedAt);
   const fresh = Number.isFinite(checkedAt) && context.now - checkedAt <= STALE_AFTER_MS;
-  return { selection, stop: null, spare: fresh ? weeklySpare(windows, context.now) : null };
+  return {
+    selection,
+    stop: null,
+    spare: fresh ? metrics.spare : null,
+    remaining: fresh ? metrics.remaining : null,
+    paceBasis: metrics.basis,
+    hasMeteredQuota,
+  };
 }
 
 function sameModel(left: ModelSelection, right: ModelSelection): boolean {
@@ -136,10 +264,15 @@ function standings(context: Context, usual: ModelSelection): ReadonlyArray<Stand
   return candidates.map((selection) => standing(context, selection));
 }
 
-function mostRoom(open: ReadonlyArray<Standing>): Standing | undefined {
+function mostRoom(open: ReadonlyArray<Standing>): (Standing & { readonly spare: number }) | undefined {
   let best: (Standing & { readonly spare: number }) | undefined;
   for (const entry of open) {
-    if (entry.spare !== null && (best === undefined || entry.spare > best.spare)) {
+    if (entry.spare === null) continue;
+    if (
+      best === undefined ||
+      entry.spare > best.spare ||
+      (entry.spare === best.spare && (entry.remaining ?? -1) > (best.remaining ?? -1))
+    ) {
       best = { ...entry, spare: entry.spare };
     }
   }
@@ -172,29 +305,38 @@ export function balanceWorker(
     const chosen = best ?? open[0]!;
     return {
       selection: chosen.selection,
-      routing: `${label(chosen.selection)} instead of ${label(usual)}: ${usualStanding.stop}.`,
+      routing: `${label(chosen.selection)} (${standingSummary(chosen)}) instead of ${label(usual)}: ${usualStanding.stop}.`,
     };
   }
   if (usualStanding.spare === null) {
+    // When the role defaults to an unmetered/API model (e.g. Pi), prefer a subscription target
+    // that has clear spare quota headroom before spending API credits.
+    if (!usualStanding.hasMeteredQuota && best !== undefined && best.spare >= TIE_BAND_POINTS) {
+      return {
+        selection: best.selection,
+        routing: `${label(best.selection)} (${standingSummary(best)}) over unmetered ${label(usual)}.`,
+      };
+    }
     return {
       selection: undefined,
-      routing: `${label(usual)}, the role's target: no fresh usage reading to balance on.`,
+      routing: !usualStanding.hasMeteredQuota
+        ? `${label(usual)}, the role's target (unmetered API; no subscription has +${TIE_BAND_POINTS} spare points).`
+        : `${label(usual)}, the role's target: no fresh usage reading to balance on.`,
     };
   }
   if (
     best === undefined ||
-    best === usualStanding ||
-    best.spare === null ||
+    sameModel(best.selection, usualStanding.selection) ||
     best.spare - usualStanding.spare < TIE_BAND_POINTS
   ) {
     return {
       selection: undefined,
-      routing: `${label(usual)}, the role's target (${points(usualStanding.spare)}).`,
+      routing: `${label(usual)}, the role's target (${standingSummary(usualStanding)}).`,
     };
   }
   return {
     selection: best.selection,
-    routing: `${label(best.selection)} (${points(best.spare)}) over ${label(usual)} (${points(usualStanding.spare)}).`,
+    routing: `${label(best.selection)} (${standingSummary(best)}) over ${label(usual)} (${standingSummary(usualStanding)}).`,
   };
 }
 
@@ -231,20 +373,50 @@ export function checkExplicitTarget(
     message: `${label(target.selection)} takes no workers now: ${target.stop}. ${
       alternative === undefined
         ? "No balance model has room; do this task yourself."
-        : `Leave target out, or use ${label(alternative.selection)}.`
+        : `Leave target out, or use ${label(alternative.selection)} (${standingSummary(alternative)}).`
     }`,
   });
 }
 
-/** One line for orchestrator_capabilities: weekly room and session use, when the provider reports them. */
+function formatPoolHeadroom(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  now: number,
+  prefix?: string,
+): string | undefined {
+  const metrics = computeQuotaMetrics(windows, now);
+  if (metrics.remaining === null || metrics.basis === null) return undefined;
+  const basisLabel =
+    metrics.basis === "weekly"
+      ? "Weekly"
+      : metrics.basis === "monthly"
+        ? "Monthly"
+        : "Session";
+  const head = `${prefix ? `${prefix} ${basisLabel.toLowerCase()}` : basisLabel} ${metrics.remaining}% left${
+    metrics.spare === null ? "" : ` (${points(metrics.spare, metrics.basis)})`
+  }`;
+  if (metrics.basis === "session") return head;
+  const session = windows.find((window) => window.kind === "session");
+  return session === undefined
+    ? head
+    : `${head}; session ${Math.round(session.usedPercent)}% used`;
+}
+
+/** One line for orchestrator_capabilities: quota room and session use, when the provider reports them. */
 export function usageHeadroom(provider: ServerProvider, now: number): string | undefined {
   const windows = liveWindows(provider, null, now);
-  const remaining = weeklyRemaining(windows);
-  if (remaining === null) return undefined;
-  const spare = weeklySpare(windows, now);
-  const session = windows.find((window) => window.kind === "session");
-  const weekly = `Weekly ${remaining}% left${spare === null ? "" : ` (${points(spare)})`}`;
-  return session === undefined
-    ? weekly
-    : `${weekly}; session ${Math.round(session.usedPercent)}% used`;
+  if (windows.length === 0) return undefined;
+  if (provider.driver === "antigravity") {
+    const geminiWindows = windows.filter((window) => window.id.toLowerCase().startsWith("gemini-"));
+    const thirdPartyWindows = windows.filter((window) => window.id.toLowerCase().startsWith("3p-"));
+    if (geminiWindows.length > 0 || thirdPartyWindows.length > 0) {
+      const parts = [
+        geminiWindows.length > 0 ? formatPoolHeadroom(geminiWindows, now, "Gemini") : undefined,
+        thirdPartyWindows.length > 0
+          ? formatPoolHeadroom(thirdPartyWindows, now, "3p")
+          : undefined,
+      ].filter((part): part is string => part !== undefined);
+      if (parts.length > 0) return parts.join(" | ");
+    }
+  }
+  return formatPoolHeadroom(windows, now);
 }

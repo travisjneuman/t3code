@@ -102,6 +102,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { rememberForkAgentThread } from "@t3tools/provider-core/server/forkAgentInstructions"; // Fork add-on(agent-instructions)
 import { archivesDeliveredChildren } from "./forkDelegatedChildArchive.ts"; // Fork add-on(codex-child-archive)
+import { makeToolLoopGuardWatch } from "../tool-loop-guard/ToolLoopGuard.ts"; // Fork add-on(tool-loop-guard)
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -3812,6 +3813,7 @@ export const layerWithOptions = (
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
+        const toolLoopGuard = makeToolLoopGuardWatch({ providerSessionId: entry.runtime.providerSessionId, driver: entry.runtime.driver, interruptTurn: entry.exposedRuntime.interruptTurn, projectionStore, serverSettings, isSessionCurrent: () => Ref.get(sessions).pipe(Effect.map((current) => current.get(sessionKey(entry.runtime.providerSessionId))?.runtime === entry.runtime)) }); // Fork add-on(tool-loop-guard)
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
         return entry.runtime.events.pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
@@ -3945,6 +3947,7 @@ export const layerWithOptions = (
                     yield* publishToSubscribers(entry.eventSubscribers, event);
                   }
                   yield* releaseLiveOutput;
+                  yield* toolLoopGuard.observe(event); // Fork add-on(tool-loop-guard)
                   if (nativeEvent.type === "turn_item.updated") {
                     entry.runtime.onTurnItemDelivered?.(nativeEvent.turnItem);
                   }

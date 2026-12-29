@@ -18,6 +18,10 @@ import {
   ThreadRetentionSettingsFields, // Fork add-on(thread-retention)
   ThreadRetentionSettingsPatchFields, // Fork add-on(thread-retention)
 } from "./threadRetention.ts";
+import {
+  ToolLoopGuardSettingsFields, // Fork add-on(tool-loop-guard)
+  ToolLoopGuardSettingsPatchFields, // Fork add-on(tool-loop-guard)
+} from "./toolLoopGuard.ts";
 
 export const ForkServerSettingsFields = {
   ...SaveToNotesSettingsFields, // Fork add-on(save-to-notes)
@@ -25,6 +29,7 @@ export const ForkServerSettingsFields = {
   ...ThreadRetentionSettingsFields, // Fork add-on(thread-retention)
   ...SessionLifetimeSettingsFields, // Fork add-on(session-lifetime)
   ...RepairAgentsSettingsFields, // Fork add-on(upstream-sync)
+  ...ToolLoopGuardSettingsFields, // Fork add-on(tool-loop-guard)
 };
 
 export const ForkServerSettingsPatchFields = {
@@ -33,5 +38,6 @@ export const ForkServerSettingsPatchFields = {
   ...ThreadRetentionSettingsPatchFields, // Fork add-on(thread-retention)
   ...SessionLifetimeSettingsPatchFields, // Fork add-on(session-lifetime)
   ...RepairAgentsSettingsPatchFields, // Fork add-on(upstream-sync)
+  ...ToolLoopGuardSettingsPatchFields, // Fork add-on(tool-loop-guard)
 };
 // fork-addons:end

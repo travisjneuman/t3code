@@ -28,6 +28,7 @@ const dayDirs = (root: string, oldestMs: number) =>
       oldest.getFullYear() * 10_000 + (oldest.getMonth() + 1) * 100 + oldest.getDate();
     const dirs: Array<string> = [];
     for (const year of yield* listDirectory(root)) {
+      if (!/^\d{4}$/.test(year)) continue;
       for (const month of yield* listDirectory(NodePath.join(root, year))) {
         for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
           const key = Number(year) * 10_000 + Number(month) * 100 + Number(day);
@@ -40,19 +41,40 @@ const dayDirs = (root: string, oldestMs: number) =>
     return dirs;
   });
 
+const CODEX_ROLLOUT_ID =
+  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
+
 /**
  * Codex's own discovery stats every rollout; this walks only the day folders
- * the slack allows and keeps what the source calls a session file.
+ * the slack allows plus any flat archived rollouts across every Codex root,
+ * deduping by session ID with earlier (active `sessions/`) roots winning.
  * Its paths are not filtered by mtime; callers that need that stat them.
  */
 const codexSessionPaths = (source: ExternalSessionSource, sinceMs: number) =>
   Effect.gen(function* () {
-    const root = source.roots[0]?.path;
-    if (root === undefined) return [];
     const paths: Array<string> = [];
-    for (const dir of yield* dayDirs(root, sinceMs - CODEX_START_SLACK_MS)) {
-      for (const name of yield* listDirectory(dir)) {
-        paths.push(...(yield* source.sessionPathsFor(NodePath.join(dir, name))));
+    const seenIds = new Set<string>();
+    const addCandidate = (candidatePath: string) =>
+      Effect.gen(function* () {
+        for (const resolved of yield* source.sessionPathsFor(candidatePath)) {
+          const id = CODEX_ROLLOUT_ID.exec(NodePath.basename(resolved))?.[1]?.toLowerCase();
+          if (id !== undefined) {
+            if (seenIds.has(id)) continue;
+            seenIds.add(id);
+          }
+          paths.push(resolved);
+        }
+      });
+    for (const { path: root } of source.roots) {
+      for (const entry of yield* listDirectory(root)) {
+        if (CODEX_ROLLOUT_ID.test(entry)) {
+          yield* addCandidate(NodePath.join(root, entry));
+        }
+      }
+      for (const dir of yield* dayDirs(root, sinceMs - CODEX_START_SLACK_MS)) {
+        for (const name of yield* listDirectory(dir)) {
+          yield* addCandidate(NodePath.join(dir, name));
+        }
       }
     }
     return paths;

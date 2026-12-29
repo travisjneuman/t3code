@@ -738,6 +738,44 @@ const decodeMarkerDispositions = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ dispositions: Schema.Array(ForkMarkerDisposition) })),
 );
 
+const decodeFixAddOnManifest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      addons: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          tier: Schema.String,
+          title: Schema.String,
+          hooks: Schema.Array(Schema.String),
+        }),
+      ),
+    }),
+  ),
+);
+
+export interface FixAddOnOverlap {
+  readonly id: string;
+  readonly title: string;
+  readonly files: ReadonlyArray<string>;
+}
+
+/** Fix-tier add-ons in fork/addons.json whose hooked files intersect upstream changes. */
+export function findFixAddOnOverlaps(
+  manifestJson: string,
+  changedFiles: ReadonlyIterable<string>,
+): ReadonlyArray<FixAddOnOverlap> {
+  const decoded = decodeFixAddOnManifest(manifestJson);
+  if (Option.isNone(decoded)) return [];
+  const changed = new Set(changedFiles);
+  const overlaps: Array<FixAddOnOverlap> = [];
+  for (const addOn of decoded.value.addons) {
+    if (addOn.tier !== "fix") continue;
+    const files = addOn.hooks.filter((hook) => changed.has(hook));
+    if (files.length > 0) overlaps.push({ id: addOn.id, title: addOn.title, files });
+  }
+  return overlaps;
+}
+
 function parseMarkerDispositions(stdout: string): ReadonlyArray<ForkMarkerDisposition> {
   // Do not fall back to an earlier block if the final JSON fence is malformed or truncated.
   const opening = Array.from(stdout.matchAll(/^```json[ \t]*\r?$/gmu)).at(-1);
@@ -2235,6 +2273,56 @@ const make = Effect.gen(function* () {
   // Sync and update both rewrite the checkout, so they never overlap.
   const repositoryLock = yield* Semaphore.make(1);
 
+  // Best-effort notice after an upstream merge commit: logs fix-tier add-ons whose hooked files
+  // were modified by the merged upstream range so newly superseded fixes can be checked for
+  // retirement. Never fails a sync.
+  const logUpstreamFixOverlaps = Effect.fn("desktop.localSourceUpdates.logUpstreamFixOverlaps")(
+    function* (repo: string, label: string) {
+      const readGit = (args: ReadonlyArray<string>) =>
+        runCommand({
+          operation: "merge",
+          command: "git",
+          args,
+          cwd: repo,
+          outputLimit: Number.POSITIVE_INFINITY,
+        }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
+      const oldBase = (yield* readGit(["merge-base", "HEAD^1", "HEAD^2"]))?.trim();
+      const mergedUpstream = (yield* readGit(["rev-parse", "HEAD^2"]))?.trim();
+      if (!oldBase || !mergedUpstream || oldBase === mergedUpstream) return;
+      const diffStdout = yield* readGit([
+        "diff",
+        "--name-only",
+        "-z",
+        `${oldBase}..${mergedUpstream}`,
+      ]);
+      if (diffStdout === null) return;
+      const changedFiles = diffStdout.split("\0").filter((path) => path.length > 0);
+      if (changedFiles.length === 0) return;
+      const manifestJson = yield* fileSystem
+        .readFileString(environment.path.join(repo, "fork", "addons.json"))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (manifestJson === null) return;
+      const overlaps = findFixAddOnOverlaps(manifestJson, changedFiles);
+      if (overlaps.length === 0) return;
+      yield* logSourceWarning(
+        `upstream merge touched ${overlaps.length} fork fix add-on${overlaps.length === 1 ? "" : "s"} (${overlaps.map((entry) => entry.id).join(", ")}); check whether any can be retired`,
+        {
+          repositoryPath: repo,
+          label,
+          range: `${oldBase.slice(0, 10)}..${mergedUpstream.slice(0, 10)}`,
+          fixes: overlaps,
+        },
+      );
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.void,
+        ),
+      ),
+  );
+
   // Fails with the merge still open, like mergeUpstream; callers abort it.
   const commitUpstreamMerge = Effect.fn("desktop.localSourceUpdates.commitUpstreamMerge")(
     function* (repo: string, target: string, label: string, agent: boolean) {
@@ -2253,6 +2341,7 @@ const make = Effect.gen(function* () {
         ],
         cwd: repo,
       });
+      yield* logUpstreamFixOverlaps(repo, label);
     },
   );
 

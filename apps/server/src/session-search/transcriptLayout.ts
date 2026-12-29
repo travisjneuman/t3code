@@ -47,6 +47,10 @@ export const transcriptLayout = (driver: ProviderDriverKind): TranscriptLayout =
       };
     case "claudeAgent":
     case "pi":
+    case "opencode":
+    case "githubCopilot":
+    case "copilot":
+    case "openbot":
       return { lineLocal: true, headChars: 0, skipLine: keepAll };
     default:
       return { lineLocal: false, headChars: 0, skipLine: keepAll };

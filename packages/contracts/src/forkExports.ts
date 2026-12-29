@@ -22,4 +22,5 @@ export * from "./sessionLifetime.ts"; // Fork add-on(session-lifetime)
 export * from "./repairAgents.ts"; // Fork add-on(upstream-sync)
 export * from "./desktopSourceSync.ts"; // Fork add-on(upstream-sync)
 export * from "./desktopHostRelease.ts"; // Fork add-on(host-releases)
+export * from "./toolLoopGuard.ts"; // Fork add-on(tool-loop-guard)
 // fork-addons:end
