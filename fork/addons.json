@@ -1802,7 +1802,9 @@
       ],
       "files": [],
       "hooks": [
-        "apps/web/src/components/settings/ProviderSettingsPanel.tsx"
+        "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+        "packages/client-runtime/src/providerInstanceSettings.ts",
+        "packages/contracts/src/settings.ts"
       ]
     },
     {
