@@ -88,7 +88,7 @@ export function WorkerModelPicker({
         instanceEntries={entries}
         modelOptionsByInstance={modelOptions}
         triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-        triggerAriaLabel={label}
+        settingLabel={label}
         {...(mixed ? { triggerLabel: "Mixed" } : {})}
         getModelDisabledReason={modelDisabledReason}
         onOpenProviderSetup={(instanceId) => {
