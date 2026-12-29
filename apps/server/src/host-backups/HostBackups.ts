@@ -1,10 +1,6 @@
 /**
- * Lists the backups the host tooling (`scripts/tjn-hosts.ts`) keeps under `<T3 home>/backups`
- * and the version each would restore. It applies the tooling's quick structural checks but not
- * its per-file checksums: this answers "what could I roll back to", and the tooling re-validates
- * everything before it relies on a backup. Fork add-on: host backups.
- *
- * @module host-backups/HostBackups
+ * Lists host backups under `<T3 home>/backups` and each backup's restore version.
+ * Applies quick structural checks only; host tooling re-validates checksums before restore.
  */
 import {
   type HostBackupEntry,
@@ -63,7 +59,7 @@ const make = Effect.gen(function* () {
     fs.stat(filePath).pipe(
       Effect.flatMap((info) =>
         info.type === "File" && Number(info.size) <= MAX_RECORD_BYTES
-          ? fs.readFileString(filePath).pipe(Effect.map(Option.some))
+          ? fs.readFileString(filePath).pipe(Effect.asSome)
           : Effect.succeed(Option.none<string>()),
       ),
       Effect.orElseSucceed(() => Option.none<string>()),
@@ -149,6 +145,7 @@ const make = Effect.gen(function* () {
     );
     return { backups, stagingCount };
   }).pipe(
+    Effect.tapError((cause) => Effect.logWarning("host_backups.list.failed", { cause })),
     Effect.mapError(() => new HostBackupsError({ message: "Could not read this host's backups." })),
     Effect.withSpan("host_backups.list"),
   );

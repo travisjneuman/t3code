@@ -501,19 +501,30 @@ records the answer.
   in-flight check, Windows event-loop freeze notices report the server process's measured CPU time
   over the stall window, successful Windows Antigravity nonpersistent launcher probes stay cached
   for 330 seconds, remote-task retry backoff resets per follow attempt, checkpoint capture runs
-  `check-ignore` and `rev-parse` concurrently, branch switches and PR merges pass
-  `--no-overwrite-ignore`, and desktop shutdown terminates local `ssh` tunnel processes cleanly
-  without stopping remote servers.
+  `check-ignore` and `rev-parse` concurrently and caches large-index staged checks, immutable
+  `diff-tree` pairs, and batched ref checks, branch switches and PR merges pass
+  `--no-overwrite-ignore`, rewind safety snapshots use per-request refs, thread handoffs refuse
+  paused Git operations with crash-safe markers and backoff, immediate webhooks persist
+  transactionally, ACP v2 terminal output coalesces and releases post-turn buffers, Antigravity
+  child transcripts skip unchanged polls, inactive web threads stay bounded by a 10-thread LRU RAM
+  cap, and desktop shutdown terminates local `ssh` tunnel processes cleanly without stopping remote
+  servers.
 - **Full Monty recovery and build safeguards.** The macOS App menu includes **Sync & Build (Full
   Monty)** so source sync and rebuilds remain reachable even if the renderer fails to mount, and Mac
   desktop builds check emitted server CLI bundles for forbidden external imports before staging
   fleet hosts.
-- **Opt-in worker tool-output retention.** **Settings → Archive → Thread storage** adds an opt-in
-  retention period (off by default) to prune raw non-inline `command_execution` and `dynamic_tool`
-  output from finished idle worker threads while preserving final reports, messages, usage, and
-  pinned/scheduled/active families.
-- **Fleet worker routing and Other Agents alerts.** **Settings → Agents** adds opt-in load-aware
-  routing of read-only delegated workers to idle linked hosts sharing the project checkout. **Other
-  Agents** covers Antigravity App, IDE, CLI, Backup, and subagent sessions alongside Claude, Codex,
-  Grok, Pi, OpenCode, Copilot, and archived OpenBot, and fires non-intrusive completion toasts when
-  active outside sessions finish or wait for input.
+- **Lossless zstd cold archive for worker tool output.** **Settings → Archive → Thread storage**
+  adds an opt-in retention period (off by default) that compresses raw non-inline
+  `command_execution` and `dynamic_tool` output from finished idle worker threads into
+  content-addressed `zstd` files under `<baseDir>/cold-archive/` (~90% smaller, transparently
+  decompressed on demand in T3 and analytics) while preserving final reports, messages, usage, and
+  pinned/scheduled/active families and running `PRAGMA optimize` after each pass.
+- **Fleet worker routing, quota failover, Efficiency insights, and Other Agents nesting.**
+  **Settings → Agents** adds opt-in load-aware routing of read-only delegated workers with
+  preferred/avoid host lists plus automatic quota-window failover across provider labs. **Usage**
+  includes a zero-overhead **Workflow & Efficiency Insights** card covering cache hit rates, session
+  leverage across all live and archived harnesses, and per-host fleet workload balance. **Other
+  Agents** covers Antigravity App, IDE, CLI, Backup, and subagent sessions (with live JSONL
+  transcripts, collapsible subagent nesting, empty draft filtering, and full-text search) alongside
+  Claude, Codex, Grok, Pi, OpenCode, Copilot, and archived OpenBot, and obeys T3's notification
+  settings without alerting on subagents.

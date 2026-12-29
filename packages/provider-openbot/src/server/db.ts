@@ -35,7 +35,11 @@ const timeMs = (value: unknown) => {
   return Number.isFinite(ms) ? ms : 0;
 };
 
-const queryOne = (location: OpenBotLocation, sql: string, params?: ReadonlyArray<string | number>) =>
+const queryOne = (
+  location: OpenBotLocation,
+  sql: string,
+  params?: ReadonlyArray<string | number>,
+) =>
   query(location, [{ sql, ...(params === undefined ? {} : { params }) }]).pipe(
     Effect.map(([rows]) => rows ?? []),
   );
@@ -43,7 +47,9 @@ const queryOne = (location: OpenBotLocation, sql: string, params?: ReadonlyArray
 export const mainThreadId = (agentId: string) => `openbot-thread-${agentId}`;
 /** The agent whose main conversation this is, or undefined for a side thread. */
 export const agentOfThread = (threadId: string) =>
-  threadId.startsWith("openbot-thread-agent-") ? threadId.slice("openbot-thread-".length) : undefined;
+  threadId.startsWith("openbot-thread-agent-")
+    ? threadId.slice("openbot-thread-".length)
+    : undefined;
 
 export const agentLabel = (agent: { readonly name: string; readonly title: string | undefined }) =>
   openBotAgentLabel(agent.name, agent.title);
@@ -172,13 +178,17 @@ export const turnContext = (location: OpenBotLocation, agentId: string) =>
       params: [agentId],
     },
   ]).pipe(
-    Effect.map(([names = [], [sequence] = [], [agent] = []]) => ({
-      names: namesFrom(names),
-      sequence: Number(sequence?.sequence ?? 0),
-      provider: text(agent?.provider),
-      model: text(agent?.model),
-      reasoningEffort: text(agent?.effort),
-    })),
+    Effect.map(([names = [], sequenceRows = [], agentRows = []]) => {
+      const sequence = sequenceRows[0];
+      const agent = agentRows[0];
+      return {
+        names: namesFrom(names),
+        sequence: Number(sequence?.sequence ?? 0),
+        provider: text(agent?.provider),
+        model: text(agent?.model),
+        reasoningEffort: text(agent?.effort),
+      };
+    }),
   );
 
 export interface OpenBotModelPair {
@@ -219,13 +229,11 @@ export const readModels = (location: OpenBotLocation) =>
       }
       return [...pairs.values()]
         .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model))
-        .map(
-          ({ provider, model, efforts }): OpenBotModelPair => ({
-            provider,
-            model,
-            effort: [...efforts].toSorted((a, b) => b[1] - a[1])[0]?.[0],
-          }),
-        );
+        .map(({ provider, model, efforts }): OpenBotModelPair => ({
+          provider,
+          model,
+          effort: [...efforts].toSorted((a, b) => b[1] - a[1])[0]?.[0],
+        }));
     }),
   );
 
@@ -321,7 +329,12 @@ export type OpenBotEntry =
       readonly role: "user" | "assistant";
       readonly text: string;
     }
-  | { readonly kind: "reasoning"; readonly key: string; readonly atMs: number; readonly text: string }
+  | {
+      readonly kind: "reasoning";
+      readonly key: string;
+      readonly atMs: number;
+      readonly text: string;
+    }
   | { readonly kind: "notice"; readonly key: string; readonly atMs: number; readonly text: string }
   | {
       readonly kind: "tool";

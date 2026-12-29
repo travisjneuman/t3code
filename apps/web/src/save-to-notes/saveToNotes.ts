@@ -1,11 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * "Save to notes…" in the thread action menus (sidebar row and chat header).
- * "Summary" asks the thread's agent to write a summary note into the notes
- * folder; "Full copy" has the server write the prompts and final answers to
- * the saved-threads folder. Both folders are set in Settings, General.
- * Fork add-on: save to notes.
- *
- * @module save-to-notes/saveToNotes
+ * "Save to notes…" thread menu actions: agent-written summary or full prompt/answer
+ * copy to server-configured folders. Fork add-on: save to notes.
  */
 import {
   createEnvironmentRpcCommand,

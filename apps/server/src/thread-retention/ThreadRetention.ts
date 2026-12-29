@@ -3,7 +3,10 @@
  * while keeping tombstones and syncing subagent families. Fork add-on: thread retention.
  */
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PRUNED_WORKER_TOOL_OUTPUT_MARKER } from "@t3tools/contracts/forkExports";
+import {
+  COLD_ARCHIVE_PREFIX,
+  PRUNED_WORKER_TOOL_OUTPUT_MARKER,
+} from "@t3tools/contracts/forkExports";
 import {
   isLiveSubagentShell,
   type OrchestrationV2ThreadShell,
@@ -21,11 +24,13 @@ import * as Schedule from "effect/Schedule";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { threadHasQueuedTurnStart } from "../orchestration-v2/ThreadSettlementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ColdArchive from "./ColdArchive.ts";
 import {
   indexThreadFamilies,
   readThreadFamilyRows,
@@ -93,6 +98,8 @@ const olderThan = (value: DateTime.Utc | null, cutoffMs: number) =>
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const config = yield* ServerConfig.ServerConfig;
+  const coldArchiveDir = config.stateDir;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
@@ -145,6 +152,11 @@ const make = Effect.gen(function* () {
         AND (
           trim(json_extract(item.payload_json, '$.output'), ' ' || char(9) || char(10) || char(13)) = ''
           OR json_extract(item.payload_json, '$.output') = ${PRUNED_WORKER_TOOL_OUTPUT_MARKER}
+          OR substr(
+            ltrim(json_extract(item.payload_json, '$.output'), ' ' || char(9) || char(10) || char(13)),
+            1,
+            length(${COLD_ARCHIVE_PREFIX})
+          ) = ${COLD_ARCHIVE_PREFIX}
         )
         THEN 0
       ELSE 1
@@ -546,30 +558,57 @@ const make = Effect.gen(function* () {
   ) {
     let total = 0;
     while (true) {
-      const updated = yield* sql<{ readonly n: number }>`
-        UPDATE orchestration_v2_projection_turn_items
-        SET payload_json = json_set(payload_json, '$.output', ${PRUNED_WORKER_TOOL_OUTPUT_MARKER})
-        WHERE rowid IN (
-          SELECT item.rowid
-          FROM orchestration_v2_projection_turn_items AS item
-            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
-          WHERE item.thread_id = ${threadId}
-            AND ${prunableWorkerToolItem}
-          LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
-        )
-          AND NOT EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_runs r
-            WHERE r.thread_id = ${threadId}
-              AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-            WHERE q.thread_id = ${threadId} AND q.status = 'pending'
-          )
-        RETURNING 1 AS n
-      `;
-      total += updated.length;
-      if (updated.length < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
+      const batch = yield* sql<{
+        readonly rowid: number;
+        readonly output: unknown;
+        readonly output_type: string;
+      }>`
+        SELECT
+          item.rowid AS rowid,
+          json_extract(item.payload_json, '$.output') AS output,
+          json_type(item.payload_json, '$.output') AS output_type
+        FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+        WHERE item.thread_id = ${threadId}
+          AND ${prunableWorkerToolItem}
+        LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
+      `.pipe(NodeSqliteClient.readOnly);
+      if (batch.length === 0) return total;
+      let updatedInBatch = 0;
+      for (const row of batch) {
+        const isJson = row.output_type !== "text";
+        const rawOutput =
+          row.output_type === "true"
+            ? "true"
+            : row.output_type === "false"
+              ? "false"
+              : typeof row.output === "string"
+                ? row.output
+                : String(row.output ?? "");
+        const marker = yield* Effect.sync(() =>
+          ColdArchive.archiveOutput(coldArchiveDir, rawOutput, isJson ? { json: true } : undefined),
+        );
+        const updated = yield* sql<{ readonly n: number }>`
+          UPDATE orchestration_v2_projection_turn_items
+          SET payload_json = json_set(payload_json, '$.output', ${marker})
+          WHERE rowid = ${row.rowid}
+            AND thread_id = ${threadId}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id = ${threadId}
+                AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+              WHERE q.thread_id = ${threadId} AND q.status = 'pending'
+            )
+          RETURNING 1 AS n
+        `;
+        if (updated.length === 0) return total;
+        updatedInBatch += updated.length;
+        total += updated.length;
+      }
+      if (updatedInBatch < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
       yield* betweenPages;
     }
   });
@@ -649,6 +688,7 @@ const make = Effect.gen(function* () {
         prunedWorkerToolOutputs: prunedWorkerOutputs.items,
       });
     }
+    yield* sql`PRAGMA optimize`;
   }).pipe(
     Effect.withSpan("ThreadRetention.pass"),
     Effect.catchCauseIf(

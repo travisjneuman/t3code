@@ -133,6 +133,8 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts"; // Fork add-on(thread-retention)
+import { resolveColdArchivedOutput } from "../thread-retention/ColdArchive.ts"; // Fork add-on(thread-retention)
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -3211,6 +3213,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
+    const coldArchiveDir = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerConfig.ServerConfig),
+    )?.stateDir; // Fork add-on(thread-retention)
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -10526,6 +10531,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? Effect.succeed(null)
             : decodeTurnItemPayload(rows[0].payload_json),
         ),
+        Effect.map((item) =>
+          item !== null && coldArchiveDir !== undefined
+            ? resolveColdArchivedOutput(coldArchiveDir, item)
+            : item,
+        ), // Fork add-on(thread-retention)
         Effect.flatMap((item) => {
           if (item?.type !== "notification" || item.detail?.trim() || item.runId === null) {
             return Effect.succeed(item);

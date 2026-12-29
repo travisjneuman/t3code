@@ -42,6 +42,8 @@ export interface ExternalSessionInfo {
   readonly process?: { readonly pid: number };
   /** No real user prompt yet (an empty launch). The list hides it unless it is running. */
   readonly empty?: true;
+  /** Parent session id when this session is a subagent of another session. */
+  readonly parentId?: string | null;
   /** Sent only on the session's own stream, never in the list. */
   readonly details: ExternalSessionDetails;
 }

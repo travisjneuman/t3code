@@ -35,6 +35,15 @@ const CODEX_BULK_TYPES = [
   '"type":"custom_tool_call_output"',
 ];
 
+// Antigravity transcripts record tool outputs and checkpoints as GENERIC /
+// CHECKPOINT lines whose `type` field sits near the start of each JSON line.
+const ANTIGRAVITY_BULK_TYPES = [
+  '"type":"generic"',
+  '"type":"checkpoint"',
+  '"type": "generic"',
+  '"type": "checkpoint"',
+];
+
 const keepAll = () => false;
 
 export const transcriptLayout = (driver: ProviderDriverKind): TranscriptLayout => {
@@ -44,6 +53,12 @@ export const transcriptLayout = (driver: ProviderDriverKind): TranscriptLayout =
         lineLocal: true,
         headChars: 160,
         skipLine: (head) => CODEX_BULK_TYPES.some((type) => head.includes(type)),
+      };
+    case "antigravity":
+      return {
+        lineLocal: true,
+        headChars: 120,
+        skipLine: (head) => ANTIGRAVITY_BULK_TYPES.some((type) => head.includes(type)),
       };
     case "claudeAgent":
     case "pi":

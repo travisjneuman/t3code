@@ -102,6 +102,8 @@ export const ExternalSessionSummary = Schema.Struct({
   model: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
   liveness: ExternalSessionLiveness,
+  /** Parent session key (`<driver>:<parent id>`) when this session is a subagent. */
+  parentSessionKey: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /**
    * Set only on a session stream's summaries. The list is pushed whole to
    * every subscriber on each change, so it leaves these out.

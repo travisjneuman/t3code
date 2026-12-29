@@ -1,11 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * "Export…" in the thread action menus (sidebar row and chat header): asks
- * the thread's environment to render it as Markdown or JSON, then saves the
- * file through a Blob download. Electron shows its native Save dialog for the
- * same download, so desktop needs nothing extra.
- * Fork add-on: thread export.
- *
- * @module thread-export/threadExport
+ * "Export…" thread menu action: requests Markdown or JSON from the environment
+ * and triggers a Blob download (Electron uses its native Save dialog). Fork add-on.
  */
 import {
   createEnvironmentRpcCommand,

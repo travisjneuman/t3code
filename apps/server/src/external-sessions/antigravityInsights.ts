@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 
 import * as PlatformPath from "@effect/platform-node/NodePath";
 import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 
@@ -27,6 +28,8 @@ import type { ExternalSessionModelUsage, ReadSessionInsights } from "./ExternalS
 
 // The reader's name for usage whose model it could not decode.
 const UNKNOWN_MODEL = "antigravity-unknown";
+// Cooldown to avoid re-walking conversations/ dirs during rapid summarize bursts.
+const REFRESH_COOLDOWN_MS = 10_000;
 
 export interface AntigravityUsage {
   /** Decodes the conversation databases that changed since the last read. */
@@ -83,47 +86,64 @@ export const makeAntigravityUsage = (
   conversationsDirs: ReadonlyArray<string>,
 ): AntigravityUsage => {
   const caches = new Map<string, ReturnType<typeof makeAntigravityUsageCache>>();
+  const lastSignatures = new Map<string, string>();
   const byDir = new Map<string, Map<string, Array<UsageRecord>>>();
   let byId = new Map<string, Array<UsageRecord>>();
   const attempted = new Set<string>();
+  let lastRefreshedAtMs = 0;
 
-  const refresh = Effect.forEach(conversationsDirs, (conversationsDir) => {
-    let cache = caches.get(conversationsDir);
-    if (cache === undefined) {
-      cache = makeAntigravityUsageCache();
-      caches.set(conversationsDir, cache);
-    }
-    return readAntigravityUsage(conversationsDir, 0, cache).pipe(
-      Effect.provide(PlatformPath.layer),
-      Effect.map(({ files, errors }) => {
-        const nextDir = new Map<string, Array<UsageRecord>>();
-        for (const file of files) {
-          attempted.add(NodePath.basename(file.path, ".db"));
-          for (const record of file.records) {
-            const list = nextDir.get(record.sessionId);
-            if (list === undefined) nextDir.set(record.sessionId, [record]);
-            else list.push(record);
-          }
-        }
-        // An undecodable database is read again only when it changes, by the card.
-        for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
-        byDir.set(conversationsDir, nextDir);
-      }),
-      Effect.ignoreCause,
-    );
-  }).pipe(
-    Effect.map(() => {
-      const merged = new Map<string, Array<UsageRecord>>();
-      for (const dirMap of byDir.values()) {
-        for (const [id, records] of dirMap) {
-          const list = merged.get(id);
-          if (list === undefined) merged.set(id, [...records]);
-          else list.push(...records);
-        }
+  const runRefresh = Effect.gen(function* () {
+    let changed = false;
+    yield* Effect.forEach(conversationsDirs, (conversationsDir) => {
+      let cache = caches.get(conversationsDir);
+      if (cache === undefined) {
+        cache = makeAntigravityUsageCache();
+        caches.set(conversationsDir, cache);
       }
-      byId = merged;
-    }),
-  );
+      const dirCache = cache;
+      return readAntigravityUsage(conversationsDir, 0, dirCache).pipe(
+        Effect.provide(PlatformPath.layer),
+        Effect.map(({ files, errors }) => {
+          const signature = dirCache.resolved?.signature;
+          if (signature !== undefined && lastSignatures.get(conversationsDir) === signature) {
+            return;
+          }
+          changed = true;
+          if (signature !== undefined) lastSignatures.set(conversationsDir, signature);
+          const nextDir = new Map<string, Array<UsageRecord>>();
+          for (const file of files) {
+            attempted.add(NodePath.basename(file.path, ".db"));
+            for (const record of file.records) {
+              const list = nextDir.get(record.sessionId);
+              if (list === undefined) nextDir.set(record.sessionId, [record]);
+              else list.push(record);
+            }
+          }
+          // An undecodable database is read again only when it changes, by the card.
+          for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
+          byDir.set(conversationsDir, nextDir);
+        }),
+        Effect.ignoreCause,
+      );
+    });
+    if (!changed) return;
+    const merged = new Map<string, Array<UsageRecord>>();
+    for (const dirMap of byDir.values()) {
+      for (const [id, records] of dirMap) {
+        const list = merged.get(id);
+        if (list === undefined) merged.set(id, [...records]);
+        else list.push(...records);
+      }
+    }
+    byId = merged;
+  });
+
+  const refresh = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (lastRefreshedAtMs > 0 && now - lastRefreshedAtMs < REFRESH_COOLDOWN_MS) return;
+    yield* runRefresh;
+    lastRefreshedAtMs = yield* Clock.currentTimeMillis;
+  });
 
   return {
     refresh,

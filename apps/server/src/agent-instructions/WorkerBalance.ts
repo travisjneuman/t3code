@@ -1,4 +1,4 @@
-/** Picks worker models by each subscription's quota pace across Codex, Antigravity (Google AI Ultra), Claude, and API targets, and refuses ones at a usage stop.
+/** Picks worker models by each subscription's quota pace across Codex, Antigravity (Google AI Ultra), Claude, and API targets, diversifies away from the parent orchestrator's active bucket, and fails over automatically when a lab hits its hard quota ceiling.
  * Fork add-on: agent instructions; see docs/user/agent-instructions.md.
  */
 import type { AgentSettings } from "@t3tools/contracts/forkExports";
@@ -27,11 +27,16 @@ const QUOTA_HARD_STOP_USED_PERCENT = 95;
 const TIE_BAND_POINTS = 10;
 
 type PaceBasis = "weekly" | "monthly" | "session";
+type StopKind = "unavailable" | "quota_ceiling" | "main_reserve";
 
 interface Standing {
   readonly selection: ModelSelection;
   /** Why the model takes no workers right now. */
   readonly stop: string | null;
+  /** Category of stop so quota-window failover distinguishes hard ceilings from reserve/offline. */
+  readonly stopKind: StopKind | null;
+  /** Compact hard-ceiling descriptor for failover logs (e.g. "92% session", "96% weekly"). */
+  readonly ceilingLabel: string | null;
   /** Percent left minus percent of the quota window left, on its governing window. */
   readonly spare: number | null;
   /** Remaining percent on the governing quota window, when metered. */
@@ -66,15 +71,46 @@ function resolveAntigravityFamily(
   const matched = provider.models.find(
     (entry) => entry.slug === model || entry.aliases?.includes(model),
   );
-  const candidate = (matched?.slug ?? model).trim().toLowerCase();
-  if (/^(?:claude|gpt|o[134](?:$|-)|codex|opus|sonnet|haiku)/.test(candidate)) {
-    return "3p";
+  const candidates = [matched?.slug, matched?.name, model]
+    .filter((value): value is string => value !== undefined && value.trim().length > 0)
+    .map((value) => value.trim().toLowerCase());
+  for (const candidate of candidates) {
+    if (
+      /(?:^|[\s/_(-])(?:claude|opus|sonnet|haiku|gpt|codex|o[134](?:$|-)|anthropic|openai)(?:$|[\s/_\-).])/.test(
+        candidate,
+      )
+    ) {
+      return "3p";
+    }
   }
+  for (const candidate of candidates) {
+    if (
+      /(?:^|[\s/_(-])(?:gemini|neon|carbon|helium|hydrogen)(?:$|[\s/_\-).])/.test(candidate) ||
+      candidate.includes("gemini")
+    ) {
+      return "gemini";
+    }
+  }
+  return undefined;
+}
+
+function antigravityWindowBucket(
+  window: Pick<ServerProviderUsageWindow, "id" | "label">,
+): "gemini" | "3p" | undefined {
+  const id = window.id.trim().toLowerCase();
+  if (id === "gemini" || id.startsWith("gemini-")) return "gemini";
+  if (id === "3p" || id.startsWith("3p-")) return "3p";
+  const windowLabel = window.label.trim().toLowerCase();
+  if (windowLabel === "gemini" || windowLabel.startsWith("gemini ")) return "gemini";
   if (
-    /^(?:gemini|neon|carbon|helium|hydrogen)/.test(candidate) ||
-    candidate.includes("gemini")
+    windowLabel.startsWith("claude") ||
+    windowLabel.startsWith("gpt") ||
+    windowLabel.startsWith("3p") ||
+    windowLabel.includes("claude and gpt") ||
+    windowLabel.includes("third-party") ||
+    windowLabel.includes("3rd-party")
   ) {
-    return "gemini";
+    return "3p";
   }
   return undefined;
 }
@@ -85,11 +121,30 @@ function antigravityWindowMatchesModel(
   model: string | null,
 ): boolean {
   if (provider.driver !== "antigravity" || model === null) return true;
-  const pool = /^(gemini|3p)-/i.exec(window.id)?.[1]?.toLowerCase();
+  const pool = antigravityWindowBucket(window);
   if (pool === undefined) return true;
   const family = resolveAntigravityFamily(provider, model);
   if (family === undefined) return true;
   return pool === family;
+}
+
+/**
+ * Identifies the independent quota bucket a selection draws from.
+ * For Antigravity, Gemini (`gemini-*`) and 3P (`3p-*`) are strictly separate buckets
+ * so reserve, failover, and orchestrator-spend diversification never bleed between them.
+ */
+export function quotaBucketKey(
+  providers: ReadonlyArray<ServerProvider>,
+  selection: Pick<ModelSelection, "instanceId" | "model">,
+  providerOverride?: ServerProvider,
+): string {
+  const provider =
+    providerOverride ?? providers.find((entry) => entry.instanceId === selection.instanceId);
+  if (provider?.driver === "antigravity") {
+    const family = resolveAntigravityFamily(provider, selection.model);
+    return family === undefined ? selection.instanceId : `${selection.instanceId}:${family}`;
+  }
+  return selection.instanceId;
 }
 
 function liveWindows(
@@ -145,12 +200,44 @@ function computeQuotaMetrics(
   return { basis: null, spare: null, remaining: null };
 }
 
-interface Context {
-  readonly settings: Pick<AgentSettings, "agentWorkerBalanceModels" | "agentMainReservePercent">;
+export interface Context {
+  readonly settings: Pick<
+    AgentSettings,
+    "agentWorkerBalanceModels" | "agentMainReservePercent" | "workerQuotaFailoverEnabled"
+  >;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly now: number;
   /** The thread's agent: its subscription keeps the reserve. */
   readonly mainInstanceId: ProviderInstanceId;
+  /** The thread's agent's model selection, used to scope Antigravity reserve per bucket. */
+  readonly mainSelection?: ModelSelection;
+  /** The delegating parent thread's model selection, used for orchestrator-spend diversification. */
+  readonly parentModelSelection?: ModelSelection;
+  /** The delegating parent thread's resolved provider, when available. */
+  readonly parentProvider?: ServerProvider;
+  /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
+  readonly fallbackModelSelection?: ModelSelection | null;
+}
+
+function matchesMainReserveBucket(context: Context, selection: ModelSelection): boolean {
+  if (context.mainSelection !== undefined) {
+    return (
+      quotaBucketKey(context.providers, selection) ===
+      quotaBucketKey(context.providers, context.mainSelection)
+    );
+  }
+  return selection.instanceId === context.mainInstanceId;
+}
+
+function parentQuotaBucket(context: Context): string | null {
+  const parentSelection = context.parentModelSelection ?? context.mainSelection;
+  if (parentSelection !== undefined) {
+    return quotaBucketKey(context.providers, parentSelection, context.parentProvider);
+  }
+  if (context.parentProvider !== undefined) {
+    return context.parentProvider.instanceId;
+  }
+  return context.mainInstanceId;
 }
 
 function standing(context: Context, selection: ModelSelection): Standing {
@@ -159,6 +246,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
     return {
       selection,
       stop: "not available",
+      stopKind: "unavailable",
+      ceilingLabel: null,
       spare: null,
       remaining: null,
       paceBasis: null,
@@ -177,9 +266,13 @@ function standing(context: Context, selection: ModelSelection): Standing {
           selection.model,
         );
   if (exhausted !== undefined) {
+    const pct = Math.min(100, Math.round(exhausted.usedPercent));
+    const basisName = exhausted.kind === "other" ? exhausted.label.toLowerCase() : exhausted.kind;
     return {
       selection,
       stop: `${exhausted.label} limit reached`,
+      stopKind: "quota_ceiling",
+      ceilingLabel: `${pct}% ${basisName}`,
       spare: null,
       remaining: 0,
       paceBasis: exhausted.kind === "other" ? null : exhausted.kind,
@@ -193,9 +286,12 @@ function standing(context: Context, selection: ModelSelection): Standing {
       window.usedPercent >= SESSION_STOP_USED_PERCENT,
   );
   if (session !== undefined) {
+    const pct = Math.round(session.usedPercent);
     return {
       selection,
-      stop: `${session.label} ${Math.round(session.usedPercent)}% used (hard stop at ${SESSION_STOP_USED_PERCENT}%)`,
+      stop: `${session.label} ${pct}% used (hard stop at ${SESSION_STOP_USED_PERCENT}%)`,
+      stopKind: "quota_ceiling",
+      ceilingLabel: `${pct}% session`,
       spare: null,
       remaining: remainingPercent(session),
       paceBasis: "session",
@@ -203,15 +299,18 @@ function standing(context: Context, selection: ModelSelection): Standing {
     };
   }
   const hardStoppedQuota = windows.find(
-    (window) =>
+    (window): window is ServerProviderUsageWindow & { readonly kind: "weekly" | "monthly" } =>
       (window.kind === "weekly" || window.kind === "monthly") &&
       window.overageAllowed !== true &&
       window.usedPercent >= QUOTA_HARD_STOP_USED_PERCENT,
   );
   if (hardStoppedQuota !== undefined) {
+    const pct = Math.round(hardStoppedQuota.usedPercent);
     return {
       selection,
-      stop: `${hardStoppedQuota.label} ${Math.round(hardStoppedQuota.usedPercent)}% used (hard stop at ${QUOTA_HARD_STOP_USED_PERCENT}%)`,
+      stop: `${hardStoppedQuota.label} ${pct}% used (hard stop at ${QUOTA_HARD_STOP_USED_PERCENT}%)`,
+      stopKind: "quota_ceiling",
+      ceilingLabel: `${pct}% ${hardStoppedQuota.kind}`,
       spare: null,
       remaining: remainingPercent(hardStoppedQuota),
       paceBasis: hardStoppedQuota.kind,
@@ -222,7 +321,7 @@ function standing(context: Context, selection: ModelSelection): Standing {
   const reserve = context.settings.agentMainReservePercent;
   if (
     reserve > 0 &&
-    selection.instanceId === context.mainInstanceId &&
+    matchesMainReserveBucket(context, selection) &&
     metrics.remaining !== null &&
     metrics.basis !== null &&
     metrics.remaining <= reserve
@@ -232,6 +331,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
     return {
       selection,
       stop: `your own subscription has ${metrics.remaining}% of its ${periodLabel} left (reserve ${reserve}%)`,
+      stopKind: "main_reserve",
+      ceilingLabel: null,
       spare: null,
       remaining: metrics.remaining,
       paceBasis: metrics.basis,
@@ -243,6 +344,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
   return {
     selection,
     stop: null,
+    stopKind: null,
+    ceilingLabel: null,
     spare: fresh ? metrics.spare : null,
     remaining: fresh ? metrics.remaining : null,
     paceBasis: metrics.basis,
@@ -264,7 +367,9 @@ function standings(context: Context, usual: ModelSelection): ReadonlyArray<Stand
   return candidates.map((selection) => standing(context, selection));
 }
 
-function mostRoom(open: ReadonlyArray<Standing>): (Standing & { readonly spare: number }) | undefined {
+function mostRoom(
+  open: ReadonlyArray<Standing>,
+): (Standing & { readonly spare: number }) | undefined {
   let best: (Standing & { readonly spare: number }) | undefined;
   for (const entry of open) {
     if (entry.spare === null) continue;
@@ -279,6 +384,51 @@ function mostRoom(open: ReadonlyArray<Standing>): (Standing & { readonly spare: 
   return best;
 }
 
+/**
+ * Picks the highest-spare metered candidate, preferring a lab/bucket different from the
+ * parent orchestrator when a diversified candidate sits within `TIE_BAND_POINTS` of the leader.
+ */
+function pickBestMetered(
+  open: ReadonlyArray<Standing>,
+  context: Context,
+  parentBucket: string | null,
+): (Standing & { readonly spare: number }) | undefined {
+  const top = mostRoom(open);
+  if (top === undefined || parentBucket === null) return top;
+  if (quotaBucketKey(context.providers, top.selection) !== parentBucket) {
+    return top;
+  }
+  const diversified = mostRoom(
+    open.filter(
+      (entry) =>
+        entry.spare !== null &&
+        quotaBucketKey(context.providers, entry.selection) !== parentBucket &&
+        top.spare - entry.spare <= TIE_BAND_POINTS,
+    ),
+  );
+  return diversified ?? top;
+}
+
+function pickBestOpen(
+  open: ReadonlyArray<Standing>,
+  context: Context,
+  parentBucket: string | null,
+): Standing | undefined {
+  const metered = pickBestMetered(open, context, parentBucket);
+  if (metered !== undefined) return metered;
+  if (parentBucket !== null) {
+    const differentBucket = open.find(
+      (entry) => quotaBucketKey(context.providers, entry.selection) !== parentBucket,
+    );
+    if (differentBucket !== undefined) return differentBucket;
+  }
+  return open[0];
+}
+
+function quotaFailoverReason(from: ModelSelection, ceilingLabel: string, to: Standing): string {
+  return `quota failover from ${label(from)} (${ceilingLabel}) -> ${label(to.selection)} (${standingSummary(to)}).`;
+}
+
 const noRoomFailure = (all: ReadonlyArray<Standing>) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
@@ -291,6 +441,46 @@ export interface Balanced {
   readonly routing: string;
 }
 
+/**
+ * Automatic quota-window failover for fixed or non-balanced worker targets.
+ * Returns `null` when the target has not hit a hard quota ceiling or no failover pool is configured.
+ */
+export function failoverWorker(
+  context: Context,
+  usual: ModelSelection,
+): Balanced | OrchestratorMcpFailure | null {
+  if (!context.settings.workerQuotaFailoverEnabled) return null;
+  const usualStanding = standing(context, usual);
+  if (usualStanding.stopKind !== "quota_ceiling") return null;
+
+  const fallbackCandidates: Array<ModelSelection> = [];
+  for (const selection of context.settings.agentWorkerBalanceModels) {
+    if (!sameModel(selection, usual) && !fallbackCandidates.some((c) => sameModel(c, selection))) {
+      fallbackCandidates.push(selection);
+    }
+  }
+  if (
+    context.fallbackModelSelection !== undefined &&
+    context.fallbackModelSelection !== null &&
+    !sameModel(context.fallbackModelSelection, usual) &&
+    !fallbackCandidates.some((c) => sameModel(c, context.fallbackModelSelection!))
+  ) {
+    fallbackCandidates.push(context.fallbackModelSelection);
+  }
+  if (fallbackCandidates.length === 0) return null;
+
+  const candidateStandings = fallbackCandidates.map((selection) => standing(context, selection));
+  const open = candidateStandings.filter((entry) => entry.stop === null);
+  if (open.length === 0) {
+    return noRoomFailure([usualStanding, ...candidateStandings]);
+  }
+  const chosen = pickBestOpen(open, context, parentQuotaBucket(context))!;
+  return {
+    selection: chosen.selection,
+    routing: quotaFailoverReason(usual, usualStanding.ceilingLabel ?? "quota limit", chosen),
+  };
+}
+
 /** The worker model for a delegation that left target out. `usual` is the role's target. */
 export function balanceWorker(
   context: Context,
@@ -299,15 +489,46 @@ export function balanceWorker(
   const all = standings(context, usual);
   const usualStanding = all[0]!;
   const open = all.filter((entry) => entry.stop === null);
+  const parentBucket = parentQuotaBucket(context);
+
+  if (usualStanding.stopKind === "quota_ceiling") {
+    if (!context.settings.workerQuotaFailoverEnabled) {
+      return new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `${label(usual)} hit its quota ceiling (${usualStanding.ceilingLabel ?? usualStanding.stop}) and quota-aware auto-failover is off. Do this task yourself or enable quota failover.`,
+      });
+    }
+    const fallbackPool = [...open];
+    if (
+      fallbackPool.length === 0 &&
+      context.fallbackModelSelection !== undefined &&
+      context.fallbackModelSelection !== null &&
+      !all.some((entry) => sameModel(entry.selection, context.fallbackModelSelection!))
+    ) {
+      const fallbackStanding = standing(context, context.fallbackModelSelection);
+      if (fallbackStanding.stop === null) {
+        fallbackPool.push(fallbackStanding);
+      }
+    }
+    if (fallbackPool.length === 0) return noRoomFailure(all);
+    const chosen = pickBestOpen(fallbackPool, context, parentBucket)!;
+    return {
+      selection: chosen.selection,
+      routing: quotaFailoverReason(usual, usualStanding.ceilingLabel ?? "quota limit", chosen),
+    };
+  }
+
   if (open.length === 0) return noRoomFailure(all);
-  const best = mostRoom(open);
+
   if (usualStanding.stop !== null) {
-    const chosen = best ?? open[0]!;
+    const chosen = pickBestOpen(open, context, parentBucket)!;
     return {
       selection: chosen.selection,
       routing: `${label(chosen.selection)} (${standingSummary(chosen)}) instead of ${label(usual)}: ${usualStanding.stop}.`,
     };
   }
+
+  const best = pickBestMetered(open, context, parentBucket);
   if (usualStanding.spare === null) {
     // When the role defaults to an unmetered/API model (e.g. Pi), prefer a subscription target
     // that has clear spare quota headroom before spending API credits.
@@ -324,19 +545,44 @@ export function balanceWorker(
         : `${label(usual)}, the role's target: no fresh usage reading to balance on.`,
     };
   }
+
+  const usualSpare = usualStanding.spare;
   if (
-    best === undefined ||
-    sameModel(best.selection, usualStanding.selection) ||
-    best.spare - usualStanding.spare < TIE_BAND_POINTS
+    best !== undefined &&
+    !sameModel(best.selection, usualStanding.selection) &&
+    best.spare - usualSpare >= TIE_BAND_POINTS
   ) {
     return {
-      selection: undefined,
-      routing: `${label(usual)}, the role's target (${standingSummary(usualStanding)}).`,
+      selection: best.selection,
+      routing: `${label(best.selection)} (${standingSummary(best)}) over ${label(usual)} (${standingSummary(usualStanding)}).`,
     };
   }
+
+  // Orchestrator-spend diversification: when usual sits on the parent orchestrator's own
+  // quota bucket and another healthy lab is within the tie band, prefer the different lab.
+  const usualIsParentBucket =
+    parentBucket !== null &&
+    quotaBucketKey(context.providers, usualStanding.selection) === parentBucket;
+  if (usualIsParentBucket) {
+    const diversified = mostRoom(
+      open.filter(
+        (entry) =>
+          entry.spare !== null &&
+          quotaBucketKey(context.providers, entry.selection) !== parentBucket &&
+          usualSpare - entry.spare <= TIE_BAND_POINTS,
+      ),
+    );
+    if (diversified !== undefined) {
+      return {
+        selection: diversified.selection,
+        routing: `${label(diversified.selection)} (${standingSummary(diversified)}) over ${label(usual)} (${standingSummary(usualStanding)}) to diversify spend away from parent orchestrator's lab.`,
+      };
+    }
+  }
+
   return {
-    selection: best.selection,
-    routing: `${label(best.selection)} (${standingSummary(best)}) over ${label(usual)} (${standingSummary(usualStanding)}).`,
+    selection: undefined,
+    routing: `${label(usual)}, the role's target (${standingSummary(usualStanding)}).`,
   };
 }
 
@@ -353,8 +599,7 @@ export function checkExplicitTarget(
     requested.providerInstanceId ??
     (requested.driverKind === undefined
       ? fallbackInstanceId
-      : context.providers.find((provider) => provider.driver === requested.driverKind)
-          ?.instanceId);
+      : context.providers.find((provider) => provider.driver === requested.driverKind)?.instanceId);
   if (instanceId === undefined) return undefined;
   const model =
     requested.model ??
@@ -367,7 +612,7 @@ export function checkExplicitTarget(
     .filter((selection) => !sameModel(selection, target.selection))
     .map((selection) => standing(context, selection))
     .filter((entry) => entry.stop === null);
-  const alternative = mostRoom(others) ?? others[0];
+  const alternative = pickBestOpen(others, context, parentQuotaBucket(context));
   return new OrchestratorMcpFailure({
     code: "capability_denied",
     message: `${label(target.selection)} takes no workers now: ${target.stop}. ${
@@ -386,19 +631,13 @@ function formatPoolHeadroom(
   const metrics = computeQuotaMetrics(windows, now);
   if (metrics.remaining === null || metrics.basis === null) return undefined;
   const basisLabel =
-    metrics.basis === "weekly"
-      ? "Weekly"
-      : metrics.basis === "monthly"
-        ? "Monthly"
-        : "Session";
+    metrics.basis === "weekly" ? "Weekly" : metrics.basis === "monthly" ? "Monthly" : "Session";
   const head = `${prefix ? `${prefix} ${basisLabel.toLowerCase()}` : basisLabel} ${metrics.remaining}% left${
     metrics.spare === null ? "" : ` (${points(metrics.spare, metrics.basis)})`
   }`;
   if (metrics.basis === "session") return head;
   const session = windows.find((window) => window.kind === "session");
-  return session === undefined
-    ? head
-    : `${head}; session ${Math.round(session.usedPercent)}% used`;
+  return session === undefined ? head : `${head}; session ${Math.round(session.usedPercent)}% used`;
 }
 
 /** One line for orchestrator_capabilities: quota room and session use, when the provider reports them. */
@@ -406,14 +645,12 @@ export function usageHeadroom(provider: ServerProvider, now: number): string | u
   const windows = liveWindows(provider, null, now);
   if (windows.length === 0) return undefined;
   if (provider.driver === "antigravity") {
-    const geminiWindows = windows.filter((window) => window.id.toLowerCase().startsWith("gemini-"));
-    const thirdPartyWindows = windows.filter((window) => window.id.toLowerCase().startsWith("3p-"));
+    const geminiWindows = windows.filter((window) => antigravityWindowBucket(window) === "gemini");
+    const thirdPartyWindows = windows.filter((window) => antigravityWindowBucket(window) === "3p");
     if (geminiWindows.length > 0 || thirdPartyWindows.length > 0) {
       const parts = [
         geminiWindows.length > 0 ? formatPoolHeadroom(geminiWindows, now, "Gemini") : undefined,
-        thirdPartyWindows.length > 0
-          ? formatPoolHeadroom(thirdPartyWindows, now, "3p")
-          : undefined,
+        thirdPartyWindows.length > 0 ? formatPoolHeadroom(thirdPartyWindows, now, "3p") : undefined,
       ].filter((part): part is string => part !== undefined);
       if (parts.length > 0) return parts.join(" | ");
     }

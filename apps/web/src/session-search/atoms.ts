@@ -8,7 +8,8 @@ import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/sta
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { SESSION_SEARCH_WS_METHODS, type SessionSearchHit } from "@t3tools/contracts/forkExports";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentSummaries } from "../state/presentation";

@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import { branchNameFromHeadRef } from "../../vcs/gitRefs.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "../../vcs/gitNulFiles.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
+import { linkedAdminDir } from "../../vcs/worktreeRemoval.ts"; // Fork add-on(serve-efficiency)
 
 /** A bundle larger than one upload can carry is refused; push the branch first. */
 export const MAX_HANDOFF_BUNDLE_BYTES = 50 * 1024 * 1024;
@@ -79,6 +80,22 @@ export interface HandoffExtra {
 
 /** Branches a move makes there for work that came from a subagent's own checkout. */
 export const MOVED_BRANCH_PREFIX = "t3code/moved/";
+
+// Fork add-on(serve-efficiency): marker written in a half-imported worktree's Git admin dir until the thread is saved.
+export const HANDOFF_ID_MARK = "t3-handoff-id"; // Fork add-on(serve-efficiency)
+
+// Fork add-on(serve-efficiency): Git admin dir entries indicating an unfinished in-progress operation.
+const PAUSED_GIT_OPERATIONS: ReadonlyArray<readonly [string, string]> = [
+  // Fork add-on(serve-efficiency)
+  ["rebase-merge", "rebase"], // Fork add-on(serve-efficiency)
+  ["rebase-apply", "rebase"], // Fork add-on(serve-efficiency)
+  ["CHERRY_PICK_HEAD", "cherry-pick"], // Fork add-on(serve-efficiency)
+  ["REVERT_HEAD", "revert"], // Fork add-on(serve-efficiency)
+  ["BISECT_LOG", "bisect"], // Fork add-on(serve-efficiency)
+  ["sequencer", "cherry-pick or revert"], // Fork add-on(serve-efficiency)
+  ["MERGE_HEAD", "merge"], // Fork add-on(serve-efficiency)
+  ["MERGE_AUTOSTASH", "merge"], // Fork add-on(serve-efficiency)
+]; // Fork add-on(serve-efficiency)
 
 /** `cwd` has no commit to hand off. */
 export class HandoffNotARepositoryError extends Schema.TaggedError<HandoffNotARepositoryError>()(
@@ -199,9 +216,20 @@ export class HandoffGit extends Context.Service<
         | undefined;
     }) => Effect.Effect<
       /** `undo` takes the checkout and the branch change back out, for a caller that fails later. */
-      { readonly branch: string | null; readonly undo: Effect.Effect<void> },
+      {
+        readonly branch: string | null;
+        readonly undo: Effect.Effect<void>;
+        readonly commit?: Effect.Effect<void>; // Fork add-on(serve-efficiency)
+      },
       HandoffGitError
     >;
+    // Fork add-on(serve-efficiency): remove a stray half-imported worktree matching this handoffId before retrying.
+    readonly cleanupStrayWorktrees: (input: {
+      // Fork add-on(serve-efficiency)
+      readonly repoRoot: string; // Fork add-on(serve-efficiency)
+      readonly handoffId: string; // Fork add-on(serve-efficiency)
+      readonly isWorktreeInUse: (worktreePath: string) => Effect.Effect<boolean>; // Fork add-on(serve-efficiency)
+    }) => Effect.Effect<void>; // Fork add-on(serve-efficiency)
   }
 >()("t3/peer/handoff/HandoffGit") {}
 
@@ -1117,6 +1145,35 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  // Fork add-on(serve-efficiency): inspect a checkout's Git admin directory for paused operations.
+  const detectPausedGitOperation = Effect.fn("HandoffGit.detectPausedGitOperation")(function* (
+    // Fork add-on(serve-efficiency)
+    gitDir: string, // Fork add-on(serve-efficiency)
+  ) {
+    // Fork add-on(serve-efficiency)
+    const entries = yield* fileSystem // Fork add-on(serve-efficiency)
+      .readDirectory(gitDir) // Fork add-on(serve-efficiency)
+      .pipe(Effect.mapError((cause) => new HandoffGitStepError({ step: "status", cause }))); // Fork add-on(serve-efficiency)
+    const names = new Set(entries); // Fork add-on(serve-efficiency)
+    for (const [marker, operation] of PAUSED_GIT_OPERATIONS) {
+      // Fork add-on(serve-efficiency)
+      if (!names.has(marker)) continue; // Fork add-on(serve-efficiency)
+      if (marker === "rebase-apply") {
+        // Fork add-on(serve-efficiency)
+        const isAm = // Fork add-on(serve-efficiency)
+          (yield* fileSystem // Fork add-on(serve-efficiency)
+            .exists(path.join(gitDir, "rebase-apply", "applying")) // Fork add-on(serve-efficiency)
+            .pipe(Effect.orElseSucceed(() => false))) && // Fork add-on(serve-efficiency)
+          !(yield* fileSystem // Fork add-on(serve-efficiency)
+            .exists(path.join(gitDir, "rebase-apply", "rebasing")) // Fork add-on(serve-efficiency)
+            .pipe(Effect.orElseSucceed(() => false))); // Fork add-on(serve-efficiency)
+        return isAm ? "git am" : operation; // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
+      return operation; // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+    return null; // Fork add-on(serve-efficiency)
+  }); // Fork add-on(serve-efficiency)
+
   /**
    * `topLevel`'s working tree as a commit on top of `tip`, in a private index so the user's
    * staging is untouched. Ignored files stay behind unless the index tracks them.
@@ -1128,6 +1185,7 @@ const make = Effect.gen(function* () {
     readonly message: string;
     readonly extra?: boolean;
     readonly env: NodeJS.ProcessEnv;
+    readonly pausedOperation?: string | null; // Fork add-on(serve-efficiency)
   }) {
     const { topLevel, tip, indexPath } = input;
     const forceAddedPathsFile = `${indexPath}-force-added`;
@@ -1166,6 +1224,15 @@ const make = Effect.gen(function* () {
           detail: `Resolve the merge conflicts in ${indexGitlinks.unmergedFiles.join(", ")}, then move again.`,
         });
       }
+      // Fork add-on(serve-efficiency): refuse clean/resolved paused merges once conflict checks pass.
+      if (input.pausedOperation != null) {
+        // Fork add-on(serve-efficiency)
+        return yield* new HandoffGitStepError({
+          // Fork add-on(serve-efficiency)
+          step: "status", // Fork add-on(serve-efficiency)
+          detail: `Finish or abort the in-progress ${input.pausedOperation}, then move again.`, // Fork add-on(serve-efficiency)
+        }); // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
       const forceAdded: Array<string> = [];
       yield* streamNullRecords(
         topLevel,
@@ -1413,6 +1480,12 @@ const make = Effect.gen(function* () {
     }
     const tip = yield* out(topLevel, ["rev-parse", "HEAD"]);
     const gitDir = yield* outPath(topLevel, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+    // Fork add-on(serve-efficiency): leave subagent checkouts with a paused Git operation behind rather than failing the move.
+    const pausedOperation = yield* detectPausedGitOperation(gitDir); // Fork add-on(serve-efficiency)
+    if (pausedOperation !== null) {
+      // Fork add-on(serve-efficiency)
+      return { ...nothing, left: `It has an in-progress ${pausedOperation}.` }; // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
     const taken = yield* snapshotWorkingTree({
       topLevel,
       tip,
@@ -1473,6 +1546,16 @@ const make = Effect.gen(function* () {
     });
     const branch = branchName.exitCode === 0 ? branchNameFromHeadRef(branchName.stdout) : null;
     const gitDir = yield* outPath(topLevel, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+    // Fork add-on(serve-efficiency): refuse packing the thread checkout while a Git operation is paused.
+    const pausedOperation = yield* detectPausedGitOperation(gitDir); // Fork add-on(serve-efficiency)
+    if (pausedOperation !== null && pausedOperation !== "merge") {
+      // Fork add-on(serve-efficiency)
+      return yield* new HandoffGitStepError({
+        // Fork add-on(serve-efficiency)
+        step: "status", // Fork add-on(serve-efficiency)
+        detail: `Finish or abort the in-progress ${pausedOperation}, then move again.`, // Fork add-on(serve-efficiency)
+      }); // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
     const packNoHooksEnv = yield* noHooksEnvFor(topLevel);
     const indexPath = path.join(gitDir, `t3-handoff-index-${input.handoffId}`);
     const { snapshot, staged, indexTree, tree, tipTree } = yield* snapshotWorkingTree({
@@ -1481,6 +1564,7 @@ const make = Effect.gen(function* () {
       indexPath,
       message: `T3 Code handoff ${input.handoffId}`,
       env: packNoHooksEnv,
+      pausedOperation, // Fork add-on(serve-efficiency)
     });
     // `origin` first: the peer most likely has it. The branch's own remote covers a clone without one.
     const baseRemote = yield* readFirstRemote(topLevel, [
@@ -2304,6 +2388,7 @@ const make = Effect.gen(function* () {
         }
       }
 
+      let createdAdminDir: string | null = null; // Fork add-on(serve-efficiency)
       const branch = yield* repoLocks.withLock(
         resolvedCommonDir,
         Effect.gen(function* () {
@@ -2391,6 +2476,28 @@ const make = Effect.gen(function* () {
             ],
             { env: noHooksEnv },
           );
+          // Fork add-on(serve-efficiency): mark this worktree's Git admin dir with handoffId until the imported thread is saved.
+          if (input.handoffId !== "") {
+            // Fork add-on(serve-efficiency)
+            const adminDir = Option.getOrNull(
+              // Fork add-on(serve-efficiency)
+              yield* linkedAdminDir(input.worktreePath).pipe(
+                // Fork add-on(serve-efficiency)
+                Effect.provideService(FileSystem.FileSystem, fileSystem), // Fork add-on(serve-efficiency)
+                Effect.provideService(Path.Path, path), // Fork add-on(serve-efficiency)
+              ), // Fork add-on(serve-efficiency)
+            ); // Fork add-on(serve-efficiency)
+            if (adminDir !== null) {
+              // Fork add-on(serve-efficiency)
+              yield* fileSystem // Fork add-on(serve-efficiency)
+                .writeFileString(path.join(adminDir, HANDOFF_ID_MARK), input.handoffId) // Fork add-on(serve-efficiency)
+                .pipe(
+                  // Fork add-on(serve-efficiency)
+                  Effect.mapError((cause) => new HandoffGitStepError({ step: "worktree", cause })), // Fork add-on(serve-efficiency)
+                ); // Fork add-on(serve-efficiency)
+              createdAdminDir = adminDir; // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
           // The branch may have moved between the check above and the checkout.
           if ((yield* out(input.worktreePath, ["rev-parse", "HEAD"])) !== input.tip) {
             return yield* new HandoffGitStepError({
@@ -2476,7 +2583,17 @@ const make = Effect.gen(function* () {
           env: noHooksEnv,
         }).pipe(Effect.ignore),
       );
-      return { branch, undo: repoLocks.withLock(resolvedCommonDir, rollback) };
+      const clearHandoffMark = // Fork add-on(serve-efficiency)
+        createdAdminDir === null // Fork add-on(serve-efficiency)
+          ? Effect.void // Fork add-on(serve-efficiency)
+          : fileSystem // Fork add-on(serve-efficiency)
+              .remove(path.join(createdAdminDir, HANDOFF_ID_MARK), { force: true }) // Fork add-on(serve-efficiency)
+              .pipe(Effect.ignore); // Fork add-on(serve-efficiency)
+      return {
+        branch,
+        undo: repoLocks.withLock(resolvedCommonDir, rollback),
+        commit: clearHandoffMark, // Fork add-on(serve-efficiency)
+      };
       // An interrupted apply is taken back like a failed one.
     }).pipe(
       Effect.onError(() =>
@@ -2489,7 +2606,114 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return HandoffGit.of({ canPack, pack, apply });
+  // Fork add-on(serve-efficiency): remove any half-imported worktree tagged with this exact handoffId when no saved thread uses it.
+  const cleanupStrayWorktrees: HandoffGit["Service"]["cleanupStrayWorktrees"] = Effect.fn(
+    // Fork add-on(serve-efficiency)
+    "HandoffGit.cleanupStrayWorktrees", // Fork add-on(serve-efficiency)
+  )(function* (input) {
+    // Fork add-on(serve-efficiency)
+    if (input.handoffId === "") return; // Fork add-on(serve-efficiency)
+    yield* Effect.gen(function* () {
+      // Fork add-on(serve-efficiency)
+      const repoRoot = yield* outPath(input.repoRoot, ["rev-parse", "--show-toplevel"]); // Fork add-on(serve-efficiency)
+      const resolvedCommonDir = yield* outPath(repoRoot, [
+        // Fork add-on(serve-efficiency)
+        "rev-parse", // Fork add-on(serve-efficiency)
+        "--path-format=absolute", // Fork add-on(serve-efficiency)
+        "--git-common-dir", // Fork add-on(serve-efficiency)
+      ]); // Fork add-on(serve-efficiency)
+      const repoReal = yield* fileSystem // Fork add-on(serve-efficiency)
+        .realPath(repoRoot) // Fork add-on(serve-efficiency)
+        .pipe(Effect.orElseSucceed(() => path.resolve(repoRoot))); // Fork add-on(serve-efficiency)
+      yield* repoLocks.withLock(
+        // Fork add-on(serve-efficiency)
+        resolvedCommonDir, // Fork add-on(serve-efficiency)
+        Effect.gen(function* () {
+          // Fork add-on(serve-efficiency)
+          const worktreesAdminRoot = path.join(resolvedCommonDir, "worktrees"); // Fork add-on(serve-efficiency)
+          const entries = yield* fileSystem // Fork add-on(serve-efficiency)
+            .readDirectory(worktreesAdminRoot) // Fork add-on(serve-efficiency)
+            .pipe(Effect.orElseSucceed(() => [] as Array<string>)); // Fork add-on(serve-efficiency)
+          if (entries.length === 0) return; // Fork add-on(serve-efficiency)
+          let cachedNoHooksEnv: NodeJS.ProcessEnv | null = null; // Fork add-on(serve-efficiency)
+          const getNoHooksEnv = Effect.gen(function* () {
+            // Fork add-on(serve-efficiency)
+            if (cachedNoHooksEnv !== null) return cachedNoHooksEnv; // Fork add-on(serve-efficiency)
+            const hookDisables = yield* readConfiguredHookDisables(repoRoot); // Fork add-on(serve-efficiency)
+            cachedNoHooksEnv = withGitConfigs(
+              // Fork add-on(serve-efficiency)
+              {}, // Fork add-on(serve-efficiency)
+              [
+                // Fork add-on(serve-efficiency)
+                ["core.hooksPath", "/dev/null"], // Fork add-on(serve-efficiency)
+                ...HOOK_EVENT_DISABLES, // Fork add-on(serve-efficiency)
+                ...hookDisables, // Fork add-on(serve-efficiency)
+                ["submodule.recurse", "false"], // Fork add-on(serve-efficiency)
+              ], // Fork add-on(serve-efficiency)
+              hostPlatform, // Fork add-on(serve-efficiency)
+            ); // Fork add-on(serve-efficiency)
+            return cachedNoHooksEnv; // Fork add-on(serve-efficiency)
+          }); // Fork add-on(serve-efficiency)
+          for (const entry of entries) {
+            // Fork add-on(serve-efficiency)
+            const adminDir = path.join(worktreesAdminRoot, entry); // Fork add-on(serve-efficiency)
+            const mark = yield* fileSystem // Fork add-on(serve-efficiency)
+              .readFileString(path.join(adminDir, HANDOFF_ID_MARK)) // Fork add-on(serve-efficiency)
+              .pipe(Effect.orElseSucceed(() => null)); // Fork add-on(serve-efficiency)
+            if (mark === null || mark.trim() !== input.handoffId) continue; // Fork add-on(serve-efficiency)
+            const gitdirText = yield* fileSystem // Fork add-on(serve-efficiency)
+              .readFileString(path.join(adminDir, "gitdir")) // Fork add-on(serve-efficiency)
+              .pipe(Effect.orElseSucceed(() => null)); // Fork add-on(serve-efficiency)
+            if (gitdirText === null) continue; // Fork add-on(serve-efficiency)
+            const gitFile = path.resolve(adminDir, gitdirText.trim()); // Fork add-on(serve-efficiency)
+            if (path.basename(gitFile) !== ".git") continue; // Fork add-on(serve-efficiency)
+            const wtPath = path.dirname(gitFile); // Fork add-on(serve-efficiency)
+            const wtReal = yield* fileSystem // Fork add-on(serve-efficiency)
+              .realPath(wtPath) // Fork add-on(serve-efficiency)
+              .pipe(Effect.orElseSucceed(() => path.resolve(wtPath))); // Fork add-on(serve-efficiency)
+            if (wtReal === repoReal) continue; // Fork add-on(serve-efficiency)
+            if (yield* input.isWorktreeInUse(wtPath)) continue; // Fork add-on(serve-efficiency)
+            const existsOnDisk = yield* fileSystem // Fork add-on(serve-efficiency)
+              .exists(wtPath) // Fork add-on(serve-efficiency)
+              .pipe(Effect.orElseSucceed(() => true)); // Fork add-on(serve-efficiency)
+            if (!existsOnDisk) {
+              // Fork add-on(serve-efficiency)
+              yield* fileSystem // Fork add-on(serve-efficiency)
+                .remove(adminDir, { recursive: true, force: true }) // Fork add-on(serve-efficiency)
+                .pipe(Effect.ignore); // Fork add-on(serve-efficiency)
+              continue; // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+            const backlink = Option.getOrNull(
+              // Fork add-on(serve-efficiency)
+              yield* linkedAdminDir(wtPath).pipe(
+                // Fork add-on(serve-efficiency)
+                Effect.provideService(FileSystem.FileSystem, fileSystem), // Fork add-on(serve-efficiency)
+                Effect.provideService(Path.Path, path), // Fork add-on(serve-efficiency)
+              ), // Fork add-on(serve-efficiency)
+            ); // Fork add-on(serve-efficiency)
+            if (backlink === null) continue; // Fork add-on(serve-efficiency)
+            const [backlinkReal, adminReal] = yield* Effect.all([
+              // Fork add-on(serve-efficiency)
+              fileSystem
+                .realPath(backlink)
+                .pipe(Effect.orElseSucceed(() => path.resolve(backlink))), // Fork add-on(serve-efficiency)
+              fileSystem
+                .realPath(adminDir)
+                .pipe(Effect.orElseSucceed(() => path.resolve(adminDir))), // Fork add-on(serve-efficiency)
+            ]); // Fork add-on(serve-efficiency)
+            if (backlinkReal !== adminReal) continue; // Fork add-on(serve-efficiency)
+            const env = yield* getNoHooksEnv; // Fork add-on(serve-efficiency)
+            yield* git(repoRoot, [...NO_HOOKS_ARGS, "worktree", "remove", "--force", wtPath], {
+              // Fork add-on(serve-efficiency)
+              env, // Fork add-on(serve-efficiency)
+            }).pipe(Effect.ignore); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+        }), // Fork add-on(serve-efficiency)
+      ); // Fork add-on(serve-efficiency)
+    }).pipe(Effect.ignore); // Fork add-on(serve-efficiency)
+  }); // Fork add-on(serve-efficiency)
+
+  return HandoffGit.of({ canPack, pack, apply, cleanupStrayWorktrees }); // Fork add-on(serve-efficiency)
 });
 
 export const layer = Layer.effect(HandoffGit, make);

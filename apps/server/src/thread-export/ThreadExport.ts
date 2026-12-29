@@ -1,11 +1,6 @@
 /**
- * Thread export: renders one thread's persisted orchestration projection as a
- * Markdown transcript or complete JSON. Reads the full projection through
- * ThreadManagementService (which restores legacy transcripts first), never the
- * client's loaded window, so every run and item T3 stored is included.
- * Fork add-on: thread export.
- *
- * @module thread-export/ThreadExport
+ * Renders one thread's full persisted projection (via ThreadManagementService,
+ * never the client window) as Markdown or JSON. Fork add-on: thread export.
  */
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {

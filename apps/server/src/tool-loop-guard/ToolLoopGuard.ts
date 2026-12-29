@@ -294,7 +294,7 @@ export class ToolLoopGuard {
   }
 
   recordItem(item: OrchestrationV2TurnItem): ToolLoopIncident | null {
-    if (item.providerTurnId === null || item.providerThreadId === null) {
+    if (item.providerTurnId == null || item.providerThreadId == null) {
       return null;
     }
     const classified = classifySettledTurnItem(item);
@@ -363,7 +363,7 @@ export interface ToolLoopGuardWatchInput {
   readonly driver: ProviderDriverKind;
   readonly interruptTurn: (
     input: ProviderAdapter.ProviderAdapterInterruptInput,
-  ) => Effect.Effect<void, unknown>;
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
   readonly serverSettings: Option.Option<ServerSettings.ServerSettingsService["Service"]>;
   readonly isSessionCurrent: () => Effect.Effect<boolean>;
@@ -447,8 +447,8 @@ export function makeToolLoopGuardWatch(input: ToolLoopGuardWatchInput) {
     }
     const item = event.turnItem;
     if (
-      item.providerTurnId === null ||
-      item.providerThreadId === null ||
+      item.providerTurnId == null ||
+      item.providerThreadId == null ||
       isOrchestrationV2WorkActive(item.status)
     ) {
       return;

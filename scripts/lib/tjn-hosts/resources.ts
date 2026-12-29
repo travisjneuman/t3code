@@ -1,0 +1,1156 @@
+// Fork add-on: fleet resource health diagnostics (`doctor --resources`) and safe offline SQLite
+// compaction (`compact <host>`).
+// oxlint-disable effecttsgo/node-builtin-import, t3code/no-global-process-runtime -- tjn-hosts runs as plain Node without an Effect runtime.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  powershellArgs,
+  psQuote,
+  record,
+  releaseVersion,
+  requireState,
+  run,
+  shellQuote,
+  type Host,
+  type Snapshot,
+} from "./remote.ts";
+
+export const RESOURCE_THRESHOLDS = {
+  dbBytes: 4 * 1024 ** 3,
+  extents: 200_000,
+  freeRamBytes: 2 * 1024 ** 3,
+} as const;
+
+export const COMPACT_SQL =
+  "PRAGMA synchronous=NORMAL; PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;";
+
+export interface HostResourceReport {
+  readonly hostname: string;
+  readonly platform: string;
+  readonly cpuCores: number;
+  readonly load1m: number | null;
+  readonly cpuPercent: number | null;
+  readonly t3ServerPid: number | null;
+  readonly t3ServerRssMb: number | null;
+  readonly totalRamBytes: number;
+  readonly freeRamBytes: number;
+  readonly dbExists: boolean;
+  readonly dbBytes: number;
+  readonly walBytes: number;
+  readonly extents: number | null;
+  readonly coldArchiveBytes: number;
+  readonly coldArchiveExists: boolean;
+  readonly activeAgentProcesses: number;
+}
+
+export interface ResourceRow {
+  readonly name: string;
+  readonly osLabel: string;
+  readonly report: HostResourceReport | null;
+  readonly error: string | null;
+}
+
+export interface CompactPreflight {
+  readonly dbPath: string;
+  readonly dbBytes: number;
+  readonly walBytes: number;
+  readonly totalDbBytes: number;
+  readonly freeDiskBytes: number;
+  readonly requiredDiskBytes: number;
+  readonly extents: number | null;
+  readonly sqliteVersion: string;
+}
+
+export interface CompactResult {
+  readonly dbPath: string;
+  readonly before: {
+    readonly dbBytes: number;
+    readonly walBytes: number;
+    readonly totalDbBytes: number;
+    readonly extents: number | null;
+  };
+  readonly after: {
+    readonly dbBytes: number;
+    readonly walBytes: number;
+    readonly totalDbBytes: number;
+    readonly extents: number | null;
+  };
+  readonly oldPid: number;
+  readonly newPid: number;
+  readonly durationMs: number;
+}
+
+const AGENT_BINARIES = new Set([
+  "claude",
+  "codex",
+  "opencode",
+  "hermes",
+  "pi",
+  "grok",
+  "copilot",
+  "openbot",
+  "antigravity",
+]);
+
+const INTERPRETER_BINARIES = new Set(["node", "bun", "python", "python3", "uv", "deno"]);
+
+const AGENT_ARG_PATTERN =
+  /(?:^|[\s/\\])(?:@openai\/codex|@anthropic-ai\/claude-code|claude-code|opencode|hermes-agent|pi-coding-agent|openbot|github-copilot|copilot-cli)(?:[\s/\\.]|$)/i;
+
+const SELF_IGNORE_PATTERN =
+  /tjn-hosts\.ts|resources\.ts|server-runtime\.json|--input-type=module-typescript/i;
+
+function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
+  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
+  const argv = [...host.node, "--input-type=module-typescript", "-", payload];
+  let command: string;
+  if (host.os === "win32") {
+    const env = Object.entries(host.env)
+      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
+      .join("\n");
+    const script = `${env}\n& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
+    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
+  } else {
+    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
+    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
+    if (host.loginShell) {
+      command = `bash -lc ${shellQuote(command)}`;
+    }
+  }
+  return [
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+    host.ssh,
+    command,
+  ];
+}
+
+function isAgentProcess(comm: string, args: string): boolean {
+  if (SELF_IGNORE_PATTERN.test(args)) return false;
+  const base = NodePath.basename(comm.trim().replace(/^-/, ""))
+    .toLowerCase()
+    .replace(/\.exe$/, "");
+  if (AGENT_BINARIES.has(base)) return true;
+  if (INTERPRETER_BINARIES.has(base) && AGENT_ARG_PATTERN.test(args)) return true;
+  return false;
+}
+
+function readLocalFreeRamBytes(): number {
+  if (process.platform === "darwin") {
+    const res = NodeChildProcess.spawnSync("vm_stat", [], { encoding: "utf8", timeout: 4000 });
+    if (res.status === 0) {
+      const pageMatch = /page size of (\d+) bytes/i.exec(res.stdout);
+      const pageSize = pageMatch ? Number(pageMatch[1]) : 16384;
+      const pages = (label: string) => {
+        const match = new RegExp(`${label}:\\s+(\\d+)\\.`, "i").exec(res.stdout);
+        return match ? Number(match[1]) : 0;
+      };
+      const availPages =
+        pages("Pages free") +
+        pages("Pages inactive") +
+        pages("Pages speculative") +
+        pages("Pages purgeable");
+      if (availPages > 0) return availPages * pageSize;
+    }
+  }
+  return NodeOS.freemem();
+}
+
+function directoryBytes(rootDir: string): { exists: boolean; bytes: number } {
+  let stat: NodeFS.Stats;
+  try {
+    stat = NodeFS.lstatSync(rootDir);
+  } catch {
+    return { exists: false, bytes: 0 };
+  }
+  if (stat.isSymbolicLink()) return { exists: false, bytes: 0 };
+  if (stat.isFile()) return { exists: true, bytes: stat.size };
+  if (!stat.isDirectory()) return { exists: false, bytes: 0 };
+  let bytes = 0;
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = NodeFS.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = NodePath.join(current, entry.name);
+      if (entry.isFile()) {
+        try {
+          bytes += NodeFS.lstatSync(full).size;
+        } catch {
+          // Ignore transient files.
+        }
+      } else if (entry.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+  return { exists: true, bytes };
+}
+
+function readRuntimePid(t3Home: string): number | null {
+  try {
+    const raw = NodeFS.readFileSync(
+      NodePath.join(t3Home, "userdata", "server-runtime.json"),
+      "utf8",
+    );
+    const parsed: unknown = JSON.parse(raw);
+    if (record(parsed) && typeof parsed.pid === "number" && Number.isSafeInteger(parsed.pid)) {
+      return parsed.pid > 0 ? parsed.pid : null;
+    }
+  } catch {
+    // No active server-runtime.json.
+  }
+  return null;
+}
+
+export function probeLocalResources(
+  t3Home = NodePath.join(NodeOS.homedir(), ".t3"),
+): HostResourceReport {
+  const pid = readRuntimePid(t3Home);
+  let t3ServerRssMb: number | null = null;
+  if (pid !== null) {
+    const ps = NodeChildProcess.spawnSync("ps", ["-o", "rss=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 4000,
+    });
+    if (ps.status === 0) {
+      const kb = Number.parseInt(ps.stdout.trim(), 10);
+      if (Number.isFinite(kb) && kb > 0) t3ServerRssMb = kb / 1024;
+    }
+  }
+
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  const walPath = `${dbPath}-wal`;
+  let dbExists = false;
+  let dbBytes = 0;
+  let walBytes = 0;
+  try {
+    dbBytes = NodeFS.statSync(dbPath).size;
+    dbExists = true;
+  } catch {
+    // Absent DB.
+  }
+  try {
+    walBytes = NodeFS.statSync(walPath).size;
+  } catch {
+    // Absent WAL.
+  }
+
+  let coldArchiveExists = false;
+  let coldArchiveBytes = 0;
+  for (const candidate of [
+    NodePath.join(t3Home, "userdata", "cold-archive"),
+    NodePath.join(t3Home, "cold-archive"),
+  ]) {
+    const info = directoryBytes(candidate);
+    if (info.exists) {
+      coldArchiveExists = true;
+      coldArchiveBytes += info.bytes;
+    }
+  }
+
+  let activeAgentProcesses = 0;
+  const procs = NodeChildProcess.spawnSync("ps", ["-eo", "pid=,comm=,args="], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (procs.status === 0) {
+    for (const line of procs.stdout.split(/\r?\n/)) {
+      const match = /^\s*(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+      if (!match) continue;
+      const procPid = Number.parseInt(match[1]!, 10);
+      if (procPid === process.pid || procPid === process.ppid) continue;
+      if (isAgentProcess(match[2]!, match[3] ?? "")) {
+        activeAgentProcesses += 1;
+      }
+    }
+  }
+
+  return {
+    hostname: NodeOS.hostname().replace(/\.local$/i, ""),
+    platform: process.platform,
+    cpuCores: NodeOS.cpus().length,
+    load1m: NodeOS.loadavg()[0] ?? null,
+    cpuPercent: null,
+    t3ServerPid: pid,
+    t3ServerRssMb,
+    totalRamBytes: NodeOS.totalmem(),
+    freeRamBytes: readLocalFreeRamBytes(),
+    dbExists,
+    dbBytes,
+    walBytes,
+    extents: null,
+    coldArchiveBytes,
+    coldArchiveExists,
+    activeAgentProcesses,
+  };
+}
+
+// Self-contained read-only probe executed over SSH on each fleet host.
+const RESOURCE_PROBE_SOURCE = `
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+const AGENT_BINARIES = new Set([
+  "claude",
+  "codex",
+  "opencode",
+  "hermes",
+  "pi",
+  "grok",
+  "copilot",
+  "openbot",
+  "antigravity",
+]);
+const INTERPRETER_BINARIES = new Set(["node", "bun", "python", "python3", "uv", "deno"]);
+const AGENT_ARG_PATTERN =
+  /(?:^|[\\s/\\\\])(?:@openai\\/codex|@anthropic-ai\\/claude-code|claude-code|opencode|hermes-agent|pi-coding-agent|openbot|github-copilot|copilot-cli)(?:[\\s/\\\\.]|$)/i;
+const SELF_IGNORE_PATTERN =
+  /tjn-hosts\\.ts|resources\\.ts|server-runtime\\.json|--input-type=module-typescript/i;
+
+function isAgentProcess(comm, args) {
+  if (SELF_IGNORE_PATTERN.test(args)) return false;
+  const base = NodePath.basename(String(comm || "").trim().replace(/^-/, ""))
+    .toLowerCase()
+    .replace(/\\.exe$/, "");
+  if (AGENT_BINARIES.has(base)) return true;
+  if (INTERPRETER_BINARIES.has(base) && AGENT_ARG_PATTERN.test(args)) return true;
+  return false;
+}
+
+function readRuntimePid(t3Home) {
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "server-runtime.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return typeof parsed?.pid === "number" && Number.isSafeInteger(parsed.pid) && parsed.pid > 0
+      ? parsed.pid
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function directoryBytes(rootDir) {
+  let stat;
+  try {
+    stat = NodeFS.lstatSync(rootDir);
+  } catch {
+    return { exists: false, bytes: 0 };
+  }
+  if (stat.isSymbolicLink()) return { exists: false, bytes: 0 };
+  if (stat.isFile()) return { exists: true, bytes: stat.size };
+  if (!stat.isDirectory()) return { exists: false, bytes: 0 };
+  let bytes = 0;
+  const stack = [rootDir];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    let entries;
+    try {
+      entries = NodeFS.readdirSync(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = NodePath.join(current, entry.name);
+      if (entry.isFile()) {
+        try {
+          bytes += NodeFS.lstatSync(full).size;
+        } catch {}
+      } else if (entry.isDirectory()) {
+        stack.push(full);
+      }
+    }
+  }
+  return { exists: true, bytes };
+}
+
+function readLinuxFreeRamBytes() {
+  try {
+    const info = NodeFS.readFileSync("/proc/meminfo", "utf8");
+    const match = /^MemAvailable:\\s+(\\d+)\\s+kB$/m.exec(info);
+    if (match) return Number(match[1]) * 1024;
+  } catch {}
+  return NodeOS.freemem();
+}
+
+function readLinuxExtents(dbPath) {
+  for (const bin of ["filefrag", "/usr/sbin/filefrag", "/sbin/filefrag"]) {
+    const res = NodeChildProcess.spawnSync(bin, [dbPath], { encoding: "utf8", timeout: 10000 });
+    if (res.status === 0) {
+      const match = /(\\d+)\\s+extents?\\s+found/i.exec(res.stdout);
+      if (match) return Number.parseInt(match[1], 10);
+    }
+  }
+  return null;
+}
+
+function readLinuxRssMb(pid) {
+  if (pid === null) return null;
+  try {
+    const status = NodeFS.readFileSync(\`/proc/\${pid}/status\`, "utf8");
+    const match = /^VmRSS:\\s+(\\d+)\\s+kB$/m.exec(status);
+    if (match) return Number(match[1]) / 1024;
+  } catch {}
+  const ps = NodeChildProcess.spawnSync("ps", ["-o", "rss=", "-p", String(pid)], {
+    encoding: "utf8",
+    timeout: 4000,
+  });
+  if (ps.status === 0) {
+    const kb = Number.parseInt(ps.stdout.trim(), 10);
+    if (Number.isFinite(kb) && kb > 0) return kb / 1024;
+  }
+  return null;
+}
+
+function countPosixAgents() {
+  let count = 0;
+  const res = NodeChildProcess.spawnSync("ps", ["-eo", "pid=,comm=,args="], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (res.status !== 0) return 0;
+  for (const line of res.stdout.split(/\\r?\\n/)) {
+    const match = /^\\s*(\\d+)\\s+(\\S+)\\s*(.*)$/.exec(line);
+    if (!match) continue;
+    const procPid = Number.parseInt(match[1], 10);
+    if (procPid === process.pid || procPid === process.ppid) continue;
+    if (isAgentProcess(match[2], match[3] || "")) count += 1;
+  }
+  return count;
+}
+
+function probeWindowsDynamic(pid) {
+  const pidExpr = pid === null ? "$null" : String(pid);
+  const psScript = [
+    "$ErrorActionPreference='SilentlyContinue'",
+    "$ProgressPreference='SilentlyContinue'",
+    "$cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average",
+    \`$targetPid = \${pidExpr}\`,
+    "$rss = $null",
+    "if ($targetPid) { $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue; if ($p) { $rss = [math]::Round($p.WorkingSet64 / 1MB, 2) } }",
+    "$procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(claude|codex|opencode|hermes|pi|grok|copilot|openbot|antigravity|node|bun|python|python3|uv|deno)(\\\\.exe)?$' } | ForEach-Object { @{ pid = [int]$_.ProcessId; name = [string]$_.Name; cmd = [string]$_.CommandLine } }",
+    "@{ cpu = $cpu; rssMb = $rss; procs = @($procs) } | ConvertTo-Json -Compress -Depth 4",
+  ].join("\\n");
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(psScript, "utf16le").toString("base64"),
+  ];
+  const res = NodeChildProcess.spawnSync("powershell.exe", args, {
+    encoding: "utf8",
+    timeout: 12000,
+  });
+  if (res.status !== 0 || !res.stdout.trim()) {
+    return { cpuPercent: null, rssMb: null, agents: 0 };
+  }
+  try {
+    const parsed = JSON.parse(res.stdout.trim());
+    const cpuPercent = typeof parsed.cpu === "number" && Number.isFinite(parsed.cpu) ? parsed.cpu : null;
+    const rssMb = typeof parsed.rssMb === "number" && Number.isFinite(parsed.rssMb) ? parsed.rssMb : null;
+    const list = Array.isArray(parsed.procs) ? parsed.procs : [];
+    let agents = 0;
+    for (const item of list) {
+      if (!item || item.pid === process.pid || item.pid === process.ppid) continue;
+      if (isAgentProcess(item.name || "", item.cmd || "")) agents += 1;
+    }
+    return { cpuPercent, rssMb, agents };
+  } catch {
+    return { cpuPercent: null, rssMb: null, agents: 0 };
+  }
+}
+
+try {
+  const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
+  const t3Home = payload.t3Home;
+  const pid = readRuntimePid(t3Home);
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  const walPath = \`\${dbPath}-wal\`;
+  let dbExists = false;
+  let dbBytes = 0;
+  let walBytes = 0;
+  try {
+    dbBytes = NodeFS.statSync(dbPath).size;
+    dbExists = true;
+  } catch {}
+  try {
+    walBytes = NodeFS.statSync(walPath).size;
+  } catch {}
+
+  let coldArchiveExists = false;
+  let coldArchiveBytes = 0;
+  for (const candidate of [
+    NodePath.join(t3Home, "userdata", "cold-archive"),
+    NodePath.join(t3Home, "cold-archive"),
+  ]) {
+    const info = directoryBytes(candidate);
+    if (info.exists) {
+      coldArchiveExists = true;
+      coldArchiveBytes += info.bytes;
+    }
+  }
+
+  let load1m = null;
+  let cpuPercent = null;
+  let t3ServerRssMb = null;
+  let freeRamBytes = NodeOS.freemem();
+  let extents = null;
+  let activeAgentProcesses = 0;
+
+  if (process.platform === "win32") {
+    const win = probeWindowsDynamic(pid);
+    cpuPercent = win.cpuPercent;
+    t3ServerRssMb = win.rssMb;
+    activeAgentProcesses = win.agents;
+  } else {
+    load1m = NodeOS.loadavg()[0] ?? null;
+    freeRamBytes = readLinuxFreeRamBytes();
+    t3ServerRssMb = readLinuxRssMb(pid);
+    extents = dbExists ? readLinuxExtents(dbPath) : null;
+    activeAgentProcesses = countPosixAgents();
+  }
+
+  console.log(
+    JSON.stringify({
+      hostname: NodeOS.hostname(),
+      platform: process.platform,
+      cpuCores: NodeOS.cpus().length,
+      load1m,
+      cpuPercent,
+      t3ServerPid: pid,
+      t3ServerRssMb,
+      totalRamBytes: NodeOS.totalmem(),
+      freeRamBytes,
+      dbExists,
+      dbBytes,
+      walBytes,
+      extents,
+      coldArchiveBytes,
+      coldArchiveExists,
+      activeAgentProcesses,
+    }),
+  );
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+`;
+
+export async function probeHostResources(host: Host): Promise<HostResourceReport> {
+  const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home }), {
+    input: RESOURCE_PROBE_SOURCE,
+  });
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) &&
+      typeof parsed.cpuCores === "number" &&
+      typeof parsed.totalRamBytes === "number" &&
+      typeof parsed.freeRamBytes === "number" &&
+      typeof parsed.dbBytes === "number",
+    "Invalid host resource probe response.",
+  );
+  return parsed as unknown as HostResourceReport;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function formatGb(bytes: number): string {
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+function formatExtents(extents: number | null): string {
+  if (extents === null) return "n/a";
+  if (extents >= 1_000_000) return `${(extents / 1_000_000).toFixed(2)}M`;
+  if (extents >= 1_000) return `${(extents / 1_000).toFixed(1)}k`;
+  return String(extents);
+}
+
+function evaluateFlags(report: HostResourceReport): string[] {
+  const flags: string[] = [];
+  const totalDb = report.dbBytes + report.walBytes;
+  if (totalDb > RESOURCE_THRESHOLDS.dbBytes) {
+    flags.push(`DB>${formatGb(RESOURCE_THRESHOLDS.dbBytes).replace(".0 ", "")}`);
+  }
+  if (report.extents !== null && report.extents > RESOURCE_THRESHOLDS.extents) {
+    flags.push("EXT>200k");
+  }
+  if (report.freeRamBytes < RESOURCE_THRESHOLDS.freeRamBytes) {
+    flags.push("RAM<2GB");
+  }
+  return flags;
+}
+
+function useAnsiColor(): boolean {
+  return Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+}
+
+const ANSI_YELLOW = "\x1b[33m";
+const ANSI_RED = "\x1b[31m";
+const ANSI_GREEN = "\x1b[32m";
+const ANSI_BOLD = "\x1b[1m";
+const ANSI_RESET = "\x1b[0m";
+
+export function formatResourcesTable(rows: readonly ResourceRow[]): string {
+  const color = useAnsiColor();
+  const headers = [
+    "Host",
+    "OS",
+    "Cores",
+    "Load / CPU",
+    "T3 RSS",
+    "RAM (free/tot)",
+    "DB + WAL",
+    "Extents",
+    "Archive",
+    "Agents",
+    "Health",
+  ];
+
+  interface RenderedRow {
+    readonly cells: string[];
+    readonly severity: "ok" | "warn" | "error";
+    readonly alerts: string[];
+  }
+
+  const rendered: RenderedRow[] = rows.map((row) => {
+    if (row.report === null) {
+      return {
+        cells: [
+          row.name,
+          row.osLabel,
+          "-",
+          "-",
+          "-",
+          "-",
+          "-",
+          "-",
+          "-",
+          "-",
+          `ERR (${row.error ?? "unreachable"})`,
+        ],
+        severity: "error",
+        alerts: [`${row.name}: unreachable / probe failed (${row.error ?? "unknown error"})`],
+      };
+    }
+    const r = row.report;
+    const totalDb = r.dbBytes + r.walBytes;
+    const dbText = !r.dbExists
+      ? "absent"
+      : r.walBytes >= 1024 ** 2
+        ? `${formatBytes(totalDb)} (+${formatBytes(r.walBytes)})`
+        : formatBytes(totalDb);
+    const loadText =
+      r.load1m !== null
+        ? r.load1m.toFixed(2)
+        : r.cpuPercent !== null
+          ? `${Math.round(r.cpuPercent)}%`
+          : "-";
+    const rssText = r.t3ServerRssMb !== null ? `${Math.round(r.t3ServerRssMb)} MB` : "-";
+    const ramText = `${formatGb(r.freeRamBytes)} / ${formatGb(r.totalRamBytes)}`;
+    const archiveText = r.coldArchiveExists ? formatBytes(r.coldArchiveBytes) : "-";
+    const flags = evaluateFlags(r);
+    const alerts: string[] = [];
+    if (totalDb > RESOURCE_THRESHOLDS.dbBytes) {
+      alerts.push(
+        `${row.name}: statev2.sqlite + WAL is ${formatBytes(totalDb)} (> 4 GB) — consider \`node scripts/tjn-hosts.ts compact ${row.name} --confirm-idle\``,
+      );
+    }
+    if (r.extents !== null && r.extents > RESOURCE_THRESHOLDS.extents) {
+      alerts.push(
+        `${row.name}: statev2.sqlite has ${r.extents.toLocaleString("en-US")} btrfs extents (> 200k) — offline VACUUM recommended`,
+      );
+    }
+    if (r.freeRamBytes < RESOURCE_THRESHOLDS.freeRamBytes) {
+      alerts.push(
+        `${row.name}: free/available RAM is ${formatGb(r.freeRamBytes)} (< 2 GB of ${formatGb(r.totalRamBytes)})`,
+      );
+    }
+    return {
+      cells: [
+        row.name,
+        row.osLabel,
+        String(r.cpuCores),
+        loadText,
+        rssText,
+        ramText,
+        dbText,
+        formatExtents(r.extents),
+        archiveText,
+        String(r.activeAgentProcesses),
+        flags.length === 0 ? "OK" : `WARN: ${flags.join(", ")}`,
+      ],
+      severity: flags.length === 0 ? "ok" : "warn",
+      alerts,
+    };
+  });
+
+  const rightAligned = new Set([2, 3, 4, 5, 6, 7, 8, 9]);
+  const widths = headers.map((header, index) =>
+    Math.max(header.length, ...rendered.map((item) => item.cells[index]!.length)),
+  );
+  const padCell = (value: string, index: number) =>
+    rightAligned.has(index) ? value.padStart(widths[index]!) : value.padEnd(widths[index]!);
+
+  const lines: string[] = [];
+  const title = "Fleet Resources";
+  lines.push("");
+  lines.push(color ? `${ANSI_BOLD}${title}${ANSI_RESET}` : title);
+  lines.push(headers.map((header, index) => padCell(header, index)).join("  "));
+  lines.push(widths.map((width) => "-".repeat(width)).join("  "));
+
+  for (const item of rendered) {
+    const line = item.cells.map((cell, index) => padCell(cell, index)).join("  ");
+    if (!color) {
+      lines.push(line);
+    } else if (item.severity === "error") {
+      lines.push(`${ANSI_RED}${line}${ANSI_RESET}`);
+    } else if (item.severity === "warn") {
+      lines.push(`${ANSI_YELLOW}${line}${ANSI_RESET}`);
+    } else {
+      lines.push(
+        item.cells
+          .map((cell, index) => {
+            const padded = padCell(cell, index);
+            return index === headers.length - 1 ? `${ANSI_GREEN}${padded}${ANSI_RESET}` : padded;
+          })
+          .join("  "),
+      );
+    }
+  }
+
+  const allAlerts = rendered.flatMap((item) => item.alerts);
+  if (allAlerts.length > 0) {
+    lines.push("");
+    lines.push(color ? `${ANSI_YELLOW}${ANSI_BOLD}Alerts:${ANSI_RESET}` : "Alerts:");
+    for (const alert of allAlerts) {
+      lines.push(`  ! ${alert}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+// Remote preflight + offline compact payload run on the target host over SSH.
+const COMPACT_HOST_SOURCE = `
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+const COMPACT_SQL = ${JSON.stringify(COMPACT_SQL)};
+
+class Refusal extends Error {
+  constructor(message, exitCode = 3) {
+    super(message);
+    this.exitCode = exitCode;
+  }
+}
+
+function requireState(condition, message, exitCode = 3) {
+  if (!condition) throw new Refusal(message, exitCode);
+}
+
+function psQuote(value) {
+  return "'" + String(value).replace(/['\\u2018\\u2019\\u201a\\u201b]/g, "$&$&") + "'";
+}
+
+function powershellArgs(script) {
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-EncodedCommand",
+    Buffer.from(
+      "$ErrorActionPreference='Stop'\\n$ProgressPreference='SilentlyContinue'\\n" + script,
+      "utf16le",
+    ).toString("base64"),
+  ];
+}
+
+function runSync(command, args, timeout = 30000) {
+  const res = NodeChildProcess.spawnSync(command, args, {
+    encoding: "utf8",
+    timeout,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  if (res.error) throw new Refusal(\`\${command} failed: \${res.error.message}\`, 1);
+  if (res.status !== 0) {
+    const detail = (res.stderr || res.stdout || "").trim();
+    throw new Refusal(\`\${command} exited \${res.status}\${detail ? \`: \${detail}\` : ""}\`, 1);
+  }
+  return (res.stdout || "").trim();
+}
+
+function readExtents(dbPath) {
+  if (process.platform !== "linux") return null;
+  for (const bin of ["filefrag", "/usr/sbin/filefrag", "/sbin/filefrag"]) {
+    const res = NodeChildProcess.spawnSync(bin, [dbPath], { encoding: "utf8", timeout: 15000 });
+    if (res.status === 0) {
+      const match = /(\\d+)\\s+extents?\\s+found/i.exec(res.stdout);
+      if (match) return Number.parseInt(match[1], 10);
+    }
+  }
+  return null;
+}
+
+function readDbSizes(dbPath) {
+  const stat = NodeFS.lstatSync(dbPath);
+  requireState(stat.isFile() && !stat.isSymbolicLink(), "statev2.sqlite must be a regular file.");
+  const dbBytes = stat.size;
+  let walBytes = 0;
+  try {
+    const walStat = NodeFS.lstatSync(\`\${dbPath}-wal\`);
+    if (walStat.isFile()) walBytes = walStat.size;
+  } catch {}
+  return { dbBytes, walBytes, totalDbBytes: dbBytes + walBytes };
+}
+
+function readFreeDiskBytes(dir) {
+  const fsStats = NodeFS.statfsSync(dir);
+  return Number(fsStats.bavail) * Number(fsStats.bsize);
+}
+
+function readSqliteVersion() {
+  const res = NodeChildProcess.spawnSync("sqlite3", ["--version"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  requireState(
+    !res.error && res.status === 0,
+    "sqlite3 CLI is not installed or not on PATH on this host; refusing to stop the service.",
+  );
+  return (res.stdout || "").trim().split(/\\s+/)[0] || "unknown";
+}
+
+function readServiceStatus(host) {
+  if (host.service.kind === "systemd") {
+    return runSync("systemctl", [
+      "--user",
+      "show",
+      host.service.unit,
+      "--property=ActiveState",
+      "--value",
+    ]);
+  }
+  return runSync(
+    "powershell.exe",
+    powershellArgs(\`(Get-ScheduledTask -TaskName \${psQuote(host.service.name)}).State.ToString()\`),
+  );
+}
+
+function readServiceState(host) {
+  const raw = NodeFS.readFileSync(NodePath.join(host.t3Home, "runtime", "service-state.json"), "utf8");
+  return JSON.parse(raw);
+}
+
+function readRuntime(host) {
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(host.t3Home, "userdata", "server-runtime.json"), "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function stopService(host, before) {
+  if (host.service.kind === "systemd") {
+    const fragment = runSync("systemctl", [
+      "--user",
+      "show",
+      host.service.unit,
+      "--property=FragmentPath",
+      "--value",
+    ]);
+    requireState(fragment === host.service.file, "systemd loaded a different service file.");
+    runSync("systemctl", ["--user", "stop", host.service.unit], 30000);
+  } else {
+    const script = \`
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = \${before.runtime.pid}"
+if (!$server) { throw 'Runtime PID not found' }
+if ($server.CreationDate -gt [datetime]\${psQuote(before.runtime.startedAt)}) {
+  throw 'Runtime PID was reused after its record was written'
+}
+$p = $server
+$seen = @{}
+$console = $null
+for ($i=0; $i -lt 32; $i++) {
+  if (!$p -or $seen.ContainsKey([string]$p.ProcessId)) { throw 'Broken process ancestry' }
+  $seen[[string]$p.ProcessId] = $true
+  if ($p.Name -ieq 'conhost.exe') { $console = $p; break }
+  $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)"
+  if ($parent -and $parent.CreationDate -gt $p.CreationDate) { throw 'Reused parent PID' }
+  $p = $parent
+}
+if (!$console -or !$console.CommandLine -or !$console.CommandLine.Contains(\${psQuote(host.service.file)})) {
+  throw 'No task-owned conhost ancestor'
+}
+$task = Get-ScheduledTask -TaskName \${psQuote(host.service.name)}
+if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments -or !$task.Actions[0].Arguments.Contains(\${psQuote(host.service.file)})) {
+  throw 'Task action does not name the configured service file'
+}
+$descendants = @($seen.Keys | ForEach-Object { [int]$_ })
+& taskkill.exe /PID $console.ProcessId /T /F
+if ($LASTEXITCODE -ne 0) { throw 'taskkill failed' }
+& schtasks.exe /end /tn \${psQuote(host.service.name)}
+if ($LASTEXITCODE -ne 0) { throw 'schtasks end failed' }
+foreach ($processId in $descendants) {
+  if (Get-Process -Id $processId -ErrorAction SilentlyContinue) { throw 'Service process remains alive' }
+}
+\`;
+    runSync("powershell.exe", powershellArgs(script), 30000);
+  }
+  const expectedStopped = host.os === "win32" ? "ready" : "inactive";
+  const status = readServiceStatus(host).toLowerCase();
+  requireState(status === expectedStopped, \`Service did not stop (state: \${status}); database was not touched.\`);
+  try {
+    process.kill(before.runtime.pid, 0);
+    throw new Refusal("Server PID is still alive; database was not touched.");
+  } catch (error) {
+    if (error instanceof Refusal) throw error;
+    if (error && error.code !== "ESRCH") throw error;
+  }
+}
+
+function startService(host) {
+  if (host.service.kind === "systemd") {
+    runSync("systemctl", ["--user", "daemon-reload"], 15000);
+    runSync("systemctl", ["--user", "start", host.service.unit], 30000);
+  } else {
+    runSync("schtasks.exe", ["/run", "/tn", host.service.name], 30000);
+  }
+}
+
+async function waitForRestart(host, before, expectedServerVersion) {
+  const deadline = Date.now() + 60000;
+  const expectedRunning = host.os === "win32" ? "running" : "active";
+  while (Date.now() < deadline) {
+    try {
+      const status = readServiceStatus(host).toLowerCase();
+      const rt = readRuntime(host);
+      if (
+        status === expectedRunning &&
+        rt &&
+        typeof rt.pid === "number" &&
+        rt.serverVersion === expectedServerVersion &&
+        (rt.pid !== before.runtime.pid || rt.startedAt !== before.runtime.startedAt)
+      ) {
+        return rt.pid;
+      }
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Refusal("Service did not report a restarted server PID within 60 seconds.", 1);
+}
+
+try {
+  const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
+  const { mode, host, before, expectedServerVersion } = payload;
+  const dbPath = NodePath.join(host.t3Home, "userdata", "statev2.sqlite");
+  requireState(NodeFS.existsSync(dbPath), \`Database not found at \${dbPath}.\`);
+
+  const state = readServiceState(host);
+  requireState(state.update?.status !== "pending", "A service update is pending; refusing compact.");
+  const status = readServiceStatus(host).toLowerCase();
+  requireState(
+    status === (host.os === "win32" ? "running" : "active"),
+    \`Service is not running (state: \${status}); refusing compact.\`,
+  );
+  requireState(
+    before.runtime && typeof before.runtime.pid === "number",
+    "Runtime PID is missing; refusing compact.",
+  );
+
+  const sqliteVersion = readSqliteVersion();
+  const beforeSizes = readDbSizes(dbPath);
+  const freeDiskBytes = readFreeDiskBytes(NodePath.dirname(dbPath));
+  const requiredDiskBytes = beforeSizes.totalDbBytes * 2;
+  requireState(
+    freeDiskBytes >= requiredDiskBytes,
+    \`Insufficient free disk space for VACUUM: have \${freeDiskBytes} bytes free, need >= 2x DB size (\${requiredDiskBytes} bytes).\`,
+  );
+  const beforeExtents = readExtents(dbPath);
+
+  if (mode === "preflight") {
+    console.log(
+      JSON.stringify({
+        dbPath,
+        dbBytes: beforeSizes.dbBytes,
+        walBytes: beforeSizes.walBytes,
+        totalDbBytes: beforeSizes.totalDbBytes,
+        freeDiskBytes,
+        requiredDiskBytes,
+        extents: beforeExtents,
+        sqliteVersion,
+      }),
+    );
+    process.exit(0);
+  }
+
+  const startedAt = Date.now();
+  stopService(host, before);
+
+  // Recheck sizes and free disk after a clean stop before mutating the database.
+  const stoppedSizes = readDbSizes(dbPath);
+  const stoppedFreeBytes = readFreeDiskBytes(NodePath.dirname(dbPath));
+  if (stoppedFreeBytes < stoppedSizes.totalDbBytes * 2) {
+    startService(host);
+    throw new Refusal(
+      \`Insufficient free disk space after stopping service: have \${stoppedFreeBytes} bytes free, need >= \${stoppedSizes.totalDbBytes * 2} bytes. Service was restarted.\`,
+    );
+  }
+
+  let compactError = null;
+  try {
+    // Runs SQLite VACUUM & optimize directly; never touches btrfs No_COW so checksums + zstd remain intact.
+    runSync("sqlite3", [dbPath, COMPACT_SQL], 30 * 60 * 1000);
+  } catch (error) {
+    compactError = error;
+  }
+
+  const afterSizes = readDbSizes(dbPath);
+  const afterExtents = readExtents(dbPath);
+
+  let restartError = null;
+  let newPid = -1;
+  try {
+    startService(host);
+    newPid = await waitForRestart(host, before, expectedServerVersion);
+  } catch (error) {
+    restartError = error;
+  }
+
+  if (compactError !== null) {
+    const compactMsg = compactError instanceof Error ? compactError.message : String(compactError);
+    const restartMsg =
+      restartError === null
+        ? \`Service was restarted (pid \${newPid}).\`
+        : \`Service restart also failed: \${restartError instanceof Error ? restartError.message : String(restartError)}\`;
+    throw new Refusal(\`sqlite3 compact failed: \${compactMsg}. \${restartMsg}\`, 1);
+  }
+  if (restartError !== null) {
+    throw restartError;
+  }
+
+  console.log(
+    JSON.stringify({
+      dbPath,
+      before: {
+        dbBytes: stoppedSizes.dbBytes,
+        walBytes: stoppedSizes.walBytes,
+        totalDbBytes: stoppedSizes.totalDbBytes,
+        extents: beforeExtents,
+      },
+      after: {
+        dbBytes: afterSizes.dbBytes,
+        walBytes: afterSizes.walBytes,
+        totalDbBytes: afterSizes.totalDbBytes,
+        extents: afterExtents,
+      },
+      oldPid: before.runtime.pid,
+      newPid,
+      durationMs: Date.now() - startedAt,
+    }),
+  );
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = error instanceof Refusal ? error.exitCode : 1;
+}
+`;
+
+export async function compactPreflight(host: Host, before: Snapshot): Promise<CompactPreflight> {
+  requireState(before.runtime !== null, "Host has no active server runtime; refusing compact.");
+  const output = await run(
+    "ssh",
+    remoteNodeArgs(host, {
+      mode: "preflight",
+      host,
+      before,
+      expectedServerVersion: releaseVersion(before.state.activeVersion),
+    }),
+    { input: COMPACT_HOST_SOURCE },
+  );
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) &&
+      typeof parsed.dbPath === "string" &&
+      typeof parsed.totalDbBytes === "number" &&
+      typeof parsed.freeDiskBytes === "number" &&
+      typeof parsed.sqliteVersion === "string",
+    "Invalid host compact preflight response.",
+  );
+  return parsed as unknown as CompactPreflight;
+}
+
+export async function compactHost(host: Host, before: Snapshot): Promise<CompactResult> {
+  requireState(before.runtime !== null, "Host has no active server runtime; refusing compact.");
+  const output = await run(
+    "ssh",
+    remoteNodeArgs(host, {
+      mode: "compact",
+      host,
+      before,
+      expectedServerVersion: releaseVersion(before.state.activeVersion),
+    }),
+    { input: COMPACT_HOST_SOURCE },
+  );
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) &&
+      record(parsed.before) &&
+      record(parsed.after) &&
+      typeof parsed.newPid === "number" &&
+      typeof parsed.durationMs === "number",
+    "Invalid host compact response.",
+  );
+  return parsed as unknown as CompactResult;
+}
+
+function formatDelta(before: number, after: number, formatter: (value: number) => string): string {
+  const diff = after - before;
+  const sign = diff > 0 ? "+" : "-";
+  const pct = before > 0 ? `${sign}${((Math.abs(diff) / before) * 100).toFixed(1)}%` : "0.0%";
+  return `${sign}${formatter(Math.abs(diff))} (${pct})`;
+}
+
+export function formatCompactReport(hostName: string, result: CompactResult): string {
+  const lines = [
+    `[${hostName}] compact complete (service restarted, pid ${result.oldPid} -> ${result.newPid})`,
+    `  DB size:  ${formatBytes(result.before.totalDbBytes)} (${formatBytes(result.before.dbBytes)} + ${formatBytes(result.before.walBytes)} WAL) -> ${formatBytes(result.after.totalDbBytes)} (${formatBytes(result.after.dbBytes)} + ${formatBytes(result.after.walBytes)} WAL)  [${formatDelta(result.before.totalDbBytes, result.after.totalDbBytes, formatBytes)}]`,
+  ];
+  if (result.before.extents !== null || result.after.extents !== null) {
+    const beforeExt = result.before.extents;
+    const afterExt = result.after.extents;
+    const extDelta =
+      beforeExt !== null && afterExt !== null
+        ? `  [${formatDelta(beforeExt, afterExt, (n) => Math.round(n).toLocaleString("en-US"))}]`
+        : "";
+    lines.push(
+      `  Extents:  ${beforeExt === null ? "n/a" : beforeExt.toLocaleString("en-US")} -> ${afterExt === null ? "n/a" : afterExt.toLocaleString("en-US")}${extDelta}`,
+    );
+  } else {
+    lines.push("  Extents:  n/a");
+  }
+  lines.push(`  Duration: ${(result.durationMs / 1000).toFixed(1)}s`);
+  return lines.join("\n");
+}

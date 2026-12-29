@@ -1,10 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Watches each environment's active sessions, runs queued updates once their
- * target settles idle, and keeps the desktop app's update gate informed.
- * Rechecks on an interval and whenever the window wakes, refocuses, or comes
- * back online. Renders nothing. Fork add-on: maintenance queue.
- *
- * @module maintenance-queue/MaintenanceQueueCoordinator
+ * Watches active sessions, runs queued updates once idle, and updates the desktop
+ * app's update gate on an interval and window wake/focus/online events. Fork add-on.
  */
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -36,9 +33,11 @@ function EnvironmentActivityWatcher({
   readonly connected: boolean;
 }) {
   const busyThreads = useAtomValue(busyThreadInstancesAtom(environmentId));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes reactive busy-thread snapshots into the external maintenance-queue activity store
   useEffect(() => {
     recordBusyThreads(environmentId, busyThreads);
   }, [environmentId, busyThreads]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the external maintenance-queue activity store synced with environment connection status
   useEffect(() => {
     recordConnected(environmentId, connected);
   }, [environmentId, connected]);
@@ -64,6 +63,7 @@ function notifyLongDesktopHold(now: number): void {
 }
 
 function useMaintenanceQueueChecks(): void {
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages window listeners, polling interval, and desktop update-gate bridge subscriptions while mounted
   useEffect(() => {
     watchDesktopUpdateGate();
     const bridge = window.desktopBridge;

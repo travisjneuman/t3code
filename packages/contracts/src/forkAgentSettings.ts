@@ -129,6 +129,7 @@ export const AgentSettingsFields = {
   agentMainReservePercent: AgentMainReservePercent.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MAIN_RESERVE_PERCENT)),
   ),
+  workerQuotaFailoverEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   agentMaxParallelWorkers: PersistedParallelWorkers.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_PARALLEL_WORKERS)),
   ),
@@ -137,6 +138,12 @@ export const AgentSettingsFields = {
   ),
   agentReadOnlyReviewers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   fleetWorkerRoutingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))), // Fork add-on(fleet-worker-routing)
+  fleetWorkerPreferredHosts: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ), // Fork add-on(fleet-worker-routing)
+  fleetWorkerAvoidHosts: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ), // Fork add-on(fleet-worker-routing)
   agentReviewRounds: AgentReviewRounds.pipe(
     Schema.withDecodingDefault(Effect.succeed("agent" as const)),
   ),
@@ -173,10 +180,13 @@ export const AgentSettingsOptionalFields = {
   agentResearchWorkerModelSelection: Schema.optionalKey(NullableModelSelection),
   agentWorkerBalanceModels: Schema.optionalKey(Schema.Array(ModelSelection)),
   agentMainReservePercent: Schema.optionalKey(AgentMainReservePercent),
+  workerQuotaFailoverEnabled: Schema.optionalKey(Schema.Boolean),
   agentMaxParallelWorkers: Schema.optionalKey(PersistedParallelWorkers),
   agentMaxDelegationDepth: Schema.optionalKey(AgentMaxDelegationDepth),
   agentReadOnlyReviewers: Schema.optionalKey(Schema.Boolean),
   fleetWorkerRoutingEnabled: Schema.optionalKey(Schema.Boolean), // Fork add-on(fleet-worker-routing)
+  fleetWorkerPreferredHosts: Schema.optionalKey(Schema.Array(Schema.String)), // Fork add-on(fleet-worker-routing)
+  fleetWorkerAvoidHosts: Schema.optionalKey(Schema.Array(Schema.String)), // Fork add-on(fleet-worker-routing)
   agentReviewRounds: Schema.optionalKey(AgentReviewRounds),
   agentOrchestratorOwnsGit: Schema.optionalKey(Schema.Boolean),
   agentVerification: Schema.optionalKey(AgentVerification),
@@ -236,10 +246,13 @@ export const AGENT_PROJECT_SCOPED_SETTING_KEYS = [
   "agentResearchWorkerModelSelection",
   "agentWorkerBalanceModels",
   "agentMainReservePercent",
+  "workerQuotaFailoverEnabled",
   "agentMaxParallelWorkers",
   "agentMaxDelegationDepth",
   "agentReadOnlyReviewers",
   "fleetWorkerRoutingEnabled", // Fork add-on(fleet-worker-routing)
+  "fleetWorkerPreferredHosts", // Fork add-on(fleet-worker-routing)
+  "fleetWorkerAvoidHosts", // Fork add-on(fleet-worker-routing)
   "agentReviewRounds",
   "agentOrchestratorOwnsGit",
   "agentVerification",
@@ -554,7 +567,7 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
       : null,
     // Fork add-on(fleet-worker-routing)
     settings.fleetWorkerRoutingEnabled
-      ? "- Fleet worker routing is on: when this host is busy, read-only or advisory delegate_task results may recommend an idle linked peer environment."
+      ? "- Fleet worker routing is on: when this host is busy or avoided, read-only or advisory delegate_task results may recommend an idle preferred linked peer environment."
       : null,
     "- Workers are single-use. Each review round is a new delegate_task with the original brief, your findings, and any open objections, plus a new clientRequestId. Never message a child thread to continue it.",
     settings.agentReviewRounds === "once"

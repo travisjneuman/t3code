@@ -1,13 +1,6 @@
 /**
- * Save to notes. "Save full copy" writes the thread's prompts and final
- * answers, without tool output, to one Markdown file in the saved-threads
- * folder; saving the same thread again rewrites that file. "Save summary"
- * sends the thread's own agent one message asking it to write a summary note
- * into the notes folder, filed by that folder's own instructions, so the
- * folder's rules decide where it goes. Both folders are server settings.
- * Fork add-on; see docs/user/save-and-export-threads.md#save-a-thread-to-your-notes.
- *
- * @module save-to-notes/SaveToNotes
+ * Save to notes: writes a thread's prompts and final answers to savedThreadsDirectory,
+ * or asks the thread's agent to file a summary note in notesDirectory. Fork add-on.
  */
 import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -209,35 +202,37 @@ const make = Effect.gen(function* () {
   const shellEnvironmentCache = new Map<string, string>();
 
   /** The setting as an existing absolute folder, or an error naming where to set it. */
-  const folderSetting = (key: "notesDirectory" | "savedThreadsDirectory", label: string) =>
-    Effect.gen(function* () {
-      const current = yield* settings.getSettings.pipe(
-        Effect.mapError(failed("Settings could not be read.")),
-      );
-      const raw = current[key].trim();
-      if (raw.length === 0) {
-        return yield* new SaveToNotesError({
-          message: `Set the ${label} first (${SETTINGS_PATH}).`,
-        });
-      }
-      const { expanded, unset } = yield* expandEnvironmentReferences(raw, shellEnvironmentCache);
-      if (unset.length > 0) {
-        return yield* new SaveToNotesError({
-          message: `The ${label} uses ${unset.map((name) => `\${${name}}`).join(", ")}, which this machine does not set.`,
-        });
-      }
-      const folder = path.normalize(expandHomePath(expanded, yield* HostProcess.HomeDirectory));
-      if (!path.isAbsolute(folder)) {
-        return yield* new SaveToNotesError({
-          message: `The ${label} must be a full path, like ~/notes or \${NOTES_ROOT}/notes.`,
-        });
-      }
-      const stat = yield* fileSystem.stat(folder).pipe(Effect.option);
-      if (Option.isNone(stat) || stat.value.type !== "Directory") {
-        return yield* new SaveToNotesError({ message: `The ${label} ${folder} does not exist.` });
-      }
-      return folder;
-    });
+  const folderSetting = Effect.fn("SaveToNotes.folderSetting")(function* (
+    key: "notesDirectory" | "savedThreadsDirectory",
+    label: string,
+  ) {
+    const current = yield* settings.getSettings.pipe(
+      Effect.mapError(failed("Settings could not be read.")),
+    );
+    const raw = current[key].trim();
+    if (raw.length === 0) {
+      return yield* new SaveToNotesError({
+        message: `Set the ${label} first (${SETTINGS_PATH}).`,
+      });
+    }
+    const { expanded, unset } = yield* expandEnvironmentReferences(raw, shellEnvironmentCache);
+    if (unset.length > 0) {
+      return yield* new SaveToNotesError({
+        message: `The ${label} uses ${unset.map((name) => `\${${name}}`).join(", ")}, which this machine does not set.`,
+      });
+    }
+    const folder = path.normalize(expandHomePath(expanded, yield* HostProcess.HomeDirectory));
+    if (!path.isAbsolute(folder)) {
+      return yield* new SaveToNotesError({
+        message: `The ${label} must be a full path, like ~/notes or \${NOTES_ROOT}/notes.`,
+      });
+    }
+    const stat = yield* fileSystem.stat(folder).pipe(Effect.option);
+    if (Option.isNone(stat) || stat.value.type !== "Directory") {
+      return yield* new SaveToNotesError({ message: `The ${label} ${folder} does not exist.` });
+    }
+    return folder;
+  });
 
   const readThread = (threadId: SaveToNotesInput["threadId"]) =>
     threadManagement
@@ -273,9 +268,7 @@ const make = Effect.gen(function* () {
   ) {
     const folder = yield* folderSetting("notesDirectory", "notes folder");
     const projection = yield* readThread(input.threadId);
-    const id = yield* crypto
-      .uuidV4()
-      .pipe(Effect.mapError(failed("Could not ask for a summary.")));
+    const id = yield* crypto.uuidV4().pipe(Effect.mapError(failed("Could not ask for a summary.")));
     const active = projection.runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status));
     const text = [
       "Save a summary of this conversation to my notes.",

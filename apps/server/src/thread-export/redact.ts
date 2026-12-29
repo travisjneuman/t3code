@@ -1,11 +1,6 @@
 /**
- * What a thread export leaves out of the persisted projection: answers given
- * to provider auth-refresh requests, and inline binary payloads (data URLs or
- * long base64 runs) inside tool-call inputs and outputs, which become a short
- * placeholder. Everything else is exported as stored. Fork add-on: thread
- * export.
- *
- * @module thread-export/redact
+ * Redacts auth-refresh answers and inline binary payloads (data URLs / long base64)
+ * from exported thread projections; everything else stays verbatim. Fork add-on.
  */
 import type {
   OrchestrationV2RuntimeRequest,

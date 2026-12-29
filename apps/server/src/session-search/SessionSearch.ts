@@ -1,14 +1,10 @@
 /**
- * Search over sessions from agents running outside T3: streams each recent
- * transcript through its store's own parser (external-sessions/*Source.ts)
- * and returns the newest sessions with a user or assistant message containing
- * the query. Never writes to another app's files and keeps no index. T3's own
- * threads are searched by ThreadSearch. Fork add-on; see
- * docs/internals/session-search.md.
- *
+ * Read-only search over external agent transcripts without an index; T3's own
+ * threads are searched by ThreadSearch. Fork add-on; see docs/internals/session-search.md.
  * @module session-search/SessionSearch
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path checks for excluded roots and basename UUID matching.
 import * as NodePath from "node:path";
 
 import {
@@ -18,7 +14,9 @@ import {
   type SessionSearchResult,
   type SessionSearchSnippet,
 } from "@t3tools/contracts/forkExports";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -72,7 +70,7 @@ const make = Effect.gen(function* () {
     makeCodexSource(),
     makeGrokSource(),
     makePiSource(),
-    makeAntigravitySource(),
+    makeAntigravitySource({ skipUsageLookup: true }),
     makeOpenCodeSource({ stateDir: config.stateDir }),
     makeCopilotSource(),
     makeOpenBotSource({ stateDir: config.stateDir }),
@@ -87,108 +85,111 @@ const make = Effect.gen(function* () {
 
   let cached: { readonly at: number; readonly candidates: Candidates } | null = null;
   const candidates = Effect.gen(function* () {
-    if (cached !== null && Date.now() - cached.at < CANDIDATES_TTL_MS) return cached.candidates;
-    const fresh = yield* provide(listCandidates(sources, Date.now() - WINDOW_MS));
-    cached = { at: Date.now(), candidates: fresh };
+    const now = yield* Clock.currentTimeMillis;
+    if (cached !== null && now - cached.at < CANDIDATES_TTL_MS) return cached.candidates;
+    const fresh = yield* provide(listCandidates(sources, now - WINDOW_MS));
+    cached = { at: yield* Clock.currentTimeMillis, candidates: fresh };
     return fresh;
   });
 
-  const search: SessionSearch["Service"]["search"] = (input) =>
-    Effect.gen(function* () {
-      const limit = input.limit ?? SESSION_SEARCH_MAX_RESULTS;
-      const matcher = makeMatcher(input.query);
-      const deadline = Date.now() + TIME_BUDGET_MS;
-      const since = Date.now() - WINDOW_MS;
-      const owned = yield* externalSessions.ownedSessionIds;
-      const { transcripts, summaries } = yield* candidates;
-      const hits: Array<{ readonly hit: SessionSearchHit; readonly updatedAtMs: number }> = [];
-      let complete = true;
+  const search: SessionSearch["Service"]["search"] = Effect.fn("SessionSearch.search")(function* (
+    input: SessionSearchInput,
+  ) {
+    const limit = input.limit ?? SESSION_SEARCH_MAX_RESULTS;
+    const matcher = makeMatcher(input.query);
+    const startedAt = yield* Clock.currentTimeMillis;
+    const deadline = startedAt + TIME_BUDGET_MS;
+    const since = startedAt - WINDOW_MS;
+    const owned = yield* externalSessions.ownedSessionIds;
+    const { transcripts, summaries } = yield* candidates;
+    const hits: Array<{ readonly hit: SessionSearchHit; readonly updatedAtMs: number }> = [];
+    let complete = true;
 
-      // A path naming an owned session id is not worth reading.
-      const ownedPath = (path: string) => {
-        const name = NodePath.basename(path);
-        return (
-          owned.has(path) ||
-          owned.has(name) ||
-          (name.match(UUID) ?? []).some((id) => owned.has(id.toLowerCase()) || owned.has(id))
-        );
-      };
-      const listable = (info: ExternalSessionInfo, path: string) => {
-        const cwd = info.cwd;
-        return (
-          info.updatedAtMs >= since &&
-          !owned.has(info.id) &&
-          !owned.has(path) &&
-          !(cwd !== null && excludedRoots.some((root) => isUnder(cwd, root)))
-        );
-      };
-      const addHit = (
-        source: ExternalSessionSource,
-        info: ExternalSessionInfo,
-        snippet: SessionSearchSnippet,
-      ) =>
-        hits.push({
-          hit: {
-            key: `${source.driver}:${info.id}`,
-            driver: source.driver,
-            origin: info.origin,
-            title: info.title,
-            cwd: info.cwd,
-            updatedAt: new Date(info.updatedAtMs).toISOString(),
-            snippet,
-          },
-          updatedAtMs: info.updatedAtMs,
-        });
-
-      // Newest first, so once `limit` sessions match, every file not yet
-      // started is older than all of them and can be left unread.
-      yield* Effect.forEach(
-        transcripts,
-        (candidate) =>
-          Effect.gen(function* () {
-            if (hits.length >= limit || ownedPath(candidate.path)) return;
-            if (Date.now() > deadline) {
-              complete = false;
-              return;
-            }
-            const outcome = yield* provide(
-              scanTranscript(
-                candidate.transcript,
-                candidate.source.createParser(),
-                matcher,
-                transcriptLayout(candidate.source.driver),
-                deadline,
-              ),
-            );
-            if (outcome === "timeout") complete = false;
-            if (outcome === "timeout" || outcome === "none") return;
-            const summary = yield* provide(candidate.source.summarize(candidate.path));
-            const info = summary === "hidden" ? undefined : summary[0];
-            if (info === undefined || !listable(info, candidate.path)) return;
-            const { message, match } = outcome;
-            const source = message.role === "user" ? "user" : "assistant";
-            addHit(candidate.source, info, cutSnippet(message.text, match, source));
-          }),
-        { concurrency: SCAN_CONCURRENCY, discard: true },
+    // A path naming an owned session id is not worth reading.
+    const ownedPath = (path: string) => {
+      const name = NodePath.basename(path);
+      return (
+        owned.has(path) ||
+        owned.has(name) ||
+        (name.match(UUID) ?? []).some((id) => owned.has(id.toLowerCase()) || owned.has(id))
       );
+    };
+    const listable = (info: ExternalSessionInfo, path: string) => {
+      const cwd = info.cwd;
+      return (
+        info.updatedAtMs >= since &&
+        !owned.has(info.id) &&
+        !owned.has(path) &&
+        !(cwd !== null && excludedRoots.some((root) => isUnder(cwd, root)))
+      );
+    };
+    const addHit = (
+      source: ExternalSessionSource,
+      info: ExternalSessionInfo,
+      snippet: SessionSearchSnippet,
+    ) =>
+      hits.push({
+        hit: {
+          key: `${source.driver}:${info.id}`,
+          driver: source.driver,
+          origin: info.origin,
+          title: info.title,
+          cwd: info.cwd,
+          updatedAt: DateTime.formatIso(DateTime.makeUnsafe(info.updatedAtMs)),
+          snippet,
+        },
+        updatedAtMs: info.updatedAtMs,
+      });
 
-      // Stores without readable transcripts match on their titles only.
-      for (const candidate of summaries) {
-        const summary = yield* provide(candidate.source.summarize(candidate.path));
-        if (summary === "hidden") continue;
-        for (const info of summary) {
-          const match = matcher.find(info.title);
-          if (match === null || !listable(info, candidate.path)) continue;
-          addHit(candidate.source, info, cutSnippet(info.title, match, "title"));
-        }
+    // Newest first, so once `limit` sessions match, every file not yet
+    // started is older than all of them and can be left unread.
+    yield* Effect.forEach(
+      transcripts,
+      (candidate) =>
+        Effect.gen(function* () {
+          if (hits.length >= limit || ownedPath(candidate.path)) return;
+          if ((yield* Clock.currentTimeMillis) > deadline) {
+            complete = false;
+            return;
+          }
+          const outcome = yield* provide(
+            scanTranscript(
+              candidate.transcript,
+              candidate.source.createParser(),
+              matcher,
+              transcriptLayout(candidate.source.driver),
+              deadline,
+            ),
+          );
+          if (outcome === "timeout") complete = false;
+          if (outcome === "timeout" || outcome === "none") return;
+          const summary = yield* provide(candidate.source.summarize(candidate.path));
+          const info = summary === "hidden" ? undefined : summary[0];
+          if (info === undefined || !listable(info, candidate.path)) return;
+          const { message, match } = outcome;
+          const source = message.role === "user" ? "user" : "assistant";
+          addHit(candidate.source, info, cutSnippet(message.text, match, source));
+        }),
+      { concurrency: SCAN_CONCURRENCY, discard: true },
+    );
+
+    // Stores without readable transcripts match on their titles only.
+    for (const candidate of summaries) {
+      const summary = yield* provide(candidate.source.summarize(candidate.path));
+      if (summary === "hidden") continue;
+      for (const info of summary) {
+        const match = matcher.find(info.title);
+        if (match === null || !listable(info, candidate.path)) continue;
+        addHit(candidate.source, info, cutSnippet(info.title, match, "title"));
       }
+    }
 
-      const sessions = hits
-        .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
-        .slice(0, limit)
-        .map(({ hit }) => hit);
-      return { sessions, complete };
-    });
+    const sessions = hits
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      .slice(0, limit)
+      .map(({ hit }) => hit);
+    return { sessions, complete };
+  });
 
   return SessionSearch.of({ search });
 });

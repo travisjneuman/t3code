@@ -1,7 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * "Other Agents" group under the sidebar's thread search results: sessions
- * from Claude Code, Codex, Grok, Pi, and Antigravity whose messages match the
- * query. Opening one shows it on the external session route. Fork add-on.
+ * "Other Agents" group under sidebar thread search results for external sessions.
+ * Fork add-on.
  */
 import type { SessionSearchSnippet } from "@t3tools/contracts/forkExports";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
@@ -13,6 +13,7 @@ import { mSource } from "gt-react";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
 import { useSidebar } from "../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { externalSessionTitle } from "../external-sessions/atoms";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { formatProviderDriverKindLabel } from "../providerModels";
@@ -83,18 +84,26 @@ export function SessionSearchResults(props: { query: string }) {
           onClick={() => setExpanded((value) => !value)}
           title={failedHosts ?? undefined}
           accessory={
-            status === null ? null : (
-              <span
-                role="status"
-                title={
-                  search.isPending
-                    ? undefined
-                    : "The search hit its time limit; older sessions may be missing."
-                }
-                className="shrink-0 text-3xs text-sidebar-muted-foreground/60"
-              >
+            status === null ? null : search.isPending ? (
+              <span role="status" className="shrink-0 text-3xs text-sidebar-muted-foreground/60">
                 {status}
               </span>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      role="status"
+                      className="shrink-0 text-3xs text-sidebar-muted-foreground/60"
+                    >
+                      {status}
+                    </span>
+                  }
+                />
+                <TooltipPopup side="top">
+                  The search hit its time limit; older sessions may be missing.
+                </TooltipPopup>
+              </Tooltip>
             )
           }
         >

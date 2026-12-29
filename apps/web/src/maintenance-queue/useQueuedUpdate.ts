@@ -1,8 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Busy provider/server updates are queued and return interruption so callers skip them.
- * Desktop restarts are held in the main process; see ./desktopGate.
- * Fork add-on: maintenance queue.
- * @module maintenance-queue/useQueuedUpdate
+ * Desktop restarts are held in the main process; see ./desktopGate. Fork add-on.
  */
 import {
   type AtomCommand,
@@ -14,7 +13,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts/forkExports";
 import type { ServerProviderUpdateInput, ServerSelfUpdateInput } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { machineProviderFailure } from "../components/sidebar/updateEverything.logic";
 import { useStableCallback } from "../hooks/useStableCallback";

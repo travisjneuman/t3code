@@ -15,9 +15,44 @@ export const MAX_THREAD_RETENTION_DAYS = 365;
 export const DEFAULT_THREAD_RETENTION_DAYS = 7;
 
 export const PRUNED_WORKER_TOOL_OUTPUT_MARKER = "[output pruned by thread retention]";
+export const COLD_ARCHIVE_PREFIX = "[cold-archive:";
+
+export type ColdArchiveCodec = "zstd" | "gzip";
+
+export interface ColdArchiveMarker {
+  readonly codec: ColdArchiveCodec;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly json?: boolean;
+}
+
+const COLD_ARCHIVE_MARKER_PATTERN =
+  /^\[cold-archive:(zstd|gzip):([0-9a-f]{64}):(\d+)(?::(json))?\]$/;
+
+export function formatColdArchiveMarker(marker: ColdArchiveMarker): string {
+  const suffix = marker.json === true ? ":json]" : "]";
+  return `${COLD_ARCHIVE_PREFIX}${marker.codec}:${marker.sha256}:${marker.bytes}${suffix}`;
+}
+
+export function parseColdArchiveMarker(value: unknown): ColdArchiveMarker | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith(COLD_ARCHIVE_PREFIX)) return null;
+  const match = COLD_ARCHIVE_MARKER_PATTERN.exec(trimmed);
+  if (match === null) return null;
+  const codec: ColdArchiveCodec = match[1] === "zstd" ? "zstd" : "gzip";
+  const sha256 = match[2]!;
+  const bytes = Number(match[3]);
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return null;
+  return match[4] === "json" ? { codec, sha256, bytes, json: true } : { codec, sha256, bytes };
+}
+
+export const isColdArchivedWorkerToolOutput = (value: unknown): boolean =>
+  parseColdArchiveMarker(value) !== null;
 
 export const isPrunedWorkerToolOutput = (value: unknown): boolean =>
-  typeof value === "string" && value.trim() === PRUNED_WORKER_TOOL_OUTPUT_MARKER;
+  (typeof value === "string" && value.trim() === PRUNED_WORKER_TOOL_OUTPUT_MARKER) ||
+  isColdArchivedWorkerToolOutput(value);
 
 export const ThreadRetentionDays = Schema.Int.check(
   Schema.isBetween({ minimum: MIN_THREAD_RETENTION_DAYS, maximum: MAX_THREAD_RETENTION_DAYS }),

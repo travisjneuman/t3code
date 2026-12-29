@@ -1,12 +1,11 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Settings rows for Save to notes: the notes folder a summary is filed into,
- * and the folder full copies are written to. Both are paths on the server's
- * machine. Rendered in Settings → Threads.
+ * Settings rows for Save to notes (server-side paths rendered in Settings -> Threads).
  * Fork add-on: save to notes.
  */
 import type { ScopedSettingsPatch } from "../components/settings/scopedSettings";
 import { SettingResetButton, SettingsRow } from "../components/settings/settingsLayout";
-import { searchableSetting } from "../components/settings/settingsSearch";
+import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
   useScopedSettings,
   useScopedSettingsMixed,
@@ -42,6 +41,7 @@ const ROWS: ReadonlyArray<FolderRowProps> = [
 ];
 
 function FolderRow({ settingKey, searchId, label, description, patch }: FolderRowProps) {
+  const searchableSetting = useSearchableSetting();
   const value = useScopedSettings((settings) => settings[settingKey]);
   const mixed = useScopedSettingsMixed([settingKey]);
   const updateSettings = useUpdateScopedSettings();

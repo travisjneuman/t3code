@@ -54,7 +54,11 @@ export class MaintenanceQueue extends Context.Service<
 
 const failed = (message: string) => () => new MaintenanceQueueError({ message });
 
-const shortHostName = (host: string) => host.toLowerCase().replace(/^\[|\]$/g, "").split(".")[0];
+const shortHostName = (host: string) =>
+  host
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .split(".")[0];
 
 /**
  * Updating this server interrupts a Hermes Agent only when it runs here or calls back into this
@@ -62,7 +66,9 @@ const shortHostName = (host: string) => host.toLowerCase().replace(/^\[|\]$/g, "
  */
 function hermesDependsOnThisServer(settings: HermesSettings): boolean {
   if (settings.t3Tools) return true;
-  const host = URL.parse(settings.apiUrl)?.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = URL.parse(settings.apiUrl)
+    ?.hostname.toLowerCase()
+    .replace(/^\[|\]$/g, "");
   if (host === undefined || isLoopbackHost(host)) return true;
   if (shortHostName(host) === shortHostName(NodeOS.hostname())) return true;
   return Object.values(NodeOS.networkInterfaces()).some((addresses) =>
@@ -92,13 +98,11 @@ const make = Effect.gen(function* () {
           activeAgents: agents,
         };
       }),
-      Effect.catch(() =>
-        Effect.succeed<MaintenanceHermesStatus>({
-          instanceId,
-          state: "unknown",
-          activeAgents: null,
-        }),
-      ),
+      Effect.orElseSucceed((): MaintenanceHermesStatus => ({
+        instanceId,
+        state: "unknown",
+        activeAgents: null,
+      })),
     );
 
   const status = Effect.gen(function* () {

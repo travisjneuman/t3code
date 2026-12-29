@@ -3225,11 +3225,14 @@ const make = Effect.gen(function* () {
         yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
         const refs = ownedRefs.filter((ref) => {
           const ordinalStart = ref.lastIndexOf("/") + 1;
+          const leaf = ref.slice(ordinalStart); // Fork add-on(serve-efficiency)
           return (
             prefixes.has(ref.slice(0, ordinalStart)) &&
-            (/^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart)) ||
+            (/^(0|[1-9]\d*)$/.test(leaf) || // Fork add-on(serve-efficiency)
               (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                /^[1-9]\d*-(?:refused-)?start$/.test(ref.slice(ordinalStart))))
+                // Fork add-on(serve-efficiency): also clean per-request `ordinal/pre-rewind-*` safety refs.
+                (/^[1-9]\d*-(?:refused-)?start$/.test(leaf) || // Fork add-on(serve-efficiency)
+                  /^pre-rewind-[0-9A-Za-z_-]+$/.test(leaf)))) // Fork add-on(serve-efficiency)
           );
         });
         if (refs.length > 0) {

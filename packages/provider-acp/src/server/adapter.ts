@@ -279,6 +279,8 @@ const ACP_TEXT_FLUSH_INTERVAL: Duration.Input = "50 millis";
 // Subagent messages are stored as finished, so they skip the server's paragraph
 // throttle and every snapshot is persisted. Match that throttle's 400 ms cadence.
 const ACP_SUBAGENT_TEXT_FLUSH_INTERVAL: Duration.Input = "400 millis";
+// Fork add-on(serve-efficiency): coalesce ACP v2 terminal output snapshots after the first chunk.
+const ACP_AGENT_TERMINAL_FLUSH_INTERVAL_MS = 400; // Fork add-on(serve-efficiency)
 
 // Output of the running prompt. Session metadata and unknown updates do not reset its timeout.
 const ACP_PROMPT_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
@@ -2140,6 +2142,21 @@ interface ActiveAcpTurn {
   readonly liveCommandRows: Map<string, "stored" | "streaming">;
   /** Characters of tool output that arrived since the tool's row was stored; see `holdsOutput`. */
   readonly heldOutput: Map<string, number>;
+  // Fork add-on(serve-efficiency): per-terminal snapshot coalescing state for ACP v2 terminal output chunks.
+  readonly agentTerminalSnapshots: Map<
+    // Fork add-on(serve-efficiency)
+    string, // Fork add-on(serve-efficiency)
+    {
+      // Fork add-on(serve-efficiency)
+      lastOutputEmittedAt: number | null; // Fork add-on(serve-efficiency)
+      pending: {
+        // Fork add-on(serve-efficiency)
+        readonly terminalId: string; // Fork add-on(serve-efficiency)
+        readonly toolCallIds: Set<string>; // Fork add-on(serve-efficiency)
+      } | null; // Fork add-on(serve-efficiency)
+      flushFiber: Fiber.Fiber<void, never> | undefined; // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+  >; // Fork add-on(serve-efficiency)
   readonly subagents: Map<string, ActiveAcpSubagent>;
   readonly subagentsBySessionId: Map<string, ActiveAcpSubagent>;
   readonly pendingSubagentNotifications: Map<string, Array<EffectAcpSchema.SessionNotification>>;
@@ -7097,6 +7114,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return;
           }
           context.heldOutput.delete(toolCall.toolCallId);
+          // Fork add-on(serve-efficiency): clear coalesced terminal pending flag once this tool row is emitted.
+          for (const state of context.agentTerminalSnapshots.values()) {
+            // Fork add-on(serve-efficiency)
+            state.pending?.toolCallIds.delete(toolCall.toolCallId); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
           const status =
             stoppedStatus ??
             (flavor.isCancelledToolCall === undefined
@@ -8036,11 +8058,122 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) => Effect.Effect<boolean> = () => Effect.succeed(false);
 
         // Later readers need only the command and exit status of an ended terminal.
+        // Fork add-on(serve-efficiency): track released terminal buffers so a dropped buffer is never projected.
+        const releasedAgentTerminalOutputs = new Set<string>(); // Fork add-on(serve-efficiency)
         const releaseAgentTerminalOutput = (terminalKey: string) => {
           const terminal = agentTerminalsById.get(terminalKey);
-          if (terminal === undefined || terminal.outputBytes === 0) return;
+          if (terminal === undefined) return; // Fork add-on(serve-efficiency)
+          releasedAgentTerminalOutputs.add(terminalKey); // Fork add-on(serve-efficiency)
+          if (terminal.outputBytes === 0) return; // Fork add-on(serve-efficiency)
           agentTerminalsById.set(terminalKey, { ...terminal, output: "", outputBytes: 0 });
         };
+
+        // Fork add-on(serve-efficiency): project a terminal's current buffered output onto a tool row.
+        const emitAgentTerminalTool = Effect.fnUntraced(function* (
+          // Fork add-on(serve-efficiency)
+          context: ActiveAcpTurn, // Fork add-on(serve-efficiency)
+          terminal: AcpAgentTerminalState, // Fork add-on(serve-efficiency)
+          toolCallId: string, // Fork add-on(serve-efficiency)
+          linked: boolean, // Fork add-on(serve-efficiency)
+          forcePersist: boolean, // Fork add-on(serve-efficiency)
+        ) {
+          // Fork add-on(serve-efficiency)
+          const status = // Fork add-on(serve-efficiency)
+            terminal.exitStatus === undefined // Fork add-on(serve-efficiency)
+              ? ("inProgress" as const) // Fork add-on(serve-efficiency)
+              : terminal.exitStatus.exitCode === 0 // Fork add-on(serve-efficiency)
+                ? ("completed" as const) // Fork add-on(serve-efficiency)
+                : ("failed" as const); // Fork add-on(serve-efficiency)
+          const existing = context.tools.get(toolCallId); // Fork add-on(serve-efficiency)
+          if (forcePersist) {
+            // Fork add-on(serve-efficiency)
+            context.toolUpdatesSkipped.set(toolCallId, TOOL_UPDATE_PERSIST_EVERY); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+          const seeded: AcpToolCallState = // Fork add-on(serve-efficiency)
+            existing ?? // Fork add-on(serve-efficiency)
+            ({
+              // Fork add-on(serve-efficiency)
+              toolCallId, // Fork add-on(serve-efficiency)
+              kind: "execute", // Fork add-on(serve-efficiency)
+              title: terminal.command ?? "Terminal", // Fork add-on(serve-efficiency)
+              status, // Fork add-on(serve-efficiency)
+              ...(terminal.command === undefined ? {} : { command: terminal.command }), // Fork add-on(serve-efficiency)
+              data: { toolCallId }, // Fork add-on(serve-efficiency)
+            } satisfies AcpToolCallState); // Fork add-on(serve-efficiency)
+          yield* emitTool(
+            // Fork add-on(serve-efficiency)
+            context, // Fork add-on(serve-efficiency)
+            setToolOutputText(
+              // Fork add-on(serve-efficiency)
+              {
+                // Fork add-on(serve-efficiency)
+                ...seeded, // Fork add-on(serve-efficiency)
+                // An agent-reported tool owns its status; terminal state only drives the synthetic one.
+                status: (linked ? existing?.status : undefined) ?? status, // Fork add-on(serve-efficiency)
+                ...(terminal.command === undefined ? {} : { command: terminal.command }), // Fork add-on(serve-efficiency)
+              }, // Fork add-on(serve-efficiency)
+              terminal.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS), // Fork add-on(serve-efficiency)
+            ), // Fork add-on(serve-efficiency)
+            // A deferred finalize can have closed the row while the terminal still prints.
+            context.finalized && // Fork add-on(serve-efficiency)
+              (linked || terminal.exitStatus === undefined) && // Fork add-on(serve-efficiency)
+              existing !== undefined && // Fork add-on(serve-efficiency)
+              !context.liveCommandRows.has(toolCallId) && // Fork add-on(serve-efficiency)
+              acpCompletedTurnShouldTerminalizeTool(existing, { extractSubagentUpdate }) // Fork add-on(serve-efficiency)
+              ? context.finalizedStatus === "completed" // Fork add-on(serve-efficiency)
+                ? "completed" // Fork add-on(serve-efficiency)
+                : context.finalizedStatus === "failed" // Fork add-on(serve-efficiency)
+                  ? "failed" // Fork add-on(serve-efficiency)
+                  : "interrupted" // Fork add-on(serve-efficiency)
+              : undefined, // Fork add-on(serve-efficiency)
+          ); // Fork add-on(serve-efficiency)
+        }); // Fork add-on(serve-efficiency)
+
+        // Fork add-on(serve-efficiency): flush a single terminal's waiting coalesced snapshot.
+        const flushAgentTerminalSnapshot = Effect.fnUntraced(function* (
+          // Fork add-on(serve-efficiency)
+          context: ActiveAcpTurn, // Fork add-on(serve-efficiency)
+          terminalKey: string, // Fork add-on(serve-efficiency)
+          fromTimer: boolean, // Fork add-on(serve-efficiency)
+        ) {
+          // Fork add-on(serve-efficiency)
+          const state = context.agentTerminalSnapshots.get(terminalKey); // Fork add-on(serve-efficiency)
+          if (state === undefined) return; // Fork add-on(serve-efficiency)
+          if (fromTimer) {
+            // Fork add-on(serve-efficiency)
+            state.flushFiber = undefined; // Fork add-on(serve-efficiency)
+            if (context.finalized) return; // Fork add-on(serve-efficiency)
+          } else if (state.flushFiber !== undefined) {
+            // Fork add-on(serve-efficiency)
+            const fiber = state.flushFiber; // Fork add-on(serve-efficiency)
+            state.flushFiber = undefined; // Fork add-on(serve-efficiency)
+            yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+          const pending = state.pending; // Fork add-on(serve-efficiency)
+          state.pending = null; // Fork add-on(serve-efficiency)
+          if (pending === null || pending.toolCallIds.size === 0) return; // Fork add-on(serve-efficiency)
+          if (releasedAgentTerminalOutputs.has(terminalKey)) return; // Fork add-on(serve-efficiency)
+          const terminal = agentTerminalsById.get(terminalKey); // Fork add-on(serve-efficiency)
+          if (terminal === undefined) return; // Fork add-on(serve-efficiency)
+          const embeddedToolCallIds = toolCallIdsByAgentTerminalId.get(terminalKey); // Fork add-on(serve-efficiency)
+          const linked = embeddedToolCallIds !== undefined && embeddedToolCallIds.size > 0; // Fork add-on(serve-efficiency)
+          for (const toolCallId of pending.toolCallIds) {
+            // Fork add-on(serve-efficiency)
+            yield* emitAgentTerminalTool(context, terminal, toolCallId, linked, true); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+          state.lastOutputEmittedAt = yield* Clock.currentTimeMillis; // Fork add-on(serve-efficiency)
+        }); // Fork add-on(serve-efficiency)
+
+        // Fork add-on(serve-efficiency): flush all waiting coalesced terminal snapshots at turn end.
+        const flushAllAgentTerminalSnapshots = Effect.fnUntraced(function* (
+          // Fork add-on(serve-efficiency)
+          context: ActiveAcpTurn, // Fork add-on(serve-efficiency)
+        ) {
+          for (const terminalKey of context.agentTerminalSnapshots.keys()) {
+            // Fork add-on(serve-efficiency)
+            yield* flushAgentTerminalSnapshot(context, terminalKey, false); // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+        }); // Fork add-on(serve-efficiency)
 
         const projectAgentTerminalUpdate = Effect.fnUntraced(function* (
           notification: EffectAcpSchema.SessionNotification,
@@ -8056,6 +8189,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const terminalKey = sessionScopedId(notification.sessionId, update.terminalId);
           const before = agentTerminalsById.get(terminalKey);
           const next = applyAcpAgentTerminalUpdate(before, update);
+          // Fork add-on(serve-efficiency): never project or re-buffer output after an exited terminal's buffer was dropped.
+          if (before?.exitStatus !== undefined && releasedAgentTerminalOutputs.has(terminalKey)) {
+            // Fork add-on(serve-efficiency)
+            agentTerminalsById.set(terminalKey, { ...next, output: "", outputBytes: 0 }); // Fork add-on(serve-efficiency)
+            return true; // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
           agentTerminalsById.set(terminalKey, next);
           if (next.exitStatus !== undefined && agentBackgroundWork !== null) {
             yield* refreshSettledBackgroundRoster(notification.sessionId);
@@ -8064,12 +8203,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (next.exitStatus !== undefined) releaseAgentTerminalOutput(terminalKey);
             return true;
           }
-          const status =
-            next.exitStatus === undefined
-              ? ("inProgress" as const)
-              : next.exitStatus.exitCode === 0
-                ? ("completed" as const)
-                : ("failed" as const);
           const embeddedToolCallIds = toolCallIdsByAgentTerminalId.get(terminalKey);
           const linked = embeddedToolCallIds !== undefined && embeddedToolCallIds.size > 0;
           const projectedToolCallIds = linked
@@ -8079,6 +8212,25 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             update.sessionUpdate === "terminal_output_chunk" && next.exitStatus === undefined
               ? decodeAcpAgentTerminalChunk(before, update)
               : undefined;
+          // Fork add-on(serve-efficiency): clear any pending coalesced flush when terminal updates/exits or turn is finalized.
+          let state = context.agentTerminalSnapshots.get(terminalKey); // Fork add-on(serve-efficiency)
+          const hadPendingForTool = new Set(state?.pending?.toolCallIds ?? []); // Fork add-on(serve-efficiency)
+          const isOutputChunk = // Fork add-on(serve-efficiency)
+            update.sessionUpdate === "terminal_output_chunk" && // Fork add-on(serve-efficiency)
+            next.exitStatus === undefined && // Fork add-on(serve-efficiency)
+            !context.finalized; // Fork add-on(serve-efficiency)
+          if (!isOutputChunk && state !== undefined) {
+            // Fork add-on(serve-efficiency)
+            if (state.flushFiber !== undefined) {
+              // Fork add-on(serve-efficiency)
+              const fiber = state.flushFiber; // Fork add-on(serve-efficiency)
+              state.flushFiber = undefined; // Fork add-on(serve-efficiency)
+              yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid); // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+            state.pending = null; // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+          const now = isOutputChunk ? yield* Clock.currentTimeMillis : 0; // Fork add-on(serve-efficiency)
+          let emittedOutputChunkNow = false; // Fork add-on(serve-efficiency)
           for (const toolCallId of projectedToolCallIds) {
             const existing = context.tools.get(toolCallId);
             // It ended in an earlier turn, which has its row; its output is no longer held.
@@ -8105,41 +8257,69 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               yield* rearmDeferredFinalize(context);
               continue;
             }
-            const seeded: AcpToolCallState =
-              existing ??
-              ({
-                toolCallId,
-                kind: "execute",
-                title: next.command ?? "Terminal",
-                status,
-                ...(next.command === undefined ? {} : { command: next.command }),
-                data: { toolCallId },
-              } satisfies AcpToolCallState);
-            yield* emitTool(
-              context,
-              setToolOutputText(
-                {
-                  ...seeded,
-                  // An agent-reported tool owns its status; terminal state only drives the synthetic one.
-                  status: (linked ? existing?.status : undefined) ?? status,
-                  ...(next.command === undefined ? {} : { command: next.command }),
-                },
-                next.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS),
-              ),
-              // A deferred finalize can have closed the row while the terminal still prints.
-              context.finalized &&
-                (linked || next.exitStatus === undefined) &&
-                existing !== undefined &&
-                !context.liveCommandRows.has(toolCallId) &&
-                acpCompletedTurnShouldTerminalizeTool(existing, { extractSubagentUpdate })
-                ? context.finalizedStatus === "completed"
-                  ? "completed"
-                  : context.finalizedStatus === "failed"
-                    ? "failed"
-                    : "interrupted"
-                : undefined,
-            );
+            // Fork add-on(serve-efficiency): emit first output chunk immediately, then coalesce subsequent snapshots to at most once every 400 ms per terminal.
+            if (
+              // Fork add-on(serve-efficiency)
+              isOutputChunk && // Fork add-on(serve-efficiency)
+              existing !== undefined && // Fork add-on(serve-efficiency)
+              state?.lastOutputEmittedAt !== undefined && // Fork add-on(serve-efficiency)
+              state.lastOutputEmittedAt !== null && // Fork add-on(serve-efficiency)
+              now - state.lastOutputEmittedAt < ACP_AGENT_TERMINAL_FLUSH_INTERVAL_MS // Fork add-on(serve-efficiency)
+            ) {
+              // Fork add-on(serve-efficiency)
+              context.tools.set(
+                // Fork add-on(serve-efficiency)
+                toolCallId, // Fork add-on(serve-efficiency)
+                setToolOutputText(existing, next.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS)), // Fork add-on(serve-efficiency)
+              ); // Fork add-on(serve-efficiency)
+              if (state.pending === null) {
+                // Fork add-on(serve-efficiency)
+                state.pending = {
+                  // Fork add-on(serve-efficiency)
+                  terminalId: update.terminalId, // Fork add-on(serve-efficiency)
+                  toolCallIds: new Set([toolCallId]), // Fork add-on(serve-efficiency)
+                }; // Fork add-on(serve-efficiency)
+              } else {
+                // Fork add-on(serve-efficiency)
+                state.pending.toolCallIds.add(toolCallId); // Fork add-on(serve-efficiency)
+              } // Fork add-on(serve-efficiency)
+              if (state.flushFiber === undefined) {
+                // Fork add-on(serve-efficiency)
+                const remainingMs = Math.max(
+                  // Fork add-on(serve-efficiency)
+                  1, // Fork add-on(serve-efficiency)
+                  state.lastOutputEmittedAt + ACP_AGENT_TERMINAL_FLUSH_INTERVAL_MS - now, // Fork add-on(serve-efficiency)
+                ); // Fork add-on(serve-efficiency)
+                state.flushFiber = yield* Effect.sleep(Duration.millis(remainingMs)).pipe(
+                  // Fork add-on(serve-efficiency)
+                  Effect.andThen(flushAgentTerminalSnapshot(context, terminalKey, true)), // Fork add-on(serve-efficiency)
+                  Effect.forkIn(sessionScope), // Fork add-on(serve-efficiency)
+                ); // Fork add-on(serve-efficiency)
+              } // Fork add-on(serve-efficiency)
+              yield* rearmDeferredFinalize(context); // Fork add-on(serve-efficiency)
+              continue; // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+            yield* emitAgentTerminalTool(
+              // Fork add-on(serve-efficiency)
+              context, // Fork add-on(serve-efficiency)
+              next, // Fork add-on(serve-efficiency)
+              toolCallId, // Fork add-on(serve-efficiency)
+              linked, // Fork add-on(serve-efficiency)
+              hadPendingForTool.has(toolCallId), // Fork add-on(serve-efficiency)
+            ); // Fork add-on(serve-efficiency)
+            if (isOutputChunk) emittedOutputChunkNow = true; // Fork add-on(serve-efficiency)
           }
+          if (emittedOutputChunkNow) {
+            // Fork add-on(serve-efficiency)
+            if (state === undefined) {
+              // Fork add-on(serve-efficiency)
+              state = { lastOutputEmittedAt: now, pending: null, flushFiber: undefined }; // Fork add-on(serve-efficiency)
+              context.agentTerminalSnapshots.set(terminalKey, state); // Fork add-on(serve-efficiency)
+            } else {
+              // Fork add-on(serve-efficiency)
+              state.lastOutputEmittedAt = now; // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
           return true;
         });
 
@@ -11293,6 +11473,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           }
           for (const subagent of context.subagents.values()) yield* flushSubagentTools(subagent);
+          // Fork add-on(serve-efficiency): flush any waiting coalesced ACP v2 terminal snapshots before turn end.
+          yield* flushAllAgentTerminalSnapshots(context); // Fork add-on(serve-efficiency)
           // A failed turn's commands, and ones that outlive the turn, get no later update here.
           const streaming = [...context.liveCommandRows].flatMap(([toolCallId, row]) =>
             row === "streaming" ? [toolCallId] : [],
@@ -13000,6 +13182,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               toolStartedAt: new Map(),
               liveCommandRows: new Map(),
               heldOutput: new Map(),
+              agentTerminalSnapshots: new Map(), // Fork add-on(serve-efficiency)
               subagents: new Map(),
               subagentsBySessionId: new Map(),
               pendingSubagentNotifications: new Map(),

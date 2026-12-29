@@ -17,7 +17,14 @@ import {
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { CircleDashedIcon, ClockIcon, FolderIcon, MonitorIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleDashedIcon,
+  ClockIcon,
+  FolderIcon,
+  MonitorIcon,
+} from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { mSource } from "gt-react";
@@ -266,6 +273,60 @@ function takeLegacyHiddenKeys(): ReadonlySet<string> | null {
   }
 }
 
+interface GroupedExternalSession {
+  readonly entry: ExternalSessionEntry;
+  readonly children: ReadonlyArray<ExternalSessionEntry>;
+}
+
+/**
+ * Groups child sessions whose `parentSessionKey` matches a listed parent on the
+ * same environment directly beneath that parent. Orphan subagents whose parent
+ * is not listed stay at top level so nothing is ever hidden.
+ */
+function groupExternalSessions(
+  entries: ReadonlyArray<ExternalSessionEntry>,
+): ReadonlyArray<GroupedExternalSession> {
+  if (entries.length === 0) return [];
+  const byKey = new Map<string, ExternalSessionEntry>();
+  for (const entry of entries) {
+    byKey.set(rowKey(entry.environmentId, entry.session.key), entry);
+  }
+  const findListedRootKey = (entry: ExternalSessionEntry): string | null => {
+    const startKey = rowKey(entry.environmentId, entry.session.key);
+    const visited = new Set<string>([startKey]);
+    let current = entry;
+    let resolved: string | null = null;
+    while (true) {
+      const parentSessionKey = current.session.parentSessionKey;
+      if (!parentSessionKey) return resolved;
+      const candidateKey = rowKey(current.environmentId, parentSessionKey);
+      if (visited.has(candidateKey)) return null;
+      const parent = byKey.get(candidateKey);
+      if (parent === undefined) return resolved;
+      visited.add(candidateKey);
+      resolved = candidateKey;
+      current = parent;
+    }
+  };
+
+  const childrenByParent = new Map<string, Array<ExternalSessionEntry>>();
+  const topLevel: Array<ExternalSessionEntry> = [];
+  for (const entry of entries) {
+    const parentKey = findListedRootKey(entry);
+    if (parentKey === null) {
+      topLevel.push(entry);
+    } else {
+      const list = childrenByParent.get(parentKey);
+      if (list === undefined) childrenByParent.set(parentKey, [entry]);
+      else list.push(entry);
+    }
+  }
+  return topLevel.map((entry) => ({
+    entry,
+    children: childrenByParent.get(rowKey(entry.environmentId, entry.session.key)) ?? [],
+  }));
+}
+
 /**
  * "Other Agents" sidebar shelf merging sessions running outside T3 across
  * connected environments, with Load more paging and bulk context actions.
@@ -280,6 +341,9 @@ export function ExternalSessionsSidebarSection() {
     anchor: null,
   });
   const [expanded, setExpanded] = useLocalStorage(EXPANDED_STORAGE_KEY, true, Schema.Boolean);
+  const [toggledChildGroups, setToggledChildGroups] = useState<ReadonlyMap<string, boolean>>(
+    () => new Map(),
+  );
   const [revealed, setRevealed] = useState(0);
   const nowMinute = useNowMinute();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -362,8 +426,39 @@ export function ExternalSessionsSidebarSection() {
   // The rows in screen order: what Shift-click ranges over and bulk actions act on.
   const shownRest = firstWithOpen(rest, shownRestCount, activeKey);
   const shownEntries = expanded ? [...active, ...shownRest] : active;
+  const groupedEntries = groupExternalSessions(shownEntries);
+  const activeGroups = groupedEntries.filter(
+    (group) =>
+      group.entry.session.liveness === "running" ||
+      group.children.some((child) => child.session.liveness === "running"),
+  );
+  const restGroups = groupedEntries.filter(
+    (group) =>
+      group.entry.session.liveness !== "running" &&
+      !group.children.some((child) => child.session.liveness === "running"),
+  );
+  const isChildGroupOpen = (group: GroupedExternalSession): boolean => {
+    const parentKey = rowKey(group.entry.environmentId, group.entry.session.key);
+    const manual = toggledChildGroups.get(parentKey);
+    if (manual !== undefined) return manual;
+    return group.children.some((child) => {
+      const childKey = rowKey(child.environmentId, child.session.key);
+      return (
+        child.session.liveness === "running" ||
+        activeKey === childKey ||
+        selection.keys.has(childKey)
+      );
+    });
+  };
+  const screenEntries: Array<ExternalSessionEntry> = [];
+  for (const group of [...activeGroups, ...(expanded ? restGroups : [])]) {
+    screenEntries.push(group.entry);
+    if (group.children.length > 0 && isChildGroupOpen(group)) {
+      screenEntries.push(...group.children);
+    }
+  }
   const selectedEntries = () =>
-    shownEntries.filter((entry) =>
+    screenEntries.filter((entry) =>
       selection.keys.has(rowKey(entry.environmentId, entry.session.key)),
     );
 
@@ -990,7 +1085,7 @@ export function ExternalSessionsSidebarSection() {
     if (isModClick || event.shiftKey) {
       event.preventDefault();
       useThreadSelectionStore.getState().clearSelection();
-      const shownKeys = shownEntries.map(({ environmentId, session }) =>
+      const shownKeys = screenEntries.map(({ environmentId, session }) =>
         rowKey(environmentId, session.key),
       );
       setSelection((current) =>
@@ -1004,6 +1099,10 @@ export function ExternalSessionsSidebarSection() {
         : { keys: NO_SELECTED_KEYS, anchor: key },
     );
     closeMobileSidebar();
+  });
+
+  const handleToggleChildGroup = useStableCallback((parentKey: string, currentlyOpen: boolean) => {
+    setToggledChildGroups((current) => new Map(current).set(parentKey, !currentlyOpen));
   });
 
   // Rows are memoized, so they get one stable callback that runs the latest menu.
@@ -1031,6 +1130,8 @@ export function ExternalSessionsSidebarSection() {
   const rowProps = {
     activeKey,
     selectedKeys: selection.keys,
+    isChildGroupOpen,
+    onToggleChildGroup: handleToggleChildGroup,
     onClick: handleRowClick,
     onContextMenu: handleRowContextMenu,
   };
@@ -1062,10 +1163,10 @@ export function ExternalSessionsSidebarSection() {
       </div>
       {/* Same hover timing as the thread list's cards. */}
       <TooltipProvider delay={150} closeDelay={0} timeout={400}>
-        <ExternalSessionRows entries={active} {...rowProps} />
+        <ExternalSessionRows groups={activeGroups} {...rowProps} />
         {expanded ? (
           <>
-            <ExternalSessionRows entries={shownRest} {...rowProps} />
+            <ExternalSessionRows groups={restGroups} {...rowProps} />
             {canLoadMore ? (
               <button
                 type="button"
@@ -1086,26 +1187,81 @@ export function ExternalSessionsSidebarSection() {
 }
 
 function ExternalSessionRows(props: {
-  entries: ReadonlyArray<ExternalSessionEntry>;
+  groups: ReadonlyArray<GroupedExternalSession>;
   activeKey: string | null;
   selectedKeys: ReadonlySet<string>;
+  isChildGroupOpen: (group: GroupedExternalSession) => boolean;
+  onToggleChildGroup: (parentKey: string, currentlyOpen: boolean) => void;
   onClick: (entry: ExternalSessionEntry, event: MouseEvent) => void;
   onContextMenu: (entry: ExternalSessionEntry, position: MenuPosition) => void;
 }) {
-  if (props.entries.length === 0) return null;
+  if (props.groups.length === 0) return null;
   return (
     <ul className="flex flex-col">
-      {props.entries.map((entry) => {
+      {props.groups.map((group) => {
+        const { entry, children } = group;
         const key = rowKey(entry.environmentId, entry.session.key);
+        const childrenOpen = children.length > 0 && props.isChildGroupOpen(group);
+        const runningChildren = children.filter(
+          (child) => child.session.liveness === "running",
+        ).length;
         return (
-          <ExternalSessionLine
-            key={key}
-            entry={entry}
-            isActive={props.activeKey === key}
-            isSelected={props.selectedKeys.has(key)}
-            onClick={props.onClick}
-            onContextMenu={props.onContextMenu}
-          />
+          <li key={key} className="list-none">
+            <ExternalSessionLine
+              entry={entry}
+              isActive={props.activeKey === key}
+              isSelected={props.selectedKeys.has(key)}
+              onClick={props.onClick}
+              onContextMenu={props.onContextMenu}
+            />
+            {children.length > 0 ? (
+              <div className="pl-3">
+                <button
+                  type="button"
+                  aria-expanded={childrenOpen}
+                  onClick={() => props.onToggleChildGroup(key, childrenOpen)}
+                  onMouseDown={preventMouseFocus}
+                  className="flex h-4.5 w-full cursor-pointer items-center gap-1 rounded-md px-(--sidebar-row-content-inset) text-left text-3xs text-sidebar-muted-foreground outline-none select-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  {childrenOpen ? (
+                    <ChevronDownIcon aria-hidden className="size-2.5 shrink-0" />
+                  ) : (
+                    <ChevronRightIcon aria-hidden className="size-2.5 shrink-0" />
+                  )}
+                  <span className="min-w-0 truncate tabular-nums">
+                    {children.length === 1 ? "1 subagent" : `${children.length} subagents`}
+                  </span>
+                  {runningChildren > 0 ? (
+                    <span
+                      aria-label={`${runningChildren} active`}
+                      className="ml-auto inline-flex shrink-0 items-center gap-1 text-info-foreground tabular-nums"
+                    >
+                      <CircleDashedIcon aria-hidden className="size-2.5 shrink-0" />
+                      {runningChildren}
+                    </span>
+                  ) : null}
+                </button>
+                {childrenOpen ? (
+                  <ul className="flex flex-col border-l border-sidebar-border/60 pl-1.5">
+                    {children.map((child) => {
+                      const childKey = rowKey(child.environmentId, child.session.key);
+                      return (
+                        <li key={childKey} className="list-none">
+                          <ExternalSessionLine
+                            entry={child}
+                            isActive={props.activeKey === childKey}
+                            isSelected={props.selectedKeys.has(childKey)}
+                            onClick={props.onClick}
+                            onContextMenu={props.onContextMenu}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </li>
         );
       })}
     </ul>
@@ -1217,57 +1373,55 @@ const ExternalSessionLine = memo(function ExternalSessionLine(props: {
   const { environmentId, environmentLabel, session } = props.entry;
   const running = session.liveness === "running";
   return (
-    <li className="list-none">
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Link
-              to="/external/$environmentId/$sessionKey"
-              params={{ environmentId, sessionKey: session.key }}
-              aria-label={sessionRowLabel(props.entry)}
-              aria-current={props.isActive ? "page" : undefined}
-              onClick={(event) => props.onClick(props.entry, event)}
-              onContextMenu={(event) => {
-                event.preventDefault();
-                props.onContextMenu(props.entry, { x: event.clientX, y: event.clientY });
-              }}
-              className={cn(
-                AGENT_LINE_CLASS,
-                "px-(--sidebar-row-content-inset)",
-                props.isActive
-                  ? AGENT_LINE_ACTIVE_CLASS
-                  : props.isSelected
-                    ? AGENT_LINE_SELECTED_CLASS
-                    : session.liveness === "recent"
-                      ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
-                      : "text-sidebar-foreground hover:bg-sidebar-row-hover",
-              )}
-            />
-          }
-        >
-          <ProviderInstanceIcon
-            driverKind={session.driver}
-            displayName={externalSessionProductName(session)}
-            className={AGENT_LINE_ICON_CLASS}
-            iconClassName="size-3"
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Link
+            to="/external/$environmentId/$sessionKey"
+            params={{ environmentId, sessionKey: session.key }}
+            aria-label={sessionRowLabel(props.entry)}
+            aria-current={props.isActive ? "page" : undefined}
+            onClick={(event) => props.onClick(props.entry, event)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              props.onContextMenu(props.entry, { x: event.clientX, y: event.clientY });
+            }}
+            className={cn(
+              AGENT_LINE_CLASS,
+              "px-(--sidebar-row-content-inset)",
+              props.isActive
+                ? AGENT_LINE_ACTIVE_CLASS
+                : props.isSelected
+                  ? AGENT_LINE_SELECTED_CLASS
+                  : session.liveness === "recent"
+                    ? "text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                    : "text-sidebar-foreground hover:bg-sidebar-row-hover",
+            )}
           />
-          <span className="min-w-0 flex-1 truncate">{externalSessionTitle(session)}</span>
-          {environmentLabel !== null ? (
-            <span className="max-w-20 shrink-0 truncate text-secondary-label">
-              {environmentLabel}
-            </span>
-          ) : null}
-          {running ? (
-            <CircleDashedIcon
-              aria-hidden
-              className={cn(AGENT_LINE_ICON_CLASS, "text-info-foreground")}
-            />
-          ) : (
-            <ExternalSessionAgeLabel updatedAt={session.updatedAt} />
-          )}
-        </TooltipTrigger>
-        <ExternalSessionHoverCard entry={props.entry} />
-      </Tooltip>
-    </li>
+        }
+      >
+        <ProviderInstanceIcon
+          driverKind={session.driver}
+          displayName={externalSessionProductName(session)}
+          className={AGENT_LINE_ICON_CLASS}
+          iconClassName="size-3"
+        />
+        <span className="min-w-0 flex-1 truncate">{externalSessionTitle(session)}</span>
+        {environmentLabel !== null ? (
+          <span className="max-w-20 shrink-0 truncate text-secondary-label">
+            {environmentLabel}
+          </span>
+        ) : null}
+        {running ? (
+          <CircleDashedIcon
+            aria-hidden
+            className={cn(AGENT_LINE_ICON_CLASS, "text-info-foreground")}
+          />
+        ) : (
+          <ExternalSessionAgeLabel updatedAt={session.updatedAt} />
+        )}
+      </TooltipTrigger>
+      <ExternalSessionHoverCard entry={props.entry} />
+    </Tooltip>
   );
 });

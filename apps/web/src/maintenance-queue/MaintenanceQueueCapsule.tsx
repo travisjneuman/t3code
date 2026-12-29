@@ -1,8 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * One sidebar capsule per update waiting for active sessions, with Update now
  * and Cancel. Fork add-on: maintenance queue.
- *
- * @module maintenance-queue/MaintenanceQueueCapsule
  */
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentationWithProviders } from "@t3tools/client-runtime/state/presentation";

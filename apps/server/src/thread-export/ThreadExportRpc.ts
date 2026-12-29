@@ -13,7 +13,6 @@ import * as ThreadExport from "./ThreadExport.ts";
 export const makeHandlers = Effect.gen(function* () {
   const threadExport = yield* ThreadExport.ThreadExport;
   return {
-    [THREAD_EXPORT_WS_METHODS.export]: (input: ThreadExportInput) =>
-      threadExport.export(input),
+    [THREAD_EXPORT_WS_METHODS.export]: (input: ThreadExportInput) => threadExport.export(input),
   };
 }).pipe(Effect.provide(ThreadExport.layer));

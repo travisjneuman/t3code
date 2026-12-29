@@ -9,6 +9,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { getClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSummaries } from "../state/presentation";
@@ -30,6 +31,14 @@ function isOtherAgentsAlertsEnabled(): boolean {
   } catch {
     return true;
   }
+}
+
+function isSubagentEntry(entry: ExternalSessionEntry): boolean {
+  const { parentSessionKey, origin } = entry.session;
+  if (parentSessionKey !== undefined && parentSessionKey !== null && parentSessionKey !== "") {
+    return true;
+  }
+  return origin !== null && origin.toLowerCase().includes("subagent");
 }
 
 function sessionMapKey(environmentId: EnvironmentId, sessionKey: string): string {
@@ -62,27 +71,37 @@ export function ExternalSessionAlertsHost() {
     };
 
     const notifyFinished = (entry: ExternalSessionEntry) => {
+      if (isSubagentEntry(entry)) return;
+      const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
+        getClientSettings();
+      if (notificationsOnlyWhenNeeded) return;
+      const allowInAppToast = inAppNotificationsEnabled && !document.hidden;
+      const allowSystemNotification =
+        (notificationMode === "notifications" || notificationMode === "notifications-and-sound") &&
+        document.hidden &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted";
+      if (!allowInAppToast && !allowSystemNotification) return;
+
       const agent = externalSessionOriginLabel(entry.session);
       const title = externalSessionTitle(entry.session);
       const hostSuffix = entry.environmentLabel ? ` · ${entry.environmentLabel}` : "";
-      const toastId = toastManager.add({
-        type: "info",
-        title: `${agent} finished${hostSuffix}`,
-        description: title,
-        actionProps: {
-          children: "Open",
-          onClick: () => {
-            toastManager.close(toastId);
-            openSession(entry.environmentId, entry.session.key);
+      if (allowInAppToast) {
+        const toastId = toastManager.add({
+          type: "info",
+          title: `${agent} finished${hostSuffix}`,
+          description: title,
+          actionProps: {
+            children: "Open",
+            onClick: () => {
+              toastManager.close(toastId);
+              openSession(entry.environmentId, entry.session.key);
+            },
           },
-        },
-      });
+        });
+      }
 
-      if (
-        document.hidden &&
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
+      if (allowSystemNotification) {
         try {
           const notification = new Notification(`${agent} finished${hostSuffix}`, {
             body: title,

@@ -1,8 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Runs queued updates: on its own once the target has stayed idle, or at
  * once when the user picks Update now. Fork add-on: maintenance queue.
- *
- * @module maintenance-queue/runner
  */
 import {
   isAtomCommandInterrupted,

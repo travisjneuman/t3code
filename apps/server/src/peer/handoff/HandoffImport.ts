@@ -4,6 +4,7 @@ import {
   type OrchestratorMcpThreadImportInput,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient"; // Fork add-on(serve-efficiency)
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient"; // Fork add-on(serve-efficiency)
 
 import { deletePendingAttachment } from "../../assets/AttachmentUpload.ts";
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
@@ -64,6 +66,40 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const git = yield* HandoffGit.HandoffGit;
   const uploadOwners = yield* PendingUploadOwners.PendingUploadOwners;
+  const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient); // Fork add-on(serve-efficiency)
+
+  // Fork add-on(serve-efficiency): fail-closed check confirming no saved thread references a stray half-imported worktree path.
+  const isWorktreeInUse = Effect.fn("HandoffImport.isWorktreeInUse")(function* (
+    // Fork add-on(serve-efficiency)
+    worktreePath: string, // Fork add-on(serve-efficiency)
+  ) {
+    // Fork add-on(serve-efficiency)
+    if (Option.isNone(sqlOption)) return true; // Fork add-on(serve-efficiency)
+    const sql = sqlOption.value; // Fork add-on(serve-efficiency)
+    const real = yield* fileSystem // Fork add-on(serve-efficiency)
+      .realPath(worktreePath) // Fork add-on(serve-efficiency)
+      .pipe(Effect.orElseSucceed(() => worktreePath)); // Fork add-on(serve-efficiency)
+    const candidates = new Set([worktreePath, real]); // Fork add-on(serve-efficiency)
+    if (real.startsWith("/private/")) candidates.add(real.slice("/private".length)); // Fork add-on(serve-efficiency)
+    for (const candidate of candidates) {
+      // Fork add-on(serve-efficiency)
+      const rows = yield* sql`
+        -- Fork add-on(serve-efficiency)
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL
+          AND CASE WHEN json_valid(payload_json)
+            THEN lower(rtrim(replace(trim(json_extract(payload_json, '$.worktreePath')), '\\', '/'), '/'))
+          END = lower(rtrim(replace(trim(${candidate}), '\\', '/'), '/'))
+        LIMIT 1
+      `.pipe(
+        // Fork add-on(serve-efficiency)
+        NodeSqliteClient.readOnly, // Fork add-on(serve-efficiency)
+        Effect.orElseSucceed(() => [{ inUse: 1 }]), // Fork add-on(serve-efficiency)
+      ); // Fork add-on(serve-efficiency)
+      if (rows.length > 0) return true; // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+    return false; // Fork add-on(serve-efficiency)
+  }); // Fork add-on(serve-efficiency)
 
   const pendingUpload = Effect.fn("HandoffImport.pendingUpload")(function* (
     attachmentId: string,
@@ -195,6 +231,13 @@ const make = Effect.gen(function* () {
       const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
       const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
       const preferred = path.join(parent, path.basename(input.repoRoot), name);
+      // Fork add-on(serve-efficiency): remove a stray half-imported worktree from an interrupted attempt of this handoff before choosing a folder.
+      yield* git.cleanupStrayWorktrees({
+        // Fork add-on(serve-efficiency)
+        repoRoot: input.repoRoot, // Fork add-on(serve-efficiency)
+        handoffId: input.handoffId, // Fork add-on(serve-efficiency)
+        isWorktreeInUse, // Fork add-on(serve-efficiency)
+      }); // Fork add-on(serve-efficiency)
       // An earlier move of the same branch may still have its checkout there.
       const worktreePath = (yield* fileSystem
         .exists(preferred)
@@ -228,7 +271,8 @@ const make = Effect.gen(function* () {
         worktreePath,
         branch: applied.branch,
         undo: applied.undo,
-        commit: cleanupPendingUpload,
+        // Fork add-on(serve-efficiency): clear the handoff admin marker once the imported thread is saved.
+        commit: (applied.commit ?? Effect.void).pipe(Effect.andThen(cleanupPendingUpload)), // Fork add-on(serve-efficiency)
       } satisfies ThreadImportService.ImportedWorkspace;
     }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });

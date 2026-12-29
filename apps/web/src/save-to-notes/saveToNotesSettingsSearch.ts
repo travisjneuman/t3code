@@ -1,7 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Settings search entries for the Save to notes folder rows, spread into
- * `SETTINGS_SEARCH_ITEMS`. Kept apart from the rows so the search catalog does
- * not import components. Fork add-on: save to notes.
+ * Settings search entries for Save to notes folder rows, kept separate from UI
+ * components so the search catalog stays lightweight. Fork add-on.
  */
 import type { SettingsSearchItem } from "../components/settings/settingsSearch";
 

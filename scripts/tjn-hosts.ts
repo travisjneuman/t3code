@@ -26,6 +26,18 @@ import {
   type Request,
   type Snapshot,
 } from "./lib/tjn-hosts/remote.ts";
+import {
+  COMPACT_SQL,
+  compactHost,
+  compactPreflight,
+  formatBytes,
+  formatCompactReport,
+  formatResourcesTable,
+  probeHostResources,
+  probeLocalResources,
+  type CompactPreflight,
+  type ResourceRow,
+} from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
 import { services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
@@ -45,16 +57,23 @@ const SERVICES_RESULT_FILE = NodePath.join(
 const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
        node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
        node scripts/tjn-hosts.ts status
-       node scripts/tjn-hosts.ts doctor [<host>] [--sessions]
+       node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources]
+       node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts services-update
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
             4 fleet build may be partial (inspect host output before continuing).
-For prune/rollback/service-install, --dry-run prints the read-only preflight and steps; it changes
+For compact/prune/rollback/service-install, --dry-run prints the read-only preflight and steps; it changes
 nothing and does not need --confirm-idle. Changing runs lock each host they cover and keep a phase
 journal under ~/Library/Application Support/t3code-fork/host-runs.
+doctor --resources queries each selected host (plus the local Mac when --all or no host is given)
+for CPU cores, load/CPU%, T3 server RSS, host RAM, statev2.sqlite + WAL size, btrfs extent count
+(Linux), cold-archive size, and active agent processes, highlighting DB > 4 GB, extents > 200k, or
+free RAM < 2 GB. compact <host> --confirm-idle checks free disk >= 2x DB size, stops the T3 service
+cleanly, runs offline SQLite VACUUM + WAL truncate + optimize (preserving btrfs checksums and zstd),
+restarts the service, and prints exact Before -> After DB size and extent counts.
 Every configured host builds its own server from the exact pushed SHA and stages it locally,
 except a Windows host whose hosts.json entry opts in with archiveFrom (off unless configured): it
 waits for that sibling's build of the same SHA, verifies the delivered archive and installs it, and
@@ -2114,7 +2133,13 @@ async function doctorProbe(
 const formatMigration = (head: DoctorMigrationHead | null) =>
   head === null ? "none" : `${head.id}_${head.name}`;
 
-async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeSessions: boolean) {
+async function doctor(
+  cfg: ResolvedHostConfig,
+  selectedHosts: string[],
+  includeSessions: boolean,
+  includeResources: boolean,
+  includeLocal: boolean,
+) {
   const configuredServices = services(
     (cfg as unknown as Record<string, unknown>).services,
     cfg.hosts,
@@ -2125,16 +2150,37 @@ async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeS
       const hostServices = configuredServices
         .filter((service) => service.host === name)
         .map((service) => service.name);
-      const [snapResult, probeResult] = await Promise.allSettled([
+      const [snapResult, probeResult, resourceResult] = await Promise.allSettled([
         snapshot(host, cfg.repository),
         doctorProbe(host, hostServices, includeSessions),
+        includeResources ? probeHostResources(host) : Promise.resolve(null),
       ]);
-      return { name, host, snapResult, probeResult };
+      return { name, host, snapResult, probeResult, resourceResult };
     }),
   );
 
   let failed = false;
-  for (const { name, host, snapResult, probeResult } of results) {
+  const resourceRows: ResourceRow[] = [];
+
+  for (const { name, host, snapResult, probeResult, resourceResult } of results) {
+    if (includeResources) {
+      if (resourceResult.status === "fulfilled" && resourceResult.value !== null) {
+        resourceRows.push({
+          name,
+          osLabel: host.os,
+          report: resourceResult.value,
+          error: null,
+        });
+      } else if (resourceResult.status === "rejected") {
+        failed = true;
+        const reason = hostFailureReason(
+          resourceResult.reason instanceof Error
+            ? resourceResult.reason.message
+            : String(resourceResult.reason),
+        );
+        resourceRows.push({ name, osLabel: host.os, report: null, error: reason });
+      }
+    }
     writeOut(`[${name}] (${host.os}, ssh ${host.ssh})`);
     if (snapResult.status === "rejected" && probeResult.status === "rejected") {
       failed = true;
@@ -2225,9 +2271,53 @@ async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeS
     }
   }
 
+  if (includeResources) {
+    if (includeLocal) {
+      const localReport = probeLocalResources();
+      resourceRows.push({
+        name: `${localReport.hostname} (local)`,
+        osLabel: "darwin",
+        report: localReport,
+        error: null,
+      });
+    }
+    if (resourceRows.length > 0) {
+      writeOut(formatResourcesTable(resourceRows));
+    }
+  }
+
   if (failed) {
     throw new Refusal("One or more fleet hosts reported errors during doctor.", 1);
   }
+}
+
+function compactSteps(
+  name: string,
+  host: Host,
+  before: Snapshot,
+  preflight: CompactPreflight,
+): Step[] {
+  const service = host.service;
+  return [
+    {
+      host: name,
+      phase: "compact",
+      mutates: true,
+      does: [
+        `on host: verify free disk (${formatBytes(preflight.freeDiskBytes)}) >= 2x DB + WAL (${formatBytes(preflight.requiredDiskBytes)}) and sqlite3 ${preflight.sqliteVersion} is present`,
+        service.kind === "systemd"
+          ? `on host: systemctl --user stop ${service.unit}`
+          : `on host: taskkill /PID <task conhost above server pid ${before.runtime?.pid ?? "?"}> /T /F; schtasks /end /tn ${JSON.stringify(service.name)}`,
+        `on host: sqlite3 ${preflight.dbPath} ${JSON.stringify(COMPACT_SQL)} (preserves btrfs checksums + zstd; never touches No_COW)`,
+        service.kind === "systemd"
+          ? `on host: systemctl --user daemon-reload; systemctl --user start ${service.unit}`
+          : `on host: schtasks /run /tn ${JSON.stringify(service.name)}`,
+        `on host: confirm server restarts with a new PID within 60 seconds and report Before -> After DB size & extents`,
+      ],
+      ifStopped: `If the error occurred before stopping the service, ${name} kept running unchanged; if sqlite3 failed, the tool attempted to restart the service. Read \`status\` before retrying.`,
+      rerun: `node scripts/tjn-hosts.ts compact ${name} --confirm-idle`,
+    },
+  ];
 }
 
 async function main() {
@@ -2251,13 +2341,21 @@ async function main() {
   let idle = false;
   let dryRun = false;
   let includeSessions = false;
+  let includeResources = false;
   while (args.length > 0) {
     const arg = args.shift()!;
     const changingCommand =
-      command === "prune" || command === "rollback" || command === "service-install";
+      command === "compact" ||
+      command === "prune" ||
+      command === "rollback" ||
+      command === "service-install";
     const expectsHost = changingCommand || command === "stage-host";
     const expectsSha = command === "build-local" || command === "stage-host";
-    if (arg === "--all" && (command === "prune" || command === "service-install") && !all) {
+    if (
+      arg === "--all" &&
+      (command === "prune" || command === "service-install" || command === "doctor") &&
+      !all
+    ) {
       all = true;
     } else if (arg === "--confirm-idle" && changingCommand && !idle) {
       idle = true;
@@ -2265,6 +2363,8 @@ async function main() {
       dryRun = true;
     } else if (arg === "--sessions" && command === "doctor" && !includeSessions) {
       includeSessions = true;
+    } else if (arg === "--resources" && command === "doctor" && !includeResources) {
+      includeResources = true;
     } else if (arg === "--expect-sha" && expectsSha && !expectSha) {
       expectSha = args.shift();
       if (!expectSha || !/^[a-f0-9]{40}$/.test(expectSha)) {
@@ -2287,7 +2387,10 @@ async function main() {
     }
   }
   const hostCommand =
-    command === "prune" || command === "rollback" || command === "service-install";
+    command === "compact" ||
+    command === "prune" ||
+    command === "rollback" ||
+    command === "service-install";
   if (
     !command ||
     ![
@@ -2295,12 +2398,14 @@ async function main() {
       "stage-host",
       "status",
       "doctor",
+      "compact",
       "prune",
       "rollback",
       "service-install",
       "services-update",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
+    (command === "doctor" && all && Boolean(hostName)) ||
     (command === "build-local" && !expectSha) ||
     (command === "stage-host" && (!hostName || !expectSha))
   ) {
@@ -2333,12 +2438,18 @@ async function main() {
     return;
   }
   if (command === "doctor") {
-    const selectedHosts = hostName ? [hostName] : Object.keys(cfg.hosts);
+    const isLocalOnly =
+      includeResources &&
+      hostName !== undefined &&
+      !Object.hasOwn(cfg.hosts, hostName) &&
+      (hostName.toLowerCase() === "local" || hostName.toLowerCase() === "mac");
+    const selectedHosts = isLocalOnly ? [] : hostName ? [hostName] : Object.keys(cfg.hosts);
     requireState(
       selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
       "Unknown configured host.",
     );
-    await doctor(cfg, selectedHosts, includeSessions);
+    const includeLocal = isLocalOnly || (includeResources && (all || hostName === undefined));
+    await doctor(cfg, selectedHosts, includeSessions, includeResources, includeLocal);
     return;
   }
   if (command === "status") {
@@ -2382,6 +2493,34 @@ async function main() {
     selected.every((name) => Object.hasOwn(cfg.hosts, name)),
     "Unknown configured host.",
   );
+  if (command === "compact") {
+    const name = selected[0]!;
+    const host = cfg.hosts[name]!;
+    if (dryRun) {
+      const before = await snapshot(host, cfg.repository);
+      const preflight = await compactPreflight(host, before);
+      await printDryRun(
+        [
+          `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
+          `${name}: DB ${formatBytes(preflight.totalDbBytes)} (${formatBytes(preflight.dbBytes)} + ${formatBytes(preflight.walBytes)} WAL), free disk ${formatBytes(preflight.freeDiskBytes)} (need >= ${formatBytes(preflight.requiredDiskBytes)})${preflight.extents !== null ? `, extents ${preflight.extents.toLocaleString("en-US")}` : ""}`,
+        ],
+        [name],
+        compactSteps(name, host, before, preflight),
+      );
+      return;
+    }
+    await changing("compact", [name], "per-host", async (journal) => {
+      const { before, preflight } = await journal.step(null, "preflight", async () => {
+        const snap = await snapshot(host, cfg.repository);
+        const check = await compactPreflight(host, snap);
+        return { before: snap, preflight: check };
+      });
+      journal.plan(compactSteps(name, host, before, preflight));
+      const result = await journal.step(name, "compact", () => compactHost(host, before));
+      writeOut(formatCompactReport(name, result));
+    });
+    return;
+  }
   if (command === "service-install") {
     if (dryRun) {
       const work = await serviceInstallPreflight(cfg, selected);

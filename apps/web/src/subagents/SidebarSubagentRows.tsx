@@ -1,11 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Subagents (delegate_task children and provider-native subagents) nested
- * under their top-level thread's sidebar row, one line each, in whichever
- * section that row sits. They stay after they finish so they can be reviewed,
- * archived or deleted. A toggle on the parent's row shows all of them or only
- * the running ones; running only is the default. Its count includes the idle
- * subagents the shell leaves out, which load when the row is expanded.
- * Fork add-on: nested subagents.
+ * Nested subagent rows under each top-level sidebar thread row; running-only by
+ * default, with a parent toggle that loads omitted idle subagents. Fork add-on.
  */
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -137,11 +133,8 @@ type SubagentProviderEntry = Pick<
 const NO_PROVIDER_ENTRIES: ReadonlyMap<string, SubagentProviderEntry> = new Map();
 
 /**
- * Called once by the sidebar. `count(parentKey)` feeds that row's toggle;
- * `render(parentKey)` is the subagent block that goes right after the row:
- * one node, or none when nothing is visible. Shown, the first few are listed
- * until "Show more"; hidden, only running subagents and the one being viewed
- * stay visible, like the Other Agents and Hermes shelves.
+ * Sidebar hook returning `count(parentKey)` and `render(parentKey)` for nested
+ * subagent blocks; collapsed rows keep running and active subagents visible.
  */
 export function useSidebarSubagents(input: {
   threads: ReadonlyArray<EnvironmentThreadShell>;
@@ -309,7 +302,7 @@ function SubagentToggleButton(props: { threadKey: string; count: number }) {
             onDoubleClick={stop}
             onKeyDown={stop}
             className={cn(
-              "-ms-1 inline-flex h-3.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-sm px-1 text-[11px] leading-none tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "-ms-1 inline-flex h-3.5 shrink-0 cursor-pointer items-center gap-0.5 rounded-sm px-1 text-2xs leading-none tabular-nums outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               expanded ? "text-foreground/80" : "text-muted-foreground",
             )}
           />

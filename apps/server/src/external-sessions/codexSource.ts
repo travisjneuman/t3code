@@ -137,10 +137,23 @@ const applyOlder = (tail: CodexTail, line: string): boolean => {
   return tail.busy !== null && tail.turn.model !== null;
 };
 
+const subagentParentId = (source: unknown): string | null => {
+  const subagent = asRecord(asRecord(source)?.subagent);
+  if (subagent === null) return null;
+  const threadSpawn = asRecord(subagent.thread_spawn);
+  return (
+    asString(threadSpawn?.parent_thread_id) ??
+    asString(threadSpawn?.parent_session_id) ??
+    asString(subagent.parent_thread_id) ??
+    asString(subagent.parent_session_id)
+  );
+};
+
 interface CodexHead {
   readonly id: string;
   readonly cwd: string | null;
   readonly origin: string | null;
+  readonly parentId: string | null;
   readonly firstPrompt: string | null;
   /**
    * Any user message beyond injected context, even one with no title text (only
@@ -239,6 +252,7 @@ export const makeCodexSource = (): ExternalSessionSource => {
       id,
       cwd: asString(meta.cwd),
       origin: isSubagent ? (baseOrigin ? `${baseOrigin} · Subagent` : "Subagent") : baseOrigin,
+      parentId: isSubagent ? subagentParentId(meta.source) : null,
       firstPrompt,
       prompted: prompted || slice.size > HEAD_BYTES,
       turn: turn ?? { model: null, effort: null, approval: null, sandbox: null },
@@ -377,6 +391,7 @@ export const makeCodexSource = (): ExternalSessionSource => {
           updatedAtMs: tail.mtimeMs,
           busy: tail.busy === true,
           ...(name === null && !head.prompted ? { empty: true as const } : {}),
+          ...(head.parentId !== null ? { parentId: head.parentId } : {}),
           details: sessionDetails(head.id, {
             effort: turn.effort,
             gitBranches: head.gitBranch === null ? null : [head.gitBranch],

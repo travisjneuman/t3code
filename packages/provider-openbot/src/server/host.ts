@@ -1,13 +1,15 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only SQLite, SSH execFile, and R=never location helpers use Node builtins directly.
 /**
  * Read-only access to openbot.db, locally or over SSH, plus location discovery
  * for historical OpenBot usage and archive browsing. Never writes to OpenBot.
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFs from "node:fs/promises";
-import * as NodeOs from "node:os";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -47,18 +49,20 @@ export const openBotLocationKey = ({ sshHost, configDir }: OpenBotLocation): str
   `${sshHost}\u0000${configDir}`;
 
 export const defaultConfigDir = (): string => {
-  const home = NodeOs.homedir();
-  if (process.platform === "darwin")
+  const platform = HostProcess.Platform.defaultValue();
+  const env = HostProcess.Environment.defaultValue();
+  const home = NodeOS.homedir();
+  if (platform === "darwin")
     return NodePath.join(home, "Library", "Application Support", "OpenBot");
-  if (process.platform === "win32")
-    return NodePath.join(process.env.APPDATA || NodePath.join(home, "AppData", "Roaming"), "OpenBot");
-  return NodePath.join(process.env.XDG_CONFIG_HOME || NodePath.join(home, ".config"), "OpenBot");
+  if (platform === "win32")
+    return NodePath.join(env.APPDATA || NodePath.join(home, "AppData", "Roaming"), "OpenBot");
+  return NodePath.join(env.XDG_CONFIG_HOME || NodePath.join(home, ".config"), "OpenBot");
 };
 
 export const localConfigDir = (configDir: string): string => {
   if (!configDir) return defaultConfigDir();
   return configDir === "~" || configDir.startsWith("~/")
-    ? NodePath.join(NodeOs.homedir(), configDir.slice(1))
+    ? NodePath.join(NodeOS.homedir(), configDir.slice(1))
     : configDir;
 };
 
@@ -99,12 +103,12 @@ const reply = async () => {
 process.stdout.write(JSON.stringify(await reply()));
 `;
 
-const sshOptions = () => [
+const sshOptions = (platform: NodeJS.Platform) => [
   "-o",
   "BatchMode=yes",
   "-o",
   "ConnectTimeout=10",
-  ...(process.platform === "win32"
+  ...(platform === "win32"
     ? []
     : [
         "-o",
@@ -118,8 +122,12 @@ const sshOptions = () => [
 ];
 
 /** Runs read-only SQLite queries on `sshHost` with its own node, and returns what the script printed. */
-const runOver = (sshHost: string, input: Parameters<typeof remoteQueryScript>[0]) =>
-  Effect.tryPromise({
+const runOver = Effect.fnUntraced(function* (
+  sshHost: string,
+  input: Parameters<typeof remoteQueryScript>[0],
+) {
+  const platform = yield* HostProcess.Platform;
+  return yield* Effect.tryPromise({
     try: (signal) =>
       new Promise<unknown>((resolve, reject) => {
         if (!SSH_HOST.test(sshHost)) {
@@ -127,8 +135,8 @@ const runOver = (sshHost: string, input: Parameters<typeof remoteQueryScript>[0]
           return;
         }
         const child = NodeChildProcess.execFile(
-          process.platform === "win32" ? "ssh.exe" : "ssh",
-          [...sshOptions(), sshHost, "node", "--input-type=module", "-"],
+          platform === "win32" ? "ssh.exe" : "ssh",
+          [...sshOptions(platform), sshHost, "node", "--input-type=module", "-"],
           { signal, timeout: SSH_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" },
           (error, stdout, stderr) => {
             if (error) {
@@ -145,8 +153,11 @@ const runOver = (sshHost: string, input: Parameters<typeof remoteQueryScript>[0]
         child.stdin?.end(remoteQueryScript(input));
       }),
     catch: (cause) =>
-      new OpenBotError({ detail: `Could not reach OpenBot on ${sshHost} over SSH: ${messageOf(cause)}` }),
+      new OpenBotError({
+        detail: `Could not reach OpenBot on ${sshHost} over SSH: ${messageOf(cause)}`,
+      }),
   });
+});
 
 const readFailure = (location: OpenBotLocation, reason: string) =>
   new OpenBotError({
@@ -168,7 +179,9 @@ export const query = (
           : Effect.fail(
               readFailure(
                 location,
-                isRecord(reply) && typeof reply.failed === "string" ? reply.failed : "no rows came back",
+                isRecord(reply) && typeof reply.failed === "string"
+                  ? reply.failed
+                  : "no rows came back",
               ),
             ),
       ),
@@ -206,8 +219,14 @@ const decodeLocation = (config: unknown): OpenBotLocation | undefined => {
 
 const extractFromInstances = (
   providerInstances: Readonly<Record<string, ProviderInstanceEntryLike>>,
-): { readonly locations: Array<OpenBotLocation>; readonly allDenied: boolean; readonly foundAny: boolean } => {
-  const entries = Object.values(providerInstances).filter((instance) => instance?.driver === "openbot");
+): {
+  readonly locations: Array<OpenBotLocation>;
+  readonly allDenied: boolean;
+  readonly foundAny: boolean;
+} => {
+  const entries = Object.values(providerInstances).filter(
+    (instance) => instance?.driver === "openbot",
+  );
   if (entries.length === 0) return { locations: [], allDenied: false, foundAny: false };
   const allowed = entries.filter((instance) => instance.usageAccess !== "denied");
   if (allowed.length === 0) return { locations: [], allDenied: true, foundAny: true };
@@ -219,9 +238,11 @@ const extractFromInstances = (
   return { locations, allDenied: false, foundAny: true };
 };
 
-const readLocationsFromSettingsFile = async (settingsPath: string): Promise<Array<OpenBotLocation>> => {
+const readLocationsFromSettingsFile = async (
+  settingsPath: string,
+): Promise<Array<OpenBotLocation>> => {
   try {
-    const raw = await NodeFs.readFile(settingsPath, "utf8");
+    const raw = await NodeFSP.readFile(settingsPath, "utf8");
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed) || !isRecord(parsed.providerInstances)) return [];
     const { locations, allDenied } = extractFromInstances(
@@ -233,9 +254,14 @@ const readLocationsFromSettingsFile = async (settingsPath: string): Promise<Arra
   }
 };
 
-const readLocationsFromUsageCacheFile = async (stateDir: string): Promise<Array<OpenBotLocation>> => {
+const readLocationsFromUsageCacheFile = async (
+  stateDir: string,
+): Promise<Array<OpenBotLocation>> => {
   try {
-    const raw = await NodeFs.readFile(NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME), "utf8");
+    const raw = await NodeFSP.readFile(
+      NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME),
+      "utf8",
+    );
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed) || !isRecord(parsed.sources)) return [];
     const locations: Array<OpenBotLocation> = [];
@@ -252,7 +278,7 @@ const readLocationsFromUsageCacheFile = async (stateDir: string): Promise<Array<
 
 export const hasLocalOpenBotDatabase = async (configDir = ""): Promise<boolean> => {
   try {
-    await NodeFs.access(NodePath.join(localConfigDir(configDir), "openbot.db"));
+    await NodeFSP.access(NodePath.join(localConfigDir(configDir), "openbot.db"));
     return true;
   } catch {
     return false;
@@ -264,52 +290,59 @@ export const hasLocalOpenBotDatabase = async (configDir = ""): Promise<boolean> 
  * persisted usage cache, `~/.t3/userdata/settings.json` fallback, environment overrides,
  * or an existing local `openbot.db`. Respects explicit `usageAccess === "denied"`.
  */
-export const resolveOpenBotLocations = (options?: {
-  readonly settings?: { readonly providerInstances: Readonly<Record<string, ProviderInstanceEntryLike>> };
-  readonly stateDir?: string;
-  readonly cachedLocations?: ReadonlyArray<OpenBotLocation>;
-}): Effect.Effect<ReadonlyArray<OpenBotLocation>> =>
-  Effect.promise(async () => {
-    const found = new Map<string, OpenBotLocation>();
-    const add = (location: OpenBotLocation) => {
-      const key = openBotLocationKey(location);
-      if (!found.has(key)) found.set(key, location);
+export const resolveOpenBotLocations = Effect.fn("OpenBotHost.resolveOpenBotLocations")(
+  function* (options?: {
+    readonly settings?: {
+      readonly providerInstances: Readonly<Record<string, ProviderInstanceEntryLike>>;
     };
+    readonly stateDir?: string;
+    readonly cachedLocations?: ReadonlyArray<OpenBotLocation>;
+  }) {
+    const env = yield* HostProcess.Environment;
+    return yield* Effect.promise(async (): Promise<ReadonlyArray<OpenBotLocation>> => {
+      const found = new Map<string, OpenBotLocation>();
+      const add = (location: OpenBotLocation) => {
+        const key = openBotLocationKey(location);
+        if (!found.has(key)) found.set(key, location);
+      };
 
-    let configuredInSettings = false;
-    if (options?.settings !== undefined) {
-      const extracted = extractFromInstances(options.settings.providerInstances);
-      if (extracted.allDenied) return [];
-      configuredInSettings = extracted.foundAny;
-      for (const location of extracted.locations) add(location);
-    }
-
-    for (const location of options?.cachedLocations ?? []) add(location);
-
-    if (options?.stateDir) {
-      for (const location of await readLocationsFromUsageCacheFile(options.stateDir)) add(location);
-    }
-
-    // When OpenBot was removed from settings (or settings wasn't passed), check settings files
-    // read-only for host config, then env vars, then an existing local openbot.db.
-    if (found.size === 0 && !configuredInSettings) {
-      const candidateSettings = new Set<string>();
-      if (options?.stateDir && options?.settings === undefined) {
-        candidateSettings.add(NodePath.join(NodePath.dirname(options.stateDir), "settings.json"));
+      let configuredInSettings = false;
+      if (options?.settings !== undefined) {
+        const extracted = extractFromInstances(options.settings.providerInstances);
+        if (extracted.allDenied) return [];
+        configuredInSettings = extracted.foundAny;
+        for (const location of extracted.locations) add(location);
       }
-      candidateSettings.add(NodePath.join(NodeOs.homedir(), ".t3", "userdata", "settings.json"));
-      for (const settingsPath of candidateSettings) {
-        for (const location of await readLocationsFromSettingsFile(settingsPath)) add(location);
-      }
-      const envHost = process.env.T3_OPENBOT_SSH_HOST?.trim() ?? "";
-      const envDir = process.env.T3_OPENBOT_CONFIG_DIR?.trim() ?? "";
-      if (envHost || envDir) {
-        add({ sshHost: envHost, configDir: envDir });
-      }
-      if (found.size === 0 && (await hasLocalOpenBotDatabase(""))) {
-        add({ sshHost: "", configDir: "" });
-      }
-    }
 
-    return [...found.values()];
-  });
+      for (const location of options?.cachedLocations ?? []) add(location);
+
+      if (options?.stateDir) {
+        for (const location of await readLocationsFromUsageCacheFile(options.stateDir))
+          add(location);
+      }
+
+      // When OpenBot was removed from settings (or settings wasn't passed), check settings files
+      // read-only for host config, then env vars, then an existing local openbot.db.
+      if (found.size === 0 && !configuredInSettings) {
+        const candidateSettings = new Set<string>();
+        if (options?.stateDir && options?.settings === undefined) {
+          candidateSettings.add(NodePath.join(NodePath.dirname(options.stateDir), "settings.json"));
+        }
+        candidateSettings.add(NodePath.join(NodeOS.homedir(), ".t3", "userdata", "settings.json"));
+        for (const settingsPath of candidateSettings) {
+          for (const location of await readLocationsFromSettingsFile(settingsPath)) add(location);
+        }
+        const envHost = env.T3_OPENBOT_SSH_HOST?.trim() ?? "";
+        const envDir = env.T3_OPENBOT_CONFIG_DIR?.trim() ?? "";
+        if (envHost || envDir) {
+          add({ sshHost: envHost, configDir: envDir });
+        }
+        if (found.size === 0 && (await hasLocalOpenBotDatabase(""))) {
+          add({ sshHost: "", configDir: "" });
+        }
+      }
+
+      return [...found.values()];
+    });
+  },
+);

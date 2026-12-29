@@ -78,8 +78,7 @@ const recordOf = (row: Record<string, unknown>, source: string): UsageRecord | n
     reasoningTokens: Math.min(tokenCount(row.reasoning_tokens), outputTokens),
   };
   // Zero means Hermes had no price, as with a subscription; let shared pricing estimate.
-  const reportedCostUsd =
-    positive(row.actual_cost_usd) ?? positive(row.estimated_cost_usd) ?? null;
+  const reportedCostUsd = positive(row.actual_cost_usd) ?? positive(row.estimated_cost_usd) ?? null;
   if (totalTokens(totals) === 0 && reportedCostUsd === null) return null;
   return {
     provider: "hermes",

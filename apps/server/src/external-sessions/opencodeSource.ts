@@ -235,6 +235,7 @@ const readSqliteSessionsV2 = (
   const rows = database
     .prepare(
       `SELECT ${selectCol(columns, "id")},
+              ${selectCol(columns, "parent_id")},
               ${selectCol(columns, "slug")},
               ${selectCol(columns, "directory")},
               ${selectCol(columns, "title")},
@@ -327,6 +328,7 @@ const readSqliteSessionsV2 = (
       typeof row.cost === "number" && Number.isFinite(row.cost) && row.cost > 0 ? row.cost : null;
     const busy =
       typeof row.time_busy === "number" && Number.isFinite(row.time_busy) && row.time_busy > 0;
+    const parentId = asString(row.parent_id);
     const info: ExternalSessionInfo = {
       id,
       title: firstLine(title),
@@ -338,6 +340,7 @@ const readSqliteSessionsV2 = (
       ...(firstPrompt === null && asString(row.title) === null && messageCount === 0
         ? { empty: true as const }
         : {}),
+      ...(parentId !== null ? { parentId } : {}),
       details: sessionDetails(id, {
         version,
         createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,
@@ -379,6 +382,7 @@ const readSqliteSessionsV1 = (
   const rows = database
     .prepare(
       `SELECT ${selectCol(columns, "id")},
+              ${selectCol(columns, "parent_id")},
               ${selectCol(columns, "slug")},
               ${selectCol(columns, "directory")},
               ${selectCol(columns, "title")},
@@ -500,6 +504,7 @@ const readSqliteSessionsV1 = (
     const totalTokens = hasTokens
       ? inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens
       : null;
+    const parentId = asString(row.parent_id);
     const info: ExternalSessionInfo = {
       id,
       title: firstLine(title),
@@ -511,6 +516,7 @@ const readSqliteSessionsV1 = (
       ...(firstPrompt === null && asString(row.title) === null && messageCount === 0
         ? { empty: true as const }
         : {}),
+      ...(parentId !== null ? { parentId } : {}),
       details: sessionDetails(id, {
         version,
         createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,
@@ -661,6 +667,7 @@ const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSes
     const title =
       asString(record.title) ?? firstPrompt ?? asString(record.slug) ?? "Untitled session";
     const version = asString(record.version);
+    const parentId = asString(record.parentID) ?? asString(record.parent_id);
     const info: ExternalSessionInfo = {
       id,
       title: firstLine(title),
@@ -672,6 +679,7 @@ const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSes
       ...(firstPrompt === null && asString(record.title) === null && messageCount === 0
         ? { empty: true as const }
         : {}),
+      ...(parentId !== null ? { parentId } : {}),
       details: sessionDetails(id, {
         version,
         createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,

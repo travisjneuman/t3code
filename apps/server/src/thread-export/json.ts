@@ -1,27 +1,6 @@
 /**
- * Builds the JSON thread export: the thread's persisted projection, encoded
- * with the same `*Json` schemas the wire uses, under a versioned envelope.
- *
- * Top-level shape (version 1):
- * - `format`: "t3-thread-export"; `version`: 1; `exportedAt`: ISO time.
- * - `thread`: the thread record (title, model selection, lineage, forkedFrom,
- *   historyOrigin, timestamps).
- * - `project`: `{ id, title, workspaceRoot }`, or null when the project is gone.
- * - `runs`: every run, by ordinal.
- * - `items`: every item the thread owns, by ordinal. Runless items (imported
- *   history, thread events) have `runId: null` and sit in their place.
- * - `hiddenItemIds`: items in `items` that T3's timeline does not show.
- * - `inheritedItems`: for forks, the source history shown before `items`.
- * - `records`: the remaining projection records (attempts, nodes, subagents,
- *   providerSessions, providerThreads, providerTurns with token usage,
- *   runtimeRequests, messages, plans, checkpointScopes, checkpoints,
- *   contextHandoffs, contextTransfers).
- * - `projectionUpdatedAt`: when the projection last changed.
- * - `omitted`: counts of what the export removed (see redact.ts).
- *
- * Fork add-on: thread export.
- *
- * @module thread-export/json
+ * Encodes a thread's persisted projection with wire `*Json` schemas under a
+ * versioned export envelope (`t3-thread-export` v1). Fork add-on: thread export.
  */
 import {
   THREAD_EXPORT_JSON_FORMAT,

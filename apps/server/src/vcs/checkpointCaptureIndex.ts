@@ -27,6 +27,13 @@ const LIST_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 const LISTING_PART_BYTES = 4 * 1024 * 1024;
 // About 300,000 files. A longer listing rebuilds the index instead of filling the server's memory.
 const LISTING_MAX_BYTES = 64 * 1024 * 1024;
+// Fork add-on(serve-efficiency): bounds for immutable diff-tree and checksum-gated staged-only caches.
+const DIFF_TREE_CACHE_MAX_ENTRIES = 128; // Fork add-on(serve-efficiency)
+const DIFF_TREE_CACHE_MAX_ENTRY_BYTES = 512 * 1024; // Fork add-on(serve-efficiency)
+const DIFF_TREE_CACHE_MAX_TOTAL_BYTES = 8 * 1024 * 1024; // Fork add-on(serve-efficiency)
+const STAGED_ADDITIONS_CACHE_MAX_ENTRIES = 128; // Fork add-on(serve-efficiency)
+const STAGED_ADDITIONS_CACHE_MAX_STDOUT_BYTES = 64 * 1024; // Fork add-on(serve-efficiency)
+const GIT_OBJECT_ID_PATTERN = /^[0-9a-f]{40,64}$/; // Fork add-on(serve-efficiency)
 
 const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
 
@@ -154,6 +161,60 @@ export const make = (
   type Location = ReturnType<typeof locate>;
   /** Each folder's last saved index, by its cwd. */
   const lastSaved = new Map<string, Location & { readonly excludePaths: ReadonlyArray<string> }>();
+  // Fork add-on(serve-efficiency): bounded LRU for immutable (tree, head, cwd) diff-tree listings.
+  const diffTreeCache = new Map<string, Uint8Array>(); // Fork add-on(serve-efficiency)
+  let diffTreeCacheBytes = 0; // Fork add-on(serve-efficiency)
+  const getDiffTreeCache = (key: string): Uint8Array | undefined => {
+    // Fork add-on(serve-efficiency)
+    const cached = diffTreeCache.get(key); // Fork add-on(serve-efficiency)
+    if (cached === undefined) return undefined; // Fork add-on(serve-efficiency)
+    diffTreeCache.delete(key); // Fork add-on(serve-efficiency)
+    diffTreeCache.set(key, cached); // Fork add-on(serve-efficiency)
+    return cached; // Fork add-on(serve-efficiency)
+  }; // Fork add-on(serve-efficiency)
+  const setDiffTreeCache = (key: string, value: Uint8Array): void => {
+    // Fork add-on(serve-efficiency)
+    if (value.byteLength > DIFF_TREE_CACHE_MAX_ENTRY_BYTES) return; // Fork add-on(serve-efficiency)
+    const existing = diffTreeCache.get(key); // Fork add-on(serve-efficiency)
+    if (existing !== undefined) {
+      // Fork add-on(serve-efficiency)
+      diffTreeCacheBytes -= existing.byteLength; // Fork add-on(serve-efficiency)
+      diffTreeCache.delete(key); // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+    diffTreeCache.set(key, value); // Fork add-on(serve-efficiency)
+    diffTreeCacheBytes += value.byteLength; // Fork add-on(serve-efficiency)
+    while (
+      // Fork add-on(serve-efficiency)
+      diffTreeCache.size > DIFF_TREE_CACHE_MAX_ENTRIES || // Fork add-on(serve-efficiency)
+      diffTreeCacheBytes > DIFF_TREE_CACHE_MAX_TOTAL_BYTES // Fork add-on(serve-efficiency)
+    ) {
+      // Fork add-on(serve-efficiency)
+      const oldestKey = diffTreeCache.keys().next().value; // Fork add-on(serve-efficiency)
+      if (oldestKey === undefined) break; // Fork add-on(serve-efficiency)
+      const oldest = diffTreeCache.get(oldestKey); // Fork add-on(serve-efficiency)
+      diffTreeCache.delete(oldestKey); // Fork add-on(serve-efficiency)
+      if (oldest !== undefined) diffTreeCacheBytes -= oldest.byteLength; // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+  }; // Fork add-on(serve-efficiency)
+  // Fork add-on(serve-efficiency): bounded LRU for >1 MB index staged-only checks in `unchanged`.
+  const stagedAdditionsCache = new Map<string, string>(); // Fork add-on(serve-efficiency)
+  const getStagedAdditionsCache = (key: string): string | undefined => {
+    // Fork add-on(serve-efficiency)
+    const cached = stagedAdditionsCache.get(key); // Fork add-on(serve-efficiency)
+    if (cached === undefined) return undefined; // Fork add-on(serve-efficiency)
+    stagedAdditionsCache.delete(key); // Fork add-on(serve-efficiency)
+    stagedAdditionsCache.set(key, cached); // Fork add-on(serve-efficiency)
+    return cached; // Fork add-on(serve-efficiency)
+  }; // Fork add-on(serve-efficiency)
+  const setStagedAdditionsCache = (key: string, value: string): void => {
+    // Fork add-on(serve-efficiency)
+    stagedAdditionsCache.delete(key); // Fork add-on(serve-efficiency)
+    stagedAdditionsCache.set(key, value); // Fork add-on(serve-efficiency)
+    if (stagedAdditionsCache.size > STAGED_ADDITIONS_CACHE_MAX_ENTRIES) {
+      // Fork add-on(serve-efficiency)
+      stagedAdditionsCache.delete(stagedAdditionsCache.keys().next().value!); // Fork add-on(serve-efficiency)
+    } // Fork add-on(serve-efficiency)
+  }; // Fork add-on(serve-efficiency)
 
   /**
    * What decides the blob `git add` records for a file whose stat is unchanged, outside the files
@@ -418,30 +479,48 @@ export const make = (
       if (staged === undefined) return undefined;
 
       // Read from stdout: Git exits 0 when `--output` runs out of disk and leaves a cut file.
-      const chunks: Uint8Array[] = [];
-      let listingBytes = 0;
-      yield* execute({
-        operation,
-        cwd: input.topLevel,
-        args: [
-          "diff-tree",
-          "-r",
-          "-z",
-          "--raw",
-          "--no-abbrev",
-          "--no-renames",
-          meta.tree,
-          input.head,
-        ],
-        maxOutputBytes: 4_096,
-        outputMode: "truncate",
-        onStdoutChunk: (chunk) => {
-          listingBytes += chunk.length;
-          if (listingBytes <= LISTING_MAX_BYTES) chunks.push(chunk);
-          else chunks.length = 0;
-        },
-      });
-      if (listingBytes > LISTING_MAX_BYTES) return undefined;
+      // Fork add-on(serve-efficiency): reuse cached diff-tree result for immutable (tree, head, cwd).
+      const diffTreeKey = // Fork add-on(serve-efficiency)
+        GIT_OBJECT_ID_PATTERN.test(meta.tree) && GIT_OBJECT_ID_PATTERN.test(input.head) // Fork add-on(serve-efficiency)
+          ? `${input.topLevel}\0${meta.tree}\0${input.head}` // Fork add-on(serve-efficiency)
+          : null; // Fork add-on(serve-efficiency)
+      const cachedDiffTree = diffTreeKey === null ? undefined : getDiffTreeCache(diffTreeKey); // Fork add-on(serve-efficiency)
+      const chunks: Uint8Array[] = // Fork add-on(serve-efficiency)
+        cachedDiffTree !== undefined && cachedDiffTree.length > 0 ? [cachedDiffTree] : []; // Fork add-on(serve-efficiency)
+      let listingBytes = cachedDiffTree?.length ?? 0; // Fork add-on(serve-efficiency)
+      if (cachedDiffTree === undefined) {
+        // Fork add-on(serve-efficiency)
+        yield* execute({
+          operation,
+          cwd: input.topLevel,
+          args: [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            meta.tree,
+            input.head,
+          ],
+          maxOutputBytes: 4_096,
+          outputMode: "truncate",
+          onStdoutChunk: (chunk) => {
+            listingBytes += chunk.length;
+            if (listingBytes <= LISTING_MAX_BYTES) chunks.push(chunk);
+            else chunks.length = 0;
+          },
+        });
+        if (listingBytes > LISTING_MAX_BYTES) return undefined;
+        if (diffTreeKey !== null && listingBytes <= DIFF_TREE_CACHE_MAX_ENTRY_BYTES) {
+          // Fork add-on(serve-efficiency)
+          setDiffTreeCache(
+            // Fork add-on(serve-efficiency)
+            diffTreeKey, // Fork add-on(serve-efficiency)
+            chunks.length === 0 ? new Uint8Array(0) : Buffer.concat(chunks), // Fork add-on(serve-efficiency)
+          ); // Fork add-on(serve-efficiency)
+        } // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
       const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
       let pending = "";
       while (chunks.length > 0) {
@@ -698,35 +777,62 @@ export const make = (
           if (extra === false) needsGitCheck = false;
         }
         if (needsGitCheck) {
-          const additions = yield* execute({
-            operation,
-            cwd: input.location.cwd,
-            args: [
-              "-c",
-              "diff.relative=false",
-              "diff",
-              "--cached",
-              "--name-only",
-              "-z",
-              "--no-renames",
-              "--ignore-submodules=none",
-              "--no-color",
-              "--no-ext-diff",
-              "--no-textconv",
-              "--ita-visible-in-index",
-              "--diff-filter=A",
-              "--",
-              ".",
-              ...input.excludePaths.map((relativePath) => `:(exclude,literal)${relativePath}`),
-            ],
-            env: { GIT_OPTIONAL_LOCKS: "0" },
-            maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
-            outputMode: "error",
-          });
-          if (additions.stdout.length > 0) {
+          // Fork add-on(serve-efficiency): cache staged-only diff output by (cwd, headCommit, indexChecksum, excludedPathsKey) when head is explicit and index checksum matches before/after.
+          const explicitHead = GIT_OBJECT_ID_PATTERN.test(input.head) ? input.head : undefined; // Fork add-on(serve-efficiency)
+          const checksumBefore = // Fork add-on(serve-efficiency)
+            explicitHead !== undefined ? yield* checksum(input.userIndexPath) : null; // Fork add-on(serve-efficiency)
+          const cacheKey = // Fork add-on(serve-efficiency)
+            explicitHead !== undefined && checksumBefore !== null // Fork add-on(serve-efficiency)
+              ? `${input.location.cwd}\0${explicitHead}\0${checksumBefore}\0${input.excludePaths.join("\0")}` // Fork add-on(serve-efficiency)
+              : null; // Fork add-on(serve-efficiency)
+          let additionsStdout = cacheKey === null ? undefined : getStagedAdditionsCache(cacheKey); // Fork add-on(serve-efficiency)
+          if (additionsStdout === undefined) {
+            // Fork add-on(serve-efficiency)
+            const additions = yield* execute({
+              operation,
+              cwd: input.location.cwd,
+              args: [
+                "-c",
+                "diff.relative=false",
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ita-visible-in-index",
+                "--diff-filter=A",
+                ...(explicitHead === undefined ? [] : [explicitHead]), // Fork add-on(serve-efficiency)
+                "--",
+                ".",
+                ...input.excludePaths.map((relativePath) => `:(exclude,literal)${relativePath}`),
+              ],
+              env: { GIT_OPTIONAL_LOCKS: "0" },
+              maxOutputBytes: LIST_MAX_OUTPUT_BYTES,
+              outputMode: "error",
+            });
+            additionsStdout = additions.stdout; // Fork add-on(serve-efficiency)
+            if (
+              // Fork add-on(serve-efficiency)
+              cacheKey !== null && // Fork add-on(serve-efficiency)
+              additionsStdout.length <= STAGED_ADDITIONS_CACHE_MAX_STDOUT_BYTES // Fork add-on(serve-efficiency)
+            ) {
+              // Fork add-on(serve-efficiency)
+              const checksumAfter = yield* checksum(input.userIndexPath); // Fork add-on(serve-efficiency)
+              if (checksumAfter === checksumBefore) {
+                // Fork add-on(serve-efficiency)
+                setStagedAdditionsCache(cacheKey, additionsStdout); // Fork add-on(serve-efficiency)
+              } // Fork add-on(serve-efficiency)
+            } // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
+          if (additionsStdout.length > 0) {
+            // Fork add-on(serve-efficiency)
             const capturedAdded = new Set(added);
             if (
-              additions.stdout
+              additionsStdout // Fork add-on(serve-efficiency)
                 .split("\0")
                 .some((entryPath) => entryPath !== "" && !capturedAdded.has(entryPath))
             ) {

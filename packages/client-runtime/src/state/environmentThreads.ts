@@ -1763,10 +1763,13 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     onSome: (service) =>
       service.changes.pipe(
         Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
-        Stream.filterEffect(() => // Fork add-on(serve-efficiency)
-          SubscriptionRef.get(state).pipe( // Fork add-on(serve-efficiency)
-            Effect.map((current) => current.status !== "live" || Option.isSome(current.error)), // Fork add-on(serve-efficiency)
-          ), // Fork add-on(serve-efficiency)
+        Stream.filterEffect(
+          () =>
+            // Fork add-on(serve-efficiency)
+            SubscriptionRef.get(state).pipe(
+              // Fork add-on(serve-efficiency)
+              Effect.map((current) => current.status !== "live" || Option.isSome(current.error)), // Fork add-on(serve-efficiency)
+            ), // Fork add-on(serve-efficiency)
         ), // Fork add-on(serve-efficiency)
       ),
   });
@@ -2061,6 +2064,20 @@ export class EnvironmentThreads extends Context.Service<
   }
 >()("@t3tools/client-runtime/state/environmentThreads") {}
 
+// Fork add-on(serve-efficiency): cap retained inactive thread projections in RAM
+// while keeping active, running/streaming, and recently visited threads warm.
+const MAX_INACTIVE_HYDRATED_THREADS = 10;
+
+function isThreadSnapshotRunning(snapshot: ThreadResumeSnapshot | undefined): boolean {
+  if (snapshot === undefined || Option.isNone(snapshot.state.data)) return false;
+  const projection = snapshot.state.data.value;
+  return (
+    projection.runs.some(
+      (run) => run.status === "preparing" || run.status === "starting" || run.status === "running",
+    ) || projection.subagents.some((subagent) => isOrchestrationV2WorkActive(subagent.status))
+  );
+}
+
 const make = Effect.gen(function* () {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const historyController = yield* Effect.serviceOption(
@@ -2070,10 +2087,31 @@ const make = Effect.gen(function* () {
   const snapshotLoader = yield* ThreadSnapshotLoader.ThreadSnapshotLoader;
   const historyGap = yield* ClientCapabilities.TimelineHistoryGaps;
   const activeResumes = new Map<EnvironmentIdType, Map<string, ThreadResumeCache>>();
+  // Fork add-on(serve-efficiency): insertion-ordered LRU of inactive threads still holding snapshots.
+  const inactiveHydratedLru = new Map<string, ThreadResumeCache>();
   // Each sync's end, saving on the way out included. A thread can reopen before the last one ends.
   const activeSyncs = new Map<string, Set<Deferred.Deferred<void>>>();
   // Threads whose latest page is loading. A deletion takes its thread out, which drops the page.
   const loadingPages = new Set<string>();
+  const evictInactiveResumes = () => {
+    const evictable: Array<readonly [string, ThreadResumeCache]> = [];
+    for (const [entryKey, entryResume] of inactiveHydratedLru) {
+      if (activeSyncs.has(entryKey) || entryResume.snapshot === undefined) {
+        inactiveHydratedLru.delete(entryKey);
+        continue;
+      }
+      if (loadingPages.has(entryKey) || isThreadSnapshotRunning(entryResume.snapshot)) continue;
+      evictable.push([entryKey, entryResume]);
+    }
+    let overflow = evictable.length - MAX_INACTIVE_HYDRATED_THREADS;
+    for (let index = 0; index < evictable.length && overflow > 0; index += 1) {
+      const [evictKey, evictResume] = evictable[index]!;
+      evictResume.snapshot = undefined;
+      evictResume.owner = undefined;
+      inactiveHydratedLru.delete(evictKey);
+      overflow -= 1;
+    }
+  };
   // Keyed like the live syncs, and held by each one, so it lives the idle TTL past the last.
   const resumes = yield* RcMap.make({
     lookup: (key: string) =>
@@ -2091,6 +2129,7 @@ const make = Effect.gen(function* () {
         }),
         (cache) =>
           Effect.sync(() => {
+            inactiveHydratedLru.delete(key);
             const { environmentId } = parseThreadKey(key);
             const entries = activeResumes.get(environmentId);
             if (entries === undefined || entries.get(key) !== cache) return;
@@ -2109,6 +2148,7 @@ const make = Effect.gen(function* () {
           if (activeSyncs.has(key)) continue;
           cache.snapshot = undefined;
           cache.owner = undefined;
+          inactiveHydratedLru.delete(key);
         }
       }),
     ),
@@ -2127,6 +2167,8 @@ const make = Effect.gen(function* () {
       }
       yield* Effect.acquireRelease(
         Effect.sync(() => {
+          inactiveHydratedLru.delete(key);
+          evictInactiveResumes();
           const ended = Deferred.makeUnsafe<void>();
           activeSyncs.set(key, (activeSyncs.get(key) ?? new Set()).add(ended));
           return ended;
@@ -2134,7 +2176,14 @@ const make = Effect.gen(function* () {
         (ended) => {
           const syncs = activeSyncs.get(key);
           syncs?.delete(ended);
-          if (syncs?.size === 0) activeSyncs.delete(key);
+          if (syncs?.size === 0) {
+            activeSyncs.delete(key);
+            if (resume.snapshot !== undefined) {
+              inactiveHydratedLru.delete(key);
+              inactiveHydratedLru.set(key, resume);
+              evictInactiveResumes();
+            }
+          }
           return Deferred.succeed(ended, undefined);
         },
       );

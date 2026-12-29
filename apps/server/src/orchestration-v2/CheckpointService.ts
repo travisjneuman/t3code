@@ -37,6 +37,7 @@ import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Dif
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts"; // Fork add-on(serve-efficiency)
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -295,6 +296,8 @@ export interface CheckpointServiceV2Shape {
     readonly targets: ReadonlyArray<CheckpointRestoreTarget>;
     /** Every folder of the thread with checkpoints of its own; a restore leaves the others' alone. */
     readonly scopes: ReadonlyArray<Pick<OrchestrationV2CheckpointScope, "id" | "cwd">>;
+    // Fork add-on(serve-efficiency): rewind command id used to name a unique per-request pre-rewind ref.
+    readonly requestId?: string | undefined; // Fork add-on(serve-efficiency)
   }) => Effect.Effect<void, CheckpointServiceV2Error>;
   readonly deleteStaleRefs: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
@@ -419,6 +422,53 @@ export const layer: Layer.Layer<
   CheckpointServiceV2,
   Effect.gen(function* () {
     const checkpointStore = yield* CheckpointStore.CheckpointStore;
+    // Fork add-on(serve-efficiency): optional Git driver for batched `git cat-file --batch-check` ref checks.
+    const gitDriver = Option.getOrUndefined(
+      // Fork add-on(serve-efficiency)
+      yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver), // Fork add-on(serve-efficiency)
+    ); // Fork add-on(serve-efficiency)
+    let fallbackPreRewindSequence = 0; // Fork add-on(serve-efficiency)
+    const batchCheckCheckpointRefs = Effect.fnUntraced(function* (
+      // Fork add-on(serve-efficiency)
+      cwd: string, // Fork add-on(serve-efficiency)
+      checkpointRefs: ReadonlyArray<CheckpointRef>, // Fork add-on(serve-efficiency)
+    ) {
+      // Fork add-on(serve-efficiency)
+      if (
+        // Fork add-on(serve-efficiency)
+        gitDriver === undefined || // Fork add-on(serve-efficiency)
+        checkpointRefs.length < 2 || // Fork add-on(serve-efficiency)
+        checkpointRefs.some((ref) => /[\r\n]/.test(ref)) // Fork add-on(serve-efficiency)
+      ) {
+        // Fork add-on(serve-efficiency)
+        return Option.none<ReadonlyMap<CheckpointRef, boolean>>(); // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
+      const result = yield* gitDriver // Fork add-on(serve-efficiency)
+        .execute({
+          // Fork add-on(serve-efficiency)
+          operation: "CheckpointService.batchCheckCheckpointRefs", // Fork add-on(serve-efficiency)
+          cwd, // Fork add-on(serve-efficiency)
+          args: ["cat-file", "--batch-check=%(objecttype)"], // Fork add-on(serve-efficiency)
+          stdin: checkpointRefs.map((ref) => `${ref}^{commit}\n`).join(""), // Fork add-on(serve-efficiency)
+          env: { LC_ALL: "C" }, // Fork add-on(serve-efficiency)
+        }) // Fork add-on(serve-efficiency)
+        .pipe(Effect.option); // Fork add-on(serve-efficiency)
+      if (Option.isNone(result) || result.value.stdoutTruncated) {
+        // Fork add-on(serve-efficiency)
+        return Option.none<ReadonlyMap<CheckpointRef, boolean>>(); // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
+      const lines = result.value.stdout.split("\n"); // Fork add-on(serve-efficiency)
+      if (lines.length < checkpointRefs.length) {
+        // Fork add-on(serve-efficiency)
+        return Option.none<ReadonlyMap<CheckpointRef, boolean>>(); // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
+      const found = new Map<CheckpointRef, boolean>(); // Fork add-on(serve-efficiency)
+      for (let index = 0; index < checkpointRefs.length; index += 1) {
+        // Fork add-on(serve-efficiency)
+        found.set(checkpointRefs[index]!, lines[index]?.trim() === "commit"); // Fork add-on(serve-efficiency)
+      } // Fork add-on(serve-efficiency)
+      return Option.some<ReadonlyMap<CheckpointRef, boolean>>(found); // Fork add-on(serve-efficiency)
+    }); // Fork add-on(serve-efficiency)
     const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -638,22 +688,44 @@ export const layer: Layer.Layer<
             scopeId: input.scope.id,
             ordinalWithinScope: input.ordinalWithinScope,
           });
-          const exists = yield* checkpointStore.hasCheckpointRef({
-            cwd: input.scope.cwd,
-            checkpointRef,
-          });
+          // Fork add-on(serve-efficiency): check target and source checkpoint refs in one `git cat-file --batch-check`.
+          const sourceCheckpointRef = // Fork add-on(serve-efficiency)
+            input.sourceOrdinalWithinScope === undefined // Fork add-on(serve-efficiency)
+              ? undefined // Fork add-on(serve-efficiency)
+              : yield* checkpointRefFor({
+                  // Fork add-on(serve-efficiency)
+                  scopeId: input.scope.id, // Fork add-on(serve-efficiency)
+                  ordinalWithinScope: input.sourceOrdinalWithinScope, // Fork add-on(serve-efficiency)
+                }); // Fork add-on(serve-efficiency)
+          const batched = // Fork add-on(serve-efficiency)
+            sourceCheckpointRef === undefined // Fork add-on(serve-efficiency)
+              ? Option.none<ReadonlyMap<CheckpointRef, boolean>>() // Fork add-on(serve-efficiency)
+              : yield* batchCheckCheckpointRefs(input.scope.cwd, [
+                  // Fork add-on(serve-efficiency)
+                  checkpointRef, // Fork add-on(serve-efficiency)
+                  sourceCheckpointRef, // Fork add-on(serve-efficiency)
+                ]); // Fork add-on(serve-efficiency)
+          const exists = Option.isSome(batched) // Fork add-on(serve-efficiency)
+            ? batched.value.get(checkpointRef) === true // Fork add-on(serve-efficiency)
+            : yield* checkpointStore.hasCheckpointRef({
+                // Fork add-on(serve-efficiency)
+                cwd: input.scope.cwd,
+                checkpointRef,
+              });
           if (exists) {
             return;
           }
+          const sourceKnownMissing = // Fork add-on(serve-efficiency)
+            Option.isSome(batched) && // Fork add-on(serve-efficiency)
+            sourceCheckpointRef !== undefined && // Fork add-on(serve-efficiency)
+            batched.value.get(sourceCheckpointRef) === false; // Fork add-on(serve-efficiency)
           const copied =
-            input.sourceOrdinalWithinScope !== undefined &&
+            sourceCheckpointRef !== undefined && // Fork add-on(serve-efficiency)
+            !sourceKnownMissing && // Fork add-on(serve-efficiency)
             (yield* checkpointStore
               .copyCheckpointRef({
                 cwd: input.scope.cwd,
-                fromCheckpointRef: yield* checkpointRefFor({
-                  scopeId: input.scope.id,
-                  ordinalWithinScope: input.sourceOrdinalWithinScope,
-                }),
+                fromCheckpointRef: sourceCheckpointRef, // Fork add-on(serve-efficiency)
                 toCheckpointRef: checkpointRef,
               })
               .pipe(
@@ -929,13 +1001,33 @@ export const layer: Layer.Layer<
           );
 
           if (captured.status !== "ready") {
-            const startSaved = yield* checkpointStore
-              .hasCheckpointRef({
-                cwd: input.scope.cwd,
-                checkpointRef: previousCheckpointRef,
-              })
-              .pipe(Effect.orElseSucceed(() => true));
-            if (!startSaved) yield* noteRefusedStart;
+            // Fork add-on(serve-efficiency): batch previous and refused-start ref checks in one `git cat-file --batch-check`.
+            const refusedRef = yield* refusedStartRefFor(input.scope.id, input.ordinalWithinScope); // Fork add-on(serve-efficiency)
+            const batched = yield* batchCheckCheckpointRefs(input.scope.cwd, [
+              // Fork add-on(serve-efficiency)
+              previousCheckpointRef, // Fork add-on(serve-efficiency)
+              refusedRef, // Fork add-on(serve-efficiency)
+            ]); // Fork add-on(serve-efficiency)
+            if (Option.isSome(batched)) {
+              // Fork add-on(serve-efficiency)
+              if (
+                // Fork add-on(serve-efficiency)
+                batched.value.get(previousCheckpointRef) === false && // Fork add-on(serve-efficiency)
+                batched.value.get(refusedRef) === true // Fork add-on(serve-efficiency)
+              ) {
+                // Fork add-on(serve-efficiency)
+                sizeLimitHits.set(input.scope.id, checkpointId); // Fork add-on(serve-efficiency)
+              } // Fork add-on(serve-efficiency)
+            } else {
+              // Fork add-on(serve-efficiency)
+              const startSaved = yield* checkpointStore
+                .hasCheckpointRef({
+                  cwd: input.scope.cwd,
+                  checkpointRef: previousCheckpointRef,
+                })
+                .pipe(Effect.orElseSucceed(() => true));
+              if (!startSaved) yield* noteRefusedStart;
+            } // Fork add-on(serve-efficiency)
             return {
               checkpoint: makeCheckpoint({
                 id: checkpointId,
@@ -955,24 +1047,46 @@ export const layer: Layer.Layer<
           }
 
           const { range } = captured;
-          const previousExists =
-            range !== undefined
-              ? range !== null
-              : yield* checkpointStore
-                  .hasCheckpointRef({
-                    cwd: input.scope.cwd,
-                    checkpointRef: previousCheckpointRef,
-                  })
-                  .pipe(
-                    Effect.catch((cause) =>
-                      Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
-                        scopeId: input.scope.id,
-                        checkpointRef: previousCheckpointRef,
-                        cause: String(cause),
-                      }).pipe(Effect.as(false)),
-                    ),
-                  );
-          if (!previousExists) yield* noteRefusedStart;
+          // Fork add-on(serve-efficiency): batch previous and refused-start ref checks when capture returned no range.
+          let previousExists: boolean; // Fork add-on(serve-efficiency)
+          if (range !== undefined) {
+            // Fork add-on(serve-efficiency)
+            previousExists = range !== null; // Fork add-on(serve-efficiency)
+            if (!previousExists) yield* noteRefusedStart; // Fork add-on(serve-efficiency)
+          } else {
+            // Fork add-on(serve-efficiency)
+            const refusedRef = yield* refusedStartRefFor(input.scope.id, input.ordinalWithinScope); // Fork add-on(serve-efficiency)
+            const batched = yield* batchCheckCheckpointRefs(input.scope.cwd, [
+              // Fork add-on(serve-efficiency)
+              previousCheckpointRef, // Fork add-on(serve-efficiency)
+              refusedRef, // Fork add-on(serve-efficiency)
+            ]); // Fork add-on(serve-efficiency)
+            if (Option.isSome(batched)) {
+              // Fork add-on(serve-efficiency)
+              previousExists = batched.value.get(previousCheckpointRef) === true; // Fork add-on(serve-efficiency)
+              if (!previousExists && batched.value.get(refusedRef) === true) {
+                // Fork add-on(serve-efficiency)
+                sizeLimitHits.set(input.scope.id, checkpointId); // Fork add-on(serve-efficiency)
+              } // Fork add-on(serve-efficiency)
+            } else {
+              // Fork add-on(serve-efficiency)
+              previousExists = yield* checkpointStore
+                .hasCheckpointRef({
+                  cwd: input.scope.cwd,
+                  checkpointRef: previousCheckpointRef,
+                })
+                .pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
+                      scopeId: input.scope.id,
+                      checkpointRef: previousCheckpointRef,
+                      cause: String(cause),
+                    }).pipe(Effect.as(false)),
+                  ),
+                );
+              if (!previousExists) yield* noteRefusedStart;
+            } // Fork add-on(serve-efficiency)
+          } // Fork add-on(serve-efficiency)
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,
@@ -1166,6 +1280,15 @@ export const layer: Layer.Layer<
         }> = [];
         // A snapshot that could not be put back is the only copy of the folder's pre-rewind state.
         const unrecovered = new Set<string>();
+        // Fork add-on(serve-efficiency): hash requestId (or a unique fallback) into `ordinal/pre-rewind-<hash>` so rewind snapshots never collide with each other or legacy `pre-rewind`.
+        const rawRequestId = // Fork add-on(serve-efficiency)
+          input.requestId !== undefined && input.requestId.length > 0 // Fork add-on(serve-efficiency)
+            ? input.requestId // Fork add-on(serve-efficiency)
+            : `restore-${yield* Clock.currentTimeMillis}-${++fallbackPreRewindSequence}`; // Fork add-on(serve-efficiency)
+        const requestDigest = yield* crypto // Fork add-on(serve-efficiency)
+          .digest(Digest.sha256, new TextEncoder().encode(rawRequestId)) // Fork add-on(serve-efficiency)
+          .pipe(Effect.orDie); // Fork add-on(serve-efficiency)
+        const preRewindName = `ordinal/pre-rewind-${Hex.encode(requestDigest).slice(0, 16)}`; // Fork add-on(serve-efficiency)
         yield* Effect.forEach(
           input.targets,
           (target, index) =>
@@ -1188,7 +1311,8 @@ export const layer: Layer.Layer<
                   cwd: target.scope.cwd,
                   ...(excludePaths === undefined ? {} : { excludePaths }),
                 };
-                const preRewindRef = yield* scopeRef(target.scope.id, "pre-rewind").pipe(
+                const preRewindRef = yield* scopeRef(target.scope.id, preRewindName).pipe(
+                  // Fork add-on(serve-efficiency)
                   Effect.provideService(Digest.Digest, crypto),
                 );
                 // One an earlier failed rewind left is still the only copy of how the folder was.
@@ -1410,9 +1534,20 @@ export const layer: Layer.Layer<
           ) {
             return unchanged;
           }
-          const baselineExists = yield* checkpointStore
-            .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
-            .pipe(Effect.orElseSucceed(() => false));
+          // Fork add-on(serve-efficiency): batch baseline and refused-start ref checks in one `git cat-file --batch-check`.
+          const refusedRef = yield* refusedStartRefFor(id, input.ordinalWithinScope); // Fork add-on(serve-efficiency)
+          const batched = // Fork add-on(serve-efficiency)
+            cleanHead !== null && // Fork add-on(serve-efficiency)
+            !wasOversized && // Fork add-on(serve-efficiency)
+            !(input.baselineRecorded && cleanAtStart === null) && // Fork add-on(serve-efficiency)
+            !(known !== undefined && cleanAtStart !== null) // Fork add-on(serve-efficiency)
+              ? yield* batchCheckCheckpointRefs(cwd, [baselineRef, refusedRef]) // Fork add-on(serve-efficiency)
+              : Option.none<ReadonlyMap<CheckpointRef, boolean>>(); // Fork add-on(serve-efficiency)
+          const baselineExists = Option.isSome(batched) // Fork add-on(serve-efficiency)
+            ? batched.value.get(baselineRef) === true // Fork add-on(serve-efficiency)
+            : yield* checkpointStore // Fork add-on(serve-efficiency)
+                .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
+                .pipe(Effect.orElseSucceed(() => false));
           // The turn before this one was recorded without its snapshot, or this one started without
           // one. Such a turn is always recorded: a rewind reads no record as no change, and would
           // restore a later turn's files. The record outlives a restart and a retry; the set doesn't.
@@ -1432,12 +1567,14 @@ export const layer: Layer.Layer<
             } else if (cleanHead !== null && !unknownStart) {
               // How the turn started is unknown and nothing is uncommitted: nothing to show,
               // unless its start was refused before a restart or an earlier try at this capture.
-              unknownStart = yield* checkpointStore
-                .hasCheckpointRef({
-                  cwd,
-                  checkpointRef: yield* refusedStartRefFor(id, input.ordinalWithinScope),
-                })
-                .pipe(Effect.orElseSucceed(() => true));
+              unknownStart = Option.isSome(batched) // Fork add-on(serve-efficiency)
+                ? batched.value.get(refusedRef) === true // Fork add-on(serve-efficiency)
+                : yield* checkpointStore // Fork add-on(serve-efficiency)
+                    .hasCheckpointRef({
+                      cwd,
+                      checkpointRef: refusedRef, // Fork add-on(serve-efficiency)
+                    })
+                    .pipe(Effect.orElseSucceed(() => true));
               if (!unknownStart) return unchanged;
             }
           }

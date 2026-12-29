@@ -223,12 +223,8 @@ const codexModelCapability = (model: ServerProviderModel) => {
 };
 
 /**
- * Hermes lists account-gated Codex models (Astra) only while its own Codex
- * sign-in is fresh, and its model picker never renews that sign-in. T3's Codex
- * provider keeps a live list for the same ChatGPT account, so Hermes's Codex
- * group gains each model that list has and Hermes's lacks, placed after its
- * neighbour in Codex's order. A Hermes Codex group that is signed out or
- * hidden stays absent.
+ * Merges live account-gated Codex models into Hermes's Codex group when that
+ * group is present; a signed-out or hidden Hermes Codex group stays absent.
  */
 export function withAccountCodexModels(
   hermesModels: ReadonlyArray<ServerProviderModel>,

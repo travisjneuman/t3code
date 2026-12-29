@@ -29,7 +29,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveThreadAgentSettings } from "./AgentInstructionsSync.ts";
 import { makeFleetWorkerRouter, type FleetWorkerRecommendation } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
-import { balanceWorker, checkExplicitTarget } from "./WorkerBalance.ts";
+import { balanceWorker, checkExplicitTarget, failoverWorker } from "./WorkerBalance.ts";
 
 const ACTIVE_WORKER_STATUSES = new Set(["pending", "running", "waiting"]);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -145,6 +145,8 @@ function applyDelegationPolicy(input: {
   readonly now: number;
   /** The thread's agent's model; its subscription keeps the reserve. */
   readonly mainSelection: ModelSelection;
+  /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
+  readonly fallbackModelSelection?: ModelSelection | null;
 }): Effect.Effect<
   Pick<OrchestratorMcpDelegateTaskInput, "target" | "task" | "isolation"> & {
     readonly routing?: string;
@@ -185,6 +187,19 @@ function applyDelegationPolicy(input: {
   const requested = request.target;
   let target = requested;
   let routing: string | undefined;
+  const parentProvider = input.providers?.find(
+    (provider) => provider.instanceId === parent.thread.modelSelection.instanceId,
+  );
+  const balanceContext = {
+    settings,
+    providers: input.providers ?? [],
+    now: input.now,
+    mainInstanceId: input.mainSelection.instanceId,
+    mainSelection: input.mainSelection,
+    parentModelSelection: parent.thread.modelSelection,
+    ...(parentProvider === undefined ? {} : { parentProvider }),
+    fallbackModelSelection: input.fallbackModelSelection ?? null,
+  };
   if (settings.agentWorkerModelSelectionFixed && !input.isRetry) {
     const fixedSelection = agentWorkerModelForRole(settings, request.role);
     if (fixedSelection === null) {
@@ -198,6 +213,20 @@ function applyDelegationPolicy(input: {
       model: fixedSelection.model,
       options: fixedSelection.options ?? [],
     };
+    const failover = failoverWorker(balanceContext, fixedSelection);
+    if (failover !== null) {
+      if (isOrchestratorMcpFailure(failover)) return Effect.fail(failover);
+      routing = failover.routing;
+      if (failover.selection !== undefined) {
+        target = {
+          providerInstanceId: failover.selection.instanceId,
+          model: failover.selection.model,
+          ...(failover.selection.options === undefined
+            ? {}
+            : { options: failover.selection.options }),
+        };
+      }
+    }
   } else if (!settings.agentWorkerModelSelectionFixed) {
     const explicit =
       requested?.providerInstanceId !== undefined ||
@@ -214,21 +243,15 @@ function applyDelegationPolicy(input: {
             ...(options === undefined ? {} : { options }),
           };
     if (agentBalancesWorkers(settings) && !input.isRetry) {
-      const context = {
-        settings,
-        providers: input.providers ?? [],
-        now: input.now,
-        mainInstanceId: input.mainSelection.instanceId,
-      };
       if (explicit && requested !== undefined) {
         const refused = checkExplicitTarget(
-          context,
+          balanceContext,
           requested,
           parent.thread.modelSelection.instanceId,
         );
         if (refused !== undefined) return Effect.fail(refused);
       } else {
-        const balanced = balanceWorker(context, roleModel ?? parent.thread.modelSelection);
+        const balanced = balanceWorker(balanceContext, roleModel ?? parent.thread.modelSelection);
         if (isOrchestratorMcpFailure(balanced)) return Effect.fail(balanced);
         routing = balanced.routing;
         if (balanced.selection !== undefined) {
@@ -238,6 +261,21 @@ function applyDelegationPolicy(input: {
             ...(balanced.selection.options === undefined
               ? {}
               : { options: balanced.selection.options }),
+          };
+        }
+      }
+    } else if (!explicit && !input.isRetry) {
+      const failover = failoverWorker(balanceContext, roleModel ?? parent.thread.modelSelection);
+      if (failover !== null) {
+        if (isOrchestratorMcpFailure(failover)) return Effect.fail(failover);
+        routing = failover.routing;
+        if (failover.selection !== undefined) {
+          target = {
+            providerInstanceId: failover.selection.instanceId,
+            model: failover.selection.model,
+            ...(failover.selection.options === undefined
+              ? {}
+              : { options: failover.selection.options }),
           };
         }
       }
@@ -344,7 +382,7 @@ export const make = Effect.gen(function* () {
       top.thread.lineage.parentThreadId ?? undefined,
       parent.thread.lineage.rootThreadId,
     ]);
-    return { chain, top, settings };
+    return { chain, top, settings, fallbackModelSelection: value.fallbackModelSelection };
   });
 
   /**
@@ -373,7 +411,7 @@ export const make = Effect.gen(function* () {
       thread: input.parent.thread,
       subagents: (yield* readThread(input.parent.thread.id)).subagents,
     };
-    const { chain, top, settings } = yield* resolveParent(parent);
+    const { chain, top, settings, fallbackModelSelection } = yield* resolveParent(parent);
     const activeWorkers =
       input.isRetry || settings.agentDelegationMode === "off"
         ? 0
@@ -387,6 +425,7 @@ export const make = Effect.gen(function* () {
       level: { depth: chain.length - 1, activeWorkers },
       now,
       mainSelection: top.thread.modelSelection,
+      fallbackModelSelection,
     });
     // Fork add-on(fleet-worker-routing): recommend an idle linked peer for advisory work when busy.
     const fleetRouting = yield* fleetRouter

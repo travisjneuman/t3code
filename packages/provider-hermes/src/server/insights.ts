@@ -1,12 +1,6 @@
 /**
- * What the session details card shows for a Hermes thread, read over HTTP
- * from Hermes itself, so it answers whether or not a T3 provider session is
- * running: the session's own record, its context estimated from the stored
- * messages, the MCP servers the agent is configured with, and the files its
- * `write_file` and `patch` calls changed. Fork add-on; see
- * docs/internals/session-insights.md.
- *
- * @module provider-hermes/server/insights
+ * Reads Hermes session insights (record, estimated context, MCP servers, edit outputs)
+ * directly over HTTP so details work even without a running T3 provider session. Fork add-on.
  */
 import type {
   SessionContextBreakdown,
@@ -15,6 +9,7 @@ import type {
   SessionRecord,
 } from "@t3tools/contracts/forkExports";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { HermesSettings } from "../settings.ts";
@@ -72,7 +67,7 @@ const timeMs = (value: unknown): number | undefined => {
 
 const isoTime = (value: unknown): string | undefined => {
   const ms = timeMs(value);
-  return ms === undefined ? undefined : new Date(ms).toISOString();
+  return ms === undefined ? undefined : DateTime.formatIso(DateTime.makeUnsafe(ms));
 };
 
 /** An object, or a JSON object string such as a tool call's arguments. */
@@ -473,53 +468,52 @@ const optional = <A>(part: string, read: Effect.Effect<A, { readonly message: st
   );
 
 /** Everything Hermes reports about one session; read-only GETs, nothing written. */
-export const read = (options: {
+export const read = Effect.fn("HermesInsights.read")(function* (options: {
   readonly settings: HermesSettings;
   readonly sessionId: string;
-}): Effect.Effect<HermesSessionInsights> =>
-  Effect.gen(function* () {
-    const api = connectionOf(options.settings);
-    const dashboard = dashboardConnectionOf(options.settings);
-    const fromDashboard = (part: string, path: string) =>
-      dashboard.dashboardUrl === ""
-        ? Effect.succeed(null)
-        : optional(part, dashboardRequest(dashboard, "GET", path));
-    const path = `/api/sessions/${encodeURIComponent(options.sessionId)}`;
-    const [sessionBody, messages, modelInfo, mcpBody, statusBody] = yield* Effect.all(
-      [
-        optional("session", apiRequest(api, "GET", path)),
-        optional("messages", listMessages(api, options.sessionId)),
-        fromDashboard("model", "/api/model/info"),
-        fromDashboard("mcp", "/api/mcp/servers"),
-        fromDashboard("status", "/api/status"),
-      ],
-      { concurrency: 5 },
-    );
-    const nowMs = yield* Clock.currentTimeMillis;
-    const stored =
-      isRecord(sessionBody) && isRecord(sessionBody.session) ? sessionBody.session : null;
-    const record = stored === null ? null : decodeRecord(stored, nowMs);
-    const turns = messages === null ? undefined : turnStats(messages);
-    // The running Hermes's version, so only for a session it is still writing.
-    const version =
-      record?.status === "ended" || !isRecord(statusBody) ? undefined : text(statusBody.version);
-    const session =
-      record === null
-        ? null
-        : defined<SessionRecord>({
-            ...record,
-            version,
-            turnCount: turns?.turnCount,
-            durationMs: turns?.durationMs,
-          });
-    const model = session?.model;
-    // Hermes reports a window only for its configured model (`/api/model/info`);
-    // `/api/model/options` carries no per-model window, so another model's stays unknown.
-    const maxTokens = model === undefined ? undefined : dashboardContextLength(modelInfo, model);
-    return {
-      session,
-      context: messages === null ? null : estimateContext(messages, model, maxTokens ?? 0),
-      mcpServers: decodeMcpServers(mcpBody, messages),
-      outputs: messages === null ? null : readHermesSessionOutputs(messages),
-    };
-  });
+}) {
+  const api = connectionOf(options.settings);
+  const dashboard = dashboardConnectionOf(options.settings);
+  const fromDashboard = (part: string, path: string) =>
+    dashboard.dashboardUrl === ""
+      ? Effect.succeed(null)
+      : optional(part, dashboardRequest(dashboard, "GET", path));
+  const path = `/api/sessions/${encodeURIComponent(options.sessionId)}`;
+  const [sessionBody, messages, modelInfo, mcpBody, statusBody] = yield* Effect.all(
+    [
+      optional("session", apiRequest(api, "GET", path)),
+      optional("messages", listMessages(api, options.sessionId)),
+      fromDashboard("model", "/api/model/info"),
+      fromDashboard("mcp", "/api/mcp/servers"),
+      fromDashboard("status", "/api/status"),
+    ],
+    { concurrency: 5 },
+  );
+  const nowMs = yield* Clock.currentTimeMillis;
+  const stored =
+    isRecord(sessionBody) && isRecord(sessionBody.session) ? sessionBody.session : null;
+  const record = stored === null ? null : decodeRecord(stored, nowMs);
+  const turns = messages === null ? undefined : turnStats(messages);
+  // The running Hermes's version, so only for a session it is still writing.
+  const version =
+    record?.status === "ended" || !isRecord(statusBody) ? undefined : text(statusBody.version);
+  const session =
+    record === null
+      ? null
+      : defined<SessionRecord>({
+          ...record,
+          version,
+          turnCount: turns?.turnCount,
+          durationMs: turns?.durationMs,
+        });
+  const model = session?.model;
+  // Hermes reports a window only for its configured model (`/api/model/info`);
+  // `/api/model/options` carries no per-model window, so another model's stays unknown.
+  const maxTokens = model === undefined ? undefined : dashboardContextLength(modelInfo, model);
+  return {
+    session,
+    context: messages === null ? null : estimateContext(messages, model, maxTokens ?? 0),
+    mcpServers: decodeMcpServers(mcpBody, messages),
+    outputs: messages === null ? null : readHermesSessionOutputs(messages),
+  } satisfies HermesSessionInsights;
+});

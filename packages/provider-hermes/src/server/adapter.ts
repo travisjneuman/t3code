@@ -206,7 +206,7 @@ interface ActiveTurn {
   readonly openTools: Map<string, Array<ToolItem>>;
   readonly subagents: Map<string, { readonly nativeId: string; readonly prompt: string }>;
   /** The assistant text segment still receiving deltas. */
-  segment?: { readonly nativeId: string; text: string; dirty: boolean };
+  segment?: { readonly nativeId: string; text: string; dirty: boolean } | undefined;
   /** Whether any assistant text arrived since the last tool started. */
   textSinceTool: boolean;
   counter: number;
@@ -258,6 +258,8 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
       }
     : HermesProviderCapabilitiesV2;
 
+  const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
+  const isHermesApiError = Schema.is(HermesApi.HermesApiError);
   const protocolError = (detail: string, payload?: unknown, cause?: HermesTurnNotSentError) =>
     new ProviderAdapter.ProviderAdapterProtocolError({
       driver: HERMES_PROVIDER,
@@ -279,8 +281,12 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: options.instanceId,
     driver: HERMES_PROVIDER,
-    getCapabilities: () => Effect.succeed(capabilities),
-    planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+    getCapabilities: Effect.fn("HermesAdapterV2.getCapabilities")(function () {
+      return Effect.succeed(capabilities);
+    }),
+    planSelectionTransition: Effect.fn("HermesAdapterV2.planSelectionTransition")(function () {
+      return Effect.succeed(turnScopedSelectionTransition());
+    }),
     openSession: Effect.fn("HermesAdapterV2.openSession")(function* (
       input: ProviderAdapter.ProviderAdapterOpenSessionInput,
     ) {
@@ -870,7 +876,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
             return;
           case "approval.responded": {
             const requestId = str(event.request_id);
-            for (const entry of [...pending.values()])
+            for (const entry of pending.values())
               if (entry.turn === turn && (!requestId || entry.nativeRequestId === requestId))
                 yield* resolvePending(entry, "resolved");
             return;
@@ -918,7 +924,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
                   finish(
                     turn,
                     "failed",
-                    error instanceof ProviderAdapter.ProviderAdapterProtocolError
+                    isProtocolError(error)
                       ? error.detail
                       : error instanceof Error
                         ? error.message
@@ -1130,6 +1136,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
           ordinals: new Map(),
           started: new Map(),
           done: yield* Deferred.make<void>(),
+          // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Turn completion and session teardown abort the SSE stream independently of the start fiber.
           abort: new AbortController(),
           openTools: new Map(),
           subagents: new Map(),
@@ -1186,17 +1193,13 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         }).pipe(
           Effect.onError((cause) => {
             const error = Cause.squash(cause);
-            const detail =
-              error instanceof ProviderAdapter.ProviderAdapterProtocolError
-                ? error.detail
-                : error instanceof Error
-                  ? error.message
-                  : "Hermes could not start the run.";
+            const detail = isProtocolError(error)
+              ? error.detail
+              : error instanceof Error
+                ? error.message
+                : "Hermes could not start the run.";
             const rejection =
-              error instanceof ProviderAdapter.ProviderAdapterProtocolError &&
-              error.payload instanceof HermesApi.HermesApiError
-                ? error.payload
-                : undefined;
+              isProtocolError(error) && isHermesApiError(error.payload) ? error.payload : undefined;
             const log =
               hasImages && rejection && turn.runId === undefined
                 ? Effect.logWarning("hermes.attachment.rejected", {
@@ -1226,7 +1229,6 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         const now = yield* DateTime.now;
         return {
           providerThread: current,
-          providerTurns: [],
           messages: messages.flatMap((message): OrchestrationV2ConversationMessage[] =>
             message.role === "user" || message.role === "assistant"
               ? [
@@ -1317,8 +1319,8 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
                 }),
             ),
           ),
-        steerTurn: (args) =>
-          Effect.gen(function* () {
+        steerTurn: Effect.fn("HermesAdapterV2.steerTurn")(
+          function* (args) {
             const target = activeRun(args.providerTurnId, args.providerThread);
             if (!target) return yield* protocolError("This Hermes run cannot be steered");
             // Hermes steers with text only. Nothing is sent, and the turn says so rather
@@ -1337,20 +1339,23 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
             const text = promptText(args.message);
             if (!text) return yield* protocolError("Hermes Agent needs a text message");
             yield* api(HermesApi.steerRun(connection, target.runId, text));
-          }).pipe(
-            commands.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterSteerRunError({
-                  driver: HERMES_PROVIDER,
-                  providerThreadId: args.providerThread.id,
-                  providerTurnId: args.providerTurnId,
-                  cause,
-                }),
+          },
+          (effect, args) =>
+            effect.pipe(
+              commands.withPermits(1),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterSteerRunError({
+                    driver: HERMES_PROVIDER,
+                    providerThreadId: args.providerThread.id,
+                    providerTurnId: args.providerTurnId,
+                    cause,
+                  }),
+              ),
             ),
-          ),
-        interruptTurn: (args) =>
-          Effect.gen(function* () {
+        ),
+        interruptTurn: Effect.fn("HermesAdapterV2.interruptTurn")(
+          function* (args) {
             const target = activeRun(args.providerTurnId, args.providerThread);
             if (!target) return yield* protocolError("This Hermes run is no longer active");
             yield* api(HermesApi.stopRun(connection, target.runId));
@@ -1359,20 +1364,23 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
               Effect.timeout(30_000),
               Effect.catch(() => eventPermit.withPermits(1)(finish(target.turn, "interrupted"))),
             );
-          }).pipe(
-            commands.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterInterruptError({
-                  driver: HERMES_PROVIDER,
-                  providerThreadId: args.providerThread.id,
-                  providerTurnId: args.providerTurnId,
-                  cause,
-                }),
+          },
+          (effect, args) =>
+            effect.pipe(
+              commands.withPermits(1),
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterInterruptError({
+                    driver: HERMES_PROVIDER,
+                    providerThreadId: args.providerThread.id,
+                    providerTurnId: args.providerTurnId,
+                    cause,
+                  }),
+              ),
             ),
-          ),
-        respondToRuntimeRequest: (args) =>
-          Effect.gen(function* () {
+        ),
+        respondToRuntimeRequest: Effect.fn("HermesAdapterV2.respondToRuntimeRequest")(
+          function* (args) {
             const entry = pending.get(args.requestId);
             if (!entry?.turn.runId)
               return yield* protocolError("This Hermes request is no longer pending");
@@ -1383,16 +1391,19 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
               HermesApi.answerApproval(connection, entry.turn.runId, choice, entry.nativeRequestId),
             ).pipe(Effect.tapError(() => Effect.sync(() => delete entry.response)));
             yield* eventPermit.withPermits(1)(resolvePending(entry, "resolved"));
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
-                  driver: HERMES_PROVIDER,
-                  requestId: args.requestId,
-                  cause,
-                }),
+          },
+          (effect, args) =>
+            effect.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
+                    driver: HERMES_PROVIDER,
+                    requestId: args.requestId,
+                    cause,
+                  }),
+              ),
             ),
-          ),
+        ),
         readThreadSnapshot: (args) =>
           (!validateThread(args.providerThread)
             ? Effect.fail(protocolError("Snapshot requested for a different Hermes thread"))

@@ -181,6 +181,11 @@ const parseTranscriptLine = (line: string): ReadonlyArray<ExternalSessionMessage
   return [];
 };
 
+export interface AntigravitySourceOptions {
+  /** Skip conversation `.db` usage/model lookups (used by SessionSearch). */
+  readonly skipUsageLookup?: boolean;
+}
+
 const readRootEntries = (
   spec: AntigravityRootSpec,
   titleCache: Map<string, string>,
@@ -194,10 +199,10 @@ const readRootEntries = (
       .prepare(
         `SELECT c.conversation_id, c.title, c.preview, c.last_modified_time,
                 c.last_user_input_time, c.workspace_uris, c.status, c.step_count,
-                c.nesting_depth, p.title AS parent_title
+                c.nesting_depth, c.parent_conversation_id, p.title AS parent_title
            FROM conversation_summaries c
            LEFT JOIN conversation_summaries p ON p.conversation_id = c.parent_conversation_id
-          ORDER BY COALESCE(c.last_user_input_time, c.last_modified_time) DESC
+          ORDER BY MAX(COALESCE(c.last_modified_time, ''), COALESCE(c.last_user_input_time, '')) DESC
           LIMIT ${MAX_ROWS}`,
       )
       .all();
@@ -205,11 +210,8 @@ const readRootEntries = (
     for (const row of rows) {
       const id = asString(row.conversation_id);
       if (id === null) continue;
-      const updatedAtMs = Math.max(
-        timestampMs(row.last_modified_time, 0),
-        timestampMs(row.last_user_input_time, 0),
-      );
       const status = asString(row.status) ?? "";
+      const stepCount = asCount(row.step_count);
       const nestingDepth = asCount(row.nesting_depth) ?? 0;
       const origin = nestingDepth > 0 ? `${spec.origin} · Subagent` : spec.origin;
       const candidateTx = NodePath.join(
@@ -222,6 +224,19 @@ const readRootEntries = (
       const hasTranscript = NodeFS.existsSync(candidateTx);
       const transcriptPath = hasTranscript ? candidateTx : null;
       const rawTitle = asString(row.title) ?? asString(row.preview);
+      // Hide empty 0-step abandoned draft tabs with no title and no transcript.
+      if ((stepCount ?? 0) === 0 && rawTitle === null && transcriptPath === null) continue;
+      let updatedAtMs = Math.max(
+        timestampMs(row.last_modified_time, 0),
+        timestampMs(row.last_user_input_time, 0),
+      );
+      if (updatedAtMs <= 0 && transcriptPath !== null) {
+        try {
+          updatedAtMs = NodeFS.statSync(transcriptPath).mtimeMs;
+        } catch {
+          updatedAtMs = 0;
+        }
+      }
       let resolvedTitle = rawTitle === null ? "" : firstLine(rawTitle);
       if (resolvedTitle === "" && transcriptPath !== null) {
         const cached = titleCache.get(id);
@@ -243,6 +258,7 @@ const readRootEntries = (
             ? `Subagent · ${firstLine(parentTitle)}`
             : "Untitled conversation";
       }
+      const parentId = nestingDepth > 0 ? asString(row.parent_conversation_id) : null;
       const info: ExternalSessionInfo = {
         id,
         title: resolvedTitle,
@@ -251,7 +267,8 @@ const readRootEntries = (
         origin,
         updatedAtMs,
         busy: status.includes("RUNNING"),
-        details: sessionDetails(id, { stepCount: asCount(row.step_count) }),
+        ...(parentId !== null ? { parentId } : {}),
+        details: sessionDetails(id, { stepCount }),
       };
       const sessionPath = transcriptPath ?? `${spec.database}#${id}`;
       out.push({ sessionPath, entry: { info, transcriptPath } });
@@ -264,7 +281,9 @@ const readRootEntries = (
   }
 };
 
-export const makeAntigravitySource = (): ExternalSessionSource => {
+export const makeAntigravitySource = (
+  options: AntigravitySourceOptions = {},
+): ExternalSessionSource => {
   const geminiHome = NodePath.join(NodeOS.homedir(), ".gemini");
   const builtInRoots: ReadonlyArray<readonly [string, string]> = [
     [NodePath.join(geminiHome, "antigravity"), "App"],
@@ -329,6 +348,7 @@ export const makeAntigravitySource = (): ExternalSessionSource => {
       const entry = entriesByPath.get(sessionPath);
       if (entry === undefined) return [];
       const { info } = entry;
+      if (options.skipUsageLookup === true) return [info];
       // The summary database names no model; the conversation's own does.
       if (!info.busy && !usage.attempted(info.id)) yield* usage.refresh;
       const model = usage.model(info.id);

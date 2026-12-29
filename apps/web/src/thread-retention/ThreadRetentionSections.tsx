@@ -354,10 +354,10 @@ function ThreadRetentionSettingsSection() {
       <RetentionRows
         settingKey="workerToolOutputRetentionDays"
         id="thread-retention-worker-tool-output"
-        title="Prune worker tool output"
-        description="Opt-in. Replaces raw tool output on finished idle worker threads after the set days. Final reports, messages, and usage stay intact; pinned, scheduled, or active families are skipped."
-        daysTitle="Prune raw tool output from finished worker threads after (days)"
-        daysDescription="Counted from when the worker thread last updated. Turn off to keep raw tool outputs."
+        title="Cold-archive worker tool output"
+        description="Opt-in. Moves raw command and tool output on finished idle worker threads into lossless zstd files (~90% smaller, still readable on demand in T3 & analytics). All reports, messages, and usage stay intact; pinned, scheduled, or active families are skipped."
+        daysTitle="Cold-archive worker tool output after (days)"
+        daysDescription="Raw command and tool output older than this many days is moved into lossless zstd files (~90% smaller, still readable on demand in T3 & analytics). Turn off to keep raw outputs in the database."
       />
     </SettingsSection>
   );

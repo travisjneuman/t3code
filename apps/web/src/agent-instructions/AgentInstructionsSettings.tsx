@@ -31,6 +31,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../components/settings/settingsLayout";
+import { ScopedSwitch } from "../components/settings/ScopedSwitch";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
 import { useScopedModelDisabledReason } from "../components/settings/useScopedModelAvailability";
@@ -39,6 +40,7 @@ import {
   useScopedSettingsMixed,
   useUpdateScopedSettings,
 } from "../components/settings/useScopedSettings";
+import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { Textarea } from "../components/ui/textarea";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -64,10 +66,13 @@ const SETTING_LABELS: Record<(typeof AGENT_PROJECT_SCOPED_SETTING_KEYS)[number],
   agentResearchWorkerModelSelection: "Research worker model",
   agentWorkerBalanceModels: "Balance workers",
   agentMainReservePercent: "Main agent reserve",
+  workerQuotaFailoverEnabled: "Quota-aware auto-failover",
   agentMaxParallelWorkers: "Parallel workers",
   agentMaxDelegationDepth: "Delegation depth",
   agentReadOnlyReviewers: "Read-only reviewers",
   fleetWorkerRoutingEnabled: "Fleet worker routing", // Fork add-on(fleet-worker-routing)
+  fleetWorkerPreferredHosts: "Preferred overflow hosts", // Fork add-on(fleet-worker-routing)
+  fleetWorkerAvoidHosts: "Avoid overflow hosts", // Fork add-on(fleet-worker-routing)
   agentReviewRounds: "Review rounds",
   agentOrchestratorOwnsGit: "Orchestrator handles git",
   agentVerification: "Verification",
@@ -196,6 +201,8 @@ export function AgentInstructionsSettingsSection() {
   const mixedReviewRounds = useScopedSettingsMixed(["agentReviewRounds"]);
   const mixedReadOnly = useScopedSettingsMixed(["agentReadOnlyReviewers"]);
   const mixedFleetWorkerRouting = useScopedSettingsMixed(["fleetWorkerRoutingEnabled"]); // Fork add-on(fleet-worker-routing)
+  const mixedPreferredHosts = useScopedSettingsMixed(["fleetWorkerPreferredHosts"]); // Fork add-on(fleet-worker-routing)
+  const mixedAvoidHosts = useScopedSettingsMixed(["fleetWorkerAvoidHosts"]); // Fork add-on(fleet-worker-routing)
   const mixedDepth = useScopedSettingsMixed(["agentMaxDelegationDepth"]);
   const mixedGit = useScopedSettingsMixed(["agentOrchestratorOwnsGit"]);
   const mixedFixedWorkerTargets = useScopedSettingsMixed(["agentWorkerModelSelectionFixed"]);
@@ -439,6 +446,32 @@ export function AgentInstructionsSettingsSection() {
 
           <SettingsRow
             serverScoped
+            settingKeys={["workerQuotaFailoverEnabled"]}
+            id="agent-worker-quota-failover"
+            title="Quota-aware auto-failover"
+            description="Automatically spill workers to the next healthy lab or fallback when the target hits 90% session or 95% weekly quota."
+            resetAction={
+              !settings.workerQuotaFailoverEnabled ? (
+                <SettingResetButton
+                  ariaLabel="Reset quota-aware auto-failover to default"
+                  onClick={() => updateSettings({ workerQuotaFailoverEnabled: true })}
+                />
+              ) : null
+            }
+            control={
+              <ScopedSwitch
+                settingKeys={["workerQuotaFailoverEnabled"]}
+                checked={settings.workerQuotaFailoverEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ workerQuotaFailoverEnabled: Boolean(checked) })
+                }
+                aria-label="Quota-aware auto-failover"
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
             settingKeys={["agentMaxParallelWorkers"]}
             {...searchableSetting("agent-parallel-workers")}
             description={parallelWorkersNote(
@@ -611,6 +644,58 @@ export function AgentInstructionsSettingsSection() {
                   updateSettings({ fleetWorkerRoutingEnabled: Boolean(checked) })
                 }
                 aria-label="Fleet worker routing"
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            settingKeys={["fleetWorkerPreferredHosts"]}
+            id="agent-fleet-preferred-hosts"
+            title="Preferred overflow hosts"
+            description="Comma-separated hostnames, labels, or environment IDs in priority order for automatic overflow (idle peers still win over busy ones)."
+            resetAction={
+              mixedPreferredHosts || settings.fleetWorkerPreferredHosts.length > 0 ? (
+                <SettingResetButton
+                  ariaLabel="Reset preferred overflow hosts to default"
+                  onClick={() => updateSettings({ fleetWorkerPreferredHosts: [] })}
+                />
+              ) : null
+            }
+            control={
+              <HostListInput
+                key={`${scopeKey}:preferred`}
+                ariaLabel="Preferred overflow hosts"
+                savedValue={settings.fleetWorkerPreferredHosts}
+                mixed={mixedPreferredHosts}
+                placeholder="tjn-desk, tjn-yoga, tjn-omarchy"
+                onSave={(next) => updateSettings({ fleetWorkerPreferredHosts: next })}
+              />
+            }
+          />
+
+          <SettingsRow
+            serverScoped
+            settingKeys={["fleetWorkerAvoidHosts"]}
+            id="agent-fleet-avoid-hosts"
+            title="Avoid overflow hosts"
+            description="Comma-separated hostnames, labels, or environment IDs never chosen for automatic overflow; if this host matches, advisory work offloads."
+            resetAction={
+              mixedAvoidHosts || settings.fleetWorkerAvoidHosts.length > 0 ? (
+                <SettingResetButton
+                  ariaLabel="Reset avoid overflow hosts to default"
+                  onClick={() => updateSettings({ fleetWorkerAvoidHosts: [] })}
+                />
+              ) : null
+            }
+            control={
+              <HostListInput
+                key={`${scopeKey}:avoid`}
+                ariaLabel="Avoid overflow hosts"
+                savedValue={settings.fleetWorkerAvoidHosts}
+                mixed={mixedAvoidHosts}
+                placeholder="tjn-serve, tjn.mpm"
+                onSave={(next) => updateSettings({ fleetWorkerAvoidHosts: next })}
               />
             }
           />
@@ -860,6 +945,81 @@ function AgentInstructionsTextarea({
       onChange={(event) => {
         draftRef.current = event.target.value;
         setDraft(event.target.value);
+      }}
+      onBlur={commit}
+    />
+  );
+}
+
+function parseHostList(raw: string): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const hosts: string[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hosts.push(trimmed);
+  }
+  return hosts;
+}
+
+/**
+ * Controlled comma-separated host list input keyed by scope so background setting
+ * pushes never reset typing and scope switches clear drafts cleanly.
+ */
+function HostListInput({
+  ariaLabel,
+  savedValue,
+  mixed,
+  placeholder,
+  onSave,
+}: {
+  readonly ariaLabel: string;
+  readonly savedValue: ReadonlyArray<string>;
+  readonly mixed: boolean;
+  readonly placeholder: string;
+  readonly onSave: (next: ReadonlyArray<string>) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const commit = useStableCallback(() => {
+    const currentDraft = draftRef.current;
+    if (currentDraft === null) return;
+    draftRef.current = null;
+    setDraft(null);
+    const next = parseHostList(currentDraft);
+    const changed = mixed
+      ? next.length > 0
+      : next.length !== savedValue.length ||
+        next.some((value, index) => value !== savedValue[index]);
+    if (changed) {
+      onSave(next);
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes unsaved host list draft to settings on browser pagehide
+  useEffect(() => {
+    window.addEventListener("pagehide", commit);
+    return () => window.removeEventListener("pagehide", commit);
+  }, [commit]);
+
+  return (
+    <Input
+      aria-label={ariaLabel}
+      size="sm"
+      className="w-full @min-[32rem]/settings-row:w-64"
+      value={draft ?? (mixed ? "" : savedValue.join(", "))}
+      placeholder={mixed ? "Mixed" : placeholder}
+      onChange={(event) => {
+        draftRef.current = event.target.value;
+        setDraft(event.target.value);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          commit();
+        }
       }}
       onBlur={commit}
     />

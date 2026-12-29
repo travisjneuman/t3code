@@ -1,11 +1,6 @@
 /**
- * Renders a thread projection as a readable Markdown transcript. Nothing is
- * cut: commands, outputs, diffs and tool values go in fences sized past any
- * backtick run they contain. Fields the transcript only summarizes (message
- * context records, native provider refs, attempts) are complete in the JSON
- * export. Fork add-on: thread export.
- *
- * @module thread-export/markdown
+ * Renders a thread projection as an uncut Markdown transcript, sizing code fences
+ * past any contained backtick run. Fork add-on: thread export.
  */
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";

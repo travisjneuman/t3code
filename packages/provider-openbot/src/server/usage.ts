@@ -1,11 +1,10 @@
+// oxlint-disable effecttsgo/node-builtin-import -- ProviderUsageReader<OpenBotSettings, never> persists its disk cache without FileSystem/Path requirements.
 /**
- * Read-only historical OpenBot usage from openbot.db (tokens and list-price estimate per turn),
- * persisted to a disk cache under `stateDir` so historical usage is never lost when OpenBot is
- * disabled, removed from Settings -> Providers, or temporarily unreachable over SSH.
- * Zero live polling: once loaded, queries `openbot.db` only on explicit refresh or widened window.
+ * Read-only historical OpenBot usage from openbot.db, persisted to a disk cache under
+ * `stateDir` so historical usage survives disable/removal; zero live polling.
  */
 import * as NodeCrypto from "node:crypto";
-import * as NodeFs from "node:fs/promises";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
@@ -17,6 +16,7 @@ import {
   type UsageRecord,
 } from "@t3tools/provider-core/server/usage";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 
@@ -110,7 +110,7 @@ const loadDiskCache = (stateDir: string): Promise<void> => {
   if (existing !== undefined) return existing;
   const loading = (async () => {
     try {
-      const raw = await NodeFs.readFile(
+      const raw = await NodeFSP.readFile(
         NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME),
         "utf8",
       );
@@ -173,11 +173,11 @@ const persistDiskCache = (stateDir: string): Promise<void> => {
       const targetPath = NodePath.join(stateDir, OPENBOT_USAGE_CACHE_FILE_NAME);
       const tempPath = `${targetPath}.${NodeCrypto.randomUUID()}.tmp`;
       try {
-        await NodeFs.mkdir(stateDir, { recursive: true });
-        await NodeFs.writeFile(tempPath, JSON.stringify(payload), "utf8");
-        await NodeFs.rename(tempPath, targetPath);
+        await NodeFSP.mkdir(stateDir, { recursive: true });
+        await NodeFSP.writeFile(tempPath, JSON.stringify(payload), "utf8");
+        await NodeFSP.rename(tempPath, targetPath);
       } catch {
-        await NodeFs.rm(tempPath, { force: true }).catch(() => undefined);
+        await NodeFSP.rm(tempPath, { force: true }).catch(() => undefined);
       }
     });
   pendingPersists.set(stateDir, next);
@@ -192,7 +192,7 @@ const readRecords = Effect.fn("openBotUsageReader.readRecords")(function* (
 ) {
   // A wider window than the cache covers re-reads from the start.
   if (cache.depthMs > retentionCutoffMs) cache.afterRowId = 0;
-  const since = new Date(retentionCutoffMs).toISOString();
+  const since = DateTime.formatIso(DateTime.makeUnsafe(retentionCutoffMs));
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const [head = [], rows = []] = yield* query(location, [
       { sql: "SELECT MAX(rowid) AS last_row_id FROM agent_usage_records" },
@@ -377,7 +377,15 @@ export const openBotUsageReader = {
     return yield* Effect.forEach(
       locations,
       ([key, location]) =>
-        scanSource(key, location, windowStartMs, retentionCutoffMs, awaitRefresh, fromMemory, stateDir),
+        scanSource(
+          key,
+          location,
+          windowStartMs,
+          retentionCutoffMs,
+          awaitRefresh,
+          fromMemory,
+          stateDir,
+        ),
       { concurrency: "unbounded" },
     );
   }),

@@ -12,8 +12,7 @@ import * as SaveToNotes from "./SaveToNotes.ts";
 export const makeHandlers = Effect.gen(function* () {
   const saveToNotes = yield* SaveToNotes.SaveToNotes;
   return {
-    [SAVE_TO_NOTES_WS_METHODS.saveCopy]: (input: SaveToNotesInput) =>
-      saveToNotes.saveCopy(input),
+    [SAVE_TO_NOTES_WS_METHODS.saveCopy]: (input: SaveToNotesInput) => saveToNotes.saveCopy(input),
     [SAVE_TO_NOTES_WS_METHODS.requestSummary]: (input: SaveToNotesInput) =>
       saveToNotes.requestSummary(input),
   };

@@ -3,7 +3,10 @@ import { systemNoticeLabel } from "@t3tools/client-runtime/contract-labels";
 import { providerErrorPresentation } from "@t3tools/client-runtime/work-log/presentation";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { isPrunedWorkerToolOutput } from "@t3tools/contracts/forkExports"; // Fork add-on(thread-retention)
+import {
+  isColdArchivedWorkerToolOutput,
+  isPrunedWorkerToolOutput,
+} from "@t3tools/contracts/forkExports"; // Fork add-on(thread-retention)
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ProjectedTurnItem,
@@ -235,6 +238,14 @@ export function TurnItemDetailStatus(props: {
 
 function ToolOutput(props: ToolOutputState) {
   const gt = useGT();
+  if (isColdArchivedWorkerToolOutput(props.output)) {
+    // Fork add-on(thread-retention)
+    return (
+      <div className="text-muted-foreground italic">
+        <T>Archived in cold storage.</T>
+      </div>
+    );
+  }
   if (isPrunedWorkerToolOutput(props.output)) {
     // Fork add-on(thread-retention)
     return (

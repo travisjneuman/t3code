@@ -520,6 +520,11 @@ const make = Effect.gen(function* () {
       model: entry.info.model,
       updatedAt: DateTime.formatIso(DateTime.makeUnsafe(displayedUpdatedAtMs(entry, now))),
       liveness: liveness(entry.info, now),
+      ...(entry.info.parentId !== undefined &&
+      entry.info.parentId !== null &&
+      entry.info.parentId.length > 0
+        ? { parentSessionKey: sessionKey(entry.source, entry.info.parentId) }
+        : {}),
     });
 
     const isListed = (entry: Entry, now: number) =>
