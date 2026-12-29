@@ -288,7 +288,10 @@ const restoreNode = (
     );
   }
   if (typeof incoming !== "string" || !incoming.includes(REDACTED)) return incoming;
-  if (current !== undefined && (incoming === REDACTED || redactLeaf(current, secret) === incoming)) {
+  if (
+    current !== undefined &&
+    (incoming === REDACTED || redactLeaf(current, secret) === incoming)
+  ) {
     return current;
   }
   unresolved.push(path || "(root)");

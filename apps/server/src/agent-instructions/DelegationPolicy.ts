@@ -23,13 +23,16 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveThreadAgentSettings } from "./AgentInstructionsSync.ts";
+import { makeFleetWorkerRouter, type FleetWorkerRecommendation } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
 import { balanceWorker, checkExplicitTarget } from "./WorkerBalance.ts";
 
 const ACTIVE_WORKER_STATUSES = new Set(["pending", "running", "waiting"]);
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 type DelegationSubagents = OrchestrationV2ThreadProjection["subagents"];
 
@@ -226,7 +229,7 @@ function applyDelegationPolicy(input: {
         if (refused !== undefined) return Effect.fail(refused);
       } else {
         const balanced = balanceWorker(context, roleModel ?? parent.thread.modelSelection);
-        if (balanced instanceof OrchestratorMcpFailure) return Effect.fail(balanced);
+        if (isOrchestratorMcpFailure(balanced)) return Effect.fail(balanced);
         routing = balanced.routing;
         if (balanced.selection !== undefined) {
           target = {
@@ -270,6 +273,8 @@ export interface PreparedDelegation extends Pick<
   readonly isRetry: boolean;
   /** Why worker balancing picked the target, when it ran. */
   readonly routing?: string;
+  /** Idle peer selected by fleet worker routing when opted in and this host is busy. */
+  readonly fleetRouting?: FleetWorkerRecommendation; // Fork add-on(fleet-worker-routing)
 }
 
 const orchestrationFailure = (message: string) =>
@@ -278,6 +283,7 @@ const orchestrationFailure = (message: string) =>
 export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const fleetRouter = yield* makeFleetWorkerRouter; // Fork add-on(fleet-worker-routing)
 
   const readThread = (threadId: ThreadId) =>
     threadManagement
@@ -348,10 +354,10 @@ export const make = Effect.gen(function* () {
   const checkRemote = Effect.fn("DelegationPolicy.checkRemote")(function* (threadId: ThreadId) {
     const { chain, settings } = yield* resolveParent(yield* readThread(threadId));
     if (settings.agentDelegationMode === "off") {
-      return yield* Effect.fail(delegationOffFailure());
+      return yield* delegationOffFailure();
     }
     if (chain.length > settings.agentMaxDelegationDepth) {
-      return yield* Effect.fail(depthFailure(settings.agentMaxDelegationDepth, chain.length));
+      return yield* depthFailure(settings.agentMaxDelegationDepth, chain.length);
     }
   });
 
@@ -372,16 +378,40 @@ export const make = Effect.gen(function* () {
       input.isRetry || settings.agentDelegationMode === "off"
         ? 0
         : yield* activeWorkersUnder(top, settings.agentMaxDelegationDepth);
+    const now = yield* Clock.currentTimeMillis;
     const policy = yield* applyDelegationPolicy({
       ...input,
       parent,
       providers: input.providers,
       settings,
       level: { depth: chain.length - 1, activeWorkers },
-      now: yield* Clock.currentTimeMillis,
+      now,
       mainSelection: top.thread.modelSelection,
     });
-    return { ...policy, settings, isRetry: input.isRetry };
+    // Fork add-on(fleet-worker-routing): recommend an idle linked peer for advisory work when busy.
+    const fleetRouting = yield* fleetRouter
+      .recommend({
+        projectId: parent.thread.projectId,
+        settings,
+        request: input.request,
+        activeWorkers,
+        isRetry: input.isRetry,
+        now,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    const routing =
+      fleetRouting === null
+        ? policy.routing
+        : policy.routing === undefined
+          ? fleetRouting.routing
+          : `${policy.routing} ${fleetRouting.routing}`;
+    return {
+      ...policy,
+      ...(routing === undefined ? {} : { routing }),
+      ...(fleetRouting === null ? {} : { fleetRouting }),
+      settings,
+      isRetry: input.isRetry,
+    };
   });
 
   /**

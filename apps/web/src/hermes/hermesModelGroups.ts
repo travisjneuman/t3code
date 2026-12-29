@@ -3,6 +3,7 @@
  * are rows for virtualization and keyboard navigation. Fork add-on: Hermes provider.
  * @module hermes/hermesModelGroups
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 

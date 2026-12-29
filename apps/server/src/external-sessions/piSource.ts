@@ -4,9 +4,11 @@
  * @module external-sessions/piSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import {
@@ -60,7 +62,7 @@ export const makePiSource = (): ExternalSessionSource => {
   const sessionRootSet = new Set(sessionRoots);
 
   return {
-    driver: "pi",
+    driver: ProviderDriverKind.make("pi"),
     sessionFiles: (path) => [path],
     roots: sessionRoots.map((path) => ({ path, recursive: true })),
     sessionPathsFor: (changed) =>
@@ -70,95 +72,93 @@ export const makePiSource = (): ExternalSessionSource => {
           ? [changed]
           : [],
       ),
-    discover: (sinceMs) =>
-      Effect.gen(function* () {
-        const found: Array<string> = [];
-        const seenIds = new Set<string>();
-        for (const sessions of sessionRoots) {
-          for (const dir of yield* listDirectory(sessions)) {
-            const dirPath = NodePath.join(sessions, dir);
-            for (const name of yield* listDirectory(dirPath)) {
-              const match = SESSION_FILE.exec(name);
-              if (match === null) continue;
-              const id = match[1]!.toLowerCase();
-              if (seenIds.has(id)) continue;
-              const path = NodePath.join(dirPath, name);
-              const mtime = yield* statMtimeMs(path);
-              if (mtime !== null && mtime >= sinceMs) {
-                seenIds.add(id);
-                found.push(path);
-              }
+    discover: Effect.fn("PiSource.discover")(function* (sinceMs) {
+      const found: Array<string> = [];
+      const seenIds = new Set<string>();
+      for (const sessions of sessionRoots) {
+        for (const dir of yield* listDirectory(sessions)) {
+          const dirPath = NodePath.join(sessions, dir);
+          for (const name of yield* listDirectory(dirPath)) {
+            const match = SESSION_FILE.exec(name);
+            if (match === null) continue;
+            const id = match[1]!.toLowerCase();
+            if (seenIds.has(id)) continue;
+            const path = NodePath.join(dirPath, name);
+            const mtime = yield* statMtimeMs(path);
+            if (mtime !== null && mtime >= sinceMs) {
+              seenIds.add(id);
+              found.push(path);
             }
           }
         }
-        return found;
-      }),
-    summarize: (path) =>
-      Effect.gen(function* () {
-        const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
-        if (head === null) return [];
-        const tail =
-          head.size > HEAD_BYTES
-            ? yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES })
-            : head;
-        let id = SESSION_FILE.exec(NodePath.basename(path))?.[1] ?? null;
-        let cwd: string | null = null;
-        let name: string | null = null;
-        let firstPrompt: string | null = null;
-        let model: string | null = null;
-        let provider: string | null = null;
-        let createdAt: string | null = null;
-        let thinkingLevel: string | null = null;
-        let contextTokens: number | null = null;
-        const lines = tail === head ? head.lines : [...head.lines, ...(tail?.lines ?? [])];
-        for (const line of lines) {
-          const record = parseJsonObject(line);
-          if (record === null) continue;
-          if (record.type === "session") {
-            id = asString(record.id) ?? id;
-            cwd = asString(record.cwd) ?? cwd;
-            createdAt = asString(record.timestamp) ?? createdAt;
-          } else if (record.type === "session_info") {
-            name = asString(record.name) ?? name;
-          } else if (record.type === "model_change") {
-            model = asString(record.modelId) ?? model;
-            provider = asString(record.provider) ?? provider;
-          } else if (record.type === "thinking_level_change") {
-            thinkingLevel = asString(record.thinkingLevel) ?? thinkingLevel;
-          } else if (record.type === "message") {
-            const message = asRecord(record.message);
-            if (message?.role === "assistant") {
-              model = asString(message.model) ?? model;
-              provider = asString(message.provider) ?? provider;
-              thinkingLevel = asString(message.thinkingLevel) ?? thinkingLevel;
-              // Counted the way the Pi adapter counts context.
-              contextTokens = asCount(asRecord(message.usage)?.totalTokens) ?? contextTokens;
-            }
-            if (firstPrompt === null && message?.role === "user") {
-              firstPrompt = contentText(message.content, ["text"]).trim() || null;
-            }
+      }
+      return found;
+    }),
+    summarize: Effect.fn("PiSource.summarize")(function* (path) {
+      const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
+      if (head === null) return [];
+      const tail =
+        head.size > HEAD_BYTES
+          ? yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES })
+          : head;
+      let id = SESSION_FILE.exec(NodePath.basename(path))?.[1] ?? null;
+      let cwd: string | null = null;
+      let name: string | null = null;
+      let firstPrompt: string | null = null;
+      let model: string | null = null;
+      let provider: string | null = null;
+      let createdAt: string | null = null;
+      let thinkingLevel: string | null = null;
+      let contextTokens: number | null = null;
+      const lines = tail === head ? head.lines : [...head.lines, ...(tail?.lines ?? [])];
+      for (const line of lines) {
+        const record = parseJsonObject(line);
+        if (record === null) continue;
+        if (record.type === "session") {
+          id = asString(record.id) ?? id;
+          cwd = asString(record.cwd) ?? cwd;
+          createdAt = asString(record.timestamp) ?? createdAt;
+        } else if (record.type === "session_info") {
+          name = asString(record.name) ?? name;
+        } else if (record.type === "model_change") {
+          model = asString(record.modelId) ?? model;
+          provider = asString(record.provider) ?? provider;
+        } else if (record.type === "thinking_level_change") {
+          thinkingLevel = asString(record.thinkingLevel) ?? thinkingLevel;
+        } else if (record.type === "message") {
+          const message = asRecord(record.message);
+          if (message?.role === "assistant") {
+            model = asString(message.model) ?? model;
+            provider = asString(message.provider) ?? provider;
+            thinkingLevel = asString(message.thinkingLevel) ?? thinkingLevel;
+            // Counted the way the Pi adapter counts context.
+            contextTokens = asCount(asRecord(message.usage)?.totalTokens) ?? contextTokens;
+          }
+          if (firstPrompt === null && message?.role === "user") {
+            firstPrompt = contentText(message.content, ["text"]).trim() || null;
           }
         }
-        if (id === null) return [];
-        const contextWindow = yield* piContextWindow(provider, model);
-        return [
-          {
-            id,
-            title: firstLine(name ?? firstPrompt ?? "Untitled session"),
-            cwd,
-            model,
-            origin: "CLI",
-            updatedAtMs: head.mtimeMs,
-            busy: false,
-            details: sessionDetails(id, {
-              effort: thinkingLevel,
-              createdAt,
-              contextTokens,
-              contextWindow,
-            }),
-          },
-        ];
-      }),
+      }
+      if (id === null) return [];
+      const contextWindow = yield* piContextWindow(provider, model);
+      return [
+        {
+          id,
+          title: firstLine(name ?? firstPrompt ?? "Untitled session"),
+          cwd,
+          model,
+          origin: "CLI",
+          updatedAtMs: head.mtimeMs,
+          busy: false,
+          details: sessionDetails(id, {
+            effort: thinkingLevel,
+            createdAt,
+            contextTokens,
+            contextWindow,
+          }),
+        },
+      ];
+    }),
     transcriptPath: (path) => path,
     readInsights: makePiInsights(),
     createParser: () => ({

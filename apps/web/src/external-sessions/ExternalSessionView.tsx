@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -15,6 +16,7 @@ import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
+import { useMessages } from "gt-react";
 import {
   BrainIcon,
   ChevronDownIcon,
@@ -29,10 +31,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { ChatCanvas } from "../components/chat/ChatCanvas";
 import { createChatCanvasStore } from "../components/chat/canvasStore";
-import {
-  ComposerSurface,
-  composerMainSurfaceClassName,
-} from "../components/chat/ComposerSurface";
+import { ComposerSurface, composerMainSurfaceClassName } from "../components/chat/ComposerSurface";
 import { MessagesTimeline } from "../components/chat/MessagesTimeline";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { sessionSettingLabel } from "../components/chat/sessionInsights.logic";
@@ -245,13 +244,8 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
   const cwd = summary?.cwd ?? undefined;
   const hasEntries = timelineEntries.length > 0;
 
-  const {
-    listRef,
-    liveFollowEnabled,
-    showScrollToEnd,
-    scrollToEnd,
-    onIsAtEndChange,
-  } = useTimelineLiveFollow(hasEntries);
+  const { listRef, liveFollowEnabled, showScrollToEnd, scrollToEnd, onIsAtEndChange } =
+    useTimelineLiveFollow(hasEntries);
 
   // The docked block floats over the timeline; keep the end clear of it.
   const [overlayElement, setOverlayElement] = useState<HTMLDivElement | null>(null);
@@ -816,10 +810,11 @@ function BranchList(props: { branches: ReadonlyArray<string> }) {
 
 /** The agent's own session id, in full; clicking copies it. */
 function SessionIdValue(props: { sessionId: string }) {
+  const m = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard } = useCopyToClipboard<void>({
     target: namedClipboardTarget("session ID"),
-    onError: (error) => showAnchoredCopyErrorToast(ref, error),
+    onError: (error) => showAnchoredCopyErrorToast(ref, error, m),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
   });
   return (

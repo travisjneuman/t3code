@@ -5,8 +5,11 @@
  *
  * @module external-sessions/sessionHistory
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins and basename matching.
 import * as NodePath from "node:path";
 
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
@@ -21,25 +24,26 @@ const CODEX_START_SLACK_MS = 365 * DAY_MS;
 // One session id names one file; more matches than this are not that session.
 const MAX_ID_MATCHES = 4;
 
-const dayDirs = (root: string, oldestMs: number) =>
-  Effect.gen(function* () {
-    const oldest = new Date(oldestMs);
-    const oldestKey =
-      oldest.getFullYear() * 10_000 + (oldest.getMonth() + 1) * 100 + oldest.getDate();
-    const dirs: Array<string> = [];
-    for (const year of yield* listDirectory(root)) {
-      if (!/^\d{4}$/.test(year)) continue;
-      for (const month of yield* listDirectory(NodePath.join(root, year))) {
-        for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
-          const key = Number(year) * 10_000 + Number(month) * 100 + Number(day);
-          if (Number.isFinite(key) && key >= oldestKey) {
-            dirs.push(NodePath.join(root, year, month, day));
-          }
+const dayDirs = Effect.fn("SessionHistory.dayDirs")(function* (root: string, oldestMs: number) {
+  const oldestIso = DateTime.formatIso(DateTime.makeUnsafe(oldestMs));
+  const oldestKey =
+    Number(oldestIso.slice(0, 4)) * 10_000 +
+    Number(oldestIso.slice(5, 7)) * 100 +
+    Number(oldestIso.slice(8, 10));
+  const dirs: Array<string> = [];
+  for (const year of yield* listDirectory(root)) {
+    if (!/^\d{4}$/.test(year)) continue;
+    for (const month of yield* listDirectory(NodePath.join(root, year))) {
+      for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
+        const key = Number(year) * 10_000 + Number(month) * 100 + Number(day);
+        if (Number.isFinite(key) && key >= oldestKey) {
+          dirs.push(NodePath.join(root, year, month, day));
         }
       }
     }
-    return dirs;
-  });
+  }
+  return dirs;
+});
 
 const CODEX_ROLLOUT_ID =
   /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
@@ -50,35 +54,36 @@ const CODEX_ROLLOUT_ID =
  * deduping by session ID with earlier (active `sessions/`) roots winning.
  * Its paths are not filtered by mtime; callers that need that stat them.
  */
-const codexSessionPaths = (source: ExternalSessionSource, sinceMs: number) =>
-  Effect.gen(function* () {
-    const paths: Array<string> = [];
-    const seenIds = new Set<string>();
-    const addCandidate = (candidatePath: string) =>
-      Effect.gen(function* () {
-        for (const resolved of yield* source.sessionPathsFor(candidatePath)) {
-          const id = CODEX_ROLLOUT_ID.exec(NodePath.basename(resolved))?.[1]?.toLowerCase();
-          if (id !== undefined) {
-            if (seenIds.has(id)) continue;
-            seenIds.add(id);
-          }
-          paths.push(resolved);
-        }
-      });
-    for (const { path: root } of source.roots) {
-      for (const entry of yield* listDirectory(root)) {
-        if (CODEX_ROLLOUT_ID.test(entry)) {
-          yield* addCandidate(NodePath.join(root, entry));
-        }
+const codexSessionPaths = Effect.fn("SessionHistory.codexSessionPaths")(function* (
+  source: ExternalSessionSource,
+  sinceMs: number,
+) {
+  const paths: Array<string> = [];
+  const seenIds = new Set<string>();
+  const addCandidate = Effect.fn("SessionHistory.addCandidate")(function* (candidatePath: string) {
+    for (const resolved of yield* source.sessionPathsFor(candidatePath)) {
+      const id = CODEX_ROLLOUT_ID.exec(NodePath.basename(resolved))?.[1]?.toLowerCase();
+      if (id !== undefined) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
       }
-      for (const dir of yield* dayDirs(root, sinceMs - CODEX_START_SLACK_MS)) {
-        for (const name of yield* listDirectory(dir)) {
-          yield* addCandidate(NodePath.join(dir, name));
-        }
+      paths.push(resolved);
+    }
+  });
+  for (const { path: root } of source.roots) {
+    for (const entry of yield* listDirectory(root)) {
+      if (CODEX_ROLLOUT_ID.test(entry)) {
+        yield* addCandidate(NodePath.join(root, entry));
       }
     }
-    return paths;
-  });
+    for (const dir of yield* dayDirs(root, sinceMs - CODEX_START_SLACK_MS)) {
+      for (const name of yield* listDirectory(dir)) {
+        yield* addCandidate(NodePath.join(dir, name));
+      }
+    }
+  }
+  return paths;
+});
 
 /** Session paths that may have been active since `sinceMs`, however long ago that is. */
 export const historySessionPaths = (
@@ -114,6 +119,9 @@ export const findSessionPaths = (
 ): Effect.Effect<ReadonlyArray<string>, never, FileSystem.FileSystem> =>
   id.length === 0
     ? Effect.succeed([])
-    : Effect.map(historySessionPaths(source, Date.now() - HISTORY_WINDOW_MS), (paths) =>
-        [...new Set(paths)].filter((path) => namesSession(path, id)).slice(0, MAX_ID_MATCHES),
+    : Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) => historySessionPaths(source, now - HISTORY_WINDOW_MS)),
+        Effect.map((paths) =>
+          [...new Set(paths)].filter((path) => namesSession(path, id)).slice(0, MAX_ID_MATCHES),
+        ),
       );

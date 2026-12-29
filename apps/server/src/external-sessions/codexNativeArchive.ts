@@ -1,9 +1,6 @@
 /**
- * Unarchive or delete a Codex session in Codex itself, through a short-lived
- * `codex app-server` (`thread/unarchive`, `thread/delete`). T3's archive no longer archives in
- * Codex, but older T3 archives did, and Codex moved those rollouts to
- * `archived_sessions/`; T3 never touches those files. Fork add-on; see docs/internals/external-sessions.md.
- *
+ * Runs `thread/unarchive` or `thread/delete` via a short-lived `codex app-server`
+ * without touching Codex rollout files directly. Fork add-on.
  * @module external-sessions/codexNativeArchive
  */
 import * as NodeOS from "node:os";
@@ -13,7 +10,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
-import { ChildProcessSpawner } from "effect/process";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { withCodexAppServerClient } from "../provider/CodexProvider.ts";
@@ -33,6 +30,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const hostEnvironment = yield* HostProcess.Environment;
   const homeDirectory = yield* HostProcess.HomeDirectory;
+  const platform = yield* HostProcess.Platform;
 
   const realPath = (target: string) =>
     fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
@@ -50,7 +48,13 @@ export const make = Effect.gen(function* () {
       // A managed instance runs its own Codex install and home.
       if (codex === null || codex.settings.setupMode === "managed") continue;
       if ((yield* realPath(codex.layout.sharedHomePath)) !== listedHome) continue;
-      const environment = mergeProviderInstanceEnvironment(instance.environment);
+      const environment = yield* mergeProviderInstanceEnvironment(
+        instance.environment,
+        hostEnvironment,
+      ).pipe(
+        Effect.provideService(HostProcess.HomeDirectory, homeDirectory),
+        Effect.provideService(HostProcess.Platform, platform),
+      );
       return {
         binaryPath: expandHomePath(codex.settings.binaryPath, homeDirectory),
         homePath: codex.layout.effectiveHomePath ?? "",
@@ -66,8 +70,8 @@ export const make = Effect.gen(function* () {
    * Never fails: the T3 side of an unarchive does not depend on Codex, and a
    * delete reports the reason instead.
    */
-  const run = (method: CodexArchiveMethod, threadId: string): Effect.Effect<string | null> =>
-    Effect.gen(function* () {
+  const run = Effect.fn("CodexNativeArchive.run")(
+    function* (method: CodexArchiveMethod, threadId: string) {
       const instance = yield* findInstance;
       if (instance === null) return "no enabled Codex provider in T3 uses ~/.codex.";
       yield* Effect.scoped(
@@ -81,16 +85,19 @@ export const make = Effect.gen(function* () {
         }),
       ).pipe(Effect.timeout(REQUEST_TIMEOUT));
       return null;
-    }).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.catchCause((cause) => {
-        const error = Cause.squash(cause);
-        const reason = error instanceof Error ? error.message : String(error);
-        return Effect.logWarning("Codex native archive failed", { method, threadId, cause }).pipe(
-          Effect.as(reason.length > 0 ? reason : "Codex reported an error."),
-        );
-      }),
-    );
+    },
+    (effect, method, threadId) =>
+      effect.pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.catchCause((cause) => {
+          const error = Cause.squash(cause);
+          const reason = error instanceof Error ? error.message : String(error);
+          return Effect.logWarning("Codex native archive failed", { method, threadId, cause }).pipe(
+            Effect.as(reason.length > 0 ? reason : "Codex reported an error."),
+          );
+        }),
+      ),
+  );
 
   return { run };
 });

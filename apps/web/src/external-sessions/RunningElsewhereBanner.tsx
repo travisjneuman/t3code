@@ -4,11 +4,13 @@
  * works; this only says the two would race. Fork add-on, mounted from
  * ChatView through one hook; see docs/internals/external-sessions.md.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { MonitorUpIcon } from "lucide-react";
 
 import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
@@ -61,7 +63,7 @@ export function useRunningElsewhereBanner(
           id: `external-session-running-elsewhere:${threadId}`,
           variant: "warning",
           icon: <MonitorUpIcon />,
-          title: `Running in ${agent} outside T3 — wait for it to finish before sending here.`,
+          title: `Running in ${agent} outside T3. Wait for it to finish before sending here.`,
         },
       ];
 }

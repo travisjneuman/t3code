@@ -478,6 +478,7 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
 import { resolveHermesChatPresentation } from "../fork-chat/hermesChatPresentation"; // Fork add-on(hermes)
+import { forkThreadDetailsProps } from "../fork-chat/ForkChatViewHooks"; // Fork add-on(session-details)
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
@@ -1688,14 +1689,13 @@ export default function ChatView(props: ChatViewProps) {
       composerModelSelectionApplies ? composerSelectedModelSelection : null,
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
-  const { hermesAgent, hermesFixedRunLocation } /* Fork add-on(hermes) */ =
-    resolveHermesChatPresentation(
-      selectedProvider, // Fork add-on(hermes)
-      activeProviderInstanceId, // Fork add-on(hermes)
-      multipleModelSelections !== null, // Fork add-on(hermes)
-      settings, // Fork add-on(hermes)
-      logicalProjectEnvironments, // Fork add-on(hermes)
-    ); // Fork add-on(hermes): Hermes provider and fixed host.
+  const { hermesAgent, hermesFixedRunLocation } = resolveHermesChatPresentation(
+    selectedProvider,
+    activeProviderInstanceId,
+    multipleModelSelections !== null,
+    settings,
+    logicalProjectEnvironments,
+  ); // Fork add-on(hermes)
   const conversationProviderStatus =
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
@@ -3127,15 +3127,6 @@ export default function ChatView(props: ChatViewProps) {
     pendingUserInputs.length > 0;
   // A typed /compact queues behind a running turn, so only the immediate compaction waits for idle.
   const compactDisabled = compactThreadUnavailable || isWorking || missingWorkspace !== null;
-  const compactDisabledReason = compactDisabled // Fork add-on(session-details)
-    ? !canOperateThread // Fork add-on(session-details)
-      ? "This connection cannot change threads." // Fork add-on(session-details)
-      : !activeProject // Fork add-on(session-details)
-        ? "Choose a project before compacting" // Fork add-on(session-details)
-        : !manualCompactionProviderAvailable // Fork add-on(session-details)
-          ? "Compaction is unavailable for this provider" // Fork add-on(session-details)
-          : "Compacting is unavailable right now" // Fork add-on(session-details)
-    : null; // Fork add-on(session-details)
   // The context window is the current conversation's, so neither a handoff destination nor
   // the fresh session armed by /clear inherits it.
   const resumeCompactionDeadlineMs =
@@ -4834,15 +4825,12 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState &&
-                      bannerStack.length > 0 /* Fork add-on(other-agents) */ ? (
+                      {isDraftHeroState && bannerStack.length > 0 ? ( // Fork add-on(other-agents)
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows keep the notice in flow so it can use the space above.
                         <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack
-                            items={bannerStack /* Fork add-on(other-agents) */}
-                            detached
-                          />
+                          <ComposerBannerStack items={bannerStack} detached />{" "}
+                          {/* Fork add-on(other-agents) */}
                         </div>
                       ) : null}
                     </div>
@@ -4946,14 +4934,15 @@ export default function ChatView(props: ChatViewProps) {
                     contextWindow: contextWindowIsSelectedProviders ? activeContextWindow : null,
                   }}
                   taskList={detailsTaskList}
-                  {...(manualCompactionProviderAvailable // Fork add-on(session-details)
-                    ? /* Fork add-on(session-details) */ {
-                        onCompactContext: onComposerCompactContextStable, // Fork add-on(session-details)
-                        compactDisabled, // Fork add-on(session-details)
-                        compactDisabledReason, // Fork add-on(session-details)
-                      } // Fork add-on(session-details)
-                    : {})} // Fork add-on(session-details)
-                  {...(isServerThread ? { onOpenTurnDiff: onOpenTurnDiffStable } : {})} // Fork add-on(session-details)
+                  {...forkThreadDetailsProps({
+                    manualCompactionProviderAvailable,
+                    canOperateThread,
+                    hasActiveProject: Boolean(activeProject),
+                    compactDisabled,
+                    onCompactContext: onComposerCompactContextStable,
+                    isServerThread,
+                    onOpenTurnDiff: onOpenTurnDiffStable,
+                  })} // Fork add-on(session-details)
                   {...(hermesAgent ? { hermesMachine: hermesAgent.machine } : {})} // Fork add-on(hermes)
                 />
 

@@ -2004,13 +2004,20 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     once: Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (input: CaptureInput) {
       const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
       // git add rejects a pathspec naming an ignored folder, and skips that folder anyway.
-      const exclusionPathspecs = excludedPathspecs(
-        input.excludePaths === undefined || input.excludePaths.length === 0
-          ? undefined
-          : yield* filterIgnoredPaths(input.cwd, input.excludePaths),
+      // Fork add-on(serve-efficiency): run check-ignore and rev-parse concurrently during capture.
+      const [
+        unignoredExcludePaths,
+        { gitCommonDir, indexPath, topLevel, prefix, headExists, head },
+      ] = yield* Effect.all(
+        [
+          input.excludePaths === undefined || input.excludePaths.length === 0
+            ? Effect.undefined
+            : filterIgnoredPaths(input.cwd, input.excludePaths),
+          resolveCaptureRepository(input.cwd),
+        ],
+        { concurrency: "unbounded" },
       );
-      const { gitCommonDir, indexPath, topLevel, prefix, headExists, head } =
-        yield* resolveCaptureRepository(input.cwd);
+      const exclusionPathspecs = excludedPathspecs(unignoredExcludePaths);
       const preparing = input.prepareObjectsIn !== undefined;
       if (preparing && input.prepareObjectsIn !== gitCommonDir) return null;
       // Read the reflog alongside scratch index preparation, but finish before staging so a

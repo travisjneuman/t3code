@@ -2,8 +2,6 @@
  * Hermes hides when archived, so Settings › Archived can list and unarchive sessions.
  * @module hermes/hermesSessionArchive
  */
-import * as NodePath from "node:path";
-
 import { HermesArchivedSession, HermesSessionsError } from "@t3tools/contracts/forkExports";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -40,7 +38,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
-  const statePath = NodePath.join(config.stateDir, STATE_FILE);
+  const statePath = path.join(config.stateDir, STATE_FILE);
   const lock = yield* Semaphore.make(1);
 
   const stored = yield* fileSystem.readFileString(statePath).pipe(Effect.option);

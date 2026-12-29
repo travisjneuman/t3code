@@ -3,6 +3,7 @@
  * subscribes and is written only by Delete. Fork add-on; see docs/internals/external-sessions.md.
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path normalization in top-level isUnder helper.
 import * as NodePath from "node:path";
 
 import {
@@ -34,7 +35,9 @@ import {
   type ExternalSessionSummary,
 } from "@t3tools/contracts/forkExports";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -413,18 +416,20 @@ const make = Effect.gen(function* () {
   // changes. Null until the usage page has fetched rates once.
   const ratesPath = NodePath.join(config.stateDir, "usage-model-rates.json");
   let rates: { readonly mtimeMs: number; readonly table: RateTable } | null = null;
+  const parseRatesDocument = (text: string | null): unknown => {
+    try {
+      return asRecord(JSON.parse(text ?? ""))?.document ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const serializeJson = (value: unknown): string => JSON.stringify(value);
   const readRates = Effect.gen(function* () {
     const mtimeMs = yield* statMtimeMs(ratesPath);
     if (mtimeMs === null) return null;
     if (rates?.mtimeMs === mtimeMs) return rates.table;
     const text = yield* readText(ratesPath);
-    let document: unknown = null;
-    try {
-      document = asRecord(JSON.parse(text ?? ""))?.document ?? null;
-    } catch {
-      document = null;
-    }
-    const table = parseRateTable(document);
+    const table = parseRateTable(parseRatesDocument(text));
     rates = { mtimeMs, table };
     return table;
   });
@@ -481,16 +486,19 @@ const make = Effect.gen(function* () {
   );
   const refreshOwnedIds = readReleasedThreadIds.pipe(
     Effect.flatMap((released) =>
-      Effect.all([readRuntimeOwned(released), readProviderThreadOwned], { concurrency: 2 }),
+      Effect.all([readRuntimeOwned(released), readProviderThreadOwned, Clock.currentTimeMillis], {
+        concurrency: "unbounded",
+      }),
     ),
-    Effect.map(([fromRuntime, fromProviderThreads]): ReadonlySet<string> => {
+    Effect.map(([fromRuntime, fromProviderThreads, now]): ReadonlySet<string> => {
       owned = new Set([...fromRuntime, ...fromProviderThreads]);
-      ownedAt = Date.now();
+      ownedAt = now;
       return owned;
     }),
   );
-  const ownedSessionIds: ExternalSessions["Service"]["ownedSessionIds"] = Effect.suspend(() =>
-    Date.now() - ownedAt <= OWNED_REFRESH_MS ? Effect.succeed(owned) : refreshOwnedIds,
+  const ownedSessionIds: ExternalSessions["Service"]["ownedSessionIds"] = Effect.flatMap(
+    Clock.currentTimeMillis,
+    (now) => (now - ownedAt <= OWNED_REFRESH_MS ? Effect.succeed(owned) : refreshOwnedIds),
   );
 
   const acquireRegistry = Effect.gen(function* () {
@@ -510,7 +518,7 @@ const make = Effect.gen(function* () {
       title: entry.info.title,
       cwd: entry.info.cwd,
       model: entry.info.model,
-      updatedAt: new Date(displayedUpdatedAtMs(entry, now)).toISOString(),
+      updatedAt: DateTime.formatIso(DateTime.makeUnsafe(displayedUpdatedAtMs(entry, now))),
       liveness: liveness(entry.info, now),
     });
 
@@ -533,17 +541,16 @@ const make = Effect.gen(function* () {
 
     const publish = Effect.gen(function* () {
       yield* ownedSessionIds;
+      const checkNow = yield* Clock.currentTimeMillis;
       if (
-        [...entries].some(
-          ([key, entry]) => !ownershipChecked.has(key) && isListed(entry, Date.now()),
-        )
+        [...entries].some(([key, entry]) => !ownershipChecked.has(key) && isListed(entry, checkNow))
       ) {
         yield* refreshOwnedIds;
       }
       for (const key of entries.keys()) ownershipChecked.add(key);
       const inClaude = yield* claudeDesktopArchive.archivedIds;
       const claudeDesktopHas = yield* claudeDesktopArchive.hasRecord;
-      const now = Date.now();
+      const now = yield* Clock.currentTimeMillis;
       // Tagged as Claude desktop's but unknown to it: deleted there, or a
       // background run that inherited its tag. Claude desktop doesn't list it.
       const unknownToClaudeDesktop = (entry: Entry) =>
@@ -575,18 +582,13 @@ const make = Effect.gen(function* () {
         .sort(listOrder(now));
       orderedNow = now;
       // A prefix of `ordered`, so `listOlder` pages on from its last row.
-      const live = ordered.findIndex(
-        ([, entry]) => now - entry.info.updatedAtMs >= LIVE_WINDOW_MS,
-      );
+      const live = ordered.findIndex(([, entry]) => now - entry.info.updatedAtMs >= LIVE_WINDOW_MS);
       const sessions = ordered
         .slice(0, Math.min(MAX_LISTED, live === -1 ? ordered.length : live))
         .map(([key, entry]) => toSummary(key, entry, now));
       const total = ordered.length;
       const current = yield* SubscriptionRef.get(list);
-      if (
-        current.total !== total ||
-        JSON.stringify(current.sessions) !== JSON.stringify(sessions)
-      ) {
+      if (current.total !== total || serializeJson(current.sessions) !== serializeJson(sessions)) {
         yield* SubscriptionRef.set(list, { sessions, total });
       }
       const mirrored = listable
@@ -599,7 +601,7 @@ const make = Effect.gen(function* () {
               driver: entry.source.driver,
               title: entry.info.title,
               cwd: entry.info.cwd,
-              archivedAt: new Date(archivedAtMs).toISOString(),
+              archivedAt: DateTime.formatIso(DateTime.makeUnsafe(archivedAtMs)),
               nativeArchived: false,
               archivedIn: "claudeDesktop",
             },
@@ -607,7 +609,7 @@ const make = Effect.gen(function* () {
         })
         .sort((left, right) => right.archivedAt.localeCompare(left.archivedAt));
       const currentMirrored = yield* SubscriptionRef.get(archivedInClaude);
-      if (JSON.stringify(currentMirrored) !== JSON.stringify(mirrored)) {
+      if (serializeJson(currentMirrored) !== serializeJson(mirrored)) {
         yield* SubscriptionRef.set(archivedInClaude, mirrored);
       }
     });
@@ -635,7 +637,11 @@ const make = Effect.gen(function* () {
     // Initial discovery, before the first subscriber sees the list.
     yield* refreshOwnedIds;
     const discover = (source: ExternalSessionSource) =>
-      provide(source.discover(source.listsUntilArchived ? 0 : Date.now() - LIST_WINDOW_MS));
+      Clock.currentTimeMillis.pipe(
+        Effect.flatMap((now) =>
+          provide(source.discover(source.listsUntilArchived ? 0 : now - LIST_WINDOW_MS)),
+        ),
+      );
     yield* Effect.forEach(
       sources,
       (source) =>
@@ -741,10 +747,13 @@ const make = Effect.gen(function* () {
         // Details ride only on the session stream; the list stays lean.
         return entry === undefined
           ? null
-          : { ...toSummary(key, entry, Date.now()), details: entry.info.details };
+          : {
+              ...toSummary(key, entry, DateTime.toEpochMillis(DateTime.nowUnsafe())),
+              details: entry.info.details,
+            };
       },
       listOlder: (beforeMs, beforeKey) => {
-        const cursorNow = orderedNow || Date.now();
+        const cursorNow = orderedNow || DateTime.toEpochMillis(DateTime.nowUnsafe());
         const start = ordered.findIndex(([key, entry]) => {
           const ms = displayedUpdatedAtMs(entry, cursorNow);
           return ms < beforeMs || (ms === beforeMs && key > beforeKey);
@@ -867,9 +876,9 @@ const make = Effect.gen(function* () {
         const entry = yield* registry.resolve(key);
         const summary = registry.summaryFor(key);
         if (entry === undefined || summary === null) {
-          return yield* Effect.fail(
-            new ExternalSessionError({ message: "That session is no longer available." }),
-          );
+          return yield* new ExternalSessionError({
+            message: "That session is no longer available.",
+          });
         }
         // Subscribe before the snapshot read so no append is missed in between.
         const changes = yield* PubSub.subscribe(registry.changed);
@@ -897,7 +906,7 @@ const make = Effect.gen(function* () {
         };
 
         let offset = snapshotSlice?.end ?? 0;
-        let lastSummary = JSON.stringify(summary);
+        let lastSummary = serializeJson(summary);
         let latestSummary = summary;
         const readAppended = Effect.gen(function* () {
           const out: Array<ExternalSessionEvent> = [];
@@ -946,7 +955,7 @@ const make = Effect.gen(function* () {
             }
             if (overflowed) {
               latestSummary = registry.summaryFor(key) ?? latestSummary;
-              lastSummary = JSON.stringify(latestSummary);
+              lastSummary = serializeJson(latestSummary);
               const newer = newestWithin(
                 [...appended.values()],
                 SNAPSHOT_MESSAGES,
@@ -965,9 +974,9 @@ const make = Effect.gen(function* () {
             }
           }
           const next = registry.summaryFor(key);
-          if (next !== null && JSON.stringify(next) !== lastSummary) {
+          if (next !== null && serializeJson(next) !== lastSummary) {
             latestSummary = next;
-            lastSummary = JSON.stringify(next);
+            lastSummary = serializeJson(next);
             out.push({ _tag: "summary", summary: next });
           }
           return out;
@@ -1054,7 +1063,7 @@ const make = Effect.gen(function* () {
           driver: summary.driver,
           title: summary.title,
           cwd: summary.cwd,
-          archivedAt: new Date().toISOString(),
+          archivedAt: DateTime.formatIso(yield* DateTime.now),
           nativeArchived: false,
         });
         yield* registry.publish;

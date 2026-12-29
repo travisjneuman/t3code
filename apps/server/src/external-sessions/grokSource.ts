@@ -6,9 +6,11 @@
  * @module external-sessions/grokSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import {
@@ -67,15 +69,12 @@ const decodeCwd = (encoded: string): string | null => {
 };
 
 export const makeGrokSource = (): ExternalSessionSource => {
-  const homes = resolveHomeDirs(
-    [process.env.GROK_HOME],
-    NodePath.join(NodeOS.homedir(), ".grok"),
-  );
+  const homes = resolveHomeDirs([process.env.GROK_HOME], NodePath.join(NodeOS.homedir(), ".grok"));
   const sessionRoots = homes.map((home) => NodePath.join(home, "sessions"));
   const sessionRootSet = new Set(sessionRoots);
 
   return {
-    driver: "grok",
+    driver: ProviderDriverKind.make("grok"),
     // A folder per session.
     sessionFiles: (path) => [path],
     roots: sessionRoots.map((path) => ({ path, recursive: true })),
@@ -88,98 +87,92 @@ export const makeGrokSource = (): ExternalSessionSource => {
           : [],
       );
     },
-    discover: (sinceMs) =>
-      Effect.gen(function* () {
-        const found: Array<string> = [];
-        const seenIds = new Set<string>();
-        for (const sessions of sessionRoots) {
-          for (const cwdDir of yield* listDirectory(sessions)) {
-            const cwdPath = NodePath.join(sessions, cwdDir);
-            for (const id of yield* listDirectory(cwdPath)) {
-              if (seenIds.has(id)) continue;
-              const path = NodePath.join(cwdPath, id);
-              const mtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
-              if (mtime !== null && mtime >= sinceMs) {
-                seenIds.add(id);
-                found.push(path);
-              }
+    discover: Effect.fn("GrokSource.discover")(function* (sinceMs) {
+      const found: Array<string> = [];
+      const seenIds = new Set<string>();
+      for (const sessions of sessionRoots) {
+        for (const cwdDir of yield* listDirectory(sessions)) {
+          const cwdPath = NodePath.join(sessions, cwdDir);
+          for (const id of yield* listDirectory(cwdPath)) {
+            if (seenIds.has(id)) continue;
+            const path = NodePath.join(cwdPath, id);
+            const mtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
+            if (mtime !== null && mtime >= sinceMs) {
+              seenIds.add(id);
+              found.push(path);
             }
           }
         }
-        return found;
-      }),
-    summarize: (path) =>
-      Effect.gen(function* () {
-        const summary = parseJsonObject(
-          (yield* readText(NodePath.join(path, "summary.json"))) ?? "",
-        );
-        const info = asRecord(summary?.info);
-        const id = asString(info?.id) ?? NodePath.basename(path);
-        const events = yield* readLines(NodePath.join(path, "events.jsonl"), {
-          fromEnd: true,
-          maxBytes: EVENTS_TAIL_BYTES,
+      }
+      return found;
+    }),
+    summarize: Effect.fn("GrokSource.summarize")(function* (path) {
+      const summary = parseJsonObject((yield* readText(NodePath.join(path, "summary.json"))) ?? "");
+      const info = asRecord(summary?.info);
+      const id = asString(info?.id) ?? NodePath.basename(path);
+      const events = yield* readLines(NodePath.join(path, "events.jsonl"), {
+        fromEnd: true,
+        maxBytes: EVENTS_TAIL_BYTES,
+      });
+      let model = asString(summary?.current_model_id);
+      let busy = false;
+      let yolo: boolean | null = null;
+      for (const line of events?.lines ?? []) {
+        const record = parseJsonObject(line);
+        if (record?.type === "turn_started") {
+          busy = true;
+          model = asString(record.model_id) ?? model;
+          if (typeof record.yolo_mode === "boolean") yolo = record.yolo_mode;
+        }
+        if (record?.type === "turn_ended") busy = false;
+      }
+      const updatedMtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
+      if (summary === null && updatedMtime === null) return [];
+      const usage = asRecord(
+        parseJsonObject((yield* readText(NodePath.join(path, "usage.json"))) ?? "")?.session,
+      );
+      const signals = parseJsonObject((yield* readText(NodePath.join(path, "signals.json"))) ?? "");
+      let title = summaryText(summary?.generated_title) ?? summaryText(summary?.session_summary);
+      let empty = false;
+      if (title === null) {
+        const chat = yield* readLines(NodePath.join(path, "chat_history.jsonl"), {
+          maxBytes: CHAT_HISTORY_BYTES,
         });
-        let model = asString(summary?.current_model_id);
-        let busy = false;
-        let yolo: boolean | null = null;
-        for (const line of events?.lines ?? []) {
-          const record = parseJsonObject(line);
-          if (record?.type === "turn_started") {
-            busy = true;
-            model = asString(record.model_id) ?? model;
-            if (typeof record.yolo_mode === "boolean") yolo = record.yolo_mode;
-          }
-          if (record?.type === "turn_ended") busy = false;
+        for (const line of chat?.lines ?? []) {
+          title = promptText(parseJsonObject(line));
+          if (title !== null) break;
         }
-        const updatedMtime = yield* statMtimeMs(NodePath.join(path, "updates.jsonl"));
-        if (summary === null && updatedMtime === null) return [];
-        const usage = asRecord(
-          parseJsonObject((yield* readText(NodePath.join(path, "usage.json"))) ?? "")?.session,
-        );
-        const signals = parseJsonObject(
-          (yield* readText(NodePath.join(path, "signals.json"))) ?? "",
-        );
-        let title = summaryText(summary?.generated_title) ?? summaryText(summary?.session_summary);
-        let empty = false;
-        if (title === null) {
-          const chat = yield* readLines(NodePath.join(path, "chat_history.jsonl"), {
-            maxBytes: CHAT_HISTORY_BYTES,
-          });
-          for (const line of chat?.lines ?? []) {
-            title = promptText(parseJsonObject(line));
-            if (title !== null) break;
-          }
-          // A launch with no prompt yet holds only the system prompt and reminders.
-          // A history cut short may hold the prompt past the read.
-          empty = title === null && chat !== null && chat.size <= CHAT_HISTORY_BYTES;
-        }
-        return [
-          {
-            id,
-            title: firstLine(title ?? "Untitled session"),
-            cwd: asString(info?.cwd) ?? decodeCwd(NodePath.basename(NodePath.dirname(path))),
-            model,
-            origin: summary?.session_kind === "headless" ? "Headless" : "CLI",
-            updatedAtMs: Math.max(
-              updatedMtime ?? 0,
-              timestampMs(summary?.last_active_at, 0),
-              events?.mtimeMs ?? 0,
-            ),
-            busy,
-            ...(empty ? { empty: true as const } : {}),
-            details: sessionDetails(id, {
-              effort: asString(summary?.reasoning_effort),
-              // Yolo mode approves every tool call without asking.
-              approval: yolo === true ? "yolo" : null,
-              sandbox: asString(summary?.sandbox_profile),
-              createdAt: asString(summary?.created_at),
-              messageCount: asCount(summary?.num_chat_messages),
-              totalTokens: asCount(usage?.totalTokens),
-              ...grokContextUsage(signals),
-            }),
-          },
-        ];
-      }),
+        // A launch with no prompt yet holds only the system prompt and reminders.
+        // A history cut short may hold the prompt past the read.
+        empty = title === null && chat !== null && chat.size <= CHAT_HISTORY_BYTES;
+      }
+      return [
+        {
+          id,
+          title: firstLine(title ?? "Untitled session"),
+          cwd: asString(info?.cwd) ?? decodeCwd(NodePath.basename(NodePath.dirname(path))),
+          model,
+          origin: summary?.session_kind === "headless" ? "Headless" : "CLI",
+          updatedAtMs: Math.max(
+            updatedMtime ?? 0,
+            timestampMs(summary?.last_active_at, 0),
+            events?.mtimeMs ?? 0,
+          ),
+          busy,
+          ...(empty ? { empty: true as const } : {}),
+          details: sessionDetails(id, {
+            effort: asString(summary?.reasoning_effort),
+            // Yolo mode approves every tool call without asking.
+            approval: yolo === true ? "yolo" : null,
+            sandbox: asString(summary?.sandbox_profile),
+            createdAt: asString(summary?.created_at),
+            messageCount: asCount(summary?.num_chat_messages),
+            totalTokens: asCount(usage?.totalTokens),
+            ...grokContextUsage(signals),
+          }),
+        },
+      ];
+    }),
     transcriptPath: (path) => NodePath.join(path, "updates.jsonl"),
     readInsights: makeGrokInsights(),
     createParser: () => {

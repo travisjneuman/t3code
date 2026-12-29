@@ -5,6 +5,7 @@
  *
  * @module hermes/hermesSessions
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import {
   type AtomCommand,
   createEnvironmentRpcCommand,

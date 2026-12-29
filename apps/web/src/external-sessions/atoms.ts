@@ -2,6 +2,7 @@
  * External sessions: agent sessions running outside T3, streamed live from each environment,
  * with the commands that continue, archive and hand back one. Fork add-on.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
@@ -18,8 +19,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 import { formatProviderDriverKindLabel } from "../providerModels";

@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -71,7 +72,6 @@ import {
   LIVENESS_LABEL,
   shortModelLabel,
   type ExternalSessionEntry,
-  type ExternalSessionListCut,
 } from "./atoms";
 
 const EXPANDED_STORAGE_KEY = "t3code:sidebar:external-sessions-expanded";
@@ -267,13 +267,8 @@ function takeLegacyHiddenKeys(): ReadonlySet<string> | null {
 }
 
 /**
- * "Other Agents" shelf: sessions running outside T3 on the connected
- * environments, one line each, every host merged newest first. Running ones
- * always show, even with the shelf collapsed; expanded, the last three days'
- * follow, and Load more reveals the next ten. Right-click a row for its
- * actions, or the header to find archived sessions; Cmd/Ctrl- and Shift-click
- * select rows for bulk actions. Renders nothing while no environment reports
- * any.
+ * "Other Agents" sidebar shelf merging sessions running outside T3 across
+ * connected environments, with Load more paging and bulk context actions.
  */
 export function ExternalSessionsSidebarSection() {
   const liveEntries = useAtomValue(externalSessionEntriesAtom);
@@ -314,16 +309,21 @@ export function ExternalSessionsSidebarSection() {
   });
 
   // Pages belong to a cut: they go when their host disconnects or stops being cut.
-  useEffect(() => {
-    setOlderPages((current) => {
-      if (current.size === 0) return current;
-      const cutHosts = new Set(cuts.map((cut) => cut.environmentId));
-      if ([...current.keys()].every((environmentId) => cutHosts.has(environmentId))) {
-        return current;
-      }
-      return new Map([...current].filter(([environmentId]) => cutHosts.has(environmentId)));
-    });
-  }, [cuts]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to externalSessionListCutsAtom to drop cached older pages when a host leaves cuts.
+  useEffect(
+    () =>
+      appAtomRegistry.subscribe(externalSessionListCutsAtom, (nextCuts) => {
+        setOlderPages((current) => {
+          if (current.size === 0) return current;
+          const cutHosts = new Set(nextCuts.map((cut) => cut.environmentId));
+          if ([...current.keys()].every((environmentId) => cutHosts.has(environmentId))) {
+            return current;
+          }
+          return new Map([...current].filter(([environmentId]) => cutHosts.has(environmentId)));
+        });
+      }),
+    [],
+  );
 
   const shownOlder = cuts.flatMap((cut) => olderPages.get(cut.environmentId)?.entries ?? []);
   const entries = withOlderEntries(liveEntries, shownOlder);
@@ -368,14 +368,17 @@ export function ExternalSessionsSidebarSection() {
     );
 
   // One selection at a time: selecting threads drops the sessions' selection.
-  const threadSelectionActive = useThreadSelectionStore(
-    (state) => state.selectedThreadKeys.size > 0,
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the external thread selection store so selecting threads clears session selection.
+  useEffect(
+    () =>
+      useThreadSelectionStore.subscribe((state) => {
+        if (state.selectedThreadKeys.size > 0) setSelection(clearSelected);
+      }),
+    [],
   );
-  useEffect(() => {
-    if (threadSelectionActive) setSelection(clearSelected);
-  }, [threadSelectionActive]);
 
   const hasSelection = selection.keys.size > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a window Escape keydown listener to clear selection while rows are selected.
   useEffect(() => {
     if (!hasSelection) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -389,6 +392,7 @@ export function ExternalSessionsSidebarSection() {
   // on the first non-empty list. Keys of sessions not listed then
   // (aged out, or on an environment not yet connected) are dropped.
   const legacyMigrated = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- migrates legacy localStorage hidden keys to server-side archives once on first list load.
   useEffect(() => {
     if (legacyMigrated.current || liveEntries.length === 0) return;
     legacyMigrated.current = true;
@@ -420,8 +424,7 @@ export function ExternalSessionsSidebarSection() {
     });
 
   // The cursor is the last session already loaded: the live tail, then each page's last.
-  const loadOlder = async (cut: ExternalSessionListCut) => {
-    const { environmentId } = cut;
+  const loadOlder = async (environmentId: EnvironmentId) => {
     const pages = olderPages.get(environmentId);
     if (pages?.loading === true) return;
     const live = liveEntries.filter((entry) => entry.environmentId === environmentId);
@@ -490,9 +493,13 @@ export function ExternalSessionsSidebarSection() {
     .map(({ cut, boundaryMs: hostBoundaryMs }) => `${cut.environmentId}@${hostBoundaryMs}`)
     .join(",");
   const loadOlderLatest = useStableCallback(loadOlder);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the next server page for cut hosts whose boundary still holds back wanted rows.
   useEffect(() => {
-    for (const { cut } of holdingBack) void loadOlderLatest(cut);
-    // `holdingBackKey` names exactly what `holdingBack` would read.
+    if (holdingBackKey === "") return;
+    for (const entry of holdingBackKey.split(",")) {
+      const environmentId = entry.slice(0, entry.lastIndexOf("@")) as EnvironmentId;
+      void loadOlderLatest(environmentId);
+    }
   }, [holdingBackKey, loadOlderLatest]);
 
   const loadMore = () => {
@@ -1111,7 +1118,9 @@ function ExternalSessionHoverActivity(props: { session: ExternalSessionSummary }
   const now = Date.parse(`${nowMinute}Z`);
   const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, mSource, now)}`;
   const activity =
-    session.liveness === "idle" ? `${LIVENESS_LABEL.idle} · ${lastActive.toLowerCase()}` : lastActive;
+    session.liveness === "idle"
+      ? `${LIVENESS_LABEL.idle} · ${lastActive.toLowerCase()}`
+      : lastActive;
   return <div className="min-w-0 truncate text-foreground/75">{activity}</div>;
 }
 
@@ -1134,9 +1143,9 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry }) {
           </div>
         </div>
         {session.cwd !== null ? (
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-foreground/75">
             <FolderIcon className="size-3 shrink-0 stroke-muted-foreground" />
-            <MiddleTruncate value={session.cwd} className="flex text-foreground/75" />
+            <MiddleTruncate value={session.cwd} className="flex" />
           </div>
         ) : null}
         {environmentLabel !== null ? (

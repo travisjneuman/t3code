@@ -1,10 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Settings → Archive additions: disk use per machine, the retention settings
- * (archive settled threads, delete archived ones), and the settled threads with
- * their sizes. Settled threads come from the storage listing, not the sidebar,
- * because older ones are not loaded on a cold connect. Mounted by the archive
- * page in forkArchivedPanel.tsx. Sizes include each thread's
- * subagent threads, which follow their parent. Fork add-on: thread retention.
+ * Settings → Archive additions: per-machine disk usage, retention settings,
+ * and settled threads with subagent-inclusive sizes. Fork add-on: thread retention.
  */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -26,7 +23,8 @@ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestratio
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useState } from "react";
 
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
@@ -37,7 +35,7 @@ import {
   SettingsSection,
 } from "../components/settings/settingsLayout";
 import { settingsScopeEnvironmentLabels } from "../components/settings/settingsScopeAxis";
-import { searchableSetting } from "../components/settings/settingsSearch";
+import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
   useScopedSettings,
   useUpdateScopedSettings,
@@ -146,6 +144,7 @@ export function ThreadRetentionSections() {
 }
 
 function ThreadStorageSection({ environmentIds }: { environmentIds: readonly EnvironmentId[] }) {
+  const searchableSetting = useSearchableSetting();
   return (
     <SettingsSection {...searchableSetting("thread-storage")}>
       {environmentIds.length > 1 ? <AllMachinesStorageRow environmentIds={environmentIds} /> : null}
@@ -258,30 +257,42 @@ function RetentionDaysInput({
 
 type RetentionKey =
   | "threadRetentionArchiveSettledAfterDays"
-  | "threadRetentionDeleteArchivedAfterDays";
+  | "threadRetentionDeleteArchivedAfterDays"
+  | "workerToolOutputRetentionDays";
 
-function RetentionRows({
-  settingKey,
-  searchId,
-  description,
-  daysTitle,
-  daysDescription,
-}: {
-  settingKey: RetentionKey;
-  searchId: "thread-retention-archive-settled" | "thread-retention-delete-archived";
-  description: string;
-  daysTitle: string;
-  daysDescription: string;
-}) {
+function RetentionRows(
+  props: {
+    settingKey: RetentionKey;
+    description: string;
+    daysTitle: string;
+    daysDescription: string;
+  } & (
+    | {
+        searchId: "thread-retention-archive-settled" | "thread-retention-delete-archived";
+      }
+    | {
+        searchId?: undefined;
+        id: string;
+        title: string;
+      }
+  ),
+) {
+  const { settingKey, description, daysTitle, daysDescription } = props;
+  const searchableSetting = useSearchableSetting();
   const days = useScopedSettings((settings) => settings[settingKey]);
   const updateSettings = useUpdateScopedSettings();
-  const { title } = searchableSetting(searchId);
+  const rowIdentity =
+    props.searchId !== undefined
+      ? searchableSetting(props.searchId)
+      : { id: props.id, title: props.title };
+  const title = rowIdentity.title;
   return (
     <>
       <SettingsRow
         serverScoped
         settingKeys={[settingKey]}
-        {...searchableSetting(searchId)}
+        id={rowIdentity.id}
+        title={title}
         description={description}
         resetAction={
           days !== DEFAULT_UNIFIED_SETTINGS[settingKey] ? (
@@ -340,11 +351,20 @@ function ThreadRetentionSettingsSection() {
         daysTitle="Days archived before deleting"
         daysDescription="Unarchive a thread to keep it."
       />
+      <RetentionRows
+        settingKey="workerToolOutputRetentionDays"
+        id="thread-retention-worker-tool-output"
+        title="Prune worker tool output"
+        description="Opt-in. Replaces raw tool output on finished idle worker threads after the set days. Final reports, messages, and usage stay intact; pinned, scheduled, or active families are skipped."
+        daysTitle="Prune raw tool output from finished worker threads after (days)"
+        daysDescription="Counted from when the worker thread last updated. Turn off to keep raw tool outputs."
+      />
     </SettingsSection>
   );
 }
 
 function SettledThreadsSection({ environmentIds }: { environmentIds: readonly EnvironmentId[] }) {
+  const searchableSetting = useSearchableSetting();
   const { scope, groups } = useSettingsScope();
   const label = useEnvironmentLabel();
   const [limit, setLimit] = useState(SETTLED_PAGE_SIZE);

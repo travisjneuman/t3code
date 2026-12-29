@@ -4,6 +4,7 @@
  * Claude can restore, and Delete where the agent's store allows it. Fork
  * add-on; see docs/internals/external-sessions.md.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -16,7 +17,7 @@ import {
 } from "@t3tools/contracts/forkExports";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ArchiveX, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";

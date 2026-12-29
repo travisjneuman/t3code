@@ -136,6 +136,7 @@ export const AgentSettingsFields = {
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_DELEGATION_DEPTH)),
   ),
   agentReadOnlyReviewers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  fleetWorkerRoutingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))), // Fork add-on(fleet-worker-routing)
   agentReviewRounds: AgentReviewRounds.pipe(
     Schema.withDecodingDefault(Effect.succeed("agent" as const)),
   ),
@@ -175,6 +176,7 @@ export const AgentSettingsOptionalFields = {
   agentMaxParallelWorkers: Schema.optionalKey(PersistedParallelWorkers),
   agentMaxDelegationDepth: Schema.optionalKey(AgentMaxDelegationDepth),
   agentReadOnlyReviewers: Schema.optionalKey(Schema.Boolean),
+  fleetWorkerRoutingEnabled: Schema.optionalKey(Schema.Boolean), // Fork add-on(fleet-worker-routing)
   agentReviewRounds: Schema.optionalKey(AgentReviewRounds),
   agentOrchestratorOwnsGit: Schema.optionalKey(Schema.Boolean),
   agentVerification: Schema.optionalKey(AgentVerification),
@@ -237,6 +239,7 @@ export const AGENT_PROJECT_SCOPED_SETTING_KEYS = [
   "agentMaxParallelWorkers",
   "agentMaxDelegationDepth",
   "agentReadOnlyReviewers",
+  "fleetWorkerRoutingEnabled", // Fork add-on(fleet-worker-routing)
   "agentReviewRounds",
   "agentOrchestratorOwnsGit",
   "agentVerification",
@@ -548,6 +551,10 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
     "- Give each worker one short, scoped task with the files it owns, the files it must not touch, and what done means. Ask for a short report: changed files, what was verified, open questions.",
     settings.agentReadOnlyReviewers
       ? "- Review and research workers only read: they never edit files, commit, or push. Hand their findings to an implementation worker or fix them yourself."
+      : null,
+    // Fork add-on(fleet-worker-routing)
+    settings.fleetWorkerRoutingEnabled
+      ? "- Fleet worker routing is on: when this host is busy, read-only or advisory delegate_task results may recommend an idle linked peer environment."
       : null,
     "- Workers are single-use. Each review round is a new delegate_task with the original brief, your findings, and any open objections, plus a new clientRequestId. Never message a child thread to continue it.",
     settings.agentReviewRounds === "once"

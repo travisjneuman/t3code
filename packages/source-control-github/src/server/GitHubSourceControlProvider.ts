@@ -1062,7 +1062,7 @@ export const make = Effect.gen(function* () {
             "sync",
             input.force === true
               ? ["reset", "--hard", "--quiet", target.ref]
-              : ["merge", "--ff-only", "--quiet", target.ref],
+              : ["merge", "--ff-only", "--no-overwrite-ignore", "--quiet", target.ref], // Fork add-on(serve-efficiency)
           );
         }
         // Set tracking after sync succeeds so a failed checkout preserves the existing upstream.

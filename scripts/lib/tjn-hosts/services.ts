@@ -1,9 +1,10 @@
 // Fork add-on(fleet-service-updates): runs the service updaters listed in the private hosts.json
 // `services` array. Each updater owns its own idle gate, lock and restart, and prints one JSON line
 // `{state, from, to, detail}` last on stdout, with state updated | current | held | failed.
-import { spawn } from "node:child_process";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- tjn-hosts runs as plain Node without an Effect runtime.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import { powershellArgs, psQuote, record, requireState, shellQuote, type Host } from "./remote.ts";
 
@@ -101,7 +102,7 @@ function outcome(name: string, stdout: string, code: number | null): Outcome {
 function runService(service: Service, hosts: Record<string, Host>): Promise<Outcome> {
   const [command, args] = argv(service, hosts);
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = NodeChildProcess.spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
@@ -150,10 +151,12 @@ export async function servicesUpdate(
     const versions = item.from || item.to ? ` (${item.from ?? "?"} -> ${item.to ?? "?"})` : "";
     console.log(`${item.name}: ${item.state}${versions}${item.detail ? ` - ${item.detail}` : ""}`);
   }
-  await fs.mkdir(path.dirname(resultFile), { recursive: true });
+  await NodeFSP.mkdir(NodePath.dirname(resultFile), { recursive: true });
   const body = { finishedAt: new Date().toISOString(), services: outcomes };
-  await fs.writeFile(`${resultFile}.tmp`, `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
-  await fs.rename(`${resultFile}.tmp`, resultFile);
+  await NodeFSP.writeFile(`${resultFile}.tmp`, `${JSON.stringify(body, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  await NodeFSP.rename(`${resultFile}.tmp`, resultFile);
   if (outcomes.some((item) => item.state === "failed")) return 1;
   return outcomes.some((item) => item.state === "held") ? 3 : 0;
 }

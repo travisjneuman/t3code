@@ -23,6 +23,7 @@ import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
+import * as ForkMenu from "../fork/menu.ts"; // Fork add-on(core)
 import { pickCustomFrontend } from "./DesktopFrontendPicker.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 
@@ -233,6 +234,7 @@ export const make = Effect.gen(function* () {
   const runFork = Effect.runForkWith(context);
   const runSync = Effect.runSyncWith(context);
   const updateCheckLock = yield* Semaphore.make(1);
+  const forkAppMenuItems = yield* ForkMenu.makeAppMenuItems; // Fork add-on(core)
 
   const runMenuEffect = <E>(
     action: string,
@@ -297,6 +299,7 @@ export const make = Effect.gen(function* () {
             label: m(msg("Check for Updates...")),
             click: checkForUpdatesClick,
           },
+          ...forkAppMenuItems, // Fork add-on(core)
           { type: "separator" },
           {
             label: m(msg("Settings...")),

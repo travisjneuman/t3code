@@ -1,22 +1,23 @@
 // Fork add-on: Mac-side per-host run locks and phase journals for scripts/tjn-hosts.ts.
 // Never part of the host payload; hosts keep their own state checks in remote.ts.
-import { randomBytes } from "node:crypto";
-import * as fsSync from "node:fs";
-import * as fs from "node:fs/promises";
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console -- tjn-hosts runs as plain Node without an Effect runtime.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
-import * as path from "node:path";
+import * as NodePath from "node:path";
 import { record, Refusal } from "./remote.ts";
 
 // Run state, not cache: clearing caches must not forget an interrupted run.
-const RUN_STATE = path.join(
+const RUN_STATE = NodePath.join(
   NodeOS.homedir(),
   "Library",
   "Application Support",
   "t3code-fork",
   "host-runs",
 );
-const LOCKS = path.join(RUN_STATE, "locks");
-const JOURNALS = path.join(RUN_STATE, "journal");
+const LOCKS = NodePath.join(RUN_STATE, "locks");
+const JOURNALS = NodePath.join(RUN_STATE, "journal");
 // Past this age a live PID is more likely hung or reused than a real run.
 const LOCK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 // Every PID recorded before this restart is gone, even once the OS hands that number out again.
@@ -69,15 +70,15 @@ const errno = (error: unknown) => (error as NodeJS.ErrnoException).code;
 function writeJson(file: string, value: unknown) {
   // Synchronous, so concurrent build steps never interleave writes of one journal.
   const temporary = `${file}.${process.pid}.tmp`;
-  fsSync.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+  NodeFS.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
     mode: 0o600,
     flush: true,
   });
-  fsSync.renameSync(temporary, file);
+  NodeFS.renameSync(temporary, file);
 }
 async function readJson(file: string): Promise<{ missing: true } | { value: unknown }> {
   try {
-    return { value: JSON.parse(await fs.readFile(file, "utf8")) };
+    return { value: JSON.parse(await NodeFSP.readFile(file, "utf8")) };
   } catch (error) {
     return errno(error) === "ENOENT" ? { missing: true } : { value: undefined };
   }
@@ -175,7 +176,9 @@ function advice(data: JournalData): string[] {
     ];
   }
   if (repeatable(data)) {
-    return [`Nothing was published; rerunning ${data.command} is safe and clears this run's locks.`];
+    return [
+      `Nothing was published; rerunning ${data.command} is safe and clears this run's locks.`,
+    ];
   }
   const final = data.phases.find((phase) => phase.final);
   if (final === undefined || final.status === "pending") {
@@ -288,12 +291,12 @@ export class Journal {
 
 const lockFile = (host: string) =>
   // base64url never yields "/", "." or "..", so any inventory name is a safe file name.
-  path.join(LOCKS, `${Buffer.from(host).toString("base64url")}.lock`);
+  NodePath.join(LOCKS, `${Buffer.from(host).toString("base64url")}.lock`);
 
 async function lockOwners(): Promise<Array<{ file: string; owner: Owner }>> {
   let names: string[];
   try {
-    names = await fs.readdir(LOCKS);
+    names = await NodeFSP.readdir(LOCKS);
   } catch (error) {
     if (errno(error) === "ENOENT") {
       return [];
@@ -302,7 +305,7 @@ async function lockOwners(): Promise<Array<{ file: string; owner: Owner }>> {
   }
   const owners: Array<{ file: string; owner: Owner }> = [];
   for (const name of names.filter((entry) => entry.endsWith(".lock")).sort()) {
-    const file = path.join(LOCKS, name);
+    const file = NodePath.join(LOCKS, name);
     const read = await readJson(file);
     if ("value" in read && isOwner(read.value)) {
       owners.push({ file, owner: read.value });
@@ -315,9 +318,9 @@ const describe = (owner: Owner) =>
 
 async function reclaim(file: string, stale: Owner) {
   // Moving the file first means a run that took the lock after our read keeps it.
-  const aside = `${file}.${randomBytes(8).toString("hex")}.stale`;
+  const aside = `${file}.${NodeCrypto.randomBytes(8).toString("hex")}.stale`;
   try {
-    await fs.rename(file, aside);
+    await NodeFSP.rename(file, aside);
   } catch (error) {
     if (errno(error) === "ENOENT") {
       return;
@@ -326,13 +329,13 @@ async function reclaim(file: string, stale: Owner) {
   }
   const moved = await readJson(aside);
   if ("value" in moved && isOwner(moved.value) && moved.value.token === stale.token) {
-    await fs.rm(aside);
+    await NodeFSP.rm(aside);
     return;
   }
   try {
-    await fs.link(aside, file);
+    await NodeFSP.link(aside, file);
   } finally {
-    await fs.rm(aside, { force: true });
+    await NodeFSP.rm(aside, { force: true });
   }
   throw new Refusal(
     `${stale.host}: another run took its lock while a stale one was cleared; nothing was changed.`,
@@ -390,20 +393,20 @@ async function acquire(owner: Owner): Promise<string> {
   const temporary = `${file}.${owner.token}.tmp`;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     // A hard link publishes the complete owner record atomically, or fails if a lock exists.
-    await fs.writeFile(temporary, `${JSON.stringify(owner)}\n`, {
+    await NodeFSP.writeFile(temporary, `${JSON.stringify(owner)}\n`, {
       flag: "wx",
       mode: 0o600,
       flush: true,
     });
     try {
-      await fs.link(temporary, file);
+      await NodeFSP.link(temporary, file);
       return file;
     } catch (error) {
       if (errno(error) !== "EEXIST") {
         throw error;
       }
     } finally {
-      await fs.rm(temporary, { force: true });
+      await NodeFSP.rm(temporary, { force: true });
     }
     await clearStale(file, owner.host);
   }
@@ -412,9 +415,9 @@ async function acquire(owner: Owner): Promise<string> {
 
 function releaseLock(file: string, token: string) {
   try {
-    const owner: unknown = JSON.parse(fsSync.readFileSync(file, "utf8"));
+    const owner: unknown = JSON.parse(NodeFS.readFileSync(file, "utf8"));
     if (record(owner) && owner.token === token) {
-      fsSync.rmSync(file);
+      NodeFS.rmSync(file);
     }
   } catch {
     // A lock left behind names a finished journal, so the next run reclaims it as stale.
@@ -424,11 +427,11 @@ function releaseLock(file: string, token: string) {
 async function retainJournals() {
   const referenced = new Set((await lockOwners()).map(({ owner }) => owner.journal));
   // Names start with a fixed-width UTC stamp, so lexical order is chronological.
-  const names = (await fs.readdir(JOURNALS)).filter((name) => name.endsWith(".json")).sort();
+  const names = (await NodeFSP.readdir(JOURNALS)).filter((name) => name.endsWith(".json")).sort();
   for (const name of names.slice(0, Math.max(0, names.length - (KEEP_JOURNALS - 1)))) {
-    const file = path.join(JOURNALS, name);
+    const file = NodePath.join(JOURNALS, name);
     if (!referenced.has(file)) {
-      await fs.rm(file, { force: true });
+      await NodeFSP.rm(file, { force: true });
     }
   }
 }
@@ -444,12 +447,12 @@ export async function beginRun(
   hosts: string[],
   rerun: JournalData["rerun"],
 ): Promise<Run> {
-  await fs.mkdir(LOCKS, { recursive: true, mode: 0o700 });
-  await fs.mkdir(JOURNALS, { recursive: true, mode: 0o700 });
+  await NodeFSP.mkdir(LOCKS, { recursive: true, mode: 0o700 });
+  await NodeFSP.mkdir(JOURNALS, { recursive: true, mode: 0o700 });
   await retainJournals();
   const startedAt = new Date().toISOString();
-  const file = path.join(JOURNALS, `${startedAt.replace(/[-:.]/g, "")}-${process.pid}.json`);
-  const token = randomBytes(16).toString("hex");
+  const file = NodePath.join(JOURNALS, `${startedAt.replace(/[-:.]/g, "")}-${process.pid}.json`);
+  const token = NodeCrypto.randomBytes(16).toString("hex");
   const machine = NodeOS.hostname();
   const journal = new Journal(file, {
     schemaVersion: 1,
@@ -501,7 +504,7 @@ export async function beginRun(
   } catch (error) {
     release();
     // A refused run changed nothing; keep it out of the retained journals.
-    fsSync.rmSync(file, { force: true });
+    NodeFS.rmSync(file, { force: true });
     throw error;
   }
   for (const signal of signals) {
@@ -529,7 +532,7 @@ export async function heldLocks(hosts?: string[]) {
 export async function runSummary() {
   let names: string[] = [];
   try {
-    names = (await fs.readdir(JOURNALS)).filter((name) => name.endsWith(".json")).sort();
+    names = (await NodeFSP.readdir(JOURNALS)).filter((name) => name.endsWith(".json")).sort();
   } catch (error) {
     if (errno(error) !== "ENOENT") {
       throw error;
@@ -537,7 +540,7 @@ export async function runSummary() {
   }
   const latest = new Map<string, { file: string; data: JournalData }>();
   for (const name of names) {
-    const file = path.join(JOURNALS, name);
+    const file = NodePath.join(JOURNALS, name);
     const read = await readJson(file);
     if (!("value" in read) || !isJournal(read.value)) {
       continue;

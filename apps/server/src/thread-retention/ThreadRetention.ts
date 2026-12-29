@@ -1,17 +1,9 @@
 /**
- * Thread retention: a few minutes after start and then every six hours, archive settled
- * threads and delete archived ones after the configured days, then purge the history of
- * threads deleted at least a day ago. Archive and delete go through the orchestrator like a
- * user's commands; purge keeps each tombstone (projection row, `thread.created`, latest
- * `thread.deleted`) so verification and replay still find the deleted thread.
- * Subagent threads follow their owner (see `threadFamily.ts`): a reactor repeats the owner's
- * archive, unarchive and delete on its idle children, each pass catches up children it had to
- * skip, and an owner is only retired when none of its children is pinned, scheduled or working.
- * Fork add-on: thread retention.
- *
- * @module thread-retention/ThreadRetention
+ * Periodically archives settled threads, deletes archived ones, and purges old deleted history
+ * while keeping tombstones and syncing subagent families. Fork add-on: thread retention.
  */
 import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { PRUNED_WORKER_TOOL_OUTPUT_MARKER } from "@t3tools/contracts/forkExports";
 import {
   isLiveSubagentShell,
   type OrchestrationV2ThreadShell,
@@ -47,6 +39,7 @@ const PASS_INTERVAL = Duration.hours(6);
 const PURGE_AFTER_MS = DAY_MS;
 const MAX_THREADS_PER_STEP = 100;
 const PAGE_SIZE = 200;
+const WORKER_OUTPUT_PRUNE_BATCH_SIZE = 50;
 // Purge deletes these by thread_id; thread rows, subagent, provider and context rows stay.
 const PURGED_PROJECTION_TABLES = [
   "orchestration_v2_turn_item_positions",
@@ -133,6 +126,63 @@ const make = Effect.gen(function* () {
       WHERE q.thread_id = t.thread_id AND q.status = 'pending'
     )
   `;
+
+  // Only settled raw command/tool outputs with inline_work_output = 0; inline_work_output = 1
+  // holds visible reports, delegate_task results, send_to_user messages, HTML, MCP apps and images.
+  const prunableWorkerToolItem = sql`
+    item.type IN ('command_execution', 'dynamic_tool')
+    AND item.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+    AND item.inline_work_output = 0
+    AND CASE
+      WHEN NOT json_valid(item.payload_json) THEN 0
+      WHEN item.type = 'dynamic_tool'
+        AND COALESCE(json_extract(item.payload_json, '$.toolName'), '') LIKE '%preview_recording_stop'
+        THEN 0
+      WHEN json_type(item.payload_json, '$.output') IS NULL
+        OR json_type(item.payload_json, '$.output') = 'null'
+        THEN 0
+      WHEN json_type(item.payload_json, '$.output') = 'text'
+        AND (
+          trim(json_extract(item.payload_json, '$.output'), ' ' || char(9) || char(10) || char(13)) = ''
+          OR json_extract(item.payload_json, '$.output') = ${PRUNED_WORKER_TOOL_OUTPUT_MARKER}
+        )
+        THEN 0
+      ELSE 1
+    END = 1
+  `;
+
+  const workerToolOutputCandidates = (cutoffIso: string) =>
+    sql<{ readonly thread_id: string }>`
+      SELECT t.thread_id FROM orchestration_v2_projection_threads t
+      WHERE t.deleted_at IS NULL
+        AND t.updated_at <= ${cutoffIso}
+        AND CASE
+          WHEN json_valid(t.payload_json) THEN
+            json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+          ELSE 0
+        END = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM scheduled_tasks s WHERE s.thread_id = t.thread_id AND s.enabled = 1
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs r
+          WHERE r.thread_id = t.thread_id
+            AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+          WHERE q.thread_id = t.thread_id AND q.status = 'pending'
+        )
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          WHERE item.thread_id = t.thread_id AND ${prunableWorkerToolItem}
+        )
+      ORDER BY t.updated_at ASC
+      LIMIT ${MAX_THREADS_PER_STEP}
+    `.pipe(NodeSqliteClient.readOnly);
 
   const archiveCandidates = (cutoffIso: string) =>
     sql<{ readonly thread_id: string }>`
@@ -282,7 +332,7 @@ const make = Effect.gen(function* () {
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const cutoffMs = nowMs - days * DAY_MS;
-    const cutoffIso = new Date(cutoffMs).toISOString();
+    const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(cutoffMs));
     const rows = yield* action === "archive"
       ? archiveCandidates(cutoffIso)
       : deleteCandidates(cutoffIso);
@@ -337,17 +387,21 @@ const make = Effect.gen(function* () {
     betweenPages: Effect.Effect<void>,
   ) {
     const families = yield* readFamilies;
-    const pending = families.rows.flatMap((row) => {
-      if (row.relationship !== "subagent" || row.deleted_at !== null) return [];
-      const owner = families.row(families.ownerOf(row.thread_id));
-      if (owner === undefined || owner.thread_id === row.thread_id) return [];
-      if (owner.deleted_at !== null)
-        return [{ action: "delete" as const, threadId: row.thread_id }];
-      if (owner.archived_at !== null && row.archived_at === null) {
-        return [{ action: "archive" as const, threadId: row.thread_id }];
-      }
-      return [];
-    });
+    const pending = families.rows.flatMap(
+      (
+        row,
+      ): ReadonlyArray<{ readonly action: "archive" | "delete"; readonly threadId: string }> => {
+        if (row.relationship !== "subagent" || row.deleted_at !== null) return [];
+        const owner = families.row(families.ownerOf(row.thread_id));
+        if (owner === undefined || owner.thread_id === row.thread_id) return [];
+        if (owner.deleted_at !== null)
+          return [{ action: "delete" as const, threadId: row.thread_id }];
+        if (owner.archived_at !== null && row.archived_at === null) {
+          return [{ action: "archive" as const, threadId: row.thread_id }];
+        }
+        return [];
+      },
+    );
     if (pending.length === 0) return 0;
     const scheduled = yield* scheduledThreadIds;
     let count = 0;
@@ -360,26 +414,25 @@ const make = Effect.gen(function* () {
     return count;
   });
 
-  const deletePaged = (
+  const deletePaged = Effect.fn("ThreadRetention.deletePaged")(function* (
     table: (typeof PURGED_PROJECTION_TABLES)[number],
     threadId: string,
     betweenPages: Effect.Effect<void>,
-  ) =>
-    Effect.gen(function* () {
-      let total = 0;
-      while (true) {
-        const removed = yield* sql<{ readonly n: number }>`
-          DELETE FROM ${sql.literal(table)}
-          WHERE rowid IN (
-            SELECT rowid FROM ${sql.literal(table)} WHERE thread_id = ${threadId} LIMIT ${PAGE_SIZE}
-          )
-          RETURNING 1 AS n
-        `;
-        total += removed.length;
-        if (removed.length < PAGE_SIZE) return total;
-        yield* betweenPages;
-      }
-    });
+  ) {
+    let total = 0;
+    while (true) {
+      const removed = yield* sql<{ readonly n: number }>`
+        DELETE FROM ${sql.literal(table)}
+        WHERE rowid IN (
+          SELECT rowid FROM ${sql.literal(table)} WHERE thread_id = ${threadId} LIMIT ${PAGE_SIZE}
+        )
+        RETURNING 1 AS n
+      `;
+      total += removed.length;
+      if (removed.length < PAGE_SIZE) return total;
+      yield* betweenPages;
+    }
+  });
 
   const purgeThread = Effect.fn("ThreadRetention.purgeThread")(function* (
     threadId: string,
@@ -460,7 +513,9 @@ const make = Effect.gen(function* () {
     betweenPages: Effect.Effect<void>,
   ) {
     const nowMs = yield* Clock.currentTimeMillis;
-    const rows = yield* purgeCandidates(new Date(nowMs - PURGE_AFTER_MS).toISOString());
+    const rows = yield* purgeCandidates(
+      DateTime.formatIso(DateTime.makeUnsafe(nowMs - PURGE_AFTER_MS)),
+    );
     let threads = 0;
     let projectionRows = 0;
     let events = 0;
@@ -473,17 +528,116 @@ const make = Effect.gen(function* () {
     return { threads, projectionRows, events };
   });
 
+  const workerFamilyIsFree = Effect.fn("ThreadRetention.workerFamilyIsFree")(function* (
+    families: ThreadFamilyIndex<ThreadFamilyRow>,
+    scheduled: ReadonlySet<string>,
+    ownerId: string,
+  ) {
+    const ownerRow = families.row(ownerId);
+    if (ownerRow !== undefined && ownerRow.deleted_at === null) {
+      if (!(yield* childIsFree(ownerId, scheduled))) return false;
+    }
+    return yield* familyIsFree(families, scheduled, ownerId);
+  });
+
+  const pruneWorkerToolOutputs = Effect.fn("ThreadRetention.pruneWorkerToolOutputs")(function* (
+    threadId: string,
+    betweenPages: Effect.Effect<void>,
+  ) {
+    let total = 0;
+    while (true) {
+      const updated = yield* sql<{ readonly n: number }>`
+        UPDATE orchestration_v2_projection_turn_items
+        SET payload_json = json_set(payload_json, '$.output', ${PRUNED_WORKER_TOOL_OUTPUT_MARKER})
+        WHERE rowid IN (
+          SELECT item.rowid
+          FROM orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          WHERE item.thread_id = ${threadId}
+            AND ${prunableWorkerToolItem}
+          LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
+        )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = ${threadId}
+              AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+            WHERE q.thread_id = ${threadId} AND q.status = 'pending'
+          )
+        RETURNING 1 AS n
+      `;
+      total += updated.length;
+      if (updated.length < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
+      yield* betweenPages;
+    }
+  });
+
+  const pruneWorkerToolOutputsStep = Effect.fn("ThreadRetention.pruneWorkerToolOutputsStep")(
+    function* (days: number, betweenPages: Effect.Effect<void>) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const cutoffMs = nowMs - days * DAY_MS;
+      const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(cutoffMs));
+      const rows = yield* workerToolOutputCandidates(cutoffIso);
+      if (rows.length === 0) return { threads: 0, items: 0 };
+      const families = yield* readFamilies;
+      const scheduled = yield* scheduledThreadIds;
+      const familyFreeCache = new Map<string, boolean>();
+      let threads = 0;
+      let items = 0;
+      for (const row of rows) {
+        yield* betweenPages;
+        const worker = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
+        if (
+          worker === null ||
+          worker.deletedAt !== null ||
+          worker.lineage.parentThreadId === null ||
+          worker.lineage.relationshipToParent !== "subagent" ||
+          threadIsBusy(worker, yield* Clock.currentTimeMillis) ||
+          !olderThan(worker.updatedAt, cutoffMs)
+        ) {
+          continue;
+        }
+        const ownerId = families.ownerOf(worker.id);
+        let familyFree = familyFreeCache.get(ownerId);
+        if (familyFree === undefined) {
+          familyFree = yield* workerFamilyIsFree(families, scheduled, ownerId);
+          familyFreeCache.set(ownerId, familyFree);
+        }
+        if (!familyFree) continue;
+        const pruned = yield* pruneWorkerToolOutputs(worker.id, betweenPages);
+        if (pruned > 0) {
+          threads += 1;
+          items += pruned;
+        }
+      }
+      return { threads, items };
+    },
+  );
+
   const pass = Effect.gen(function* () {
     const betweenPages = yield* makePacer;
     const settings = yield* settingsService.getSettings;
     const archiveDays = settings.threadRetentionArchiveSettledAfterDays;
     const deleteDays = settings.threadRetentionDeleteArchivedAfterDays;
+    const workerToolOutputDays = settings.workerToolOutputRetentionDays;
     const family = yield* familyStep(betweenPages);
     const archived =
       archiveDays === null ? 0 : yield* runStep("archive", archiveDays, betweenPages);
     const deleted = deleteDays === null ? 0 : yield* runStep("delete", deleteDays, betweenPages);
     const purged = yield* purgeStep(betweenPages);
-    if (family > 0 || archived > 0 || deleted > 0 || purged.threads > 0) {
+    const prunedWorkerOutputs =
+      workerToolOutputDays === null || workerToolOutputDays <= 0
+        ? { threads: 0, items: 0 }
+        : yield* pruneWorkerToolOutputsStep(workerToolOutputDays, betweenPages);
+    if (
+      family > 0 ||
+      archived > 0 ||
+      deleted > 0 ||
+      purged.threads > 0 ||
+      prunedWorkerOutputs.items > 0
+    ) {
       yield* Effect.logInfo("Thread retention pass", {
         family,
         archived,
@@ -491,6 +645,8 @@ const make = Effect.gen(function* () {
         purgedThreads: purged.threads,
         purgedProjectionRows: purged.projectionRows,
         purgedEvents: purged.events,
+        prunedWorkerThreads: prunedWorkerOutputs.threads,
+        prunedWorkerToolOutputs: prunedWorkerOutputs.items,
       });
     }
   }).pipe(

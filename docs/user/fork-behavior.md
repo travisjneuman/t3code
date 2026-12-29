@@ -499,5 +499,21 @@ records the answer.
   error without a loading line that never ends.
 - **Server efficiency and Windows freeze details.** Overlapping Tailscale status reads share one
   in-flight check, Windows event-loop freeze notices report the server process's measured CPU time
-  over the stall window, and successful Windows Antigravity nonpersistent launcher probes stay
-  cached for 330 seconds.
+  over the stall window, successful Windows Antigravity nonpersistent launcher probes stay cached
+  for 330 seconds, remote-task retry backoff resets per follow attempt, checkpoint capture runs
+  `check-ignore` and `rev-parse` concurrently, branch switches and PR merges pass
+  `--no-overwrite-ignore`, and desktop shutdown terminates local `ssh` tunnel processes cleanly
+  without stopping remote servers.
+- **Full Monty recovery and build safeguards.** The macOS App menu includes **Sync & Build (Full
+  Monty)** so source sync and rebuilds remain reachable even if the renderer fails to mount, and Mac
+  desktop builds check emitted server CLI bundles for forbidden external imports before staging
+  fleet hosts.
+- **Opt-in worker tool-output retention.** **Settings → Archive → Thread storage** adds an opt-in
+  retention period (off by default) to prune raw non-inline `command_execution` and `dynamic_tool`
+  output from finished idle worker threads while preserving final reports, messages, usage, and
+  pinned/scheduled/active families.
+- **Fleet worker routing and Other Agents alerts.** **Settings → Agents** adds opt-in load-aware
+  routing of read-only delegated workers to idle linked hosts sharing the project checkout. **Other
+  Agents** covers Antigravity App, IDE, CLI, Backup, and subagent sessions alongside Claude, Codex,
+  Grok, Pi, OpenCode, Copilot, and archived OpenBot, and fires non-intrusive completion toasts when
+  active outside sessions finish or wait for input.

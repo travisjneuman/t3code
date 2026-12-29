@@ -1985,7 +1985,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     ? "sidebar-row-folder"
                     : "sidebar-row-slim"
               }
-              data-fork-card-part="slim" // Fork add-on(compact-cards)
               aria-busy={isRegeneratingTitle || undefined}
               className={cn(
                 rowSurfaceClassName,
@@ -2226,7 +2225,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             aria-label={accessibility.label}
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
-            data-fork-card-part="surface" // Fork add-on(compact-cards)
             aria-busy={isRegeneratingTitle || undefined}
             className={rowSurfaceClassName}
             onClick={handleClick}
@@ -2242,7 +2240,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {/* Set through a class, not an inline height: without app CSS (browser tests), the
             unstyled contents would overflow a fixed height onto the next card. */}
         <div
-          data-fork-card-part="box" // Fork add-on(compact-cards)
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
             titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
@@ -2250,7 +2247,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
         >
           <div
-            data-fork-card-part="head" // Fork add-on(compact-cards)
             className={cn(
               "flex min-w-0 gap-1.5",
               titleWraps && titleLine === "top" ? "h-10 items-start" : "h-5 items-center",
@@ -2283,7 +2279,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 )}
               >
                 <span
-                  data-fork-card-part="status" // Fork add-on(compact-cards)
                   className={cn(
                     // With no controls to swap in, the label stays put and hover cannot reflow the title.
                     !hasStatusSlotControls

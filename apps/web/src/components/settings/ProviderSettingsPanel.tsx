@@ -1,6 +1,5 @@
 import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
 import { isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
-import { canUpdateProvider } from "@t3tools/client-runtime/provider-update"; // Fork add-on(all-environments-providers)
 import { SettingsGroup } from "./SettingsGroup";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import type { AcpRegistryUrlAuthAction } from "@t3tools/contracts/acpRegistry";
@@ -119,7 +118,13 @@ import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
-import { AllEnvironmentsProviderSummary, useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
+import { useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
+import {
+  ForkProviderMirrorSummary,
+  mirroredRemovalNote,
+  mirrorProjectOverride,
+} from "../../fork-settings/ForkProviderSettingsHooks"; // Fork add-on(all-environments-providers)
+import { resetsOnProviderRemove } from "../../fork-settings/removableProviders"; // Fork add-on(removable-providers)
 import { ProviderInstanceDetail } from "./ProviderInstanceDetail";
 import { ProviderInstanceRow } from "./ProviderInstanceRow";
 import { useSecretSources } from "./SecretSourceInput";
@@ -144,24 +149,16 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 async function confirmProviderInstanceRemoval(
   row: ProviderInstanceRowModel,
-  alsoChanged: string, // Fork add-on(all-environments-providers)
+  alsoChanged = "", // Fork add-on(all-environments-providers)
 ): Promise<boolean> {
   const { question, consequence } = providerInstanceRemovalPrompt(row, await getMessages());
-  const confirmed = await settlePromise(() =>
-    ensureLocalApi().dialogs.confirm(`${question}\n${consequence}${alsoChanged}`, {
-      // Fork add-on(all-environments-providers)
-      variant: "destructive",
-    }),
+  const confirmed = await settlePromise(
+    () =>
+      ensureLocalApi().dialogs.confirm(`${question}\n${consequence}${alsoChanged}`, {
+        variant: "destructive",
+      }), // Fork add-on(all-environments-providers)
   );
   return confirmed._tag === "Success" && confirmed.value;
-}
-
-// Fork add-on(all-environments-providers): names the other environments a confirmed removal also changes.
-function alsoOn(
-  labels: readonly string[] | undefined,
-  sentence: (environments: string) => string,
-): string {
-  return labels && labels.length > 0 ? ` ${sentence(labels.join(", "))}` : "";
 }
 
 function modelListChanges(current: ReadonlyArray<string>, next: ReadonlyArray<string>) {
@@ -171,11 +168,6 @@ function modelListChanges(current: ReadonlyArray<string>, next: ReadonlyArray<st
     .filter((model) => currentSet.has(model) !== nextSet.has(model))
     .map((model) => ({ model, selected: nextSet.has(model) }));
 }
-
-// Fork add-on(removable-providers): these default slots run before they are configured, so they always stay listed.
-// Every other built-in leaves the list once its explicit instance is removed and
-// comes back through Add provider, which reuses the free default slot id.
-const ALWAYS_LISTED_DEFAULT_DRIVERS: ReadonlySet<string> = new Set(["codex"]); // Fork add-on(removable-providers)
 
 function configuredBinaryPath(config: unknown): string {
   if (config === null || typeof config !== "object" || !("binaryPath" in config)) return "";
@@ -586,16 +578,7 @@ export function EnvironmentProviderSettings({
   );
 
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
-    const alsoChanged = alsoOn(
-      // Fork add-on(all-environments-providers)
-      mirror?.labelsWith(row.instanceId, row.driver), // Fork add-on(all-environments-providers)
-      (environments) =>
-        // Fork add-on(all-environments-providers)
-        row.isDefault // Fork add-on(all-environments-providers)
-          ? gt`It will also be reset on ${{ environments }}.` // Fork add-on(all-environments-providers)
-          : gt`It will also be removed from ${{ environments }}.`, // Fork add-on(all-environments-providers)
-    ); // Fork add-on(all-environments-providers)
-    if (!(await confirmProviderInstanceRemoval(row, alsoChanged))) return; // Fork add-on(all-environments-providers)
+    if (!(await confirmProviderInstanceRemoval(row, mirroredRemovalNote(mirror, row, gt)))) return; // Fork add-on(all-environments-providers)
     const { instanceId } = row;
     const result = await persistProviderInstance({ operation: "remove", instanceId });
     if (result._tag === "Failure") {
@@ -644,10 +627,7 @@ export function EnvironmentProviderSettings({
 
   const writeProjectOverride = useStableCallback(
     (instanceId: ProviderInstanceId, next: boolean | undefined) => {
-      const driver = // Fork add-on(all-environments-providers)
-        settings.providerInstances?.[instanceId]?.driver ?? // Fork add-on(all-environments-providers)
-        serverProviders.find((provider) => provider.instanceId === instanceId)?.driver; // Fork add-on(all-environments-providers)
-      if (driver) mirror?.projectOverride(instanceId, driver, next); // Fork add-on(all-environments-providers)
+      mirrorProjectOverride(mirror, settings, serverProviders, instanceId, next); // Fork add-on(all-environments-providers)
       updateSettings({
         projectSettingsOverrides: buildProviderInstanceOverridePatch(
           settings,
@@ -659,14 +639,6 @@ export function EnvironmentProviderSettings({
     },
   );
 
-  // Fork add-on(all-environments-providers): the lead's own update, which also mirrors to the others.
-  const leadUpdateFor = (instanceId: ProviderInstanceId) => {
-    // Fork add-on(all-environments-providers)
-    const live = serverProviders.find((provider) => provider.instanceId === instanceId); // Fork add-on(all-environments-providers)
-    return live && canUpdateProvider(live) && !isProviderUpdateActive(live) // Fork add-on(all-environments-providers)
-      ? () => void runProviderUpdate(live) // Fork add-on(all-environments-providers)
-      : undefined; // Fork add-on(all-environments-providers)
-  }; // Fork add-on(all-environments-providers)
   const openAddDialog = () => {
     createdInstanceId.current = null;
     setIsAddInstanceDialogOpen(true);
@@ -830,17 +802,14 @@ export function EnvironmentProviderSettings({
                 className="@min-[48rem]/providers:h-full"
               >
                 <div className="space-y-6 py-4">
-                  {
-                    mirror ? ( // Fork add-on(all-environments-providers)
-                      <AllEnvironmentsProviderSummary // Fork add-on(all-environments-providers)
-                        mirror={mirror} // Fork add-on(all-environments-providers)
-                        instanceId={openRow.instanceId} // Fork add-on(all-environments-providers)
-                        driver={openRow.driver} // Fork add-on(all-environments-providers)
-                        readOnly={readOnly} // Fork add-on(all-environments-providers)
-                        onUpdateLead={leadUpdateFor(openRow.instanceId)} // Fork add-on(all-environments-providers)
-                      /> // Fork add-on(all-environments-providers)
-                    ) : null /* Fork add-on(all-environments-providers) */
-                  }
+                  <ForkProviderMirrorSummary
+                    mirror={mirror}
+                    openRow={openRow}
+                    serverProviders={serverProviders}
+                    readOnly={readOnly}
+                    onRunProviderUpdate={runProviderUpdate}
+                  />{" "}
+                  {/* Fork add-on(all-environments-providers) */}
                   {renderOpenProvider(openRow)}
                 </div>
               </ScrollArea>
@@ -856,6 +825,7 @@ export function EnvironmentProviderSettings({
           </div>
         </SettingsGroup>
       </SettingsSection>
+
       <UsageProviderSettings
         key={environmentId}
         environmentId={environmentId}
@@ -863,6 +833,7 @@ export function EnvironmentProviderSettings({
         sources={settings.usageLimitSources}
         readOnly={readOnly}
       />
+
       {/* The server drops text generators under a provider allow-list. */}
       {managedPolicy?.limits?.providers?.allowedDrivers === undefined ? (
         <TextGeneratorsSettings
@@ -873,6 +844,7 @@ export function EnvironmentProviderSettings({
           readOnly={readOnly}
         />
       ) : null}
+
       <SettingsSection {...subsection("providers-advanced")}>
         <SettingsRow
           {...searchableSetting("provider-auto-update")}
@@ -963,6 +935,7 @@ export function EnvironmentProviderSettings({
         />
         <CompactIdleThreadsRow />
       </SettingsSection>
+
       {isAddInstanceDialogOpen && !readOnly ? (
         <AddProviderInstanceDialog
           open
@@ -1069,7 +1042,7 @@ function ProviderInstanceEntry({
   const favoriteModels = Arr.filterMap(favorites, (favorite) =>
     favorite.provider === instanceId ? Result.succeed(favorite.model) : Result.failVoid,
   );
-  const resetsOnRemove = isDefault && ALWAYS_LISTED_DEFAULT_DRIVERS.has(driver); // Fork add-on(removable-providers)
+  const resetsOnRemove = resetsOnProviderRemove(isDefault, driver); // Fork add-on(removable-providers)
   const projectOverride = showProjectOverride
     ? {
         overridden: projectOverridden,

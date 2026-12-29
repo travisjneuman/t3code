@@ -92,6 +92,7 @@ export function useExternalSessionPanel(
     if (!event.repeat) toggleDetails();
   });
   // No ChatView here, so this view handles the details panel shortcut itself.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers a window keydown listener for the details panel shortcut while mounted.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isCommandPaletteOpen()) return;

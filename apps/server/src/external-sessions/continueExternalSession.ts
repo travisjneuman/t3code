@@ -1,17 +1,9 @@
 /**
- * Continue an external session in T3, in place: the thread binds the
- * provider's own session (same id, same files, same config home), so its next
- * turn resumes that session and the user can go back to the other app later.
- * Claude and Codex threads match `AgentSessionImporter` (same thread id,
- * runtime row, imported-transcript record); Grok and Pi threads are built the
- * same way from this add-on's own transcript parsers. Unlike the importer,
- * the thread starts active rather than settled, and its history is "native"
- * so the first turn resumes instead of also replaying it as a context
- * handoff. Fork add-on; see docs/internals/external-sessions.md.
- *
+ * Continues an external session in place as an active T3 thread (`historyOrigin: "native"`)
+ * matching AgentSessionImporter ids so the next turn resumes the native session.
  * @module external-sessions/continueExternalSession
  */
-import { Buffer } from "node:buffer";
+import * as NodeBuffer from "node:buffer";
 import * as NodeOS from "node:os";
 
 import {
@@ -313,7 +305,7 @@ function parsedHistory(target: ContinueTarget, contents: string): ContinueHistor
       : firstUser === undefined || all.indexOf(firstUser) >= all.length - MAX_HISTORY_MESSAGES
         ? all.slice(-MAX_HISTORY_MESSAGES)
         : [firstUser, ...all.slice(-(MAX_HISTORY_MESSAGES - 1))];
-  const updatedAt = new Date(target.updatedAtMs).toISOString();
+  const updatedAt = DateTime.formatIso(DateTime.makeUnsafe(target.updatedAtMs));
   return {
     providerSessionId: target.sessionId,
     model: target.model,
@@ -360,7 +352,7 @@ export function enabledInstancesOf(
   if (!Object.hasOwn(settings.providerInstances, driver)) {
     const legacy = {
       instanceId: ProviderInstanceId.make(driver),
-      config: { driver: ProviderDriverKind.make(driver), config: settings.providers[driver] },
+      config: { driver: ProviderDriverKind.make(driver) },
     };
     if (resolveProviderInstanceEnabled(legacy.config)) instances.push(legacy);
   }
@@ -380,8 +372,11 @@ export const codexInstanceHome = Effect.fn("ExternalSessions.codexInstanceHome")
 ) {
   const config = decodeCodexSettings(instance.config ?? {});
   if (Option.isNone(config)) return null;
+  const rawEnvHome = instance.environment?.findLast(
+    (variable) => variable.name === "CODEX_HOME",
+  )?.value;
   const environmentHome = (
-    instance.environment?.findLast((variable) => variable.name === "CODEX_HOME")?.value ??
+    (typeof rawEnvHome === "string" ? rawEnvHome : undefined) ??
     hostEnvironment.CODEX_HOME ??
     ""
   ).trim();
@@ -416,11 +411,8 @@ export const make = Effect.gen(function* () {
     fileSystem.realPath(target).pipe(Effect.orElseSucceed(() => path.resolve(target)));
 
   /**
-   * The provider instance that resumes this session, chosen the way
-   * AgentSessionScanner chooses the owner of a shared home: enabled instances
-   * of the driver, the built-in one first, and the first whose home holds
-   * the transcript. Pi has no home setting (its state is always
-   * `~/.pi/agent`), so any enabled Pi instance can resume it.
+   * Resolves the enabled provider instance (built-in first) whose config home owns
+   * the transcript; Pi has a single fixed store so any enabled Pi instance matches.
    */
   const resolveInstance = Effect.fn("ExternalSessions.resolveInstance")(function* (
     target: ContinueTarget,
@@ -443,8 +435,11 @@ export const make = Effect.gen(function* () {
             ? "CODEX_HOME"
             : "GROK_HOME";
       // The spawned CLI sees the instance environment over the host's.
+      const rawEnvironmentHome = instance.environment?.findLast(
+        (variable) => variable.name === homeVariable,
+      )?.value;
       const environmentHome =
-        instance.environment?.findLast((variable) => variable.name === homeVariable)?.value ??
+        (typeof rawEnvironmentHome === "string" ? rawEnvironmentHome : undefined) ??
         hostEnvironment[homeVariable];
       const fromEnvironment = environmentHome?.trim() ?? "";
       let homePath: string;
@@ -476,45 +471,45 @@ export const make = Effect.gen(function* () {
     return yield* new ExternalSessionUnsupportedError({ key: target.key, reason: "no-instance" });
   });
 
-  const resolveProject = (target: ContinueTarget) =>
-    Effect.gen(function* () {
-      const id = yield* crypto.uuidV4().pipe(Effect.mapError(failed));
-      const title = path.basename(target.cwd) || target.cwd;
-      const bootstrapped = yield* projects
-        .bootstrap({
-          commandId: CommandId.make(`external-session-project:${id}`),
-          projectId: ProjectId.make(id),
-          title,
-          workspaceRoot: target.cwd,
-        })
-        .pipe(
-          // A racing create loses with a conflict that names the winner.
-          Effect.map(({ project }) => project.id),
-          Effect.catchTags({
-            ProjectConflictError: (conflict) => Effect.succeed(conflict.conflictingProjectId),
-            ProjectOperationError: (error) =>
-              error.operation === "normalize-workspace"
-                ? Effect.fail(
-                    new ExternalSessionUnsupportedError({
-                      key: target.key,
-                      reason: "folder-missing",
-                    }),
-                  )
-                : Effect.fail(failed(error)),
-          }),
-          Effect.mapError((error) =>
-            error._tag === "ExternalSessionUnsupportedError" ||
-            error._tag === "ExternalSessionError"
-              ? error
-              : failed(error),
-          ),
-        );
-      return bootstrapped;
-    });
+  const resolveProject = Effect.fn("ExternalSessions.resolveProject")(function* (
+    target: ContinueTarget,
+  ) {
+    const id = yield* crypto.uuidV4().pipe(Effect.mapError(failed));
+    const title = path.basename(target.cwd) || target.cwd;
+    const bootstrapped = yield* projects
+      .bootstrap({
+        commandId: CommandId.make(`external-session-project:${id}`),
+        projectId: ProjectId.make(id),
+        title,
+        workspaceRoot: target.cwd,
+      })
+      .pipe(
+        // A racing create loses with a conflict that names the winner.
+        Effect.map(({ project }) => project.id),
+        Effect.catchTags({
+          ProjectConflictError: (conflict) => Effect.succeed(conflict.conflictingProjectId),
+          ProjectOperationError: (error) =>
+            error.operation === "normalize-workspace"
+              ? Effect.fail(
+                  new ExternalSessionUnsupportedError({
+                    key: target.key,
+                    reason: "folder-missing",
+                  }),
+                )
+              : Effect.fail(failed(error)),
+        }),
+        Effect.mapError((error) =>
+          error._tag === "ExternalSessionUnsupportedError" || error._tag === "ExternalSessionError"
+            ? error
+            : failed(error),
+        ),
+      );
+    return bootstrapped;
+  });
 
   /** A long transcript's opening and newest complete lines, and the byte offset after the last. */
-  const readLongTranscript = (path: string) =>
-    Effect.gen(function* () {
+  const readLongTranscript = Effect.fn("ExternalSessions.readLongTranscript")(
+    function* (path: string) {
       const head = yield* readLines(path, { maxBytes: LONG_TRANSCRIPT_HEAD_BYTES });
       const tail = yield* readLines(path, {
         fromEnd: true,
@@ -525,7 +520,9 @@ export const make = Effect.gen(function* () {
         contents: [...head.lines, ...tail.lines].join("\n") + "\n",
         syncOffset: tail.end,
       };
-    }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
+    },
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+  );
 
   /** Reads the transcript; only ever reads it. */
   const readHistory = Effect.fn("ExternalSessions.readHistory")(function* (
@@ -546,7 +543,9 @@ export const make = Effect.gen(function* () {
               return {
                 contents: whole,
                 syncOffset:
-                  lastNewline === -1 ? 0 : Buffer.byteLength(whole.slice(0, lastNewline + 1)),
+                  lastNewline === -1
+                    ? 0
+                    : NodeBuffer.Buffer.byteLength(whole.slice(0, lastNewline + 1)),
               };
             }),
           )
@@ -629,6 +628,7 @@ export const make = Effect.gen(function* () {
     const createdAt = DateTime.makeUnsafe(history.createdAt);
     const updatedAt = DateTime.makeUnsafe(history.updatedAt);
     const title = target.title.trim() || history.title.trim() || "Untitled thread";
+    const options = effortOptions(target);
     const appThread: OrchestrationV2AppThread = {
       createdBy: "system",
       creationSource: "server",
@@ -639,7 +639,7 @@ export const make = Effect.gen(function* () {
       modelSelection: {
         instanceId: providerInstanceId,
         model,
-        ...(effortOptions(target) === undefined ? {} : { options: effortOptions(target) }),
+        ...(options === undefined ? {} : { options }),
       },
       runtimeMode: DEFAULT_RUNTIME_MODE,
       interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -648,12 +648,8 @@ export const make = Effect.gen(function* () {
       linkedPullRequest: null,
       branchPullRequest: null,
       activeProviderThreadId: providerThreadId,
-      // The provider resumes its own session, which already holds this
-      // history. "v1_import" would also hand it over as context on the first
-      // turn (Orchestrator prepareLegacyImport), duplicating it. If the
-      // resume fails, the fresh-session fallback still carries these runless
-      // items in its summary handoff, and so does a switch to another
-      // provider (importedHistory.ts).
+      // Native history prevents first-turn handoff duplication; fresh-session fallbacks
+      // and provider switches still carry these runless items via importedHistory.ts.
       historyOrigin: "native",
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
       forkedFrom: null,
@@ -754,8 +750,8 @@ export const make = Effect.gen(function* () {
           filePath: target.transcriptPath,
           size: Number(stats.size),
           mtimeMs: Option.match(stats.mtime, { onNone: () => null, onSome: (d) => d.getTime() }),
-          device: stats.dev,
-          inode: Option.getOrNull(stats.ino),
+          device: Number(stats.dev),
+          inode: Option.match(stats.ino, { onNone: () => null, onSome: (ino) => Number(ino) }),
           birthtimeMs: Option.match(stats.birthtime, {
             onNone: () => null,
             onSome: (d) => d.getTime(),

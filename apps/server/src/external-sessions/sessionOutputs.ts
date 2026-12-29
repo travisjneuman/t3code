@@ -1,18 +1,11 @@
 /**
- * The files an external session's edit and write tools changed, read from
- * its transcript lines for the session details card. Each agent records edits
- * its own way; agents whose transcripts carry no edits T3 can read return
- * null. Line counts come from the patch or the old and new text the agent
- * recorded. The whole transcript is read once, then only what was appended,
- * and a Claude session's subagent transcripts count too. Fork add-on; see
- * docs/internals/session-insights.md.
- *
+ * Incrementally reads files modified by external session transcripts (Claude,
+ * Codex, Pi, Grok) for the details card. Fork add-on; see docs/internals/session-insights.md.
  * @module external-sessions/sessionOutputs
  */
 import type { ExternalSessionOutputFile } from "@t3tools/contracts/forkExports";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
 
 import { type ForwardScans, scanForward } from "./codexInsights.ts";
 import { asRecord, asString, parseJsonObject, timestampMs } from "./ExternalSessionSource.ts";
@@ -315,25 +308,24 @@ export const makeSessionOutputsReader = () => {
      * read to the end. Null for an agent whose transcript records no edits T3
      * can read.
      */
-    read: (
+    read: Effect.fn("SessionOutputs.read")(function* (
       driver: ProviderDriverKind,
       paths: ReadonlyArray<string>,
-    ): Effect.Effect<SessionOutputsResult | null, never, FileSystem.FileSystem> =>
-      Effect.gen(function* () {
-        const reader = READERS[driver];
-        if (reader === undefined) return null;
-        const visit = visitor(reader);
-        const read: Array<OutputScan> = [];
-        for (const path of paths) {
-          touch(path);
-          const scan = yield* scanForward(scans, path, initial, visit);
-          if (scan !== null) read.push(scan);
-        }
-        return {
-          outputs: summarizeChanges(read),
-          truncated: read.some((scan) => scan.dropped),
-        };
-      }),
+    ) {
+      const reader = READERS[driver];
+      if (reader === undefined) return null;
+      const visit = visitor(reader);
+      const read: Array<OutputScan> = [];
+      for (const path of paths) {
+        touch(path);
+        const scan = yield* scanForward(scans, path, initial, visit);
+        if (scan !== null) read.push(scan);
+      }
+      return {
+        outputs: summarizeChanges(read),
+        truncated: read.some((scan) => scan.dropped),
+      };
+    }),
     /**
      * What earlier reads found in `paths`, for when a read runs out of time;
      * marked truncated, since the transcripts were not read to the end.

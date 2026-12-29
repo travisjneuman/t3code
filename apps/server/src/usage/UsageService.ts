@@ -809,8 +809,8 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  // Fork add-on(usage-all-time): disabled instances with usageAccess === "allowed" still count
-  // their historical usage; unasked disabled instances are never prompted.
+  // Fork add-on(usage-all-time): count ALL local sessions from every built-in driver (enabled,
+  // disabled, or removed from providerInstances) unless usageAccess is explicitly "denied".
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettingsValue,
@@ -829,9 +829,7 @@ export const make = Effect.gen(function* () {
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
     return yield* Effect.forEach(
       entries.filter(([, instance]) =>
-        access === "allowed"
-          ? instance.usageAccess === "allowed"
-          : usageInstanceEnabled(instance) && instance.usageAccess === undefined,
+        access === "allowed" ? instance.usageAccess !== "denied" : false,
       ),
       Effect.fnUntraced(function* ([id, instance]) {
         const instanceConfig: ProviderUsageInstance<Config> = {
@@ -917,12 +915,19 @@ export const make = Effect.gen(function* () {
         };
       }),
     );
-    // The retired ACP driver still has transcripts on disk. Honor existing usage grants
-    // regardless of enabled state.
+    // Fork add-on(usage-all-time): scan all non-denied Grok homes, plus default ~/.grok/sessions
+    // even when Grok has been removed from settings.providerInstances.
+    const grokInstances = Object.values(settings.providerInstances).filter(
+      (instance) => instance.driver === "grok",
+    );
+    const grokAllDenied =
+      grokInstances.length > 0 &&
+      grokInstances.every((instance) => instance.usageAccess === "denied");
+    const grokHomeEntries = grokAllDenied
+      ? []
+      : grokInstances.filter((instance) => instance.usageAccess !== "denied");
     const grokDirectories = yield* Effect.forEach(
-      Object.values(settings.providerInstances).filter(
-        (instance) => instance.driver === "grok" && instance.usageAccess === "allowed", // Fork add-on(usage-all-time)
-      ),
+      grokHomeEntries.length > 0 ? grokHomeEntries : [{ environment: undefined }],
       (instance) =>
         Effect.gen(function* () {
           const environment = yield* mergeProviderInstanceEnvironment(
@@ -950,7 +955,9 @@ export const make = Effect.gen(function* () {
       const instances = Object.values(settings.providerInstances).filter(
         (instance) => instance.driver === driverKind,
       );
-      return instances.length > 0 && instances.every((instance) => instance.usageAccess === "denied");
+      return (
+        instances.length > 0 && instances.every((instance) => instance.usageAccess === "denied")
+      );
     };
     const cachedPathsByProvider = new Map<UsageProviderKind, Array<string>>();
     for (const [filePath, entry] of fileCache) {

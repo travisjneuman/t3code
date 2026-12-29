@@ -1,5 +1,6 @@
 import type { CommandOutputView } from "@t3tools/client-runtime/state/command-output";
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import { isPrunedWorkerToolOutput } from "@t3tools/contracts/forkExports"; // Fork add-on(thread-retention)
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
@@ -67,6 +68,15 @@ export function CommandOutputPanel(props: {
     const element = scrollRef.current;
     if (element && followRef.current) element.scrollTop = element.scrollHeight;
   });
+
+  if (isPrunedWorkerToolOutput(text)) {
+    // Fork add-on(thread-retention)
+    return (
+      <div className="text-muted-foreground italic">
+        <T>Output pruned by retention.</T>
+      </div>
+    );
+  }
 
   if (text.length === 0 && data?.savedOutputPath === undefined) {
     if (error) {

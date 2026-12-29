@@ -170,8 +170,7 @@ import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as DelegationPolicy from "../agent-instructions/DelegationPolicy.ts"; // Fork add-on(agent-instructions)
-import { usageHeadroom } from "../agent-instructions/WorkerBalance.ts"; // Fork add-on(agent-instructions)
+import * as OrchestratorMcpForkHooks from "../agent-instructions/OrchestratorMcpForkHooks.ts"; // Fork add-on(agent-instructions)
 import {
   callerThread,
   clientModeCeiling,
@@ -895,20 +894,6 @@ function isTerminalTaskStatus(
     status === "cancelled" ||
     status === "interrupted"
   );
-}
-
-// Fork add-on(agent-instructions): worker balancing's view of usage, and why it picked a model.
-function headroomField(provider: ServerProvider, now: number): { readonly headroom?: string } {
-  const headroom = usageHeadroom(provider, now);
-  return headroom === undefined ? {} : { headroom };
-}
-
-// Fork add-on(agent-instructions)
-function withRouting(
-  result: OrchestratorMcpDelegateTaskResult,
-  routing: string | undefined,
-): OrchestratorMcpDelegateTaskResult {
-  return routing === undefined ? result : { ...result, routing };
 }
 
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
@@ -1917,7 +1902,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const sql = yield* SqlClient.SqlClient;
-  const forkPolicy = yield* DelegationPolicy.make; // Fork add-on(agent-instructions)
+  const forkHooks = yield* OrchestratorMcpForkHooks.make; // Fork add-on(agent-instructions)
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3707,7 +3692,7 @@ const make = Effect.gen(function* () {
             canRunChildTask: constraints.length === 0,
             canRunCrossProviderChildTask: constraints.length === 0,
             constraints: [...constraints],
-            ...headroomField(provider, now), // Fork add-on(agent-instructions)
+            ...OrchestratorMcpForkHooks.headroomField(provider, now), // Fork add-on(agent-instructions)
           };
         }),
         features: {
@@ -3731,7 +3716,7 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        yield* forkPolicy.checkRemote(scope.thread.threadId); // Fork add-on(agent-instructions)
+        yield* forkHooks.checkRemote(scope.thread.threadId); // Fork add-on(agent-instructions)
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3772,36 +3757,17 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      // Fork add-on(agent-instructions): A receipt replay does not need a fresh provider
-      // snapshot; its original dispatch target is already recorded under this exact command id.
-      const providers = isRetryOfAcceptedDelegation ? [] : yield* loadProviders; // Fork add-on(agent-instructions)
-      const policy /* Fork add-on(agent-instructions) */ = yield* forkPolicy.prepare({
-        parent, // Fork add-on(agent-instructions)
-        request: input, // Fork add-on(agent-instructions)
-        providers, // Fork add-on(agent-instructions)
-        isRetry: isRetryOfAcceptedDelegation, // Fork add-on(agent-instructions)
-      }); // Fork add-on(agent-instructions)
-      // Fork add-on(agent-instructions): The command id is derived from this caller, operation,
-      // and request key. Once its receipt exists, dispatch can only replay that receipt; resolving
-      // current provider and mode settings here could reject (or appear to redirect) an already
-      // accepted worker.
-      const target: ResolvedTarget = isRetryOfAcceptedDelegation // Fork add-on(agent-instructions)
-        ? { modelSelection: parent.thread.modelSelection, supportedRuntimeModes: undefined } // Fork add-on(agent-instructions)
-        : yield* resolveTargetRechecking({
-            parent,
-            target: policy.target, // Fork add-on(agent-instructions)
-            providers,
-            cwd: yield* parentWorkspaceCwd(parent),
-            skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-            skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-            skipAdvertisedModelCheck: isRetryOfAcceptedDelegation,
-          });
-      const runtimeMode = isRetryOfAcceptedDelegation // Fork add-on(agent-instructions)
-        ? parent.thread.runtimeMode // Fork add-on(agent-instructions)
-        : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode, target);
-      const interactionMode = isRetryOfAcceptedDelegation // Fork add-on(agent-instructions)
-        ? parent.thread.interactionMode // Fork add-on(agent-instructions)
-        : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+      const { policy, target, runtimeMode, interactionMode } =
+        yield* forkHooks.resolveLocalDelegation({
+          parent,
+          request: input,
+          isRetry: isRetryOfAcceptedDelegation,
+          loadProviders,
+          parentWorkspaceCwd,
+          resolveTargetRechecking,
+          resolveRuntimeMode,
+          resolveInteractionMode,
+        }); // Fork add-on(agent-instructions)
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
@@ -3951,16 +3917,13 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          /* Fork add-on(agent-instructions) */ yield* forkPolicy.startTimeLimit(policy, {
-            parentThreadId: scope.thread.threadId, // Fork add-on(agent-instructions)
-            taskId, // Fork add-on(agent-instructions)
-            commandId, // Fork add-on(agent-instructions)
-          }); // Fork add-on(agent-instructions)
-          return yield* (
+          return yield* forkHooks.finalizeDelegation(
+            policy,
+            { parentThreadId: scope.thread.threadId, taskId, commandId }, // Fork add-on(agent-instructions)
             input.mode === "wait"
               ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
-              : restore(readTask(scope, taskId, false, true))
-          ).pipe(Effect.map((result) => withRouting(result, policy.routing))); // Fork add-on(agent-instructions)
+              : restore(readTask(scope, taskId, false, true)),
+          ); // Fork add-on(agent-instructions)
         }),
       );
     }),

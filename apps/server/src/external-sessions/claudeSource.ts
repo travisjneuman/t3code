@@ -1,20 +1,18 @@
 /**
- * Claude Code (CLI, desktop app, IDE extensions, SDK) sessions:
- * `~/.claude/projects/<dashed cwd>/<session id>.jsonl`, plus the live process
- * registry in `~/.claude/sessions/<pid>.json` for names, busy state and the
- * process behind each live session. The details card's record, context and
- * MCP servers come from claudeSessionIndex.ts, with Claude desktop's own
- * record of a session's settings winning where it has one.
- *
+ * Claude Code external sessions from `~/.claude/projects/` and the live process
+ * registry `~/.claude/sessions/`, with desktop metadata overriding transcript settings.
  * @module external-sessions/claudeSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 
 import {
   type ExternalSessionMessage,
   UPSTREAM_SYNC_PROMPT_PREFIX,
 } from "@t3tools/contracts/forkExports";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { makeClaudeContextWindow } from "./claudeContextWindow.ts";
@@ -129,6 +127,7 @@ const twoDigits = (value: number) => String(value).padStart(2, "0");
  * in local time ("t3 100626 143205"), so the name holds from start to finish.
  */
 const upstreamSyncTitle = (createdAt: string | null): string => {
+  // oxlint-disable-next-line effecttsgo/global-date -- formats sync title in host local wall-clock time.
   const start = new Date(createdAt ?? Number.NaN);
   if (Number.isNaN(start.getTime())) return "t3 sync";
   const date = [start.getMonth() + 1, start.getDate(), start.getFullYear() % 100];
@@ -148,7 +147,7 @@ interface RegistryEntry {
 }
 
 const isoFromMs = (ms: number | null): string | null =>
-  ms === null || !Number.isFinite(ms) ? null : new Date(ms).toISOString();
+  ms === null || !Number.isFinite(ms) ? null : DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 /** Adds up per-model totals from several transcripts. */
 const mergeModelUsage = (
@@ -227,7 +226,7 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
     NodePath.join(projects, cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${sessionId}.jsonl`);
 
   return {
-    driver: "claudeAgent",
+    driver: ProviderDriverKind.make("claudeAgent"),
     // The transcript, and the folder beside it with its subagents and tool output.
     sessionFiles: (path) =>
       path.endsWith(".jsonl") ? [path, path.slice(0, -".jsonl".length)] : [path],
@@ -235,193 +234,188 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
       { path: projects, recursive: true },
       { path: registry, recursive: false },
     ]),
-    sessionPathsFor: (changed) =>
-      Effect.gen(function* () {
-        if (isSessionPath(changed)) return [changed];
-        const projects = registryToProjects.get(NodePath.dirname(changed));
-        if (projects === undefined || !changed.endsWith(".json")) return [];
-        // A status flip only touches the registry; map it back to the transcript.
-        const record = parseJsonObject((yield* readText(changed)) ?? "");
-        const sessionId = asString(record?.sessionId);
-        const cwd = asString(record?.cwd);
-        return sessionId === null || cwd === null ? [] : [transcriptFor(projects, sessionId, cwd)];
-      }),
-    discover: (sinceMs) =>
-      Effect.gen(function* () {
-        const found: Array<string> = [];
-        const seenIds = new Set<string>();
-        for (const { projects } of stores) {
-          for (const dir of yield* listDirectory(projects)) {
-            const dirPath = NodePath.join(projects, dir);
-            for (const name of yield* listDirectory(dirPath)) {
-              if (!SESSION_FILE.test(name)) continue;
-              const id = NodePath.basename(name, ".jsonl").toLowerCase();
-              if (seenIds.has(id)) continue;
-              const path = NodePath.join(dirPath, name);
-              const mtime = yield* statMtimeMs(path);
-              if (mtime !== null && mtime >= sinceMs) {
-                seenIds.add(id);
-                found.push(path);
-              }
+    sessionPathsFor: Effect.fn("ClaudeSource.sessionPathsFor")(function* (changed) {
+      if (isSessionPath(changed)) return [changed];
+      const projects = registryToProjects.get(NodePath.dirname(changed));
+      if (projects === undefined || !changed.endsWith(".json")) return [];
+      // A status flip only touches the registry; map it back to the transcript.
+      const record = parseJsonObject((yield* readText(changed)) ?? "");
+      const sessionId = asString(record?.sessionId);
+      const cwd = asString(record?.cwd);
+      return sessionId === null || cwd === null ? [] : [transcriptFor(projects, sessionId, cwd)];
+    }),
+    discover: Effect.fn("ClaudeSource.discover")(function* (sinceMs) {
+      const found: Array<string> = [];
+      const seenIds = new Set<string>();
+      for (const { projects } of stores) {
+        for (const dir of yield* listDirectory(projects)) {
+          const dirPath = NodePath.join(projects, dir);
+          for (const name of yield* listDirectory(dirPath)) {
+            if (!SESSION_FILE.test(name)) continue;
+            const id = NodePath.basename(name, ".jsonl").toLowerCase();
+            if (seenIds.has(id)) continue;
+            const path = NodePath.join(dirPath, name);
+            const mtime = yield* statMtimeMs(path);
+            if (mtime !== null && mtime >= sinceMs) {
+              seenIds.add(id);
+              found.push(path);
             }
           }
         }
-        return found;
-      }),
-    summarize: (path) =>
-      Effect.gen(function* () {
-        const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
-        if (head === null) return [];
-        const tail =
-          head.size > HEAD_BYTES
-            ? yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES })
-            : head;
-        const id = NodePath.basename(path, ".jsonl");
-        let cwd: string | null = null;
-        let entrypoint: string | null = null;
-        let firstPrompt: string | null = null;
-        let createdAt: string | null = null;
-        const branches = branchesFor(path);
-        const latest: Latest = {
-          effort: null,
-          version: null,
-          permissionMode: null,
-          contextTokens: null,
-        };
-        // Subagent entries carry their own settings; the session's are on the main chain.
-        const track = (record: Record<string, unknown>) => {
-          if (record.isSidechain === true) return;
-          branches.add(record.gitBranch, timestampMs(record.timestamp, 0));
-          latest.version = asString(record.version) ?? latest.version;
-          if (record.type === "user") {
-            latest.permissionMode = asString(record.permissionMode) ?? latest.permissionMode;
-          }
-          if (record.type === "assistant") {
-            const message = asRecord(record.message);
-            // Synthetic replies ("<synthetic>") carry no real usage.
-            if (asString(message?.model)?.startsWith("<")) return;
-            latest.effort = asString(record.effort) ?? latest.effort;
-            latest.contextTokens = contextTokens(asRecord(message?.usage)) ?? latest.contextTokens;
-          }
-        };
-        for (const line of head.lines) {
-          const record = parseJsonObject(line);
-          if (record === null) continue;
-          if (tail !== head) track(record);
-          cwd ??= asString(record.cwd);
-          createdAt ??= asString(record.timestamp);
-          entrypoint ??= asString(record.entrypoint);
-          if (firstPrompt === null && record.type === "user" && record.isMeta !== true) {
-            const text = userText(asRecord(record.message)?.content);
-            if (text !== "") firstPrompt = text;
-          }
+      }
+      return found;
+    }),
+    summarize: Effect.fn("ClaudeSource.summarize")(function* (path) {
+      const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
+      if (head === null) return [];
+      const tail =
+        head.size > HEAD_BYTES
+          ? yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES })
+          : head;
+      const id = NodePath.basename(path, ".jsonl");
+      let cwd: string | null = null;
+      let entrypoint: string | null = null;
+      let firstPrompt: string | null = null;
+      let createdAt: string | null = null;
+      const branches = branchesFor(path);
+      const latest: Latest = {
+        effort: null,
+        version: null,
+        permissionMode: null,
+        contextTokens: null,
+      };
+      // Subagent entries carry their own settings; the session's are on the main chain.
+      const track = (record: Record<string, unknown>) => {
+        if (record.isSidechain === true) return;
+        branches.add(record.gitBranch, timestampMs(record.timestamp, 0));
+        latest.version = asString(record.version) ?? latest.version;
+        if (record.type === "user") {
+          latest.permissionMode = asString(record.permissionMode) ?? latest.permissionMode;
         }
-        let customTitle: string | null = null;
-        let agentName: string | null = null;
-        let model: string | null = null;
-        for (const line of tail?.lines ?? []) {
-          const record = parseJsonObject(line);
-          if (record === null) continue;
-          track(record);
-          if (record.type === "custom-title")
-            customTitle = asString(record.customTitle) ?? customTitle;
-          if (record.type === "agent-name") agentName = asString(record.agentName) ?? agentName;
-          if (record.type === "assistant") {
-            const next = asString(asRecord(record.message)?.model);
-            if (next !== null && !next.startsWith("<")) model = next;
-          }
+        if (record.type === "assistant") {
+          const message = asRecord(record.message);
+          // Synthetic replies ("<synthetic>") carry no real usage.
+          if (asString(message?.model)?.startsWith("<")) return;
+          latest.effort = asString(record.effort) ?? latest.effort;
+          latest.contextTokens = contextTokens(asRecord(message?.usage)) ?? latest.contextTokens;
         }
-        const live = (yield* readRegistry).get(id);
-        const sessionCwd = cwd ?? live?.cwd ?? null;
-        const window = yield* contextWindow.resolve(model, sessionCwd);
-        const fallbackTitle =
-          firstPrompt?.startsWith(UPSTREAM_SYNC_PROMPT_PREFIX) === true
-            ? upstreamSyncTitle(createdAt)
-            : (live?.name ?? firstPrompt ?? "Untitled session");
-        const info: ExternalSessionInfo = {
-          id,
-          title: firstLine(customTitle ?? agentName ?? fallbackTitle),
-          cwd: sessionCwd,
-          model,
-          origin: originFor(entrypoint ?? live?.entrypoint ?? null),
-          updatedAtMs: head.mtimeMs,
-          busy: live?.busy ?? false,
-          ...(live === undefined ? {} : { process: { pid: live.pid } }),
-          // A head cut short may hold the prompt past its end, so only a whole file counts.
-          ...(firstPrompt === null && head.size <= HEAD_BYTES ? { empty: true as const } : {}),
-          details: sessionDetails(id, {
-            effort: latest.effort,
-            gitBranches: branches.list(),
-            version: latest.version,
-            approval: latest.permissionMode,
-            createdAt,
-            contextTokens: latest.contextTokens,
-            contextWindow: window?.window ?? null,
-          }),
-        };
-        return [info];
-      }),
-    readInsights: (summary, transcriptPath) =>
-      Effect.gen(function* () {
-        if (transcriptPath === null) return {};
-        const index = yield* readClaudeSessionIndex(transcriptPath);
-        if (index === null) return {};
-        const id = NodePath.basename(transcriptPath, ".jsonl");
-        // Subagents bill tokens too, so the session's totals and cost include theirs.
-        const usage = [claudeModelUsage(index)];
-        const subagents = claudeSubagentDir(transcriptPath);
-        for (const name of yield* listDirectory(subagents)) {
-          if (isClaudeSubagentTranscript(name)) {
-            usage.push(yield* readClaudeSubagentUsage(NodePath.join(subagents, name)));
-          }
+      };
+      for (const line of head.lines) {
+        const record = parseJsonObject(line);
+        if (record === null) continue;
+        if (tail !== head) track(record);
+        cwd ??= asString(record.cwd);
+        createdAt ??= asString(record.timestamp);
+        entrypoint ??= asString(record.entrypoint);
+        if (firstPrompt === null && record.type === "user" && record.isMeta !== true) {
+          const text = userText(asRecord(record.message)?.content);
+          if (text !== "") firstPrompt = text;
         }
-        const modelUsage = mergeModelUsage(usage);
-        const desktop =
-          desktopArchive === undefined ? null : yield* desktopArchive.sessionMetadata(id);
-        const live = (yield* readRegistry).get(id);
-        const model = desktop?.model ?? index.model;
-        const window = yield* contextWindow.resolve(model, summary.cwd);
-        const totals = modelUsage.map((entry) => entry.totals);
-        const total = (pick: (entry: (typeof totals)[number]) => number) =>
-          totals.reduce((sum, entry) => sum + pick(entry), 0);
-        // Claude desktop's record of the session's settings wins; times span both records.
-        const startedAt = [desktop?.createdAtMs, index.firstAtMs].filter(
-          (ms): ms is number => typeof ms === "number",
-        );
-        const lastActiveAt = [desktop?.lastActivityAtMs, index.lastAtMs].filter(
-          (ms): ms is number => typeof ms === "number",
-        );
-        const session = sessionRecord({
-          source: label(summary.origin),
-          model: label(model),
-          startedAt: isoFromMs(startedAt.length === 0 ? null : Math.min(...startedAt)),
-          lastActiveAt: isoFromMs(lastActiveAt.length === 0 ? null : Math.max(...lastActiveAt)),
-          messageCount: wholeCount(index.messageCount),
-          toolCallCount: wholeCount(index.toolCallCount),
-          apiCallCount: wholeCount(index.apiCallCount),
-          toolFailureCount: wholeCount(index.toolFailureCount),
-          turnCount: wholeCount(desktop?.completedTurns ?? index.turnCount),
-          inputTokens: totals.length === 0 ? null : total((entry) => entry.uncachedInputTokens),
-          outputTokens: totals.length === 0 ? null : total((entry) => entry.outputTokens),
-          cacheReadTokens: totals.length === 0 ? null : total((entry) => entry.cachedInputTokens),
-          cacheWriteTokens:
-            totals.length === 0 ? null : total((entry) => entry.cacheCreationTokens),
-          version: label(desktop?.cliVersion ?? live?.version ?? index.version),
-          effort: label(desktop?.effort ?? index.effort),
-          permissionMode: label(desktop?.permissionMode ?? index.permissionMode),
-          // A running process knows; otherwise any record of a bridge says it was used.
-          remoteControl:
-            live?.remoteControl ??
-            (desktop?.remoteControl === true || index.remoteControlSeen ? true : null),
-          serviceTier: label(index.speed),
-        });
-        return {
-          session,
-          context: claudeContextBreakdown(index, window, desktop?.connectorNames),
-          mcpServers: claudeMcpServers(index, desktop?.connectorNames),
-          modelUsage,
-        };
-      }),
+      }
+      let customTitle: string | null = null;
+      let agentName: string | null = null;
+      let model: string | null = null;
+      for (const line of tail?.lines ?? []) {
+        const record = parseJsonObject(line);
+        if (record === null) continue;
+        track(record);
+        if (record.type === "custom-title")
+          customTitle = asString(record.customTitle) ?? customTitle;
+        if (record.type === "agent-name") agentName = asString(record.agentName) ?? agentName;
+        if (record.type === "assistant") {
+          const next = asString(asRecord(record.message)?.model);
+          if (next !== null && !next.startsWith("<")) model = next;
+        }
+      }
+      const live = (yield* readRegistry).get(id);
+      const sessionCwd = cwd ?? live?.cwd ?? null;
+      const window = yield* contextWindow.resolve(model, sessionCwd);
+      const fallbackTitle =
+        firstPrompt?.startsWith(UPSTREAM_SYNC_PROMPT_PREFIX) === true
+          ? upstreamSyncTitle(createdAt)
+          : (live?.name ?? firstPrompt ?? "Untitled session");
+      const info: ExternalSessionInfo = {
+        id,
+        title: firstLine(customTitle ?? agentName ?? fallbackTitle),
+        cwd: sessionCwd,
+        model,
+        origin: originFor(entrypoint ?? live?.entrypoint ?? null),
+        updatedAtMs: head.mtimeMs,
+        busy: live?.busy ?? false,
+        ...(live === undefined ? {} : { process: { pid: live.pid } }),
+        // A head cut short may hold the prompt past its end, so only a whole file counts.
+        ...(firstPrompt === null && head.size <= HEAD_BYTES ? { empty: true as const } : {}),
+        details: sessionDetails(id, {
+          effort: latest.effort,
+          gitBranches: branches.list(),
+          version: latest.version,
+          approval: latest.permissionMode,
+          createdAt,
+          contextTokens: latest.contextTokens,
+          contextWindow: window?.window ?? null,
+        }),
+      };
+      return [info];
+    }),
+    readInsights: Effect.fn("ClaudeSource.readInsights")(function* (summary, transcriptPath) {
+      if (transcriptPath === null) return {};
+      const index = yield* readClaudeSessionIndex(transcriptPath);
+      if (index === null) return {};
+      const id = NodePath.basename(transcriptPath, ".jsonl");
+      // Subagents bill tokens too, so the session's totals and cost include theirs.
+      const usage = [claudeModelUsage(index)];
+      const subagents = claudeSubagentDir(transcriptPath);
+      for (const name of yield* listDirectory(subagents)) {
+        if (isClaudeSubagentTranscript(name)) {
+          usage.push(yield* readClaudeSubagentUsage(NodePath.join(subagents, name)));
+        }
+      }
+      const modelUsage = mergeModelUsage(usage);
+      const desktop =
+        desktopArchive === undefined ? null : yield* desktopArchive.sessionMetadata(id);
+      const live = (yield* readRegistry).get(id);
+      const model = desktop?.model ?? index.model;
+      const window = yield* contextWindow.resolve(model, summary.cwd);
+      const totals = modelUsage.map((entry) => entry.totals);
+      const total = (pick: (entry: (typeof totals)[number]) => number) =>
+        totals.reduce((sum, entry) => sum + pick(entry), 0);
+      // Claude desktop's record of the session's settings wins; times span both records.
+      const startedAt = [desktop?.createdAtMs, index.firstAtMs].filter(
+        (ms): ms is number => typeof ms === "number",
+      );
+      const lastActiveAt = [desktop?.lastActivityAtMs, index.lastAtMs].filter(
+        (ms): ms is number => typeof ms === "number",
+      );
+      const session = sessionRecord({
+        source: label(summary.origin),
+        model: label(model),
+        startedAt: isoFromMs(startedAt.length === 0 ? null : Math.min(...startedAt)),
+        lastActiveAt: isoFromMs(lastActiveAt.length === 0 ? null : Math.max(...lastActiveAt)),
+        messageCount: wholeCount(index.messageCount),
+        toolCallCount: wholeCount(index.toolCallCount),
+        apiCallCount: wholeCount(index.apiCallCount),
+        toolFailureCount: wholeCount(index.toolFailureCount),
+        turnCount: wholeCount(desktop?.completedTurns ?? index.turnCount),
+        inputTokens: totals.length === 0 ? null : total((entry) => entry.uncachedInputTokens),
+        outputTokens: totals.length === 0 ? null : total((entry) => entry.outputTokens),
+        cacheReadTokens: totals.length === 0 ? null : total((entry) => entry.cachedInputTokens),
+        cacheWriteTokens: totals.length === 0 ? null : total((entry) => entry.cacheCreationTokens),
+        version: label(desktop?.cliVersion ?? live?.version ?? index.version),
+        effort: label(desktop?.effort ?? index.effort),
+        permissionMode: label(desktop?.permissionMode ?? index.permissionMode),
+        // A running process knows; otherwise any record of a bridge says it was used.
+        remoteControl:
+          live?.remoteControl ??
+          (desktop?.remoteControl === true || index.remoteControlSeen ? true : null),
+        serviceTier: label(index.speed),
+      });
+      return {
+        session,
+        context: claudeContextBreakdown(index, window, desktop?.connectorNames),
+        mcpServers: claudeMcpServers(index, desktop?.connectorNames),
+        modelUsage,
+      };
+    }),
     transcriptPath: (path) => path,
     createParser: () => ({
       push: (line) => {

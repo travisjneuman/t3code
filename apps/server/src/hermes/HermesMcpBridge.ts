@@ -1,15 +1,10 @@
 /**
- * The bridge key Hermes presents to T3's `/mcp` when the T3 tools switch is
- * on. Hermes's MCP config is global and its runs carry no headers, so one key
- * per Hermes instance stands for that instance, and each call acts as the
- * instance's one T3 thread that is running a turn: parent links, liveness and
- * mode caps then follow the normal thread-caller paths. With no such thread,
- * or several, the call is refused rather than guessed. Fork add-on; see
- * docs/user/hermes.md.
- *
+ * Bridge key auth for Hermes calls to T3's `/mcp`: one key per instance acts as
+ * the instance's sole running T3 thread, and refuses calls when none or several run.
  * @module hermes/HermesMcpBridge
  */
-import { timingSafeEqual } from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- constant-time digest comparison has no Effect crypto equivalent.
+import * as NodeCrypto from "node:crypto";
 
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -18,11 +13,12 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
@@ -80,8 +76,7 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const environmentId = yield* environment.getEnvironmentId;
 
-  const digest = (text: string) =>
-    digester.digest(Digest.sha256, new TextEncoder().encode(text));
+  const digest = (text: string) => digester.digest(Digest.sha256, new TextEncoder().encode(text));
 
   /** The instance whose switched-on key matches, with its agent name. */
   const instanceFor = Effect.fn("HermesMcpBridge.instanceFor")(function* (token: string) {
@@ -93,7 +88,7 @@ const make = Effect.gen(function* () {
       const config = Option.getOrUndefined(decodeHermesSettings(instance.config ?? {}));
       if (config === undefined || !config.t3Tools || config.t3ToolsKey === "") continue;
       const expected = yield* digest(config.t3ToolsKey);
-      if (timingSafeEqual(presented, expected)) {
+      if (NodeCrypto.timingSafeEqual(presented, expected)) {
         return {
           instanceId: ProviderInstanceId.make(instanceId),
           agentName: config.agentName || "Hermes",
@@ -214,12 +209,9 @@ const verdictOf = (message: unknown, refusal: HermesBridgeRefusal): Verdict => {
 };
 
 /**
- * The response that refuses a bridged request, or undefined to let it
- * through. Hermes connects and lists tools when its gateway starts, long
- * before any T3 thread runs, so those always pass. An unbound caller's tool
- * call gets its refusal as a tool error the agent can read, and anything else
- * that would act gets a JSON-RPC error. A bound caller may call only
- * `HERMES_T3_TOOLS`. A batch is refused whole when any message in it would be.
+ * Returns the refusal response for a bridged MCP request, or undefined to allow it.
+ * Discovery methods always pass; unbound calls return a tool/JSON-RPC error, bound
+ * callers are limited to `HERMES_T3_TOOLS`, and a batch fails whole if any entry fails.
  */
 export const refuseUnboundRequest = Effect.fn("HermesMcpBridge.refuseUnboundRequest")(function* (
   request: HttpServerRequest.HttpServerRequest,

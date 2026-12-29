@@ -97,7 +97,7 @@ import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
-import { forkSlots } from "../../forkSlots"; // Fork add-on(core)
+import { findForkUsageModel, renderForkUsageModelTable } from "../../usage/ForkUsagePageHooks"; // Fork add-on(core)
 import {
   breakdownHourLabel,
   costTypeSegments,
@@ -174,14 +174,7 @@ function UsageModelDialogHost({
   const selectedKey = useAtomValue(selectedUsageModelKeyAtom);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the shared selected-model atom on unmount
   useEffect(() => () => selectUsageModel(null), []);
-  const model =
-    selectedKey === null
-      ? undefined
-      : models.find(
-          (candidate) =>
-            (forkSlots.usageModelRows?.selectionKey(candidate) ??
-              `${candidate.provider}:${candidate.model}`) === selectedKey,
-        ); // Fork add-on(core)
+  const model = findForkUsageModel(models, selectedKey); // Fork add-on(core)
   if (model === undefined) return null;
   return (
     <UsageModelDialog
@@ -491,8 +484,10 @@ export function UsagePage() {
         {showingLimits ? null : (
           <Select
             value={String(windowDays)}
-            onValueChange={(value) => selectWindow(parseUsageWindowDays(value))} // Fork add-on(usage-all-time)
+            onValueChange={(value) => selectWindow(parseUsageWindowDays(value))}
           >
+            {" "}
+            {/* Fork add-on(usage-all-time) */}
             <SelectTrigger
               aria-label={gt`Usage period`}
               size="compact"
@@ -709,6 +704,15 @@ function UsageOverview({
     0,
   );
   const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
+  const forkModelTable =
+    breakdown === "model"
+      ? renderForkUsageModelTable({
+          models: breakdownModels,
+          metric,
+          loadingProviders,
+          onSelectModel,
+        })
+      : null; // Fork add-on(core)
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -958,7 +962,9 @@ function UsageOverview({
           </ToggleGroup>
         </div>
 
-        {breakdown === "model" ? (
+        {forkModelTable ? ( // Fork add-on(core)
+          forkModelTable // Fork add-on(core)
+        ) : breakdown === "model" ? ( // Fork add-on(core)
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-right text-xs text-muted-foreground">
@@ -977,79 +983,70 @@ function UsageOverview({
                 </th>
               </tr>
             </thead>
-            {forkSlots.usageModelRows ? ( // Fork add-on(core)
-              <forkSlots.usageModelRows.Body
-                models={breakdownModels}
-                metric={metric}
-                loadingProviders={loadingProviders}
-                onSelectModel={onSelectModel}
-              />
-            ) : (
-              <tbody>
-                {breakdownModels.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="py-6 text-center text-muted-foreground">
-                      <T>No activity in this window.</T>
-                    </td>
-                  </tr>
-                ) : (
-                  breakdownModels.map((model, index) => {
-                    const key = `${model.provider}:${model.model}`;
-                    const value = metric === "tokens" ? model.totalTokens : model.costUsd;
-                    const hasBar = value > 0 && breakdownPeak > 0;
-                    const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
-                    const rowFigures = figureClass(loadingProviders.has(model.provider));
-                    return (
-                      <tr
-                        key={key}
-                        className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
-                      >
-                        <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
-                        <td className="py-2.5 text-left whitespace-normal">
-                          <button
-                            type="button"
-                            onClick={() => onSelectModel(key)}
-                            className={cn(
-                              "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
-                              !hasBar && "py-1",
-                            )}
-                          >
-                            <ProviderMark provider={model.provider} className="size-3.5" />
-                            {model.model}
-                          </button>
-                          {hasBar ? (
-                            <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                  backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
-                                }}
-                              />
-                            </div>
-                          ) : null}
-                        </td>
-                        <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
-                          {isModelCostUnknown(model) ? (
-                            <span className="text-muted-foreground">
-                              <T>Unpriced</T>
-                            </span>
-                          ) : (
-                            formatUsd(model.costUsd, locale)
+            <tbody>
+              {breakdownModels.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                    <T>No activity in this window.</T>
+                  </td>
+                </tr>
+              ) : (
+                breakdownModels.map((model, index) => {
+                  const key = `${model.provider}:${model.model}`;
+                  const value = metric === "tokens" ? model.totalTokens : model.costUsd;
+                  const hasBar = value > 0 && breakdownPeak > 0;
+                  const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
+                  const rowFigures = figureClass(loadingProviders.has(model.provider));
+                  return (
+                    <tr
+                      key={key}
+                      className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
+                    >
+                      <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
+                      <td className="py-2.5 text-left whitespace-normal">
+                        <button
+                          type="button"
+                          onClick={() => onSelectModel(key)}
+                          className={cn(
+                            "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
+                            !hasBar && "py-1",
                           )}
-                        </td>
-                        <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
-                          {share === null ? "" : formatPercent(share, undefined, locale)}
-                        </td>
-                        <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
-                          {formatTokens(model.totalTokens, locale)}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            )}
+                        >
+                          <ProviderMark provider={model.provider} className="size-3.5" />
+                          {model.model}
+                        </button>
+                        {hasBar ? (
+                          <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
+                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                              }}
+                            />
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
+                        {isModelCostUnknown(model) ? (
+                          <span className="text-muted-foreground">
+                            <T>Unpriced</T>
+                          </span>
+                        ) : (
+                          formatUsd(model.costUsd, locale)
+                        )}
+                      </td>
+                      <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
+                        {share === null ? "" : formatPercent(share, undefined, locale)}
+                      </td>
+                      <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
+                        {formatTokens(model.totalTokens, locale)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
           </table>
         ) : (
           <div

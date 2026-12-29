@@ -1,10 +1,6 @@
 /**
- * Turns a Hermes session's stored messages into the entries of its T3 thread:
- * user and assistant text, reasoning, and each tool call with its result,
- * the way a live Hermes turn shows them. Each entry's key is stable across
- * syncs, so a re-sync writes only what is new. Fork add-on; see
- * docs/internals/hermes.md.
- *
+ * Maps stored Hermes messages into T3 thread entries with stable per-entry keys so
+ * re-syncs only append new items. Fork add-on; see docs/internals/hermes.md.
  * @module hermes/hermesSessionEntries
  */
 import { EventId, MessageId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
@@ -205,7 +201,7 @@ export function entryEvents(input: {
       message: {
         role: entry.role,
         text: entry.text,
-        createdAt: new Date(entry.atMs).toISOString(),
+        createdAt: DateTime.formatIso(at),
       },
       occurredAt,
     });

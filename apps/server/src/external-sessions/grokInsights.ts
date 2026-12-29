@@ -1,11 +1,9 @@
 /**
- * The details card's insights for Grok sessions, from the files Grok keeps
- * beside the transcript: `usage.json` (tokens, cost), `signals.json` (counts,
- * context), `prompt_context.json` (memory files) and `events.jsonl` (turn
- * times, MCP servers). Fork add-on: session details.
- *
+ * Details-card insights for Grok sessions from sidecar `usage.json`,
+ * `signals.json`, `prompt_context.json`, and `events.jsonl`. Fork add-on.
  * @module external-sessions/grokInsights
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins for sidecar files.
 import * as NodePath from "node:path";
 
 import type {

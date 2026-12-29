@@ -5,14 +5,19 @@
  *
  * @module external-sessions/openbotSource
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 location hashing and temp-file UUIDs outside Effect.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFs from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- background mirror export uses async Node fs/promises with utimes.
+import * as NodeFSP from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous mirror path joins outside Effect.
 import * as NodePath from "node:path";
 
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { OpenBotDb, OpenBotHost } from "@t3tools/provider-openbot/server";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import {
@@ -96,13 +101,11 @@ const conversationTitle = (
   agent: OpenBotDb.OpenBotAgentRecord | undefined,
 ): string => {
   if (agent === undefined) return firstLine(thread.title || "Untitled conversation");
-  return firstLine(
-    thread.side ? `${agent.name}: ${thread.title}` : OpenBotDb.agentLabel(agent),
-  );
+  return firstLine(thread.side ? `${agent.name}: ${thread.title}` : OpenBotDb.agentLabel(agent));
 };
 
 const entryToMessage = (entry: OpenBotDb.OpenBotEntry): ExternalSessionMessage | null => {
-  const createdAt = new Date(entry.atMs > 0 ? entry.atMs : 0).toISOString();
+  const createdAt = DateTime.formatIso(DateTime.makeUnsafe(entry.atMs > 0 ? entry.atMs : 0));
   switch (entry.kind) {
     case "message":
       return {
@@ -149,7 +152,7 @@ const loadPersistedIndex = async (
   stateDir: string,
 ): Promise<ReadonlyArray<IndexedConversation>> => {
   try {
-    const raw = await NodeFs.readFile(
+    const raw = await NodeFSP.readFile(
       NodePath.join(stateDir, ARCHIVE_DIR_NAME, INDEX_FILE_NAME),
       "utf8",
     );
@@ -198,17 +201,17 @@ const savePersistedIndex = async (
     })),
   };
   try {
-    await NodeFs.mkdir(dir, { recursive: true });
-    await NodeFs.writeFile(temp, JSON.stringify(payload), "utf8");
-    await NodeFs.rename(temp, target);
+    await NodeFSP.mkdir(dir, { recursive: true });
+    await NodeFSP.writeFile(temp, JSON.stringify(payload), "utf8");
+    await NodeFSP.rename(temp, target);
   } catch {
-    await NodeFs.rm(temp, { force: true }).catch(() => undefined);
+    await NodeFSP.rm(temp, { force: true }).catch(() => undefined);
   }
 };
 
 const needsTranscriptExport = async (filePath: string, updatedAtMs: number): Promise<boolean> => {
   try {
-    const info = await NodeFs.stat(filePath);
+    const info = await NodeFSP.stat(filePath);
     if (updatedAtMs <= 0) return false;
     return info.mtimeMs + 1_000 < updatedAtMs;
   } catch {
@@ -224,15 +227,15 @@ const writeTranscriptAtomically = async (
   const dir = NodePath.dirname(filePath);
   const temp = `${filePath}.${NodeCrypto.randomUUID()}.tmp`;
   try {
-    await NodeFs.mkdir(dir, { recursive: true });
-    await NodeFs.writeFile(temp, contents, "utf8");
+    await NodeFSP.mkdir(dir, { recursive: true });
+    await NodeFSP.writeFile(temp, contents, "utf8");
     if (updatedAtMs > 0) {
-      const stamp = new Date(updatedAtMs);
-      await NodeFs.utimes(temp, stamp, stamp).catch(() => undefined);
+      const stampSeconds = updatedAtMs / 1000;
+      await NodeFSP.utimes(temp, stampSeconds, stampSeconds).catch(() => undefined);
     }
-    await NodeFs.rename(temp, filePath);
+    await NodeFSP.rename(temp, filePath);
   } catch {
-    await NodeFs.rm(temp, { force: true }).catch(() => undefined);
+    await NodeFSP.rm(temp, { force: true }).catch(() => undefined);
   }
 };
 
@@ -269,7 +272,11 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
               OpenBotDb.readMessagesForThreads(
                 location,
                 slice.map((item) => item.threadId),
-              ).pipe(Effect.orElseSucceed(() => new Map<string, ReadonlyArray<OpenBotDb.OpenBotMessageRow>>())),
+              ).pipe(
+                Effect.orElseSucceed(
+                  () => new Map<string, ReadonlyArray<OpenBotDb.OpenBotMessageRow>>(),
+                ),
+              ),
             );
             for (const item of slice) {
               const rows = rowsByThread.get(item.threadId);
@@ -286,7 +293,7 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
   };
 
   const refreshDirectory = Effect.gen(function* () {
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
     if (lastLoadedAtMs > 0 && now - lastLoadedAtMs < DIRECTORY_CACHE_TTL_MS) return;
     if (lastLoadedAtMs === 0 && lastFailedAtMs > 0 && now - lastFailedAtMs < FAILURE_BACKOFF_MS) {
       return;
@@ -393,8 +400,8 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
         typeof messageCount === "number" && Number.isFinite(messageCount) && messageCount >= 0
           ? NonNegativeInt.make(Math.trunc(messageCount))
           : undefined;
-      return Effect.succeed({
-        ...((model !== undefined && model.length > 0) || count !== undefined
+      return Effect.succeed(
+        (model !== undefined && model.length > 0) || count !== undefined
           ? {
               session: {
                 ...(model !== undefined && model.length > 0
@@ -403,8 +410,8 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
                 ...(count === undefined ? {} : { messageCount: count }),
               },
             }
-          : {}),
-      });
+          : {},
+      );
     },
     createParser: () => ({
       push: (line) => {

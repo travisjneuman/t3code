@@ -1,12 +1,8 @@
 /**
- * Hermes shelf above Other Agents, titled with the instance's agent name: the
- * T3 threads running on a Hermes instance merged with the sessions that Hermes
- * holds and T3 has not opened (Discord, cron, the CLI). Pinned sessions first,
- * then the last few days; "Load more" reaches further back and "Show less"
- * returns to the window. Subagents Hermes started sit indented under their
- * parent. Cmd/Ctrl-click and Shift-click select several rows for the
- * right-click actions. Fork add-on: Hermes provider.
+ * Hermes sidebar shelf merging T3 Hermes threads with unopened Hermes sessions
+ * and nested subagents, supporting multi-select context actions. Fork add-on.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
@@ -16,13 +12,16 @@ import {
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { arrayElementsEqual } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { HERMES_SESSIONS_WINDOW_MS, type HermesSessionSummary } from "@t3tools/contracts/forkExports";
+import {
+  HERMES_SESSIONS_WINDOW_MS,
+  type HermesSessionSummary,
+} from "@t3tools/contracts/forkExports";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { CircleDashedIcon, PinIcon, PlusIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
@@ -34,6 +33,7 @@ import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
 import { useSidebar } from "../components/ui/sidebar";
 import { toastManager } from "../components/ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { LIVE_REFRESH_MIN_INTERVAL_MS } from "../hooks/useLiveRefresh";
@@ -422,6 +422,7 @@ export function HermesSidebarSection() {
     })
     .join("\n");
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs Hermes session listings over RPC whenever connected targets or thread run states change.
   useEffect(() => {
     const signatures = parseSignatures(threadsSignature);
     const last = lastListingRef.current;
@@ -495,7 +496,15 @@ export function HermesSidebarSection() {
     return () => {
       cancelled = true;
     };
-  }, [targetsKey, connectedKey, extra, refreshNonce, threadsSignature]);
+  }, [
+    targetsKey,
+    connectedKey,
+    extra,
+    refreshNonce,
+    threadsSignature,
+    lastListingRef,
+    listFailingRef,
+  ]);
 
   const refreshIfStale = useStableCallback(() => {
     if (Date.now() - lastListedAtRef.current < LIVE_REFRESH_MIN_INTERVAL_MS) return;
@@ -503,6 +512,7 @@ export function HermesSidebarSection() {
   });
 
   // Sessions from Discord or cron move while T3 is in the background; skip while collapsed.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window focus to refresh background Hermes sessions while expanded.
   useEffect(() => {
     if (!expanded) return;
     window.addEventListener("focus", refreshIfStale);
@@ -909,26 +919,27 @@ export function HermesSidebarSection() {
               if (next) refreshIfStale();
             }}
             onMouseDown={preventMouseFocus}
-            accessory={
-              <AgentSectionAccessory
-                count={rows.length}
-                running={runningCount}
-              />
-            }
+            accessory={<AgentSectionAccessory count={rows.length} running={runningCount} />}
           >
             {sectionName}
           </CollapsibleSectionHeader>
         </div>
-        <button
-          type="button"
-          aria-label={`New ${sectionName} session`}
-          title={`New ${sectionName} session`}
-          onMouseDown={preventMouseFocus}
-          onClick={() => void startNew()}
-          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
-        >
-          <PlusIcon aria-hidden className="size-3.5" />
-        </button>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                aria-label={`New ${sectionName} session`}
+                onMouseDown={preventMouseFocus}
+                onClick={() => void startNew()}
+                className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              >
+                <PlusIcon aria-hidden className="size-3.5" />
+              </button>
+            }
+          />
+          <TooltipPopup side="top">{`New ${sectionName} session`}</TooltipPopup>
+        </Tooltip>
       </div>
       {expanded || visibleRows.length > 0 ? (
         <ul className="flex flex-col">
@@ -1035,9 +1046,16 @@ const HermesLine = memo(function HermesLine(props: {
       />
       <span className="min-w-0 flex-1 truncate">{row.title}</span>
       {status !== null ? (
-        <span aria-hidden title={status} className="flex shrink-0">
-          <CircleDashedIcon className="size-3 text-info-foreground" />
-        </span>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span aria-hidden className="flex shrink-0">
+                <CircleDashedIcon className="size-3 text-info-foreground" />
+              </span>
+            }
+          />
+          <TooltipPopup side="top">{status}</TooltipPopup>
+        </Tooltip>
       ) : (
         <>
           {row.pinned ? <PinIcon aria-label="Pinned" className="size-3 shrink-0" /> : null}

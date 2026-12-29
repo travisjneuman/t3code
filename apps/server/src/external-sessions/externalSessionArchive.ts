@@ -1,13 +1,8 @@
 /**
- * Archived external sessions, kept in `<state dir>/external-sessions-archive.json`
- * rather than the database, so upstream keeps its migration numbering. The
- * list leaves these sessions out; Settings › Archived lists them for
- * unarchive. Fork add-on; see docs/internals/external-sessions.md.
- *
+ * Persists archived external sessions in `<state dir>/external-sessions-archive.json`
+ * outside SQLite so upstream migration numbering stays untouched. Fork add-on.
  * @module external-sessions/externalSessionArchive
  */
-import * as NodePath from "node:path";
-
 import {
   ExternalSessionArchivedSession,
   ExternalSessionError,
@@ -30,6 +25,8 @@ const ArchiveState = Schema.Struct({
   sessions: Schema.Array(ExternalSessionArchivedSession),
 });
 const decodeArchiveState = Schema.decodeUnknownOption(Schema.fromJsonString(ArchiveState));
+const serializeArchiveState = (sessions: ReadonlyArray<ExternalSessionArchivedSession>): string =>
+  `${JSON.stringify({ version: 1, sessions })}\n`;
 
 export interface ExternalSessionArchive {
   /** Newest first; every change publishes the whole set. */
@@ -46,7 +43,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
-  const statePath = NodePath.join(config.stateDir, STATE_FILE);
+  const statePath = path.join(config.stateDir, STATE_FILE);
   const lock = yield* Semaphore.make(1);
 
   const stored = yield* fileSystem.readFileString(statePath).pipe(Effect.option);
@@ -62,22 +59,23 @@ export const make = Effect.gen(function* () {
   );
 
   // Writes first, so memory never claims what the file does not hold.
-  const commit = (next: Map<string, ExternalSessionArchivedSession>) =>
-    Effect.gen(function* () {
-      const list = sortNewestFirst(next);
-      yield* writeFileStringAtomically({
-        filePath: statePath,
-        contents: `${JSON.stringify({ version: 1, sessions: list })}\n`,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.mapError(
-          (cause) => new ExternalSessionError({ message: "Could not save the archive.", cause }),
-        ),
-      );
-      byKey = next;
-      yield* SubscriptionRef.set(sessions, list);
-    });
+  const commit = Effect.fn("ExternalSessionArchive.commit")(function* (
+    next: Map<string, ExternalSessionArchivedSession>,
+  ) {
+    const list = sortNewestFirst(next);
+    yield* writeFileStringAtomically({
+      filePath: statePath,
+      contents: serializeArchiveState(list),
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError(
+        (cause) => new ExternalSessionError({ message: "Could not save the archive.", cause }),
+      ),
+    );
+    byKey = next;
+    yield* SubscriptionRef.set(sessions, list);
+  });
 
   const archive: ExternalSessionArchive = {
     sessions,

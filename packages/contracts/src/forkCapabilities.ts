@@ -91,6 +91,8 @@ export const FORK_ADDONS = [
   "owner-policy",
   "no-grok",
   "antigravity-skill-usage",
+  "fleet-worker-routing",
+  "other-agents-alerts",
 ] as const;
 
 export const FORK_SERVER_CAPABILITIES = {

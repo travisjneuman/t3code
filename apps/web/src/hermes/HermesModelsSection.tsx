@@ -1,10 +1,8 @@
 /**
- * Settings › Providers › Hermes Agent › Models: Hermes's models grouped by the
- * Hermes provider that serves them. A group's switch hides the whole provider
- * (`hiddenProviders`, applied by the server); a model's switch hides just that
- * model (the instance's hidden models). Both only change what T3 offers;
- * Hermes itself is untouched. Fork add-on: Hermes provider.
+ * Settings › Providers › Hermes Agent › Models: toggles hidden Hermes providers
+ * and models in T3 without modifying Hermes itself. Fork add-on: Hermes provider.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HermesProviderSummary } from "@t3tools/contracts/forkExports";
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
@@ -52,20 +50,23 @@ export function HermesModelsSection(props: {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
 
-  const load = useStableCallback(async () => {
-    setLoading(true);
-    const result = await runHermes(
-      hermesSessionsProviders,
-      target.environmentId,
-      { instanceId: target.instanceId },
-      "Could not list Hermes providers",
-    );
-    setLoading(false);
-    if (result !== null) setProviders(result.providers);
-  });
+  const load = useStableCallback(
+    async (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
+      setLoading(true);
+      const result = await runHermes(
+        hermesSessionsProviders,
+        environmentId,
+        { instanceId },
+        "Could not list Hermes providers",
+      );
+      setLoading(false);
+      if (result !== null) setProviders(result.providers);
+    },
+  );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the Hermes provider list over RPC when the selected instance changes.
   useEffect(() => {
-    void load();
+    void load(target.environmentId, target.instanceId);
   }, [load, target.environmentId, target.instanceId]);
 
   const hiddenProviders = new Set(props.hiddenProviders);
@@ -149,7 +150,7 @@ export function HermesModelsSection(props: {
           variant="ghost-muted"
           className="-me-2" // Fork add-on: match upstream's flush header buttons.
           disabled={loading}
-          onClick={() => void load()}
+          onClick={() => void load(target.environmentId, target.instanceId)}
         >
           {loading ? "Loading" : "Refresh"}
         </Button>

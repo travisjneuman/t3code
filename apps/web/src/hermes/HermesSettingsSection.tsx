@@ -1,15 +1,16 @@
 /**
- * Settings › Providers › Hermes Agent: which Hermes providers and models T3
- * offers, the T3 tools switch, plus Hermes's own config, keys and custom
- * endpoints, reached through the server's dashboard proxy. Hermes config is
- * global: Discord, cron and the CLI see every change made here. Fork add-on:
- * Hermes provider.
+ * Settings › Providers › Hermes Agent: models, T3 tools switch, and proxied global
+ * Hermes config, keys, and custom endpoints. Fork add-on: Hermes provider.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { withProviderConfig } from "@t3tools/client-runtime/provider-instance-settings";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HermesDashboardInput } from "@t3tools/contracts/forkExports";
-import type { ProviderInstanceConfig, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  ProviderInstanceConfig,
+  ProviderInstanceId,
+} from "@t3tools/contracts/providerInstance";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import { useEffect, useState } from "react";
@@ -430,66 +431,69 @@ function HermesConfigForm(props: { readonly target: Target }) {
   const [drafts, setDrafts] = useState<ReadonlyMap<string, string>>(new Map());
   const [saving, setSaving] = useState(false);
 
-  const load = useStableCallback(async () => {
-    const [schemaBody, configBody] = await Promise.all([
-      dashboard(
-        props.target,
-        "GET",
-        "/api/config/schema",
-        "Could not load the Hermes config schema",
-      ),
-      dashboard(props.target, "GET", "/api/config", "Could not load the Hermes config"),
-    ]);
-    if (!isRecord(schemaBody) || !isRecord(schemaBody.fields) || configBody === null) {
-      setFailed(true);
-      return;
-    }
-    setFailed(false);
-    const fields = Object.entries(schemaBody.fields).flatMap(([path, entry]) =>
-      isRecord(entry) && typeof entry.type === "string"
-        ? [
-            [
-              path,
-              {
-                type: entry.type,
-                description: typeof entry.description === "string" ? entry.description : path,
-                category: typeof entry.category === "string" ? entry.category : "general",
-                ...(Array.isArray(entry.options)
-                  ? {
-                      options: entry.options.filter(
-                        (option): option is string => typeof option === "string",
-                      ),
-                    }
-                  : {}),
-              },
-            ] as const,
-          ]
-        : [],
-    );
-    const present = new Set(fields.map(([, field]) => field.category));
-    const ordered = Array.isArray(schemaBody.category_order)
-      ? schemaBody.category_order.filter(
-          (entry): entry is string => typeof entry === "string" && present.has(entry),
-        )
-      : [];
-    const categories = [
-      ...ordered,
-      ...[...present].filter((entry) => !ordered.includes(entry)).toSorted(),
-    ];
-    setSchema({ fields, categories });
-    setConfig(configBody);
-    setCategory((current) => current ?? categories[0] ?? null);
-    setChanges(new Map());
-    setDrafts(new Map());
-  });
+  const load = useStableCallback(
+    async (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
+      const target = { environmentId, instanceId };
+      const [schemaBody, configBody] = await Promise.all([
+        dashboard(target, "GET", "/api/config/schema", "Could not load the Hermes config schema"),
+        dashboard(target, "GET", "/api/config", "Could not load the Hermes config"),
+      ]);
+      if (!isRecord(schemaBody) || !isRecord(schemaBody.fields) || configBody === null) {
+        setFailed(true);
+        return;
+      }
+      setFailed(false);
+      const fields = Object.entries(schemaBody.fields).flatMap(([path, entry]) =>
+        isRecord(entry) && typeof entry.type === "string"
+          ? [
+              [
+                path,
+                {
+                  type: entry.type,
+                  description: typeof entry.description === "string" ? entry.description : path,
+                  category: typeof entry.category === "string" ? entry.category : "general",
+                  ...(Array.isArray(entry.options)
+                    ? {
+                        options: entry.options.filter(
+                          (option): option is string => typeof option === "string",
+                        ),
+                      }
+                    : {}),
+                },
+              ] as const,
+            ]
+          : [],
+      );
+      const present = new Set(fields.map(([, field]) => field.category));
+      const ordered = Array.isArray(schemaBody.category_order)
+        ? schemaBody.category_order.filter(
+            (entry): entry is string => typeof entry === "string" && present.has(entry),
+          )
+        : [];
+      const categories = [
+        ...ordered,
+        ...[...present].filter((entry) => !ordered.includes(entry)).toSorted(),
+      ];
+      setSchema({ fields, categories });
+      setConfig(configBody);
+      setCategory((current) => current ?? categories[0] ?? null);
+      setChanges(new Map());
+      setDrafts(new Map());
+    },
+  );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches the Hermes config schema and values over RPC for the selected instance.
   useEffect(() => {
-    void load();
+    void load(props.target.environmentId, props.target.instanceId);
   }, [load, props.target.environmentId, props.target.instanceId]);
 
   if (schema === null) {
     return (
-      <DashboardPendingRow loadingTitle="Loading Hermes config" failed={failed} onRetry={load} />
+      <DashboardPendingRow
+        loadingTitle="Loading Hermes config"
+        failed={failed}
+        onRetry={() => load(props.target.environmentId, props.target.instanceId)}
+      />
     );
   }
 
@@ -532,7 +536,7 @@ function HermesConfigForm(props: { readonly target: Target }) {
     setSaving(false);
     if (result === null) return;
     toastManager.add({ type: "success", title: "Hermes config saved" });
-    await load();
+    await load(props.target.environmentId, props.target.instanceId);
   };
 
   return (
@@ -646,41 +650,49 @@ function HermesKeys(props: { readonly target: Target }) {
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
-  const load = useStableCallback(async () => {
-    const body = await dashboard(props.target, "GET", "/api/env", "Could not load Hermes keys");
-    if (!isRecord(body)) {
-      setFailed(true);
-      return;
-    }
-    setFailed(false);
-    setKeys(
-      Object.entries(body)
-        .flatMap(([name, entry]) =>
-          isRecord(entry) && entry.channel_managed !== true
-            ? [
-                {
-                  name,
-                  isSet: entry.is_set === true,
-                  description: typeof entry.description === "string" ? entry.description : "",
-                  label:
-                    typeof entry.provider_label === "string" && entry.provider_label !== ""
-                      ? entry.provider_label
-                      : typeof entry.category === "string"
-                        ? entry.category
-                        : "",
-                },
-              ]
-            : [],
-        )
-        .toSorted(
-          (left, right) =>
-            Number(right.isSet) - Number(left.isSet) || left.name.localeCompare(right.name),
-        ),
-    );
-  });
+  const load = useStableCallback(
+    async (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
+      const body = await dashboard(
+        { environmentId, instanceId },
+        "GET",
+        "/api/env",
+        "Could not load Hermes keys",
+      );
+      if (!isRecord(body)) {
+        setFailed(true);
+        return;
+      }
+      setFailed(false);
+      setKeys(
+        Object.entries(body)
+          .flatMap(([name, entry]) =>
+            isRecord(entry) && entry.channel_managed !== true
+              ? [
+                  {
+                    name,
+                    isSet: entry.is_set === true,
+                    description: typeof entry.description === "string" ? entry.description : "",
+                    label:
+                      typeof entry.provider_label === "string" && entry.provider_label !== ""
+                        ? entry.provider_label
+                        : typeof entry.category === "string"
+                          ? entry.category
+                          : "",
+                  },
+                ]
+              : [],
+          )
+          .toSorted(
+            (left, right) =>
+              Number(right.isSet) - Number(left.isSet) || left.name.localeCompare(right.name),
+          ),
+      );
+    },
+  );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Hermes environment key statuses over RPC for the selected instance.
   useEffect(() => {
-    void load();
+    void load(props.target.environmentId, props.target.instanceId);
   }, [load, props.target.environmentId, props.target.instanceId]);
 
   const setKey = async (name: string, value: string) => {
@@ -698,7 +710,7 @@ function HermesKeys(props: { readonly target: Target }) {
       return next;
     });
     toastManager.add({ type: "success", title: `${name} saved` });
-    await load();
+    await load(props.target.environmentId, props.target.instanceId);
   };
 
   const removeKey = async (name: string) => {
@@ -711,12 +723,16 @@ function HermesKeys(props: { readonly target: Target }) {
       key: name,
     });
     setBusy(null);
-    if (result !== null) await load();
+    if (result !== null) await load(props.target.environmentId, props.target.instanceId);
   };
 
   if (keys === null) {
     return (
-      <DashboardPendingRow loadingTitle="Loading Hermes keys" failed={failed} onRetry={load} />
+      <DashboardPendingRow
+        loadingTitle="Loading Hermes keys"
+        failed={failed}
+        onRetry={() => load(props.target.environmentId, props.target.instanceId)}
+      />
     );
   }
   const query = filter.trim().toLowerCase();
@@ -863,39 +879,42 @@ function HermesEndpoints(props: { readonly target: Target }) {
   const [draft, setDraft] = useState(EMPTY_ENDPOINT_DRAFT);
   const [busy, setBusy] = useState(false);
 
-  const load = useStableCallback(async () => {
-    const body = await dashboard(
-      props.target,
-      "GET",
-      "/api/providers/custom-endpoints",
-      "Could not load custom endpoints",
-    );
-    if (!isRecord(body) || !Array.isArray(body.endpoints)) {
-      setFailed(true);
-      return;
-    }
-    setFailed(false);
-    setEndpoints(
-      body.endpoints.flatMap((entry) =>
-        isRecord(entry) && typeof entry.id === "string"
-          ? [
-              {
-                id: entry.id,
-                name: typeof entry.name === "string" ? entry.name : entry.id,
-                baseUrl: typeof entry.base_url === "string" ? entry.base_url : "",
-                model: typeof entry.model === "string" ? entry.model : "",
-                modelCount: Array.isArray(entry.models) ? entry.models.length : 0,
-                hasApiKey: entry.has_api_key === true,
-                isCurrent: entry.is_current === true,
-              },
-            ]
-          : [],
-      ),
-    );
-  });
+  const load = useStableCallback(
+    async (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
+      const body = await dashboard(
+        { environmentId, instanceId },
+        "GET",
+        "/api/providers/custom-endpoints",
+        "Could not load custom endpoints",
+      );
+      if (!isRecord(body) || !Array.isArray(body.endpoints)) {
+        setFailed(true);
+        return;
+      }
+      setFailed(false);
+      setEndpoints(
+        body.endpoints.flatMap((entry) =>
+          isRecord(entry) && typeof entry.id === "string"
+            ? [
+                {
+                  id: entry.id,
+                  name: typeof entry.name === "string" ? entry.name : entry.id,
+                  baseUrl: typeof entry.base_url === "string" ? entry.base_url : "",
+                  model: typeof entry.model === "string" ? entry.model : "",
+                  modelCount: Array.isArray(entry.models) ? entry.models.length : 0,
+                  hasApiKey: entry.has_api_key === true,
+                  isCurrent: entry.is_current === true,
+                },
+              ]
+            : [],
+        ),
+      );
+    },
+  );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches Hermes custom endpoints over RPC for the selected instance.
   useEffect(() => {
-    void load();
+    void load(props.target.environmentId, props.target.instanceId);
   }, [load, props.target.environmentId, props.target.instanceId]);
 
   const run = async (
@@ -907,7 +926,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
     setBusy(true);
     const result = await dashboard(props.target, method, path, title, body);
     setBusy(false);
-    if (result !== null) await load();
+    if (result !== null) await load(props.target.environmentId, props.target.instanceId);
     return result !== null;
   };
 
@@ -952,7 +971,13 @@ function HermesEndpoints(props: { readonly target: Target }) {
   };
 
   if (endpoints === null) {
-    return <DashboardPendingRow loadingTitle="Loading endpoints" failed={failed} onRetry={load} />;
+    return (
+      <DashboardPendingRow
+        loadingTitle="Loading endpoints"
+        failed={failed}
+        onRetry={() => load(props.target.environmentId, props.target.instanceId)}
+      />
+    );
   }
   const canAdd =
     draft.name.trim() !== "" &&

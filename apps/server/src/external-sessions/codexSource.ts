@@ -1,15 +1,14 @@
 /**
- * Codex (CLI, desktop app, IDE extension) sessions:
- * `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`. Thread names come
- * from `~/.codex/session_index.jsonl`. Subagent rollouts and T3's own Codex
- * sessions are left out.
- *
+ * Codex external sessions from `~/.codex/sessions/` and `archived_sessions/`,
+ * including external subagent rollouts while excluding T3's own Codex sessions.
  * @module external-sessions/codexSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 
 import {
@@ -25,7 +24,6 @@ import {
   listDirectory,
   parseJsonObject,
   readLines,
-  readPrefix,
   resolveHomeDirs,
   scanLinesBackward,
   sessionDetails,
@@ -56,9 +54,6 @@ const STATE_RECORD =
   /"type":"(?:turn_context|token_count|task_started|task_complete|turn_aborted)"/;
 const STATE_RECORD_HEAD = 160;
 const INDEX_BYTES = 256 * 1024;
-// session_meta names its source within its first KB, ahead of the instructions.
-const META_PREFIX_BYTES = 4 * 1024;
-const SUBAGENT_SOURCE = /"source":\{"subagent":/;
 
 const originFor = (originator: string | null, source: unknown): string | null => {
   if (originator === "Codex Desktop") return "Desktop";
@@ -177,131 +172,125 @@ export const makeCodexSource = (): ExternalSessionSource => {
     string,
     { size: number; mtimeMs: number; byId: Map<string, string> }
   >();
-  const threadName = (id: string) =>
-    Effect.gen(function* () {
-      for (const { index } of stores) {
-        const stat = yield* statSizeMtime(index);
-        if (stat === null) continue;
-        let cached = namesByIndex.get(index);
-        if (cached === undefined || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
-          const slice = yield* readLines(index, { fromEnd: true, maxBytes: INDEX_BYTES });
-          const byId = new Map<string, string>();
-          for (const line of slice?.lines ?? []) {
-            const record = parseJsonObject(line);
-            const recordId = asString(record?.id);
-            const name = asString(record?.thread_name);
-            // A later record without a name keeps the earlier name.
-            if (recordId !== null && name !== null) byId.set(recordId, name);
-          }
-          cached = {
-            size: slice?.size ?? stat.size,
-            mtimeMs: slice?.mtimeMs ?? stat.mtimeMs,
-            byId,
-          };
-          namesByIndex.set(index, cached);
+  const threadName = Effect.fn("CodexSource.threadName")(function* (id: string) {
+    for (const { index } of stores) {
+      const stat = yield* statSizeMtime(index);
+      if (stat === null) continue;
+      let cached = namesByIndex.get(index);
+      if (cached === undefined || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+        const slice = yield* readLines(index, { fromEnd: true, maxBytes: INDEX_BYTES });
+        const byId = new Map<string, string>();
+        for (const line of slice?.lines ?? []) {
+          const record = parseJsonObject(line);
+          const recordId = asString(record?.id);
+          const name = asString(record?.thread_name);
+          // A later record without a name keeps the earlier name.
+          if (recordId !== null && name !== null) byId.set(recordId, name);
         }
-        const match = cached.byId.get(id);
-        if (match !== undefined) return match;
+        cached = {
+          size: slice?.size ?? stat.size,
+          mtimeMs: slice?.mtimeMs ?? stat.mtimeMs,
+          byId,
+        };
+        namesByIndex.set(index, cached);
       }
-      return null;
-    });
+      const match = cached.byId.get(id);
+      if (match !== undefined) return match;
+    }
+    return null;
+  });
 
   // A rollout's head never changes once its first prompt is written.
   const heads = new Map<string, CodexHead>();
-  const readHead = (path: string) =>
-    Effect.gen(function* () {
-      const cached = heads.get(path);
-      if (cached !== undefined) return cached;
-      // Most rollouts are subagents; skip them before the large head read.
-      const prefix = yield* readPrefix(path, META_PREFIX_BYTES);
-      if (prefix !== null && SUBAGENT_SOURCE.test(prefix)) return "hidden" as const;
-      const slice = yield* readLines(path, { maxBytes: HEAD_BYTES });
-      const meta = asRecord(parseJsonObject(slice?.lines[0] ?? "")?.payload);
-      if (slice === null || meta === null) return null;
-      const originator = asString(meta.originator);
-      // Subagent threads belong to their parent; T3 renders its own Codex sessions.
-      if (asRecord(meta.source)?.subagent !== undefined) return "hidden" as const;
-      if (originator?.toLowerCase().includes("t3code")) return "hidden" as const;
-      const id = asString(meta.id) ?? ROLLOUT_FILE.exec(NodePath.basename(path))?.[1] ?? null;
-      if (id === null) return null;
-      let firstPrompt: string | null = null;
-      let prompted = false;
-      let turn: TurnSettings | null = null;
-      for (const line of slice.lines) {
-        const record = parseJsonObject(line);
-        const payload = asRecord(record?.payload);
-        if (record?.type === "turn_context" && turn === null) {
-          turn = { model: null, effort: null, approval: null, sandbox: null };
-          readTurnContext(payload, turn);
-        }
-        if (firstPrompt !== null || payload?.type !== "message" || payload.role !== "user")
-          continue;
-        const text = contentText(payload.content, ["input_text"]);
-        if (INJECTED_USER_TEXT.test(text)) continue;
-        // An image-only message has no input_text yet is still a prompt.
-        const image =
-          Array.isArray(payload.content) &&
-          payload.content.some((block) => asRecord(block)?.type === "input_image");
-        if (text.trim() !== "" || image) prompted = true;
-        firstPrompt = promptText(text);
+  const readHead = Effect.fn("CodexSource.readHead")(function* (path: string) {
+    const cached = heads.get(path);
+    if (cached !== undefined) return cached;
+    const slice = yield* readLines(path, { maxBytes: HEAD_BYTES });
+    const meta = asRecord(parseJsonObject(slice?.lines[0] ?? "")?.payload);
+    if (slice === null || meta === null) return null;
+    const originator = asString(meta.originator);
+    // T3 renders its own Codex sessions (including its subagents).
+    if (originator?.toLowerCase().includes("t3code")) return "hidden" as const;
+    const isSubagent = asRecord(meta.source)?.subagent !== undefined;
+    const id = asString(meta.id) ?? ROLLOUT_FILE.exec(NodePath.basename(path))?.[1] ?? null;
+    if (id === null) return null;
+    let firstPrompt: string | null = null;
+    let prompted = false;
+    let turn: TurnSettings | null = null;
+    for (const line of slice.lines) {
+      const record = parseJsonObject(line);
+      const payload = asRecord(record?.payload);
+      if (record?.type === "turn_context" && turn === null) {
+        turn = { model: null, effort: null, approval: null, sandbox: null };
+        readTurnContext(payload, turn);
       }
-      const head: CodexHead = {
-        id,
-        cwd: asString(meta.cwd),
-        origin: originFor(originator, meta.source),
-        firstPrompt,
-        prompted: prompted || slice.size > HEAD_BYTES,
-        turn: turn ?? { model: null, effort: null, approval: null, sandbox: null },
-        createdAt: asString(meta.timestamp),
-        version: asString(meta.cli_version),
-        gitBranch: branchName(asRecord(meta.git)?.branch),
-      };
-      if (firstPrompt !== null || slice.size > HEAD_BYTES) {
-        if (heads.size > 1_000) heads.clear();
-        heads.set(path, head);
-      }
-      return head;
-    });
+      if (firstPrompt !== null || payload?.type !== "message" || payload.role !== "user") continue;
+      const text = contentText(payload.content, ["input_text"]);
+      if (INJECTED_USER_TEXT.test(text)) continue;
+      // An image-only message has no input_text yet is still a prompt.
+      const image =
+        Array.isArray(payload.content) &&
+        payload.content.some((block) => asRecord(block)?.type === "input_image");
+      if (text.trim() !== "" || image) prompted = true;
+      firstPrompt = promptText(text);
+    }
+    const baseOrigin = originFor(originator, meta.source);
+    const head: CodexHead = {
+      id,
+      cwd: asString(meta.cwd),
+      origin: isSubagent ? (baseOrigin ? `${baseOrigin} · Subagent` : "Subagent") : baseOrigin,
+      firstPrompt,
+      prompted: prompted || slice.size > HEAD_BYTES,
+      turn: turn ?? { model: null, effort: null, approval: null, sandbox: null },
+      createdAt: asString(meta.timestamp),
+      version: asString(meta.cli_version),
+      gitBranch: branchName(asRecord(meta.git)?.branch),
+    };
+    if (firstPrompt !== null || slice.size > HEAD_BYTES) {
+      if (heads.size > 1_000) heads.clear();
+      heads.set(path, head);
+    }
+    return head;
+  });
 
   const tails = new Map<string, CodexTail>();
-  const readTail = (path: string) =>
-    Effect.gen(function* () {
-      const cached = tails.get(path);
-      if (cached !== undefined) {
-        const appended = yield* readLines(path, { from: cached.end, maxBytes: APPEND_BYTES });
-        // Shrunk means rewritten; a larger burst is cheaper to read from the tail.
-        if (
-          appended !== null &&
-          appended.size >= cached.end &&
-          appended.size <= cached.end + APPEND_BYTES
-        ) {
-          for (const line of appended.lines) applyNewer(cached, line);
-          cached.end = appended.end;
-          cached.mtimeMs = appended.mtimeMs;
-          return cached;
-        }
-        tails.delete(path);
+  const readTail = Effect.fn("CodexSource.readTail")(function* (path: string) {
+    const cached = tails.get(path);
+    if (cached !== undefined) {
+      const appended = yield* readLines(path, { from: cached.end, maxBytes: APPEND_BYTES });
+      // Shrunk means rewritten; a larger burst is cheaper to read from the tail.
+      if (
+        appended !== null &&
+        appended.size >= cached.end &&
+        appended.size <= cached.end + APPEND_BYTES
+      ) {
+        for (const line of appended.lines) applyNewer(cached, line);
+        cached.end = appended.end;
+        cached.mtimeMs = appended.mtimeMs;
+        return cached;
       }
-      const slice = yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES });
-      if (slice === null) return null;
-      const tail: CodexTail = {
-        end: slice.end,
-        mtimeMs: slice.mtimeMs,
-        busy: null,
-        turn: { model: null, effort: null, approval: null, sandbox: null },
-        tokens: null,
-      };
-      for (const line of slice.lines) applyNewer(tail, line);
-      if (tail.busy === null || tail.turn.model === null) {
-        yield* scanLinesBackward(path, slice.start, SEARCH_BYTES, (line) => applyOlder(tail, line));
-      }
-      if (tails.size > 1_000) tails.clear();
-      tails.set(path, tail);
-      return tail;
-    });
+      tails.delete(path);
+    }
+    const slice = yield* readLines(path, { fromEnd: true, maxBytes: TAIL_BYTES });
+    if (slice === null) return null;
+    const tail: CodexTail = {
+      end: slice.end,
+      mtimeMs: slice.mtimeMs,
+      busy: null,
+      turn: { model: null, effort: null, approval: null, sandbox: null },
+      tokens: null,
+    };
+    for (const line of slice.lines) applyNewer(tail, line);
+    if (tail.busy === null || tail.turn.model === null) {
+      yield* scanLinesBackward(path, slice.start, SEARCH_BYTES, (line) => applyOlder(tail, line));
+    }
+    if (tails.size > 1_000) tails.clear();
+    tails.set(path, tail);
+    return tail;
+  });
 
   return {
-    driver: "codex",
+    driver: ProviderDriverKind.make("codex"),
     // Codex moves an archived rollout out of `sessions`, so what is here is unarchived.
     listsUntilArchived: true,
     // Codex Desktop holds every loaded thread's rollout open.
@@ -317,89 +306,92 @@ export const makeCodexSource = (): ExternalSessionSource => {
     // weeks ago and used today sits in an old folder: check every file's mtime.
     // Archived rollouts under `archived_sessions/` are also scanned read-only,
     // deduped by session ID with active `sessions/` taking precedence.
-    discover: (sinceMs) =>
-      Effect.gen(function* () {
-        const found: Array<string> = [];
-        const seenIds = new Set<string>();
-        const collectFile = (path: string, name: string, markEvenIfOld: boolean) =>
-          Effect.gen(function* () {
-            const match = ROLLOUT_FILE.exec(name);
-            if (match === null) return;
-            const id = match[1]!.toLowerCase();
-            if (seenIds.has(id)) return;
-            if (markEvenIfOld) seenIds.add(id);
-            const mtime = yield* statMtimeMs(path);
-            if (mtime !== null && mtime >= sinceMs) {
-              seenIds.add(id);
-              found.push(path);
-            }
-          });
-        const scanDatedTree = (root: string, markEvenIfOld: boolean) =>
-          Effect.gen(function* () {
-            for (const year of yield* listDirectory(root)) {
-              if (!/^\d{4}$/.test(year)) continue;
-              for (const month of yield* listDirectory(NodePath.join(root, year))) {
-                for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
-                  const dir = NodePath.join(root, year, month, day);
-                  for (const name of yield* listDirectory(dir)) {
-                    yield* collectFile(NodePath.join(dir, name), name, markEvenIfOld);
-                  }
-                }
+    discover: Effect.fn("CodexSource.discover")(function* (sinceMs) {
+      const found: Array<string> = [];
+      const seenIds = new Set<string>();
+      const collectFile = Effect.fn("CodexSource.collectFile")(function* (
+        path: string,
+        name: string,
+        markEvenIfOld: boolean,
+      ) {
+        const match = ROLLOUT_FILE.exec(name);
+        if (match === null) return;
+        const id = match[1]!.toLowerCase();
+        if (seenIds.has(id)) return;
+        if (markEvenIfOld) seenIds.add(id);
+        const mtime = yield* statMtimeMs(path);
+        if (mtime !== null && mtime >= sinceMs) {
+          seenIds.add(id);
+          found.push(path);
+        }
+      });
+      const scanDatedTree = Effect.fn("CodexSource.scanDatedTree")(function* (
+        root: string,
+        markEvenIfOld: boolean,
+      ) {
+        for (const year of yield* listDirectory(root)) {
+          if (!/^\d{4}$/.test(year)) continue;
+          for (const month of yield* listDirectory(NodePath.join(root, year))) {
+            for (const day of yield* listDirectory(NodePath.join(root, year, month))) {
+              const dir = NodePath.join(root, year, month, day);
+              for (const name of yield* listDirectory(dir)) {
+                yield* collectFile(NodePath.join(dir, name), name, markEvenIfOld);
               }
             }
-          });
-        for (const { sessions } of stores) {
-          yield* scanDatedTree(sessions, true);
-        }
-        for (const { archivedSessions } of stores) {
-          for (const entry of yield* listDirectory(archivedSessions)) {
-            if (ROLLOUT_FILE.test(entry)) {
-              yield* collectFile(NodePath.join(archivedSessions, entry), entry, false);
-            }
           }
-          yield* scanDatedTree(archivedSessions, false);
         }
-        return found;
-      }),
-    summarize: (path) =>
-      Effect.gen(function* () {
-        const head = yield* readHead(path);
-        if (head === null || head === "hidden") return head ?? [];
-        const tail = yield* readTail(path);
-        if (tail === null) return [];
-        const turn: TurnSettings = {
-          model: tail.turn.model ?? head.turn.model,
-          effort: tail.turn.effort ?? head.turn.effort,
-          approval: tail.turn.approval ?? head.turn.approval,
-          sandbox: tail.turn.sandbox ?? head.turn.sandbox,
-        };
-        const tokens = tail.tokens;
-        const name = yield* threadName(head.id);
-        return [
-          {
-            id: head.id,
-            title: firstLine(name ?? head.firstPrompt ?? "Untitled session"),
-            cwd: head.cwd,
-            model: turn.model,
-            origin: head.origin,
-            updatedAtMs: tail.mtimeMs,
-            busy: tail.busy === true,
-            ...(name === null && !head.prompted ? { empty: true as const } : {}),
-            details: sessionDetails(head.id, {
-              effort: turn.effort,
-              gitBranches: head.gitBranch === null ? null : [head.gitBranch],
-              version: head.version,
-              approval: turn.approval,
-              sandbox: turn.sandbox,
-              createdAt: head.createdAt,
-              // Counted the way the Codex adapter counts context.
-              contextTokens: asCount(asRecord(tokens?.last_token_usage)?.total_tokens),
-              contextWindow: asCount(tokens?.model_context_window),
-              totalTokens: asCount(asRecord(tokens?.total_token_usage)?.total_tokens),
-            }),
-          },
-        ];
-      }),
+      });
+      for (const { sessions } of stores) {
+        yield* scanDatedTree(sessions, true);
+      }
+      for (const { archivedSessions } of stores) {
+        for (const entry of yield* listDirectory(archivedSessions)) {
+          if (ROLLOUT_FILE.test(entry)) {
+            yield* collectFile(NodePath.join(archivedSessions, entry), entry, false);
+          }
+        }
+        yield* scanDatedTree(archivedSessions, false);
+      }
+      return found;
+    }),
+    summarize: Effect.fn("CodexSource.summarize")(function* (path) {
+      const head = yield* readHead(path);
+      if (head === null || head === "hidden") return head ?? [];
+      const tail = yield* readTail(path);
+      if (tail === null) return [];
+      const turn: TurnSettings = {
+        model: tail.turn.model ?? head.turn.model,
+        effort: tail.turn.effort ?? head.turn.effort,
+        approval: tail.turn.approval ?? head.turn.approval,
+        sandbox: tail.turn.sandbox ?? head.turn.sandbox,
+      };
+      const tokens = tail.tokens;
+      const name = yield* threadName(head.id);
+      return [
+        {
+          id: head.id,
+          title: firstLine(name ?? head.firstPrompt ?? "Untitled session"),
+          cwd: head.cwd,
+          model: turn.model,
+          origin: head.origin,
+          updatedAtMs: tail.mtimeMs,
+          busy: tail.busy === true,
+          ...(name === null && !head.prompted ? { empty: true as const } : {}),
+          details: sessionDetails(head.id, {
+            effort: turn.effort,
+            gitBranches: head.gitBranch === null ? null : [head.gitBranch],
+            version: head.version,
+            approval: turn.approval,
+            sandbox: turn.sandbox,
+            createdAt: head.createdAt,
+            // Counted the way the Codex adapter counts context.
+            contextTokens: asCount(asRecord(tokens?.last_token_usage)?.total_tokens),
+            contextWindow: asCount(tokens?.model_context_window),
+            totalTokens: asCount(asRecord(tokens?.total_token_usage)?.total_tokens),
+          }),
+        },
+      ];
+    }),
     transcriptPath: (path) => path,
     readInsights: makeCodexInsights(),
     createParser: () => {

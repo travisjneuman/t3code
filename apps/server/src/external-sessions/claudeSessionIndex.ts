@@ -1,14 +1,10 @@
 /**
- * What a Claude Code transcript records about its session as a whole, for
- * the details card: the context the CLI loaded (memory files, skills, custom
- * agents, MCP tools and instructions, as attachments), compactions, token
- * totals and counts. Built by an incremental forward scan, so a repeat read
- * parses only what was appended. Subagent transcripts add their tokens only.
- * Fork add-on: session details.
- *
+ * Incremental forward scan of Claude Code transcripts for details-card context,
+ * compactions, MCP status, and token totals. Fork add-on: session details.
  * @module external-sessions/claudeSessionIndex
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- pure synchronous path formatting outside Effect.
 import * as NodePath from "node:path";
 
 import type {

@@ -1,11 +1,7 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
- * Settings → Threads, Agents: how agents T3 Code runs delegate work, how they
- * verify, ask and report, plus free-form and per-provider instructions. The
- * server builds the instructions every provider receives from these rows and
- * enforces the worker target, worker limit, delegation depth, worker worktrees
- * and time limits on delegate_task; each row takes project overrides through
- * the settings scope picker. Picking a preset copies a named set of these values in.
- * Fork add-on: agent instructions.
+ * Settings → Threads, Agents: delegation, verification, and instruction rows
+ * with scope overrides and presets. Fork add-on: agent instructions.
  */
 import {
   type AgentAutonomy,
@@ -36,7 +32,7 @@ import {
   SettingsSection,
 } from "../components/settings/settingsLayout";
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
-import { searchableSetting } from "../components/settings/settingsSearch";
+import { useSearchableSetting } from "../components/settings/settingsSearch";
 import { useScopedModelDisabledReason } from "../components/settings/useScopedModelAvailability";
 import {
   useScopedSettings,
@@ -71,6 +67,7 @@ const SETTING_LABELS: Record<(typeof AGENT_PROJECT_SCOPED_SETTING_KEYS)[number],
   agentMaxParallelWorkers: "Parallel workers",
   agentMaxDelegationDepth: "Delegation depth",
   agentReadOnlyReviewers: "Read-only reviewers",
+  fleetWorkerRoutingEnabled: "Fleet worker routing", // Fork add-on(fleet-worker-routing)
   agentReviewRounds: "Review rounds",
   agentOrchestratorOwnsGit: "Orchestrator handles git",
   agentVerification: "Verification",
@@ -185,6 +182,7 @@ const REPORT_STYLE_OPTIONS: ReadonlyArray<readonly [AgentReportStyle, string]> =
 ];
 
 export function AgentInstructionsSettingsSection() {
+  const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { environment, targets, target } = useSettingsScope();
@@ -197,6 +195,7 @@ export function AgentInstructionsSettingsSection() {
   const mixedReportStyle = useScopedSettingsMixed(["agentReportStyle"]);
   const mixedReviewRounds = useScopedSettingsMixed(["agentReviewRounds"]);
   const mixedReadOnly = useScopedSettingsMixed(["agentReadOnlyReviewers"]);
+  const mixedFleetWorkerRouting = useScopedSettingsMixed(["fleetWorkerRoutingEnabled"]); // Fork add-on(fleet-worker-routing)
   const mixedDepth = useScopedSettingsMixed(["agentMaxDelegationDepth"]);
   const mixedGit = useScopedSettingsMixed(["agentOrchestratorOwnsGit"]);
   const mixedFixedWorkerTargets = useScopedSettingsMixed(["agentWorkerModelSelectionFixed"]);
@@ -211,7 +210,11 @@ export function AgentInstructionsSettingsSection() {
     (environment ? providersByEnvironment.get(environment.environmentId) : undefined) ??
     EMPTY_SERVER_PROVIDERS;
   const entries = providerInstanceEntriesFor(providers, settings, target?.projectId ?? null);
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "defaultModelSelection",
+    settings,
+    entries,
+  );
   const delegating = mixedDelegation || settings.agentDelegationMode !== "off";
   const workerSeed = resolveDefaultProviderModelSelection(
     providers,
@@ -248,16 +251,14 @@ export function AgentInstructionsSettingsSection() {
         {...searchableSetting("agent-presets")}
         description={
           <>
-            Picking a preset sets the values below for the scope picked above. Save writes your
-            changes back to the picked preset; Save as makes a new one. Pick a preset for one thread
-            from the composer. Claude picks up changes on its next message; Pi, and Codex's own
-            subagents, when a session starts.
+            Applies preset values to this scope. Claude applies next turn; Pi and Codex on new
+            sessions.
             {defaultOverrides.length > 0 ? (
               <span className="mt-1 block text-warning-foreground">
-                Threads without a preset choice run under the default preset, {defaultPreset?.name},
-                which replaces: {defaultOverrides.map((key) => SETTING_LABELS[key]).join(", ")}.
+                Default preset {defaultPreset?.name} overrides:{" "}
+                {defaultOverrides.map((key) => SETTING_LABELS[key]).join(", ")}.
                 {defaultPreset && !isBuiltinAgentPreset(defaultPreset.id)
-                  ? ` Saving to ${defaultPreset.name} copies the values here into it.`
+                  ? ` Save writes these values to ${defaultPreset.name}.`
                   : null}
               </span>
             ) : null}
@@ -319,7 +320,7 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentWorkerModelSelectionFixed"]}
             {...searchableSetting("agent-fixed-worker-targets")}
-            description="When on, T3 uses the configured role model, falling back to Worker model, and rejects different targets. A role without a configured target is refused. This does not change the main model or provider-native subagents."
+            description="Enforces configured role or Worker models and rejects other targets. Roles without a target are refused. Does not change the main model or native subagents."
             resetAction={
               settings.agentWorkerModelSelectionFixed ? (
                 <SettingResetButton
@@ -466,7 +467,7 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentMaxDelegationDepth"]}
             {...searchableSetting("agent-delegation-depth")}
-            description="Levels of workers. 1: only the thread's agent starts workers. 2: its workers may start their own, which can't go further. Each step adds a level, and workers decide for themselves whether to delegate. Parallel workers counts every level."
+            description="Max worker nesting levels. 1: only the main agent delegates; 2+: workers may delegate further. Parallel workers counts across all levels."
             resetAction={
               settings.agentMaxDelegationDepth !== DEFAULT_AGENT_DELEGATION_DEPTH ? (
                 <SettingResetButton
@@ -583,6 +584,33 @@ export function AgentInstructionsSettingsSection() {
                   updateSettings({ agentReadOnlyReviewers: Boolean(checked) })
                 }
                 aria-label="Read-only reviewers"
+              />
+            }
+          />
+
+          {/* Fork add-on(fleet-worker-routing) */}
+          <SettingsRow
+            serverScoped
+            settingKeys={["fleetWorkerRoutingEnabled"]}
+            id="agent-fleet-worker-routing"
+            title="Fleet worker routing"
+            description="When this host is busy, check linked environments for the same linked project and recommend an idle peer for read-only or advisory workers. Falls back silently to local when no peer is ready."
+            resetAction={
+              settings.fleetWorkerRoutingEnabled ? (
+                <SettingResetButton
+                  ariaLabel="Reset fleet worker routing to default"
+                  onClick={() => updateSettings({ fleetWorkerRoutingEnabled: false })}
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                mixed={mixedFleetWorkerRouting}
+                checked={mixedFleetWorkerRouting ? false : settings.fleetWorkerRoutingEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ fleetWorkerRoutingEnabled: Boolean(checked) })
+                }
+                aria-label="Fleet worker routing"
               />
             }
           />
@@ -813,6 +841,7 @@ function AgentInstructionsTextarea({
     }
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- flushes unsaved draft text to settings on browser pagehide
   useEffect(() => {
     window.addEventListener("pagehide", commit);
     return () => window.removeEventListener("pagehide", commit);

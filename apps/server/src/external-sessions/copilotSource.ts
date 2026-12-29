@@ -1,12 +1,10 @@
 /**
- * Read-only session discovery and transcript parser for GitHub Copilot CLI
- * sessions (`$COPILOT_HOME/session-state/<sessionId>/events.jsonl` and
- * `~/.copilot/session-state/<sessionId>/events.jsonl`, plus legacy `sessions/`
- * stores). Never writes to Copilot's own files.
- *
+ * Read-only discovery and transcript parser for GitHub Copilot CLI sessions
+ * (`session-state/` and legacy `sessions/`). Never writes to Copilot's files.
  * @module external-sessions/copilotSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
@@ -92,149 +90,147 @@ export const makeCopilotSource = (): ExternalSessionSource => {
       }
       return Effect.succeed([]);
     },
-    discover: (sinceMs) =>
-      Effect.gen(function* () {
-        const found: Array<string> = [];
-        const seenIds = new Set<string>();
+    discover: Effect.fn("CopilotSource.discover")(function* (sinceMs) {
+      const found: Array<string> = [];
+      const seenIds = new Set<string>();
 
-        for (const root of sessionStateRoots) {
-          for (const entry of yield* listDirectory(root)) {
-            const id = entry.toLowerCase();
-            if (seenIds.has(id)) continue;
-            const sessionDir = NodePath.join(root, entry);
-            const mtime = yield* statMtimeMs(NodePath.join(sessionDir, EVENTS_FILE));
-            if (mtime !== null && mtime >= sinceMs) {
-              seenIds.add(id);
-              found.push(sessionDir);
-            }
+      for (const root of sessionStateRoots) {
+        for (const entry of yield* listDirectory(root)) {
+          const id = entry.toLowerCase();
+          if (seenIds.has(id)) continue;
+          const sessionDir = NodePath.join(root, entry);
+          const mtime = yield* statMtimeMs(NodePath.join(sessionDir, EVENTS_FILE));
+          if (mtime !== null && mtime >= sinceMs) {
+            seenIds.add(id);
+            found.push(sessionDir);
           }
         }
+      }
 
-        for (const root of legacySessionsRoots) {
-          for (const entry of yield* listDirectory(root)) {
-            if (entry.endsWith(".jsonl")) {
-              const id = entry.slice(0, -".jsonl".length).toLowerCase();
-              if (seenIds.has(id)) continue;
-              const filePath = NodePath.join(root, entry);
-              const mtime = yield* statMtimeMs(filePath);
-              if (mtime !== null && mtime >= sinceMs) {
-                seenIds.add(id);
-                found.push(filePath);
-              }
-              continue;
-            }
-            const id = entry.toLowerCase();
+      for (const root of legacySessionsRoots) {
+        for (const entry of yield* listDirectory(root)) {
+          if (entry.endsWith(".jsonl")) {
+            const id = entry.slice(0, -".jsonl".length).toLowerCase();
             if (seenIds.has(id)) continue;
-            const sessionDir = NodePath.join(root, entry);
-            const mtime = yield* statMtimeMs(NodePath.join(sessionDir, EVENTS_FILE));
+            const filePath = NodePath.join(root, entry);
+            const mtime = yield* statMtimeMs(filePath);
             if (mtime !== null && mtime >= sinceMs) {
               seenIds.add(id);
-              found.push(sessionDir);
+              found.push(filePath);
             }
+            continue;
+          }
+          const id = entry.toLowerCase();
+          if (seenIds.has(id)) continue;
+          const sessionDir = NodePath.join(root, entry);
+          const mtime = yield* statMtimeMs(NodePath.join(sessionDir, EVENTS_FILE));
+          if (mtime !== null && mtime >= sinceMs) {
+            seenIds.add(id);
+            found.push(sessionDir);
           }
         }
+      }
 
-        return found;
-      }),
-    summarize: (sessionPath) =>
-      Effect.gen(function* () {
-        const filePath = transcriptFor(sessionPath);
-        const head = yield* readLines(filePath, { maxBytes: HEAD_BYTES });
-        if (head === null) return [];
-        const tail =
-          head.size > HEAD_BYTES
-            ? yield* readLines(filePath, { fromEnd: true, maxBytes: TAIL_BYTES })
-            : head;
+      return found;
+    }),
+    summarize: Effect.fn("CopilotSource.summarize")(function* (sessionPath) {
+      const filePath = transcriptFor(sessionPath);
+      const head = yield* readLines(filePath, { maxBytes: HEAD_BYTES });
+      if (head === null) return [];
+      const tail =
+        head.size > HEAD_BYTES
+          ? yield* readLines(filePath, { fromEnd: true, maxBytes: TAIL_BYTES })
+          : head;
 
-        const fallbackId = sessionPath.endsWith(".jsonl")
-          ? NodePath.basename(sessionPath, ".jsonl")
-          : NodePath.basename(sessionPath);
-        let id = fallbackId;
-        let cwd: string | null = null;
-        let gitBranch: string | null = null;
-        let model: string | null = null;
-        let version: string | null = null;
-        let effort: string | null = null;
-        let producer: string | null = null;
-        let createdAt: string | null = null;
-        let customTitle: string | null = null;
-        let firstPrompt: string | null = null;
-        let busy = false;
+      const fallbackId = sessionPath.endsWith(".jsonl")
+        ? NodePath.basename(sessionPath, ".jsonl")
+        : NodePath.basename(sessionPath);
+      let id = fallbackId;
+      let cwd: string | null = null;
+      let gitBranch: string | null = null;
+      let model: string | null = null;
+      let version: string | null = null;
+      let effort: string | null = null;
+      let producer: string | null = null;
+      let createdAt: string | null = null;
+      let customTitle: string | null = null;
+      let firstPrompt: string | null = null;
+      let busy = false;
 
-        const processLine = (line: string, captureStart: boolean) => {
-          const record = parseJsonObject(line);
-          if (record === null) return;
-          const type = asString(record.type);
-          const data = asRecord(record.data);
-          if (type === null || data === null) return;
+      const processLine = (line: string, captureStart: boolean) => {
+        const record = parseJsonObject(line);
+        if (record === null) return;
+        const type = asString(record.type);
+        const data = asRecord(record.data);
+        if (type === null || data === null) return;
 
-          if (type === "session.start") {
-            id = asString(data.sessionId) ?? id;
-            const context = asRecord(data.context);
-            cwd = asString(context?.cwd) ?? cwd;
-            gitBranch = branchName(context?.branch) ?? gitBranch;
-            model = asString(data.selectedModel) ?? model;
-            version = asString(data.copilotVersion) ?? version;
-            effort = asString(data.reasoningEffort) ?? effort;
-            producer = asString(data.producer) ?? producer;
-            createdAt ??= asString(data.startTime) ?? asString(record.timestamp);
-          } else if (type === "session.title_changed") {
-            customTitle = asString(data.title) ?? customTitle;
-          } else if (type === "session.model_change") {
-            model = asString(data.newModel) ?? model;
-            effort = asString(data.reasoningEffort) ?? effort;
-          } else if (type === "user.message") {
-            if (
-              captureStart &&
-              firstPrompt === null &&
-              data.isAutopilotContinuation !== true &&
-              asString(record.agentId) === null
-            ) {
-              const text = asString(data.content)?.trim();
-              if (text) firstPrompt = text;
-            }
-          } else if (type === "assistant.message") {
-            model = asString(data.model) ?? model;
-          } else if (type === "assistant.turn_start") {
-            busy = true;
-          } else if (
-            type === "assistant.turn_end" ||
-            type === "assistant.idle" ||
-            type === "session.idle" ||
-            type === "session.task_complete" ||
-            type === "session.error"
+        if (type === "session.start") {
+          id = asString(data.sessionId) ?? id;
+          const context = asRecord(data.context);
+          cwd = asString(context?.cwd) ?? cwd;
+          gitBranch = branchName(context?.branch) ?? gitBranch;
+          model = asString(data.selectedModel) ?? model;
+          version = asString(data.copilotVersion) ?? version;
+          effort = asString(data.reasoningEffort) ?? effort;
+          producer = asString(data.producer) ?? producer;
+          createdAt ??= asString(data.startTime) ?? asString(record.timestamp);
+        } else if (type === "session.title_changed") {
+          customTitle = asString(data.title) ?? customTitle;
+        } else if (type === "session.model_change") {
+          model = asString(data.newModel) ?? model;
+          effort = asString(data.reasoningEffort) ?? effort;
+        } else if (type === "user.message") {
+          if (
+            captureStart &&
+            firstPrompt === null &&
+            data.isAutopilotContinuation !== true &&
+            asString(record.agentId) === null
           ) {
-            busy = false;
+            const text = asString(data.content)?.trim();
+            if (text) firstPrompt = text;
           }
-        };
-
-        for (const line of head.lines) processLine(line, true);
-        if (tail !== null && tail !== head) {
-          for (const line of tail.lines) processLine(line, false);
+        } else if (type === "assistant.message") {
+          model = asString(data.model) ?? model;
+        } else if (type === "assistant.turn_start") {
+          busy = true;
+        } else if (
+          type === "assistant.turn_end" ||
+          type === "assistant.idle" ||
+          type === "session.idle" ||
+          type === "session.task_complete" ||
+          type === "session.error"
+        ) {
+          busy = false;
         }
+      };
 
-        const updatedAtMs = Math.max(head.mtimeMs, tail?.mtimeMs ?? 0);
-        return [
-          {
-            id,
-            title: firstLine(customTitle ?? firstPrompt ?? "Untitled session"),
-            cwd,
-            model,
-            origin: originFor(producer),
-            updatedAtMs,
-            busy,
-            ...(customTitle === null && firstPrompt === null && head.size <= HEAD_BYTES
-              ? { empty: true as const }
-              : {}),
-            details: sessionDetails(id, {
-              effort,
-              gitBranches: gitBranch === null ? null : [gitBranch],
-              version,
-              createdAt,
-            }),
-          },
-        ];
-      }),
+      for (const line of head.lines) processLine(line, true);
+      if (tail !== null && tail !== head) {
+        for (const line of tail.lines) processLine(line, false);
+      }
+
+      const updatedAtMs = Math.max(head.mtimeMs, tail?.mtimeMs ?? 0);
+      return [
+        {
+          id,
+          title: firstLine(customTitle ?? firstPrompt ?? "Untitled session"),
+          cwd,
+          model,
+          origin: originFor(producer),
+          updatedAtMs,
+          busy,
+          ...(customTitle === null && firstPrompt === null && head.size <= HEAD_BYTES
+            ? { empty: true as const }
+            : {}),
+          details: sessionDetails(id, {
+            effort,
+            gitBranches: gitBranch === null ? null : [gitBranch],
+            version,
+            createdAt,
+          }),
+        },
+      ];
+    }),
     transcriptPath: transcriptFor,
     createParser: () => {
       let counter = 0;

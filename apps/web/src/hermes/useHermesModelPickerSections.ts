@@ -58,6 +58,7 @@ export function useHermesModelPickerSections<
   };
   const itemKeys = hermesSections?.itemKeys;
   const modelListRef = input.modelListRef;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the imperative virtualized LegendList to the toggled group header after keys update.
   useEffect(() => {
     const key = scrollToGroupRef.current;
     if (key === null) return;

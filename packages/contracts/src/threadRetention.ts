@@ -14,6 +14,11 @@ export const MIN_THREAD_RETENTION_DAYS = 1;
 export const MAX_THREAD_RETENTION_DAYS = 365;
 export const DEFAULT_THREAD_RETENTION_DAYS = 7;
 
+export const PRUNED_WORKER_TOOL_OUTPUT_MARKER = "[output pruned by thread retention]";
+
+export const isPrunedWorkerToolOutput = (value: unknown): boolean =>
+  typeof value === "string" && value.trim() === PRUNED_WORKER_TOOL_OUTPUT_MARKER;
+
 export const ThreadRetentionDays = Schema.Int.check(
   Schema.isBetween({ minimum: MIN_THREAD_RETENTION_DAYS, maximum: MAX_THREAD_RETENTION_DAYS }),
 );
@@ -27,11 +32,15 @@ export const ThreadRetentionSettingsFields = {
   threadRetentionDeleteArchivedAfterDays: Schema.NullOr(ThreadRetentionDays).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_THREAD_RETENTION_DAYS)),
   ),
+  workerToolOutputRetentionDays: Schema.NullOr(ThreadRetentionDays).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 };
 
 export const ThreadRetentionSettingsPatchFields = {
   threadRetentionArchiveSettledAfterDays: Schema.optionalKey(Schema.NullOr(ThreadRetentionDays)),
   threadRetentionDeleteArchivedAfterDays: Schema.optionalKey(Schema.NullOr(ThreadRetentionDays)),
+  workerToolOutputRetentionDays: Schema.optionalKey(Schema.NullOr(ThreadRetentionDays)),
 };
 
 export const THREAD_RETENTION_WS_METHODS = {

@@ -1,12 +1,10 @@
 /**
- * The details card's insights for Codex sessions, read from the rollout with
- * an incremental forward scan, plus the helpers the other non-Claude sources
- * share: the forward scan, per-model token totals, and the record builder.
- * Fork add-on: session details.
- *
+ * Codex details-card insights from incremental rollout scans, plus shared
+ * forward-scan, token-total, and record helpers for external session sources.
  * @module external-sessions/codexInsights
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path join for Codex config.toml lookup.
 import * as NodePath from "node:path";
 
 import type {
@@ -16,8 +14,8 @@ import type {
 } from "@t3tools/contracts/forkExports";
 import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import { tokenCount, totalTokens, type UsageSpeed } from "@t3tools/provider-core/server/usage";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
 
 import { initialCodexScanState, parseCodexLine } from "../provider/Drivers/codexUsage.ts";
 import {
@@ -33,9 +31,6 @@ import {
   statMtimeMs,
   timestampMs,
 } from "./ExternalSessionSource.ts";
-
-// ---------------------------------------------------------------------------
-// Shared by the Codex, Grok, Pi and Antigravity sources.
 
 /** A record without the fields the store did not record. */
 export const sessionRecord = (fields: {
@@ -82,48 +77,47 @@ const MAX_SCANS = 200;
  * is scanned again from the start. Progress is kept per chunk, so an
  * interrupted call loses nothing. Null when the file cannot be read.
  */
-export const scanForward = <S>(
+export const scanForward = Effect.fn("CodexInsights.scanForward")(function* <S>(
   scans: ForwardScans<S>,
   path: string,
   initial: () => S,
   visit: (state: S, line: string) => void,
-): Effect.Effect<S | null, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    for (;;) {
-      const known = scans.get(path);
-      const from = known?.end ?? 0;
-      const slice = yield* readLines(path, { from, maxBytes: SCAN_CHUNK_BYTES });
-      if (slice === null) return scans.get(path)?.state ?? null;
-      let scan = scans.get(path);
-      // Another call read this chunk meanwhile; continue from where it stopped.
-      if (scan !== known || (scan?.end ?? 0) !== from) continue;
-      if (scan !== undefined && slice.size < from) {
-        scans.delete(path);
-        continue;
-      }
-      if (scan === undefined) {
-        if (scans.size >= MAX_SCANS) scans.clear();
-        scan = { end: 0, skipping: false, state: initial() };
-        scans.set(path, scan);
-      }
-      if (slice.lines.length === 0) {
-        // Only a partial last line is left, or a line runs past the whole chunk.
-        if (slice.size - from <= SCAN_CHUNK_BYTES) return scan.state;
-        // One byte short of the chunk, so the next read starts inside the long
-        // line and its first piece is always the rest of it, never a real line.
-        scan.end = from + SCAN_CHUNK_BYTES - 1;
-        scan.skipping = true;
-        continue;
-      }
-      // No yield between visiting and advancing, so no line is visited twice.
-      for (const line of scan.skipping ? slice.lines.slice(1) : slice.lines) {
-        visit(scan.state, line);
-      }
-      scan.end = slice.end;
-      scan.skipping = false;
-      if (slice.end >= slice.size) return scan.state;
+) {
+  for (;;) {
+    const known = scans.get(path);
+    const from = known?.end ?? 0;
+    const slice = yield* readLines(path, { from, maxBytes: SCAN_CHUNK_BYTES });
+    if (slice === null) return scans.get(path)?.state ?? null;
+    let scan = scans.get(path);
+    // Another call read this chunk meanwhile; continue from where it stopped.
+    if (scan !== known || (scan?.end ?? 0) !== from) continue;
+    if (scan !== undefined && slice.size < from) {
+      scans.delete(path);
+      continue;
     }
-  });
+    if (scan === undefined) {
+      if (scans.size >= MAX_SCANS) scans.clear();
+      scan = { end: 0, skipping: false, state: initial() };
+      scans.set(path, scan);
+    }
+    if (slice.lines.length === 0) {
+      // Only a partial last line is left, or a line runs past the whole chunk.
+      if (slice.size - from <= SCAN_CHUNK_BYTES) return scan.state;
+      // One byte short of the chunk, so the next read starts inside the long
+      // line and its first piece is always the rest of it, never a real line.
+      scan.end = from + SCAN_CHUNK_BYTES - 1;
+      scan.skipping = true;
+      continue;
+    }
+    // No yield between visiting and advancing, so no line is visited twice.
+    for (const line of scan.skipping ? slice.lines.slice(1) : slice.lines) {
+      visit(scan.state, line);
+    }
+    scan.end = slice.end;
+    scan.skipping = false;
+    if (slice.end >= slice.size) return scan.state;
+  }
+});
 
 export type JsonFiles<T> = Map<string, { readonly mtimeMs: number; readonly value: T }>;
 
@@ -131,21 +125,20 @@ export type JsonFiles<T> = Map<string, { readonly mtimeMs: number; readonly valu
  * What `pick` keeps of a small JSON object file (null when it is missing or
  * not an object), parsed again only when the file's mtime changes.
  */
-export const readJsonFile = <T>(
+export const readJsonFile = Effect.fn("CodexInsights.readJsonFile")(function* <T>(
   cache: JsonFiles<T>,
   path: string,
   pick: (file: Record<string, unknown> | null) => T,
-): Effect.Effect<T, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    const mtimeMs = yield* statMtimeMs(path);
-    if (mtimeMs === null) return pick(null);
-    const known = cache.get(path);
-    if (known?.mtimeMs === mtimeMs) return known.value;
-    const value = pick(parseJsonObject((yield* readText(path)) ?? ""));
-    if (cache.size >= MAX_SCANS) cache.clear();
-    cache.set(path, { mtimeMs, value });
-    return value;
-  });
+) {
+  const mtimeMs = yield* statMtimeMs(path);
+  if (mtimeMs === null) return pick(null);
+  const known = cache.get(path);
+  if (known?.mtimeMs === mtimeMs) return known.value;
+  const value = pick(parseJsonObject((yield* readText(path)) ?? ""));
+  if (cache.size >= MAX_SCANS) cache.clear();
+  cache.set(path, { mtimeMs, value });
+  return value;
+});
 
 /** Adds one call's tokens to its model and speed's running totals. */
 export const addModelUsage = (
@@ -176,9 +169,6 @@ export const addTotals = (into: UsageTokenTotals, add: UsageTokenTotals): UsageT
   outputTokens: into.outputTokens + add.outputTokens,
   reasoningTokens: into.reasoningTokens + add.reasoningTokens,
 });
-
-// ---------------------------------------------------------------------------
-// Codex rollouts.
 
 // Context Codex injects as user messages. Codex Desktop also sends page opens,
 // plugin suggestions and answers to its own question cards this way.
@@ -250,8 +240,7 @@ const serviceTierName = (tier: unknown): string =>
   tier === "priority" || tier === "fast" ? "fast" : tier === "ultrafast" ? "ultrafast" : "standard";
 
 const visitEvent = (counts: CodexCounts, line: string) => {
-  const usage = parseCodexLine(line, counts.usage);
-  if (usage !== null) {
+  for (const usage of parseCodexLine(line, counts.usage)) {
     counts.apiCalls += 1;
     addModelUsage(counts.buckets, usage.model, usage.speed, usage.totals);
   }
@@ -370,7 +359,7 @@ const rateLimits = (
       name: windowName(minutes),
       usedPercent: Math.min(100, Math.max(0, usedPercent)),
       ...(resetsAtMs !== null && resetsAtMs > 0
-        ? { resetsAt: new Date(resetsAtMs).toISOString() }
+        ? { resetsAt: DateTime.formatIso(DateTime.makeUnsafe(resetsAtMs)) }
         : {}),
     });
   }

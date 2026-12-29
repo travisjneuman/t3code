@@ -12943,11 +12943,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         );
       }
 
+      const checkoutCommandArgs = [
+        checkoutArgs[0]!,
+        "--no-overwrite-ignore", // Fork add-on(serve-efficiency)
+        ...checkoutArgs.slice(1),
+        "--",
+      ];
       // A stale ref must not turn into a path checkout that discards local edits.
       const checkoutResult = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.switchRef.checkout",
         input.cwd,
-        [...checkoutArgs, "--"],
+        checkoutCommandArgs,
         {
           // Killing a checkout midway (large or LFS repos) leaves a half-updated working tree.
           timeoutMs: null,
@@ -12977,7 +12983,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ...gitCommandContext({
             operation: "GitVcsDriver.switchRef.checkout",
             cwd: input.cwd,
-            args: [...checkoutArgs, "--"],
+            args: checkoutCommandArgs,
           }),
           ...(reason === null ? {} : { reason }),
           detail: checkoutFailureDetail(

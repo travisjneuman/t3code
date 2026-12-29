@@ -1,19 +1,20 @@
 /**
- * Read-only session discovery and transcript reader for OpenCode local stores
- * (`opencode.db` / `opencode-*.db` SQLite databases and legacy `storage/` JSON
- * files under `$OPENCODE_DATA_DIR`, `$XDG_DATA_HOME/opencode`, or
- * `~/.local/share/opencode`). Never writes to OpenCode's own files.
- *
+ * Read-only session discovery and transcript mirror for OpenCode SQLite and
+ * legacy `storage/` JSON stores. Never writes to OpenCode's own files.
  * @module external-sessions/opencodeSource
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 key hashing and temp-file UUIDs outside Effect.
 import * as NodeCrypto from "node:crypto";
-import * as NodeFs from "node:fs/promises";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- async transcript mirror helper needs utimes outside Effect.
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins inside ExternalSessionSource factory.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import type { ExternalSessionMessage } from "@t3tools/contracts/forkExports";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import { label, sessionRecord, wholeCount } from "./codexInsights.ts";
@@ -140,9 +141,7 @@ const extractContentMessages = (
 ): ReadonlyArray<ExternalSessionMessage> => {
   const out: Array<ExternalSessionMessage> = [];
   if (role === "user") {
-    const text = (
-      asString(data.text) ?? contentText(data.content, ["text", "input_text"])
-    ).trim();
+    const text = (asString(data.text) ?? contentText(data.content, ["text", "input_text"])).trim();
     if (text !== "") out.push({ id, role: "user", text: clipMessage(text), createdAt });
     return out;
   }
@@ -175,10 +174,7 @@ const extractContentMessages = (
       }
     } else if (type === "tool-call" || type === "tool_use" || type === "tool") {
       const name =
-        asString(record.toolName) ??
-        asString(record.name) ??
-        asString(record.tool) ??
-        "tool";
+        asString(record.toolName) ?? asString(record.name) ?? asString(record.tool) ?? "tool";
       const state = asRecord(record.state);
       const detail = toolDetail(record.input ?? record.args ?? state?.input ?? state?.title);
       out.push({
@@ -231,9 +227,6 @@ const readSqliteSessionsV2 = (
 ): ReadonlyArray<OpenCodeSessionMeta> => {
   const columns = columnSet(database, "session_v2");
   if (!columns.has("id")) return [];
-  const predicates: Array<string> = [];
-  if (columns.has("parent_id")) predicates.push("parent_id IS NULL");
-  if (columns.has("time_archived")) predicates.push("time_archived IS NULL");
   const orderCol = columns.has("time_updated")
     ? "time_updated"
     : columns.has("time_created")
@@ -257,7 +250,6 @@ const readSqliteSessionsV2 = (
               ${selectCol(columns, "tokens_cache_read")},
               ${selectCol(columns, "tokens_cache_write")}
          FROM session_v2
-        ${predicates.length > 0 ? `WHERE ${predicates.join(" AND ")}` : ""}
         ORDER BY ${orderCol} DESC
         LIMIT ${MAX_SESSIONS_PER_DB}`,
     )
@@ -331,10 +323,10 @@ const readSqliteSessionsV2 = (
     ].filter((value): value is number => value !== null);
     const totalTokens =
       tokenParts.length > 0 ? tokenParts.reduce((sum, value) => sum + value, 0) : null;
-    const rawCost = typeof row.cost === "number" && Number.isFinite(row.cost) && row.cost > 0
-      ? row.cost
-      : null;
-    const busy = typeof row.time_busy === "number" && Number.isFinite(row.time_busy) && row.time_busy > 0;
+    const rawCost =
+      typeof row.cost === "number" && Number.isFinite(row.cost) && row.cost > 0 ? row.cost : null;
+    const busy =
+      typeof row.time_busy === "number" && Number.isFinite(row.time_busy) && row.time_busy > 0;
     const info: ExternalSessionInfo = {
       id,
       title: firstLine(title),
@@ -348,7 +340,7 @@ const readSqliteSessionsV2 = (
         : {}),
       details: sessionDetails(id, {
         version,
-        createdAt: createdMs > 0 ? new Date(createdMs).toISOString() : null,
+        createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,
         messageCount: messageCount > 0 ? messageCount : null,
         totalTokens: totalTokens !== null && totalTokens > 0 ? totalTokens : null,
       }),
@@ -379,9 +371,6 @@ const readSqliteSessionsV1 = (
 ): ReadonlyArray<OpenCodeSessionMeta> => {
   const columns = columnSet(database, "session");
   if (!columns.has("id")) return [];
-  const predicates: Array<string> = [];
-  if (columns.has("parent_id")) predicates.push("parent_id IS NULL");
-  if (columns.has("time_archived")) predicates.push("time_archived IS NULL");
   const orderCol = columns.has("time_updated")
     ? "time_updated"
     : columns.has("time_created")
@@ -397,7 +386,6 @@ const readSqliteSessionsV1 = (
               ${selectCol(columns, "time_created")},
               ${selectCol(columns, "time_updated")}
          FROM session
-        ${predicates.length > 0 ? `WHERE ${predicates.join(" AND ")}` : ""}
         ORDER BY ${orderCol} DESC
         LIMIT ${MAX_SESSIONS_PER_DB}`,
     )
@@ -525,7 +513,7 @@ const readSqliteSessionsV1 = (
         : {}),
       details: sessionDetails(id, {
         version,
-        createdAt: createdMs > 0 ? new Date(createdMs).toISOString() : null,
+        createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,
         messageCount: messageCount > 0 ? messageCount : null,
         totalTokens: totalTokens !== null && totalTokens > 0 ? totalTokens : null,
       }),
@@ -584,130 +572,130 @@ const readSqliteDatabase = (dbPath: string): ReadonlyArray<OpenCodeSessionMeta> 
   }
 };
 
-const readLegacyStorageSessions = (dataDir: string, seenIds: ReadonlySet<string>) =>
-  Effect.gen(function* () {
-    const sessionRoot = NodePath.join(dataDir, "storage", "session");
-    const messageRoot = NodePath.join(dataDir, "storage", "message");
-    const partRoot = NodePath.join(dataDir, "storage", "part");
-    const topEntries = yield* listDirectory(sessionRoot);
-    if (topEntries.length === 0) return [] as ReadonlyArray<OpenCodeSessionMeta>;
+const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSessions")(function* (
+  dataDir: string,
+  seenIds: ReadonlySet<string>,
+) {
+  const sessionRoot = NodePath.join(dataDir, "storage", "session");
+  const messageRoot = NodePath.join(dataDir, "storage", "message");
+  const partRoot = NodePath.join(dataDir, "storage", "part");
+  const topEntries = yield* listDirectory(sessionRoot);
+  if (topEntries.length === 0) return [] as ReadonlyArray<OpenCodeSessionMeta>;
 
-    const sessionFiles: Array<string> = [];
-    for (const entry of topEntries) {
-      const fullPath = NodePath.join(sessionRoot, entry);
-      if (entry.endsWith(".json")) {
-        sessionFiles.push(fullPath);
-      } else {
-        for (const child of yield* listDirectory(fullPath)) {
-          if (child.endsWith(".json")) sessionFiles.push(NodePath.join(fullPath, child));
-        }
+  const sessionFiles: Array<string> = [];
+  for (const entry of topEntries) {
+    const fullPath = NodePath.join(sessionRoot, entry);
+    if (entry.endsWith(".json")) {
+      sessionFiles.push(fullPath);
+    } else {
+      for (const child of yield* listDirectory(fullPath)) {
+        if (child.endsWith(".json")) sessionFiles.push(NodePath.join(fullPath, child));
       }
     }
+  }
 
-    const out: Array<OpenCodeSessionMeta> = [];
-    for (const filePath of sessionFiles.slice(0, MAX_LEGACY_SESSIONS)) {
-      const record = parseJsonObject((yield* readText(filePath)) ?? "");
-      if (record === null) continue;
-      if (asString(record.parentID) !== null) continue;
-      const time = asRecord(record.time);
-      if (time?.archived !== undefined && time.archived !== null) continue;
-      const id = asString(record.id) ?? NodePath.basename(filePath, ".json");
-      if (id === "" || seenIds.has(id)) continue;
+  const out: Array<OpenCodeSessionMeta> = [];
+  for (const filePath of sessionFiles.slice(0, MAX_LEGACY_SESSIONS)) {
+    const record = parseJsonObject((yield* readText(filePath)) ?? "");
+    if (record === null) continue;
+    const time = asRecord(record.time);
+    const id = asString(record.id) ?? NodePath.basename(filePath, ".json");
+    if (id === "" || seenIds.has(id)) continue;
 
-      const stat = yield* statSizeMtime(filePath);
-      const createdMs = timestampMs(time?.created, stat?.mtimeMs ?? 0);
-      let updatedMs = Math.max(timestampMs(time?.updated, 0), createdMs, stat?.mtimeMs ?? 0);
-      let model: string | null = null;
-      let firstPrompt: string | null = null;
-      const messages: Array<ExternalSessionMessage> = [];
-      let messageCount = 0;
+    const stat = yield* statSizeMtime(filePath);
+    const createdMs = timestampMs(time?.created, stat?.mtimeMs ?? 0);
+    let updatedMs = Math.max(timestampMs(time?.updated, 0), createdMs, stat?.mtimeMs ?? 0);
+    let model: string | null = null;
+    let firstPrompt: string | null = null;
+    const messages: Array<ExternalSessionMessage> = [];
+    let messageCount = 0;
 
-      const msgDir = NodePath.join(messageRoot, id);
-      const msgNames = [...(yield* listDirectory(msgDir))]
+    const msgDir = NodePath.join(messageRoot, id);
+    const msgNames = [...(yield* listDirectory(msgDir))]
+      .filter((name) => name.endsWith(".json"))
+      .sort();
+    for (const msgName of msgNames) {
+      const msg = parseJsonObject((yield* readText(NodePath.join(msgDir, msgName))) ?? "");
+      if (msg === null) continue;
+      const role = asString(msg.role);
+      if (role !== "user" && role !== "assistant") continue;
+      messageCount += 1;
+      const msgId = asString(msg.id) ?? msgName.slice(0, -5);
+      const msgTime = asRecord(msg.time);
+      const msgMs = timestampMs(msgTime?.created, updatedMs);
+      if (msgMs > updatedMs) updatedMs = msgMs;
+      const createdAt = isoTimestamp(msgMs);
+
+      if (role === "assistant") {
+        const modelRef = asRecord(msg.model);
+        model =
+          formatModel(
+            asString(modelRef?.providerID) ?? asString(msg.providerID),
+            asString(modelRef?.id) ?? asString(modelRef?.modelID) ?? asString(msg.modelID),
+          ) ?? model;
+      }
+
+      const beforeCount = messages.length;
+      const partDir = NodePath.join(partRoot, msgId);
+      const partNames = [...(yield* listDirectory(partDir))]
         .filter((name) => name.endsWith(".json"))
         .sort();
-      for (const msgName of msgNames) {
-        const msg = parseJsonObject((yield* readText(NodePath.join(msgDir, msgName))) ?? "");
-        if (msg === null) continue;
-        const role = asString(msg.role);
-        if (role !== "user" && role !== "assistant") continue;
-        messageCount += 1;
-        const msgId = asString(msg.id) ?? msgName.slice(0, -5);
-        const msgTime = asRecord(msg.time);
-        const msgMs = timestampMs(msgTime?.created, updatedMs);
-        if (msgMs > updatedMs) updatedMs = msgMs;
-        const createdAt = isoTimestamp(msgMs);
-
-        if (role === "assistant") {
-          const modelRef = asRecord(msg.model);
-          model =
-            formatModel(
-              asString(modelRef?.providerID) ?? asString(msg.providerID),
-              asString(modelRef?.id) ?? asString(modelRef?.modelID) ?? asString(msg.modelID),
-            ) ?? model;
-        }
-
-        const beforeCount = messages.length;
-        const partDir = NodePath.join(partRoot, msgId);
-        const partNames = [...(yield* listDirectory(partDir))]
-          .filter((name) => name.endsWith(".json"))
-          .sort();
-        for (const partName of partNames) {
-          const part = parseJsonObject((yield* readText(NodePath.join(partDir, partName))) ?? "");
-          if (part === null) continue;
-          const partId = asString(part.id) ?? `${msgId}:${partName.slice(0, -5)}`;
-          const extracted = extractPartMessage(partId, role, part, createdAt);
-          if (extracted !== null) {
-            if (firstPrompt === null && extracted.role === "user") firstPrompt = extracted.text;
-            messages.push(extracted);
-          }
-        }
-        if (messages.length === beforeCount) {
-          for (const extracted of extractContentMessages(msgId, role, msg, createdAt)) {
-            if (firstPrompt === null && extracted.role === "user") firstPrompt = extracted.text;
-            messages.push(extracted);
-          }
+      for (const partName of partNames) {
+        const part = parseJsonObject((yield* readText(NodePath.join(partDir, partName))) ?? "");
+        if (part === null) continue;
+        const partId = asString(part.id) ?? `${msgId}:${partName.slice(0, -5)}`;
+        const extracted = extractPartMessage(partId, role, part, createdAt);
+        if (extracted !== null) {
+          if (firstPrompt === null && extracted.role === "user") firstPrompt = extracted.text;
+          messages.push(extracted);
         }
       }
-
-      const title =
-        asString(record.title) ?? firstPrompt ?? asString(record.slug) ?? "Untitled session";
-      const version = asString(record.version);
-      const info: ExternalSessionInfo = {
-        id,
-        title: firstLine(title),
-        cwd: asString(record.directory),
-        model,
-        origin: "CLI",
-        updatedAtMs: updatedMs,
-        busy: false,
-        ...(firstPrompt === null && asString(record.title) === null && messageCount === 0
-          ? { empty: true as const }
-          : {}),
-        details: sessionDetails(id, {
-          version,
-          createdAt: createdMs > 0 ? new Date(createdMs).toISOString() : null,
-          messageCount: messageCount > 0 ? messageCount : null,
-        }),
-      };
-      out.push({
-        id,
-        info,
-        messages,
-        startedAtMs: createdMs > 0 ? createdMs : null,
-        lastActiveAtMs: updatedMs,
-        version,
-        messageCount: messageCount > 0 ? messageCount : null,
-        inputTokens: null,
-        outputTokens: null,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        reasoningTokens: null,
-        costUsd: null,
-      });
+      if (messages.length === beforeCount) {
+        for (const extracted of extractContentMessages(msgId, role, msg, createdAt)) {
+          if (firstPrompt === null && extracted.role === "user") firstPrompt = extracted.text;
+          messages.push(extracted);
+        }
+      }
     }
-    return out;
-  });
+
+    const title =
+      asString(record.title) ?? firstPrompt ?? asString(record.slug) ?? "Untitled session";
+    const version = asString(record.version);
+    const info: ExternalSessionInfo = {
+      id,
+      title: firstLine(title),
+      cwd: asString(record.directory),
+      model,
+      origin: "CLI",
+      updatedAtMs: updatedMs,
+      busy: false,
+      ...(firstPrompt === null && asString(record.title) === null && messageCount === 0
+        ? { empty: true as const }
+        : {}),
+      details: sessionDetails(id, {
+        version,
+        createdAt: createdMs > 0 ? DateTime.formatIso(DateTime.makeUnsafe(createdMs)) : null,
+        messageCount: messageCount > 0 ? messageCount : null,
+      }),
+    };
+    out.push({
+      id,
+      info,
+      messages,
+      startedAtMs: createdMs > 0 ? createdMs : null,
+      lastActiveAtMs: updatedMs,
+      version,
+      messageCount: messageCount > 0 ? messageCount : null,
+      inputTokens: null,
+      outputTokens: null,
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      costUsd: null,
+    });
+  }
+  return out;
+});
 
 const ensureTranscriptMirror = async (
   filePath: string,
@@ -715,31 +703,31 @@ const ensureTranscriptMirror = async (
   updatedAtMs: number,
 ): Promise<void> => {
   try {
-    const info = await NodeFs.stat(filePath);
+    const info = await NodeFSP.stat(filePath);
     if (updatedAtMs <= 0 || info.mtimeMs + 1_000 >= updatedAtMs) return;
   } catch {
     // Mirror does not exist yet; create it below.
   }
   const contents =
-    messages.length === 0 ? "" : `${messages.map((message) => JSON.stringify(message)).join("\n")}\n`;
+    messages.length === 0
+      ? ""
+      : `${messages.map((message) => JSON.stringify(message)).join("\n")}\n`;
   const dir = NodePath.dirname(filePath);
   const temp = `${filePath}.${NodeCrypto.randomUUID()}.tmp`;
   try {
-    await NodeFs.mkdir(dir, { recursive: true });
-    await NodeFs.writeFile(temp, contents, "utf8");
+    await NodeFSP.mkdir(dir, { recursive: true });
+    await NodeFSP.writeFile(temp, contents, "utf8");
     if (updatedAtMs > 0) {
-      const stamp = new Date(updatedAtMs);
-      await NodeFs.utimes(temp, stamp, stamp).catch(() => undefined);
+      const stampSeconds = updatedAtMs / 1000;
+      await NodeFSP.utimes(temp, stampSeconds, stampSeconds).catch(() => undefined);
     }
-    await NodeFs.rename(temp, filePath);
+    await NodeFSP.rename(temp, filePath);
   } catch {
-    await NodeFs.rm(temp, { force: true }).catch(() => undefined);
+    await NodeFSP.rm(temp, { force: true }).catch(() => undefined);
   }
 };
 
-export const makeOpenCodeSource = (
-  options: OpenCodeSourceOptions = {},
-): ExternalSessionSource => {
+export const makeOpenCodeSource = (options: OpenCodeSourceOptions = {}): ExternalSessionSource => {
   const { stateDir } = options;
   const dataDirs = resolveOpenCodeDataDirs();
   const entriesByPath = new Map<string, IndexedOpenCodeSession>();
@@ -854,9 +842,13 @@ export const makeOpenCodeSource = (
           model: label(meta.info.model),
           version: label(meta.version),
           startedAt:
-            meta.startedAtMs !== null ? new Date(meta.startedAtMs).toISOString() : null,
+            meta.startedAtMs !== null
+              ? DateTime.formatIso(DateTime.makeUnsafe(meta.startedAtMs))
+              : null,
           lastActiveAt:
-            meta.lastActiveAtMs > 0 ? new Date(meta.lastActiveAtMs).toISOString() : null,
+            meta.lastActiveAtMs > 0
+              ? DateTime.formatIso(DateTime.makeUnsafe(meta.lastActiveAtMs))
+              : null,
           messageCount: wholeCount(meta.messageCount),
           inputTokens: wholeCount(meta.inputTokens),
           outputTokens: wholeCount(meta.outputTokens),

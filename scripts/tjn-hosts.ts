@@ -2115,7 +2115,10 @@ const formatMigration = (head: DoctorMigrationHead | null) =>
   head === null ? "none" : `${head.id}_${head.name}`;
 
 async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeSessions: boolean) {
-  const configuredServices = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
+  const configuredServices = services(
+    (cfg as unknown as Record<string, unknown>).services,
+    cfg.hosts,
+  );
   const results = await Promise.all(
     selectedHosts.map(async (name) => {
       const host = cfg.hosts[name]!;
@@ -2168,9 +2171,7 @@ async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeS
           ? ` | update ${snap.state.update.status} (${snap.state.update.fromVersion} -> ${snap.state.update.targetVersion})`
           : "";
       const launcherMismatch =
-        snap.launcherVersion !== snap.state.activeVersion
-          ? ` [launcher differs from active]`
-          : "";
+        snap.launcherVersion !== snap.state.activeVersion ? ` [launcher differs from active]` : "";
       writeOut(
         `  launcher:  ${snap.serviceStatus} | launcher ${snap.launcherVersion}${launcherMismatch} | protocol ${snap.state.protocol} | ${snap.versions.length} version${snap.versions.length === 1 ? "" : "s"} installed${updateNote}`,
       );
@@ -2204,7 +2205,9 @@ async function doctor(cfg: ResolvedHostConfig, selectedHosts: string[], includeS
       } else {
         const summary = probe.companions
           .map((item) =>
-            item.detail ? `${item.name}: ${item.status} [${item.detail}]` : `${item.name}: ${item.status}`,
+            item.detail
+              ? `${item.name}: ${item.status} [${item.detail}]`
+              : `${item.name}: ${item.status}`,
           )
           .join("; ");
         writeOut(`  services:  ${summary}`);

@@ -6,6 +6,7 @@
  * @module external-sessions/ExternalSessionSource
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous home-directory path helpers called outside Effect.
 import * as NodePath from "node:path";
 
 import type {
@@ -19,6 +20,7 @@ import type {
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { UsageTokenTotals } from "@t3tools/contracts/usage";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -115,12 +117,8 @@ export interface ExternalSessionModelUsage {
 }
 
 /**
- * Reads a session's insights from its store, only when a details card asks.
- * `summary` carries `details` (the session stream's view); `transcriptPath` is
- * `source.transcriptPath(sessionPath)`. Must never fail: return `{}` on any
- * error. Must stay cheap on repeat calls (cache by path, size and mtime) and
- * read only allowlisted metadata, never IDs, credentials or env values.
- * ExternalSessions.insights bounds it with a timeout.
+ * Reads insights for a details card on demand; must never fail (return `{}` on
+ * error), cache by path/size/mtime, and read only allowlisted metadata.
  */
 export type ReadSessionInsights = (
   summary: ExternalSessionSummary,
@@ -222,7 +220,9 @@ export const timestampMs = (value: unknown, fallback: number): number => {
 };
 
 export const isoTimestamp = (value: unknown): string =>
-  new Date(timestampMs(value, Date.now())).toISOString();
+  DateTime.formatIso(
+    DateTime.makeUnsafe(timestampMs(value, DateTime.toEpochMillis(DateTime.nowUnsafe()))),
+  );
 
 /** Concatenated `text` of content blocks, or the string itself. */
 export const contentText = (content: unknown, textTypes: ReadonlyArray<string>): string => {
@@ -255,18 +255,21 @@ const NEWLINE = 0x0a;
 const SCAN_CHUNK_BYTES = 1024 * 1024;
 
 /** `length` bytes from `start`, fewer at the end of the file. */
-const readRange = (file: FileSystem.File, start: number, length: number) =>
-  Effect.gen(function* () {
-    yield* file.seek(BigInt(start), "start");
-    const buffer = new Uint8Array(length);
-    let filled = 0;
-    while (filled < length) {
-      const read = yield* file.read(buffer.subarray(filled));
-      if (read === 0) break;
-      filled += read;
-    }
-    return buffer.subarray(0, filled);
-  });
+const readRange = Effect.fn("ExternalSessionSource.readRange")(function* (
+  file: FileSystem.File,
+  start: number,
+  length: number,
+) {
+  yield* file.seek(BigInt(start), "start");
+  const buffer = new Uint8Array(length);
+  let filled = 0;
+  while (filled < length) {
+    const read = yield* file.read(buffer.subarray(filled));
+    if (read === 0) break;
+    filled += read;
+  }
+  return buffer.subarray(0, filled);
+});
 
 /**
  * Reads complete lines from `[from, min(size, from + maxBytes))`. When
@@ -368,39 +371,35 @@ export const readPrefix = (
     }),
   ).pipe(Effect.orElseSucceed(() => null));
 
-export const readText = (
-  path: string,
-): Effect.Effect<string | null, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
+export const readText = Effect.fn("ExternalSessionSource.readText")(
+  function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     return yield* fs.readFileString(path);
-  }).pipe(Effect.orElseSucceed(() => null));
+  },
+  Effect.orElseSucceed(() => null),
+);
 
-export const statMtimeMs = (
-  path: string,
-): Effect.Effect<number | null, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
+export const statMtimeMs = Effect.fn("ExternalSessionSource.statMtimeMs")(
+  function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     const info = yield* fs.stat(path);
     return Option.match(info.mtime, { onNone: () => 0, onSome: (date) => date.getTime() });
-  }).pipe(Effect.orElseSucceed(() => null));
+  },
+  Effect.orElseSucceed(() => null),
+);
 
 /** Size and mtime together, for a cache keyed on both; null when unreadable. */
-export const statSizeMtime = (
-  path: string,
-): Effect.Effect<
-  { readonly size: number; readonly mtimeMs: number } | null,
-  never,
-  FileSystem.FileSystem
-> =>
-  Effect.gen(function* () {
+export const statSizeMtime = Effect.fn("ExternalSessionSource.statSizeMtime")(
+  function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     const info = yield* fs.stat(path);
     return {
       size: Number(info.size),
       mtimeMs: Option.match(info.mtime, { onNone: () => 0, onSome: (date) => date.getTime() }),
     };
-  }).pipe(Effect.orElseSucceed(() => null));
+  },
+  Effect.orElseSucceed(() => null),
+);
 
 /** Whether a process with this pid exists; signal 0 checks without sending anything. */
 export const isProcessAlive = (pid: unknown): boolean => {
@@ -414,13 +413,13 @@ export const isProcessAlive = (pid: unknown): boolean => {
   }
 };
 
-export const listDirectory = (
-  path: string,
-): Effect.Effect<ReadonlyArray<string>, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
+export const listDirectory = Effect.fn("ExternalSessionSource.listDirectory")(
+  function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     return yield* fs.readDirectory(path);
-  }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  },
+  Effect.orElseSucceed((): ReadonlyArray<string> => []),
+);
 
 /** Expands a leading `~` or `~/` against the user's home directory. */
 export const expandHomePath = (input: string, home = NodeOS.homedir()): string => {

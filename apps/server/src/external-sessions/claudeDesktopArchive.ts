@@ -1,22 +1,13 @@
 /**
- * Claude desktop's own archive, mirrored read-only. The Claude app (its Code
- * tab) keeps one `local_<id>.json` per session under
- * `<Claude app data>/claude-code-sessions/<uuid>/<uuid>/`. Only `cliSessionId`,
- * `isArchived` and a short allowlist of session settings for the details card
- * (model, effort, permission mode, times, completed turns, CLI version,
- * whether Remote Control was used, and each claude.ai connector's id and
- * name) are kept from each, plus the file's
- * `local_<id>` name, which Claude's `claude://code/continue` link opens; the
- * rest of the record holds account and bridge identifiers, so it is dropped
- * right after parsing and never logged or sent. T3 never writes these files, so a session
- * archived there is unarchived there; deleting a session removes its records. Fork add-on; see
- * docs/internals/external-sessions.md.
- *
+ * Read-only mirror of Claude Desktop's `claude-code-sessions` archive and
+ * allowlisted session settings (drops account/bridge identifiers on parse).
  * @module external-sessions/claudeDesktopArchive
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins for Claude Desktop app data paths.
 import * as NodePath from "node:path";
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -39,6 +30,7 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 
 const claudeAppDataDir = (): string => {
   const home = NodeOS.homedir();
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- pure path helper resolving the host OS Claude app data directory.
   switch (process.platform) {
     case "darwin":
       return NodePath.join(home, "Library", "Application Support", "Claude");
@@ -160,8 +152,8 @@ export const make = Effect.gen(function* () {
   let current: Scan = { archived: new Map(), localIds: new Map(), metadata: new Map() };
   let scannedAt = Number.NEGATIVE_INFINITY;
 
-  const readRecord = (path: string): Effect.Effect<CachedFile | null> =>
-    Effect.gen(function* () {
+  const readRecord = Effect.fn("ClaudeDesktopArchive.readRecord")(
+    function* (path: string) {
       const info = yield* fileSystem.stat(path);
       if (info.type !== "File") return null;
       const mtimeMs = Option.match(info.mtime, { onNone: () => 0, onSome: (d) => d.getTime() });
@@ -172,7 +164,9 @@ export const make = Effect.gen(function* () {
           ? null
           : sessionRecord(yield* fileSystem.readFileString(path));
       return { mtimeMs, record };
-    }).pipe(Effect.orElseSucceed(() => null));
+    },
+    Effect.orElseSucceed(() => null),
+  );
 
   const scan = Effect.gen(function* () {
     const seen = new Set<string>();
@@ -209,12 +203,14 @@ export const make = Effect.gen(function* () {
     }
     for (const path of files.keys()) if (!seen.has(path)) files.delete(path);
     current = { archived, localIds, metadata };
-    scannedAt = Date.now();
+    scannedAt = yield* Clock.currentTimeMillis;
     return current;
   }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem));
 
   const latest = lock.withPermits(1)(
-    Effect.suspend(() => (Date.now() - scannedAt < RESCAN_MS ? Effect.succeed(current) : scan)),
+    Effect.flatMap(Clock.currentTimeMillis, (now) =>
+      now - scannedAt < RESCAN_MS ? Effect.succeed(current) : scan,
+    ),
   );
 
   const desktopArchive: ClaudeDesktopArchive = {

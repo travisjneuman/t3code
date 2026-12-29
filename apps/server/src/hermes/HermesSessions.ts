@@ -1,25 +1,12 @@
 /**
- * The Hermes Agent section's server side. `list` merges the sessions a Hermes
- * server holds with the T3 threads already bound to them; `continue` opens a
- * session as a thread in the Scratch project, its messages, reasoning, tool
- * calls and any cron report imported and its next turn resuming the same
- * Hermes session, and syncs what Hermes added since; `update` pins, unpins or
- * archives, `delete` deletes the session in Hermes and its T3 thread. The
- * dashboard proxy serves Settings › Providers › Hermes Agent and never
- * returns a secret's value; `t3Tools` gives Hermes's API server T3's thread
- * tools, or takes them away; `insights` reads any session's details card
- * without opening it. Fork add-on; see docs/user/hermes.md.
- *
+ * Server-side Hermes Agent session listing, continuation, archive/delete, dashboard
+ * proxy, T3 tools switch, and details-card insights. Fork add-on; see docs/user/hermes.md.
  * @module hermes/HermesSessions
  */
-import { createHash } from "node:crypto";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 fingerprint for the listing cache key.
+import * as NodeCrypto from "node:crypto";
 
-import {
-  CommandId,
-  EventId,
-  ProviderThreadId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import { CommandId, EventId, ProviderThreadId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2AppThread,
@@ -246,6 +233,8 @@ interface T3ToolsRestore {
   readonly disabledToolsets?: unknown;
 }
 
+const serializeT3ToolsRestore = (restore: T3ToolsRestore): string => JSON.stringify(restore);
+
 const parseT3ToolsRestore = (text: string): T3ToolsRestore | undefined => {
   if (text === "") return undefined;
   try {
@@ -312,11 +301,9 @@ const make = Effect.gen(function* () {
     if (instance === undefined || instance.driver !== HERMES_DRIVER) {
       return yield* new HermesSessionsError({ message: "That is not a Hermes Agent provider." });
     }
-    return yield* Option.match(decodeHermesSettings(instance.config ?? {}), {
-      onNone: () =>
-        Effect.fail(new HermesSessionsError({ message: "The Hermes Agent settings are invalid." })),
-      onSome: Effect.succeed,
-    });
+    return yield* Effect.fromOption(decodeHermesSettings(instance.config ?? {})).pipe(
+      Effect.mapError(failed("The Hermes Agent settings are invalid.")),
+    );
   });
 
   const connectionOf = (instanceId: ProviderInstanceId) =>
@@ -371,17 +358,8 @@ const make = Effect.gen(function* () {
     );
 
   /**
-   * Hermes's own subagents (`delegate_task` runs), each with the listed row it
-   * belongs under. A subagent's parent is usually a middle compression segment
-   * of a long conversation, and Hermes lists that conversation under its newest
-   * segment, so the walk climbs `parent_session_id` until it meets a listed id
-   * or a listed row's chain root. One with no listed ancestor is dropped.
-   * It is a second walk because `include_children` also turns off that
-   * newest-segment projection, and bound threads key on the projected ids.
-   *
-   * The child listing is ordered like the top-level one, a compression segment
-   * at its chain's newest activity, so it stops at the first row older than
-   * `floor` that is not a segment: every row after it is older too.
+   * Maps Hermes subagents (`delegate_task`) to their listed ancestor by climbing
+   * `parent_session_id` across compression segments; stops once rows pass `floor`.
    */
   const subagentsUnder = Effect.fn("HermesSessions.subagentsUnder")(function* (
     connection: HermesApi.HermesConnection,
@@ -505,12 +483,8 @@ const make = Effect.gen(function* () {
     return { sessions: [...byId.values()], subagents, hasMore };
   });
 
-  // Each sidebar, window focus and Hermes thread status change asks for the
-  // list, and every client asks on its own. Asks for the same listing while
-  // one is in flight share it, and a finished one serves for a few seconds.
-  // The key carries the instance's bound threads and their latest run, so a
-  // T3 turn starting or ending on this instance always reads Hermes afresh
-  // while other instances keep their entry. Failures are not kept.
+  // Share in-flight list requests and serve finished ones briefly; the key includes
+  // bound thread run states so T3 turns starting/ending invalidate only that instance.
   const listings = yield* Cache.makeWith(
     (key: string) => {
       const [instanceId = "", extra = "0"] = key.split("\u0000");
@@ -531,7 +505,7 @@ const make = Effect.gen(function* () {
       .map(([sessionId, thread]) => `${sessionId}:${thread.archived}:${thread.lastRun ?? ""}`)
       .sort()
       .join("\n");
-    const fingerprint = createHash("sha256").update(threads).digest("base64url");
+    const fingerprint = NodeCrypto.createHash("sha256").update(threads).digest("base64url");
     return [input.instanceId, input.extra, apiUrl, fingerprint].join("\u0000");
   };
 
@@ -597,22 +571,23 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const unarchiveThread = (threadId: ThreadId) =>
-    Effect.gen(function* () {
-      const records = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
-      if (Option.isNone(records) || records.value.thread.archivedAt === null) return;
-      yield* orchestrator
-        .dispatch({ type: "thread.unarchive", commandId: yield* commandId("unarchive"), threadId })
-        .pipe(Effect.mapError(failed("Could not unarchive the thread.")));
-    });
+  const unarchiveThread = Effect.fn("HermesSessions.unarchiveThread")(function* (
+    threadId: ThreadId,
+  ) {
+    const records = yield* Effect.option(orchestrator.getThreadRecords(threadId, []));
+    if (Option.isNone(records) || records.value.thread.archivedAt === null) return;
+    yield* orchestrator
+      .dispatch({ type: "thread.unarchive", commandId: yield* commandId("unarchive"), threadId })
+      .pipe(Effect.mapError(failed("Could not unarchive the thread.")));
+  });
 
   /**
    * A cron run's delivered report, as Hermes saved it beside the job: the
    * earliest output doc from this run, before the job's next run. Best effort;
    * a session that is not a cron run, or a dashboard T3 cannot read, has none.
    */
-  const cronReportOf = (settings: HermesSettings, session: HermesApi.HermesSession) =>
-    Effect.gen(function* () {
+  const cronReportOf = Effect.fn("HermesSessions.cronReportOf")(
+    function* (settings: HermesSettings, session: HermesApi.HermesSession) {
       const cron = session.source === "cron" ? cronSessionOf(session.id) : undefined;
       if (cron === undefined || !settings.dashboardUrl) return NO_ENTRIES;
       const dashboard = HermesApi.dashboardConnectionOf(settings);
@@ -651,11 +626,11 @@ const make = Effect.gen(function* () {
         { kind: "message", key: `cron-report:${stem}`, atMs, role: "assistant", text: report },
       ];
       return entries;
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Hermes cron report unavailable", error).pipe(Effect.as(NO_ENTRIES)),
-      ),
-    );
+    },
+    Effect.catch((error) =>
+      Effect.logWarning("Hermes cron report unavailable", error).pipe(Effect.as(NO_ENTRIES)),
+    ),
+  );
 
   /** Everything the session holds, oldest first. */
   const entriesOf = Effect.fn("HermesSessions.entriesOf")(function* (
@@ -883,22 +858,22 @@ const make = Effect.gen(function* () {
    * failed. The replacement took over its provider thread, so only its
    * `import:` id still names it. A copy continued in T3 stays.
    */
-  const dropLegacyCopy = (instanceId: ProviderInstanceId, sessionId: string) =>
-    Effect.gen(function* () {
-      const threadId = ThreadId.make(`import:${instanceId}:${sessionId}`);
-      const records = yield* Effect.option(
-        orchestrator.getThreadRecords(threadId, ["runs", "turnItems"]),
-      );
-      if (Option.isNone(records)) return;
-      const { thread, runs, turnItems } = records.value;
-      if (thread.deletedAt !== null || runs.length > 0) return;
-      if (!turnItems.some((item) => item.id.startsWith(LEGACY_IMPORT_PREFIX))) return;
-      yield* orchestrator
-        .dispatch({ type: "thread.delete", commandId: yield* commandId("replace"), threadId })
-        .pipe(
-          Effect.mapError(failed("Opened the full session, but the old thread is still there.")),
-        );
-    });
+  const dropLegacyCopy = Effect.fn("HermesSessions.dropLegacyCopy")(function* (
+    instanceId: ProviderInstanceId,
+    sessionId: string,
+  ) {
+    const threadId = ThreadId.make(`import:${instanceId}:${sessionId}`);
+    const records = yield* Effect.option(
+      orchestrator.getThreadRecords(threadId, ["runs", "turnItems"]),
+    );
+    if (Option.isNone(records)) return;
+    const { thread, runs, turnItems } = records.value;
+    if (thread.deletedAt !== null || runs.length > 0) return;
+    if (!turnItems.some((item) => item.id.startsWith(LEGACY_IMPORT_PREFIX))) return;
+    yield* orchestrator
+      .dispatch({ type: "thread.delete", commandId: yield* commandId("replace"), threadId })
+      .pipe(Effect.mapError(failed("Opened the full session, but the old thread is still there.")));
+  });
 
   const openSession: HermesSessions["Service"]["continueSession"] = Effect.fn(
     "HermesSessions.continueSession",
@@ -1042,7 +1017,7 @@ const make = Effect.gen(function* () {
               id: session.id,
               title: session.title || "Untitled session",
               threadId: thread?.threadId ?? null,
-              archivedAt: new Date().toISOString(),
+              archivedAt: DateTime.formatIso(yield* DateTime.now),
             });
             if (thread !== undefined && !thread.archived) {
               yield* orchestrator
@@ -1213,13 +1188,8 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * Turns T3 tools on or off for one Hermes instance. On mints the instance's
-   * bridge key, pins every other platform to no MCP servers, adds the `t3-code`
-   * server limited to T3's thread tools, and restarts the gateway; off puts
-   * back what on changed. The restore snapshot is saved before Hermes is
-   * touched, so a half-finished switch can always be turned off. The restart
-   * is best effort: Hermes reloads config.yaml and .env on its own, and its
-   * dashboard can't spawn a restart on some Windows hosts.
+   * Toggles T3 tools for a Hermes instance by minting/removing the bridge key,
+   * isolating non-API platforms to `no_mcp`, and persisting a restore snapshot first.
    */
   const t3Tools: HermesSessions["Service"]["t3Tools"] = Effect.fn("HermesSessions.t3Tools")(
     function* (input) {
@@ -1229,7 +1199,7 @@ const make = Effect.gen(function* () {
         HermesApi.dashboardRequest(connection, method, path, body).pipe(
           Effect.catchIf(
             (error) => missingIsFine && error.status === 404,
-            () => Effect.succeed(undefined),
+            () => Effect.undefined,
           ),
           Effect.mapError(fromApi),
         );
@@ -1313,7 +1283,7 @@ const make = Effect.gen(function* () {
       // A second "on" keeps the first snapshot, never T3's own earlier writes.
       const restore =
         config.t3ToolsRestore ||
-        JSON.stringify({
+        serializeT3ToolsRestore({
           platforms: Object.fromEntries(
             Object.keys(NON_API_PLATFORMS).map((platform) => [
               platform,
@@ -1321,7 +1291,7 @@ const make = Effect.gen(function* () {
             ]),
           ),
           ...(discordWasDefault ? { disabledToolsets: agent.disabled_toolsets ?? null } : {}),
-        } satisfies T3ToolsRestore);
+        });
       const key = yield* crypto.randomBytes(32).pipe(
         Effect.map((bytes) => Buffer.from(bytes).toString("base64url")),
         Effect.mapError(failed("Could not create the T3 tools key.")),

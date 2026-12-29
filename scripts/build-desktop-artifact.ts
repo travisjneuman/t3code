@@ -4283,6 +4283,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       });
     }
   }
+  if (options.platform === "mac") yield* Fork.verifyCliExecutableImports(distDirs.serverDist); // Fork add-on(upstream-sync)
 
   if (!(yield* fs.exists(bundledClientEntry))) {
     return yield* new MissingDesktopBuildInputError({

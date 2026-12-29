@@ -6,11 +6,11 @@
  * @module external-sessions/piInsights
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- module-level constant path for Pi's models store.
 import * as NodePath from "node:path";
 
 import { tokenCount, totalTokens } from "@t3tools/provider-core/server/usage";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
 
 import {
   addModelUsage,
@@ -32,9 +32,6 @@ import {
   statMtimeMs,
   timestampMs,
 } from "./ExternalSessionSource.ts";
-
-// ---------------------------------------------------------------------------
-// Context windows.
 
 const MODELS_STORE = NodePath.join(NodeOS.homedir(), ".pi", "agent", "models-store.json");
 let windows: { readonly mtimeMs: number; readonly byModel: Map<string, number> } | null = null;
@@ -63,24 +60,20 @@ const parseWindows = (store: Record<string, unknown> | null): Map<string, number
 };
 
 /** The context window Pi's catalog lists for a provider's model, or null. */
-export const piContextWindow = (
+export const piContextWindow = Effect.fn("PiInsights.piContextWindow")(function* (
   provider: string | null,
   model: string | null,
-): Effect.Effect<number | null, never, FileSystem.FileSystem> =>
-  Effect.gen(function* () {
-    if (provider === null || model === null) return null;
-    const mtimeMs = yield* statMtimeMs(MODELS_STORE);
-    if (mtimeMs === null) return null;
-    if (windows?.mtimeMs !== mtimeMs) {
-      const text = yield* readText(MODELS_STORE);
-      if (text === null) return null;
-      windows = { mtimeMs, byModel: parseWindows(parseJsonObject(text)) };
-    }
-    return windows.byModel.get(modelKey(provider, model)) ?? null;
-  });
-
-// ---------------------------------------------------------------------------
-// Session files.
+) {
+  if (provider === null || model === null) return null;
+  const mtimeMs = yield* statMtimeMs(MODELS_STORE);
+  if (mtimeMs === null) return null;
+  if (windows?.mtimeMs !== mtimeMs) {
+    const text = yield* readText(MODELS_STORE);
+    if (text === null) return null;
+    windows = { mtimeMs, byModel: parseWindows(parseJsonObject(text)) };
+  }
+  return windows.byModel.get(modelKey(provider, model)) ?? null;
+});
 
 interface PiCounts {
   readonly buckets: Map<string, ExternalSessionModelUsage>;

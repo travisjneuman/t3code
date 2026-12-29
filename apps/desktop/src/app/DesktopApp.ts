@@ -48,6 +48,7 @@ import * as DesktopWslBackend from "../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as SshTunnel from "@t3tools/ssh/tunnel"; // Fork add-on(serve-efficiency)
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
 
@@ -498,7 +499,13 @@ const scopedProgram = Effect.scoped(
 
     yield* Effect.addFinalizer(() =>
       // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
-      stopAllPoolInstances().pipe(
+      Effect.all(
+        [
+          stopAllPoolInstances(),
+          SshTunnel.terminateLocalTunnelProcesses(), // Fork add-on(serve-efficiency)
+        ],
+        { concurrency: "unbounded", discard: true },
+      ).pipe(
         Effect.andThen(serverExposure.disableRetiredTailscaleServe),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),

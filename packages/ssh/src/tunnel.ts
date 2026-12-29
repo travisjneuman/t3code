@@ -70,6 +70,7 @@ const SSH_READY_PROBE_TIMEOUT_MS = 1_000;
 // Probes through the forward pay several link round trips, about 4s at a 1s RTT.
 const SSH_TUNNEL_READY_PROBE_TIMEOUT_MS = 5_000;
 const TUNNEL_SHUTDOWN_TIMEOUT_MS = 2_000;
+const activeLocalTunnelProcesses = new Set<ChildProcessSpawner.ChildProcessHandle>(); // Fork add-on(serve-efficiency)
 const TUNNEL_STDERR_TAIL_CHARS = 16_384;
 const REMOTE_READY_TIMEOUT_MS = 60_000;
 const REMOTE_MIGRATION_GRACE_MS = 120_000;
@@ -206,6 +207,8 @@ export interface SshEnvironmentManagerShape {
   ) => Effect.Effect<void, SshEnvironmentEffectError, SshEnvironmentEffectContext>;
   /** Closes every tunnel, as the manager's scope finalizer does. */
   readonly closeAllTunnels: Effect.Effect<void>;
+  /** Terminates only local ssh tunnel child processes on shutdown without touching remote servers. */
+  readonly terminateLocalTunnelProcesses: (timeoutMs?: number) => Effect.Effect<void>; // Fork add-on(serve-efficiency)
   /**
    * After a system sleep, an open tunnel's ssh may hold a dead connection it has not noticed
    * yet. Until each open tunnel answers a probe again, one that does not is replaced.
@@ -1956,6 +1959,14 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
     process: child,
     scope,
   };
+  // Fork add-on(serve-efficiency): track local tunnel child processes for fast shutdown teardown.
+  activeLocalTunnelProcesses.add(child);
+  yield* Scope.addFinalizer(
+    scope,
+    Effect.sync(() => {
+      activeLocalTunnelProcesses.delete(child);
+    }),
+  );
   // Readiness cancels the exit waiter, but diagnostics must drain until the tunnel closes.
   let stderrTail = "";
   const stderrDrain = yield* child.stderr.pipe(
@@ -2082,6 +2093,34 @@ const startSshTunnel = Effect.fn("ssh/tunnel.startSshTunnel")(function* (input: 
   return tunnelEntry;
 });
 
+const terminateTunnelProcessList = (
+  processes: ReadonlyArray<ChildProcessSpawner.ChildProcessHandle>,
+  timeoutMs = TUNNEL_SHUTDOWN_TIMEOUT_MS,
+): Effect.Effect<void> =>
+  Effect.forEach(
+    processes,
+    (child) =>
+      child
+        .kill({
+          killSignal: "SIGTERM",
+          forceKillAfter: timeoutMs,
+        })
+        .pipe(Effect.ignore),
+    { concurrency: "unbounded", discard: true },
+  );
+
+/**
+ * Sends SIGTERM (then SIGKILL after timeoutMs) to only the local ssh tunnel
+ * child processes tracked by this process; never calls closeAllTunnels and
+ * never stops remote servers. Fork add-on(serve-efficiency).
+ */
+export const terminateLocalTunnelProcesses = (
+  timeoutMs = TUNNEL_SHUTDOWN_TIMEOUT_MS,
+): Effect.Effect<void> =>
+  Effect.sync(() => [...activeLocalTunnelProcesses]).pipe(
+    Effect.flatMap((processes) => terminateTunnelProcessList(processes, timeoutMs)),
+  );
+
 const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.make")(function* (
   options: SshEnvironmentManagerOptions = {},
 ): Effect.fn.Return<SshEnvironmentManagerShape, never, Scope.Scope> {
@@ -2157,6 +2196,14 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     ),
     Effect.ignore,
   );
+
+  // Fork add-on(serve-efficiency): terminate only local ssh child processes, never remote servers.
+  const terminateManagerLocalTunnelProcesses = (
+    timeoutMs = TUNNEL_SHUTDOWN_TIMEOUT_MS,
+  ): Effect.Effect<void> =>
+    Effect.sync(() => [...tunnels.values()].map((entry) => entry.process)).pipe(
+      Effect.flatMap((processes) => terminateTunnelProcessList(processes, timeoutMs)),
+    );
 
   yield* Scope.addFinalizer(managerScope, closeAllTunnels);
 
@@ -2648,6 +2695,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     finishTunnelClaim,
     disconnectEnvironment,
     closeAllTunnels,
+    terminateLocalTunnelProcesses: terminateManagerLocalTunnelProcesses, // Fork add-on(serve-efficiency)
     markTunnelsUnverified,
   });
 });

@@ -145,9 +145,6 @@ import {
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { newThreadOnBranch } from "../hooks/useThreadActionMenu";
-import { useScratchThreadClick } from "../fork-sidebar/useScratchThreadClick"; // Fork add-on(no-project-start): scratch-thread action.
-import { startInDefaultProject } from "../default-project/defaultProject"; // Fork add-on(default-project)
-import { isBulkThreadMenuId, useBulkThreadMenu } from "../fork-sidebar/useBulkThreadMenu"; // Fork add-on(multi-select-menu)
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
@@ -288,17 +285,22 @@ import {
   useComposerDraftStore,
   usePromotingDraftThreadKeys,
 } from "../composerDraftStore";
-import { ExternalSessionsSidebarSection } from "../external-sessions/ExternalSessionsSidebarSection"; // Fork add-on(other-agents): read-only sessions from agents running outside T3.
-import { HermesSidebarSection } from "../hermes/HermesSidebarSection"; // Fork add-on(hermes)
-import { isHermesThread } from "../hermes/hermesSessions"; // Fork add-on(hermes)
 import { SessionSearchResults } from "../session-search/SessionSearchResults"; // Fork add-on(session-search)
-/* Fork add-on(core) */ import {
-  forkSidebarThreadMenuBuilder, // Fork add-on(core)
-  isForkThreadMenuId, // Fork add-on(core)
-  runForkThreadMenuItem, // Fork add-on(core)
+import {
+  forkSidebarThreadMenuBuilder,
+  isForkThreadMenuId,
+  runForkThreadMenuItem,
 } from "../forkThreadMenu"; // Fork add-on(core)
 import "../sidebar-compact/threadCardLayout.css"; // Fork add-on(compact-cards)
 import { AGENT_LINE_ICON_CLASS, AGENT_MORE_BUTTON_CLASS } from "../sidebar-compact/agentLines"; // Fork add-on(compact-cards)
+import {
+  filterNonHermesThreads, // Fork add-on(hermes)
+  ForkSidebarSections, // Fork add-on(hermes, other-agents)
+  isBulkThreadMenuId, // Fork add-on(multi-select-menu)
+  type SidebarProviderEntriesByEnvironment, // Fork add-on(hermes)
+  useForkBulkThreadMenu, // Fork add-on(multi-select-menu)
+  useForkSidebarNewThread, // Fork add-on(default-project, no-project-start)
+} from "../sidebar-compact/ForkSidebarExtensions"; // Fork add-on(core)
 import { useComposerHandleContext } from "../composerHandleContext";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
@@ -462,10 +464,7 @@ interface SidebarRenamingRow {
 
 interface SidebarThreadPartitionInput {
   readonly threads: readonly EnvironmentThreadShell[];
-  readonly providerEntriesByEnvironment: /* Fork add-on(hermes) */ ReadonlyMap<
-    string, // Fork add-on(hermes)
-    ReadonlyMap<string, SidebarProviderEntry> // Fork add-on(hermes)
-  >; // Fork add-on(hermes): Hermes provider classification.
+  readonly providerEntriesByEnvironment: SidebarProviderEntriesByEnvironment; // Fork add-on(hermes)
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   /** Tasks linked environments run for a listed thread; they show under it. */
   readonly delegatedUnderParent: ReadonlySet<string>;
@@ -559,10 +558,7 @@ function routeThreadOnly(
 
 // Separate hooks cache maps independently of later Sidebar hooks and preserve dnd-kit inputs.
 function useSidebarThreads(input: {
-  readonly providerEntriesByEnvironment: /* Fork add-on(hermes) */ ReadonlyMap<
-    string, // Fork add-on(hermes)
-    ReadonlyMap<string, SidebarProviderEntry> // Fork add-on(hermes)
-  >; // Fork add-on(hermes): Hermes provider classification.
+  readonly providerEntriesByEnvironment: SidebarProviderEntriesByEnvironment; // Fork add-on(hermes)
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly serverConfigs: ReadonlySet<EnvironmentId>;
@@ -794,14 +790,10 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
     sortActiveBySend,
   } = input;
   const preciseNow = new Date().toISOString();
-  const listedThreads = threads // Fork add-on(hermes)
-    /* Fork add-on(hermes) */ .filter(
-      (thread) => !isHermesThread(thread, input.providerEntriesByEnvironment), // Fork add-on(hermes)
-    ); // Fork add-on(hermes): Hermes threads live in their own section.
   const inboxObservation = inboxReturns.observe(workingShelfEnabled ? threads : null);
   // Availability gates dragging only; sorting stays consistent across clients.
   const partition = partitionThreadList({
-    threads: listedThreads, // Fork add-on(hermes)
+    threads: filterNonHermesThreads(threads, input.providerEntriesByEnvironment), // Fork add-on(hermes)
     now: preciseNow,
     scopedProjectKeys,
     delegatedUnderParent,
@@ -1152,14 +1144,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const startScratchThreadOnClick /* Fork add-on(no-project-start) */ = useScratchThreadClick(
-    newThreadContext.activeThread?.environmentId ?? // Fork add-on(no-project-start)
-      newThreadContext.activeDraftThread?.environmentId ?? // Fork add-on(no-project-start)
-      primaryEnvironmentId, // Fork add-on(no-project-start)
-    (/* Fork add-on(no-project-start) */) => {
-      if (isMobile) setOpenMobile(false); // Fork add-on(no-project-start)
-    }, // Fork add-on(no-project-start)
-  ); // Fork add-on(no-project-start): scratch-thread action.
+  const handleForkNewThread = useForkSidebarNewThread({
+    projectGroups,
+    newThreadContext,
+    primaryEnvironmentId,
+    isMobile,
+    setOpenMobile,
+  }); // Fork add-on(default-project, no-project-start)
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
   const rangeSelectTo = useThreadSelectionStore((s) => s.rangeSelectTo);
@@ -1198,7 +1189,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const connectedEnvironmentIds = useConnectedEnvironmentIds().filter(
     (id) => !excludedEnvironmentIds.has(id),
   );
-  const bulkThreadMenu = useBulkThreadMenu(); // Fork add-on(multi-select-menu)
+  const bulkThreadMenu = useForkBulkThreadMenu(joinMenuGroups); // Fork add-on(multi-select-menu)
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1783,11 +1774,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
-  const forkSubagents /* Fork add-on(subagent-tree) */ = useSidebarSubagents({
-    threads, // Fork add-on(subagent-tree)
-    activeThreadKey: routeThreadKey, // Fork add-on(subagent-tree)
-    providerEntriesByEnvironment, // Fork add-on(subagent-tree)
-    onOpen: navigateToThread, // Fork add-on(subagent-tree)
+  const forkSubagents = useSidebarSubagents({
+    threads,
+    activeThreadKey: routeThreadKey,
+    providerEntriesByEnvironment,
+    onOpen: navigateToThread,
   }); // Fork add-on(subagent-tree)
 
   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
@@ -3188,108 +3179,95 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         selectedThreads[0]!.environmentId,
         messages,
       );
-      // Fork add-on(multi-select-menu)
       const forkBulk = bulkThreadMenu({
         threads: selectedThreads,
         settledKeys: settledThreadKeysRef.current,
         snoozedKeys: snoozedThreadKeysRef.current,
-        isConfigLoaded: (environmentId) => serverConfigs.has(environmentId),
-        projectGroupOf: (thread) =>
-          projectGroupsRef.current.find((group) =>
-            group.memberProjectRefs.some(
-              (projectRef) =>
-                projectRef.environmentId === thread.environmentId &&
-                projectRef.projectId === thread.projectId,
-            ),
-          ) ?? null,
+        serverConfigs,
+        projectGroups: projectGroupsRef.current,
         projectScopeKeys,
         setProjectScopeKeys,
         openProjectSettings,
-        workspacePathOf: (thread) =>
-          thread.worktreePath ??
-          projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
-          null,
-      });
+        projectByKey,
+      }); // Fork add-on(multi-select-menu)
+      const joinMenuGroups = forkBulk.joinMenuGroups; // Fork add-on(multi-select-menu)
       const groups = joinableGroups(selectedThreads);
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
-          /* Fork add-on(multi-select-menu) */ forkBulk.withItems(
-            joinMenuGroups([
-              [
-                ...(unpinMenuItem
-                  ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
-                  : []),
-                ...(canSnoozeSelection
-                  ? [
-                      {
-                        id: "snooze",
-                        label: gt`Snooze (${{ count }})`,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                        children: [
-                          ...snoozePresets.map((preset) => ({
-                            id: `snooze:${preset.id}`,
-                            label: preset.label,
-                            detail: preset.whenLabel,
-                            disabled: !canOperateThreads(selectedThreads, true),
-                          })),
-                          {
-                            id: "snooze:custom",
-                            label: gt`Custom…`,
-                            separatorBefore: snoozePresets.length > 0,
-                            disabled: !canOperateThreads(selectedThreads, true),
-                          },
-                        ],
-                      },
-                    ]
-                  : []),
-                {
-                  id: "settle",
-                  label: gt`Settle (${{ count: settlingThreads.length }})`,
-                  disabled:
-                    settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
-                },
-                ...(markUnreadThreads.length > 0
-                  ? [
-                      {
-                        id: "mark-unread",
-                        label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
-                      },
-                    ]
-                  : []),
-              ],
-              [
-                ...(titleRegenerationMenuItem
-                  ? [
-                      {
-                        ...titleRegenerationMenuItem,
-                        disabled:
-                          titleRegenerationMenuItem.disabled ||
-                          !canOperateThreads(regeneratableTitleThreads),
-                      },
-                    ]
-                  : []),
-                ...(groups
-                  ? buildGroupMenuItems(
-                      {
-                        grouped: selectedThreads.some((thread) => thread.group),
-                        groups,
-                        disabled: !canOperateThreads(selectedThreads),
-                      },
-                      messages,
-                    )
-                  : []),
-              ],
-              [
-                {
-                  id: "delete",
-                  label: gt`Delete (${{ count }})`,
-                  destructive: true,
-                  disabled: !canOperateThreads(selectedThreads),
-                },
-              ],
-            ]),
-          ), // Fork add-on(multi-select-menu)
+          joinMenuGroups([
+            [
+              ...(unpinMenuItem
+                ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
+                : []),
+              ...(canSnoozeSelection
+                ? [
+                    {
+                      id: "snooze",
+                      label: gt`Snooze (${{ count }})`,
+                      disabled: !canOperateThreads(selectedThreads, true),
+                      children: [
+                        ...snoozePresets.map((preset) => ({
+                          id: `snooze:${preset.id}`,
+                          label: preset.label,
+                          detail: preset.whenLabel,
+                          disabled: !canOperateThreads(selectedThreads, true),
+                        })),
+                        {
+                          id: "snooze:custom",
+                          label: gt`Custom…`,
+                          separatorBefore: snoozePresets.length > 0,
+                          disabled: !canOperateThreads(selectedThreads, true),
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+              {
+                id: "settle",
+                label: gt`Settle (${{ count: settlingThreads.length }})`,
+                disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
+              },
+              ...(markUnreadThreads.length > 0
+                ? [
+                    {
+                      id: "mark-unread",
+                      label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
+                    },
+                  ]
+                : []),
+            ],
+            [
+              ...(titleRegenerationMenuItem
+                ? [
+                    {
+                      ...titleRegenerationMenuItem,
+                      disabled:
+                        titleRegenerationMenuItem.disabled ||
+                        !canOperateThreads(regeneratableTitleThreads),
+                    },
+                  ]
+                : []),
+              ...(groups
+                ? buildGroupMenuItems(
+                    {
+                      grouped: selectedThreads.some((thread) => thread.group),
+                      groups,
+                      disabled: !canOperateThreads(selectedThreads),
+                    },
+                    messages,
+                  )
+                : []),
+            ],
+            [
+              {
+                id: "delete",
+                label: gt`Delete (${{ count }})`,
+                destructive: true,
+                disabled: !canOperateThreads(selectedThreads),
+              },
+            ],
+          ]),
           position,
           source,
         ),
@@ -3871,12 +3849,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups.length,
   );
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
-    // Fork add-on(default-project): a plain click starts in the chosen default project.
-    if (startInDefaultProject(projectGroups, newThreadContext, primaryEnvironmentId, event)) {
-      if (isMobile) setOpenMobile(false); // Fork add-on(default-project)
-      return; // Fork add-on(default-project)
-    } // Fork add-on(default-project)
-    if (startScratchThreadOnClick(event)) return; // Fork add-on(no-project-start): plain click starts in No project; Shift keeps the current project.
+    if (handleForkNewThread(event)) return; // Fork add-on(default-project, no-project-start)
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       scopedProjectGroups:
@@ -4614,17 +4587,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           // A failed page was already counted when it was first asked for.
                           if (!olderSettledFailed) showMoreSettled();
                         }}
-                        className={cn(
-                          // Fork add-on(compact-cards)
-                          REVEAL_ROW_CLASS_NAME,
-                          AGENT_MORE_BUTTON_CLASS, // Fork add-on(compact-cards)
-                        )} // Fork add-on(compact-cards)
+                        className={cn(REVEAL_ROW_CLASS_NAME, AGENT_MORE_BUTTON_CLASS)} // Fork add-on(compact-cards)
                       >
                         {/* Plus means "add", so revealing more uses a chevron. */}
-                        <ChevronDownIcon
-                          aria-hidden
-                          className={AGENT_LINE_ICON_CLASS} /* Fork add-on(compact-cards) */
-                        />
+                        <ChevronDownIcon aria-hidden className={AGENT_LINE_ICON_CLASS} />{" "}
+                        {/* Fork add-on(compact-cards) */}
                         {olderSettledShelf.loading
                           ? gt`Loading`
                           : olderSettledFailed
@@ -4648,12 +4615,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </SidebarSortableContext>
             </DndContext>
           ) : null}
-          {!isSearchingThreads ? <HermesSidebarSection /> : null /* Fork add-on(hermes) */}
-          {
-            !isSearchingThreads ? (
-              <ExternalSessionsSidebarSection />
-            ) : null /* Fork add-on(other-agents) */
-          }
+          <ForkSidebarSections hidden={isSearchingThreads} />{" "}
+          {/* Fork add-on(hermes, other-agents) */}
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter isElectron={isElectron} />

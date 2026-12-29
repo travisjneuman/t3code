@@ -1,22 +1,15 @@
 /**
- * The context window an external Claude Code session measures usage against,
- * resolved the way the CLI resolves it: the `autoCompactWindow` setting (or
- * `CLAUDE_CODE_AUTO_COMPACT_WINDOW`) capped at the model's window, else the
- * model's window from T3's Claude catalog. The auto-compact threshold and
- * buffer follow the CLI's own arithmetic (Claude Code 2.1.30x): the threshold
- * sits `min(max output, 20k) + 13k` below the window, or lower at
- * `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` percent of the window less the output
- * reserve. Only the two auto-compact keys and that one `env` entry are kept
- * from each settings file. Fork add-on: session details.
- *
+ * Resolves a Claude Code session's effective context window and auto-compact
+ * threshold from settings files, env overrides, and the bundled Claude catalog.
  * @module external-sessions/claudeContextWindow
  */
 import * as NodeOS from "node:os";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous path joins for Claude settings paths.
 import * as NodePath from "node:path";
 
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
 
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -72,7 +65,14 @@ const compactPercent = (value: unknown): number | null => {
 const isTruthyEnv = (value: string | undefined) =>
   value !== undefined && /^(1|true|yes|on)$/i.test(value.trim());
 
+const readAutoCompactEnv = () => ({
+  window: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
+  pctOverride: process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE,
+  disabled: process.env.DISABLE_AUTO_COMPACT,
+});
+
 const managedSettingsPath = (): string => {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- pure path helper reading the host OS platform.
   switch (process.platform) {
     case "darwin":
       return "/Library/Application Support/ClaudeCode/managed-settings.json";
@@ -104,72 +104,68 @@ export const makeClaudeContextWindow = () => {
   >();
 
   // Re-stats a file at most every few seconds; re-parses it only when its mtime moves.
-  const readSettings = (
-    path: string,
-  ): Effect.Effect<AutoCompactSettings, never, FileSystem.FileSystem> =>
-    Effect.gen(function* () {
-      const now = Date.now();
-      const known = files.get(path);
-      if (known !== undefined && now - known.checkedAtMs < RESTAT_MS) return known.settings;
-      const mtimeMs = yield* statMtimeMs(path);
-      let settings = NO_SETTINGS;
-      if (mtimeMs !== null && known?.mtimeMs === mtimeMs) settings = known.settings;
-      else if (mtimeMs !== null) {
-        const record = parseJsonObject(((yield* readText(path)) ?? "").trim());
-        const enabled: unknown = record?.autoCompactEnabled;
-        settings = {
-          window: windowTokens(record?.autoCompactWindow),
-          enabled: typeof enabled === "boolean" ? enabled : null,
-          percent: compactPercent(asRecord(record?.env)?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE),
-        };
-      }
-      if (known === undefined && files.size >= MAX_CACHED_FILES) files.clear();
-      files.set(path, { checkedAtMs: now, mtimeMs, settings });
-      return settings;
-    });
+  const readSettings = Effect.fn("ClaudeContextWindow.readSettings")(function* (path: string) {
+    const now = yield* Clock.currentTimeMillis;
+    const known = files.get(path);
+    if (known !== undefined && now - known.checkedAtMs < RESTAT_MS) return known.settings;
+    const mtimeMs = yield* statMtimeMs(path);
+    let settings = NO_SETTINGS;
+    if (mtimeMs !== null && known?.mtimeMs === mtimeMs) settings = known.settings;
+    else if (mtimeMs !== null) {
+      const record = parseJsonObject(((yield* readText(path)) ?? "").trim());
+      const enabled: unknown = record?.autoCompactEnabled;
+      settings = {
+        window: windowTokens(record?.autoCompactWindow),
+        enabled: typeof enabled === "boolean" ? enabled : null,
+        percent: compactPercent(asRecord(record?.env)?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE),
+      };
+    }
+    if (known === undefined && files.size >= MAX_CACHED_FILES) files.clear();
+    files.set(path, { checkedAtMs: now, mtimeMs, settings });
+    return settings;
+  });
 
   /**
    * The session's window, or null when neither a setting nor the catalog
    * knows it. `cwd` adds the project's own settings files.
    */
-  const resolve = (
+  const resolve = Effect.fn("ClaudeContextWindow.resolve")(function* (
     model: string | null,
     cwd: string | null,
-  ): Effect.Effect<ClaudeContextWindow | null, never, FileSystem.FileSystem> =>
-    Effect.gen(function* () {
-      // Highest precedence first, as the CLI merges them.
-      const paths = [managedSettingsPath()];
-      if (cwd !== null) {
-        paths.push(NodePath.join(cwd, ".claude", "settings.local.json"));
-        paths.push(NodePath.join(cwd, ".claude", "settings.json"));
-      }
-      paths.push(userSettings);
-      let setWindow = windowTokens(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
-      let enabled: boolean | null = null;
-      let percent = compactPercent(process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE);
-      for (const path of paths) {
-        const settings = yield* readSettings(path);
-        setWindow ??= settings.window;
-        enabled ??= settings.enabled;
-        percent ??= settings.percent;
-      }
-      const max = modelWindow(model);
-      const window = setWindow === null ? max : Math.min(setWindow, max ?? setWindow);
-      if (window === null) return null;
-      const autoCompactEnabled =
-        enabled !== false && !isTruthyEnv(process.env.DISABLE_AUTO_COMPACT);
-      let threshold =
-        autoCompactEnabled && window > AUTO_COMPACT_BUFFER_TOKENS
-          ? window - AUTO_COMPACT_BUFFER_TOKENS
-          : null;
-      if (threshold !== null && percent !== null) {
-        threshold = Math.min(
-          threshold,
-          Math.floor((window - SUMMARY_OUTPUT_TOKENS) * (percent / 100)),
-        );
-      }
-      return { window, autoCompactEnabled, autoCompactThreshold: threshold };
-    });
+  ) {
+    // Highest precedence first, as the CLI merges them.
+    const paths = [managedSettingsPath()];
+    if (cwd !== null) {
+      paths.push(NodePath.join(cwd, ".claude", "settings.local.json"));
+      paths.push(NodePath.join(cwd, ".claude", "settings.json"));
+    }
+    paths.push(userSettings);
+    const env = readAutoCompactEnv();
+    let setWindow = windowTokens(env.window);
+    let enabled: boolean | null = null;
+    let percent = compactPercent(env.pctOverride);
+    for (const path of paths) {
+      const settings = yield* readSettings(path);
+      setWindow ??= settings.window;
+      enabled ??= settings.enabled;
+      percent ??= settings.percent;
+    }
+    const max = modelWindow(model);
+    const window = setWindow === null ? max : Math.min(setWindow, max ?? setWindow);
+    if (window === null) return null;
+    const autoCompactEnabled = enabled !== false && !isTruthyEnv(env.disabled);
+    let threshold =
+      autoCompactEnabled && window > AUTO_COMPACT_BUFFER_TOKENS
+        ? window - AUTO_COMPACT_BUFFER_TOKENS
+        : null;
+    if (threshold !== null && percent !== null) {
+      threshold = Math.min(
+        threshold,
+        Math.floor((window - SUMMARY_OUTPUT_TOKENS) * (percent / 100)),
+      );
+    }
+    return { window, autoCompactEnabled, autoCompactThreshold: threshold };
+  });
 
   return { resolve };
 };

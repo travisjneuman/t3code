@@ -1,11 +1,9 @@
 /**
- * The details card's insights for Antigravity conversations, and the model
- * each one ran on for the list. Both come from the usage the conversation
- * databases record, decoded by the Usage page's reader with its own cache.
- * Fork add-on: session details.
- *
+ * Antigravity details-card insights and list models, decoded from conversation
+ * databases via the Usage page's cached reader. Fork add-on: session details.
  * @module external-sessions/antigravityInsights
  */
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous basename extraction on decoded file paths.
 import * as NodePath from "node:path";
 
 import * as PlatformPath from "@effect/platform-node/NodePath";
@@ -80,37 +78,59 @@ const pricedUsage = (records: ReadonlyArray<UsageRecord>) => {
   return modelUsageList(buckets);
 };
 
-/** One shared decode of `conversationsDir`, for the source's list and its details card. */
-export const makeAntigravityUsage = (conversationsDir: string): AntigravityUsage => {
-  const cache = makeAntigravityUsageCache();
+/** Shared decode of all Antigravity `conversations/` dirs for the list and details card. */
+export const makeAntigravityUsage = (
+  conversationsDirs: ReadonlyArray<string>,
+): AntigravityUsage => {
+  const caches = new Map<string, ReturnType<typeof makeAntigravityUsageCache>>();
+  const byDir = new Map<string, Map<string, Array<UsageRecord>>>();
   let byId = new Map<string, Array<UsageRecord>>();
   const attempted = new Set<string>();
 
-  const refresh = readAntigravityUsage(conversationsDir, 0, cache).pipe(
-    Effect.provide(PlatformPath.layer),
-    Effect.map(({ files, errors }) => {
-      const next = new Map<string, Array<UsageRecord>>();
-      for (const file of files) {
-        attempted.add(NodePath.basename(file.path, ".db"));
-        for (const record of file.records) {
-          const list = next.get(record.sessionId);
-          if (list === undefined) next.set(record.sessionId, [record]);
-          else list.push(record);
+  const refresh = Effect.forEach(conversationsDirs, (conversationsDir) => {
+    let cache = caches.get(conversationsDir);
+    if (cache === undefined) {
+      cache = makeAntigravityUsageCache();
+      caches.set(conversationsDir, cache);
+    }
+    return readAntigravityUsage(conversationsDir, 0, cache).pipe(
+      Effect.provide(PlatformPath.layer),
+      Effect.map(({ files, errors }) => {
+        const nextDir = new Map<string, Array<UsageRecord>>();
+        for (const file of files) {
+          attempted.add(NodePath.basename(file.path, ".db"));
+          for (const record of file.records) {
+            const list = nextDir.get(record.sessionId);
+            if (list === undefined) nextDir.set(record.sessionId, [record]);
+            else list.push(record);
+          }
+        }
+        // An undecodable database is read again only when it changes, by the card.
+        for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
+        byDir.set(conversationsDir, nextDir);
+      }),
+      Effect.ignoreCause,
+    );
+  }).pipe(
+    Effect.map(() => {
+      const merged = new Map<string, Array<UsageRecord>>();
+      for (const dirMap of byDir.values()) {
+        for (const [id, records] of dirMap) {
+          const list = merged.get(id);
+          if (list === undefined) merged.set(id, [...records]);
+          else list.push(...records);
         }
       }
-      // An undecodable database is read again only when it changes, by the card.
-      for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
-      byId = next;
+      byId = merged;
     }),
-    Effect.catchCause(() => Effect.void),
   );
 
   return {
     refresh,
     attempted: (id) => attempted.has(id),
     model: (id) => latestModel(byId.get(id) ?? []),
-    readInsights: (summary) =>
-      Effect.gen(function* () {
+    readInsights: Effect.fn("AntigravityInsights.readInsights")(
+      function* (summary) {
         const id = summary.details?.sessionId ?? summary.key.replace(/^antigravity:/, "");
         yield* refresh;
         const records = byId.get(id) ?? [];
@@ -121,6 +141,8 @@ export const makeAntigravityUsage = (conversationsDir: string): AntigravityUsage
           context: null,
           mcpServers: null,
         };
-      }).pipe(Effect.catchCause(() => Effect.succeed({}))),
+      },
+      Effect.catchCause(() => Effect.succeed({})),
+    ),
   };
 };

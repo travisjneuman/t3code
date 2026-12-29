@@ -270,10 +270,13 @@ export function RevertConfirmHost(props: {
                 repository worktrees. Files in the project folder itself stay as they are.
               </T>
             ) : (
-              <T>
-                Rewind chat to before this message. Your prompt and attachments return to the
-                composer. “Revert files too” also undoes your own edits.
-              </T>
+              <>
+                <T>
+                  Rewind chat to before this message. Your prompt and attachments return to the
+                  composer. “Revert files too” also undoes your own edits.
+                </T>
+                {/* Fork add-on(core) */} <T>Files ignored only since then may be deleted.</T>
+              </>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>

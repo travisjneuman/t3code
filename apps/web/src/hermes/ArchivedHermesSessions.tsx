@@ -2,6 +2,7 @@
  * Hermes sessions archived from T3, listed in Settings › Archived so each can
  * come back. Fork add-on: Hermes provider.
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HermesArchivedSession } from "@t3tools/contracts/forkExports";
@@ -43,18 +44,19 @@ export function ArchivedHermesSessions(props: {
   const [pending, setPending] = useState<string | null>(null);
   const mayUnarchive = useAtomValue(hermesSessionsUnarchive.permissionAtom(environmentId));
 
-  const load = useStableCallback(async () => {
+  const load = useStableCallback(async (envId: EnvironmentId) => {
     const result = await runHermes(
       hermesSessionsListArchived,
-      environmentId,
+      envId,
       {},
       "Could not list archived Hermes sessions",
     );
     if (result !== null) setSessions(result.sessions);
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads archived Hermes sessions over RPC when this settings section mounts or switches environment.
   useEffect(() => {
-    if (hasHermes) void load();
+    if (hasHermes) void load(environmentId);
   }, [environmentId, hasHermes, load]);
 
   if (!hasHermes || sessions.length === 0) return null;
@@ -68,7 +70,7 @@ export function ArchivedHermesSessions(props: {
       "Failed to unarchive session",
     );
     setPending(null);
-    if (result !== null) await load();
+    if (result !== null) await load(environmentId);
   };
 
   return (

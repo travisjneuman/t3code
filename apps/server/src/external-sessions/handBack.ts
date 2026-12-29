@@ -1,15 +1,6 @@
 /**
- * The ways back for a continued thread. "Hand back": one message on the agent
- * the session came from, with the model and options it was continued with. The
- * orchestrator puts what other agents did since that agent's last turn into
- * the message as a context handoff, and the provider resumes its own session,
- * so the other app sees that work from then on. Turns another agent ran never
- * reach the original session otherwise. "Move back to Other Agents"
- * (`release`): archives the thread, which then no longer owns its session
- * (ExternalSessions' ownership), so the session is listed again; continuing
- * it unarchives the thread. Fork add-on; see
- * docs/internals/external-sessions.md.
- *
+ * Continued-thread return paths: `handBack` sends one handoff turn on the origin
+ * agent/model; `release` archives the thread so the session returns to Other Agents.
  * @module external-sessions/handBack
  */
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -48,24 +39,21 @@ export const make = Effect.gen(function* () {
    * What the thread was continued with: its `thread.created` event. Falls back
    * to the first run on the origin instance for threads made some other way.
    */
-  const originSelection = (
+  const originSelection = Effect.fn("ExternalSessions.originSelection")(function* (
     projection: OrchestrationV2ThreadProjection,
     origin: ModelSelection["instanceId"],
-  ) =>
-    Effect.gen(function* () {
-      const created = yield* eventStore
-        .read({ threadId: projection.thread.id, eventType: "thread.created", limit: 1 })
-        .pipe(Stream.runHead, Effect.mapError(failed("This thread's history could not be read.")));
-      const fromCreated = Option.flatMap(created, ({ event }) =>
-        event.type === "thread.created" && event.payload.modelSelection.instanceId === origin
-          ? Option.some(event.payload.modelSelection)
-          : Option.none(),
-      );
-      if (Option.isSome(fromCreated)) return fromCreated.value;
-      return (
-        projection.runs.find((run) => run.providerInstanceId === origin)?.modelSelection ?? null
-      );
-    });
+  ) {
+    const created = yield* eventStore
+      .read({ threadId: projection.thread.id, eventType: "thread.created", limit: 1 })
+      .pipe(Stream.runHead, Effect.mapError(failed("This thread's history could not be read.")));
+    const fromCreated = Option.flatMap(created, ({ event }) =>
+      event.type === "thread.created" && event.payload.modelSelection.instanceId === origin
+        ? Option.some(event.payload.modelSelection)
+        : Option.none(),
+    );
+    if (Option.isSome(fromCreated)) return fromCreated.value;
+    return projection.runs.find((run) => run.providerInstanceId === origin)?.modelSelection ?? null;
+  });
 
   const handBack = Effect.fn("ExternalSessions.handBack")(function* (threadId: ThreadId) {
     const origin = continuedThreadOriginInstanceId(threadId);
@@ -121,9 +109,7 @@ export const make = Effect.gen(function* () {
       });
     }
     if (projection.thread.archivedAt !== null) return {};
-    const id = yield* crypto
-      .uuidV4()
-      .pipe(Effect.mapError(failed("Could not move it back.")));
+    const id = yield* crypto.uuidV4().pipe(Effect.mapError(failed("Could not move it back.")));
     yield* orchestrator
       .dispatch({
         type: "thread.archive",

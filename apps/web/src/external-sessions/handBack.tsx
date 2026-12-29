@@ -1,15 +1,9 @@
 /**
- * Threads continued from another app: the sidebar row's marker, the hover
- * card's "Continued from" line, and two ways back in the thread menus. "Hand
- * back to <agent>", shown while the thread is set to a different agent, sends
- * one short message on the original agent and model, so the other app's
- * session gets what the other agents did. "Move back to Other Agents" archives
- * the thread, so the session is listed there again; continuing it unarchives
- * the thread. Fork add-on; see
- * docs/internals/external-sessions.md.
- *
+ * Sidebar marker, hover card line, and thread menu actions ("Hand back" /
+ * "Move back to Other Agents") for continued external sessions. Fork add-on.
  * @module external-sessions/handBack
  */
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { continuedThreadOriginInstanceId } from "@t3tools/contracts/forkExports";
