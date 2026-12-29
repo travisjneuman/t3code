@@ -729,10 +729,11 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     !isParentThreadRelationship(edge, props.threadId) &&
     isFinishedAgentStatus(edge.status) &&
     graph.nodes.get(threadId)?.missing === true;
+  const liveShellIds = new Set(relationshipShells.map((thread) => thread.id));
   const unlistedThreadIds = relationshipRows
     .filter(
       (row) =>
-        !relationshipShells.some((thread) => thread.id === row.threadId) &&
+        !liveShellIds.has(row.threadId) &&
         (row.edge.kind !== "subagent" ||
           isAgentWithoutThread(row) ||
           !subagentsByThreadId.get(row.threadId)?.title),
@@ -775,7 +776,6 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
   const lineage = nestSubagentLineage(graph, projection, props.threadId, active, previous); // Fork add-on(subagent-tree)
-  const liveShellIds = new Set(relationshipShells.map((thread) => thread.id));
   const hasOmittedAppOwnedChild = (rows: ReadonlyArray<ThreadRelationshipWalkRow>) =>
     rows.some(({ threadId, edge }) => {
       if (edge.kind !== "subagent" || isParentThreadRelationship(edge, props.threadId)) {
