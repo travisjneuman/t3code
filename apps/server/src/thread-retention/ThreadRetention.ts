@@ -11,6 +11,7 @@ import {
   isLiveSubagentShell,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -20,7 +21,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
@@ -28,6 +32,10 @@ import * as ServerConfig from "../config.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { threadHasQueuedTurnStart } from "../orchestration-v2/ThreadSettlementService.ts";
+import {
+  offloadToolOutputImagesAsync,
+  setToolImageStateDir,
+} from "../orchestration-v2/toolImageStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ColdArchive from "./ColdArchive.ts";
@@ -45,6 +53,13 @@ const PURGE_AFTER_MS = DAY_MS;
 const MAX_THREADS_PER_STEP = 100;
 const PAGE_SIZE = 200;
 const WORKER_OUTPUT_PRUNE_BATCH_SIZE = 50;
+const COLD_ARCHIVE_CONCURRENCY = 4;
+const MAIN_THREAD_COLD_ARCHIVE_MIN_OUTPUT_BYTES = 4 * 1024;
+const LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE = 50;
+const LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES = 4;
+const UnknownJson = Schema.fromJsonString(Schema.Unknown);
+const decodeUnknownJson = Schema.decodeUnknownOption(UnknownJson);
+const encodeUnknownJson = Schema.encodeSync(UnknownJson);
 // Purge deletes these by thread_id; thread rows, subagent, provider and context rows stay.
 const PURGED_PROJECTION_TABLES = [
   "orchestration_v2_turn_item_positions",
@@ -100,6 +115,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const coldArchiveDir = config.stateDir;
+  setToolImageStateDir(config.stateDir);
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
@@ -163,6 +179,11 @@ const make = Effect.gen(function* () {
     END = 1
   `;
 
+  const prunableLargeMainToolItem = sql`
+    ${prunableWorkerToolItem}
+    AND octet_length(json_extract(item.payload_json, '$.output')) > ${MAIN_THREAD_COLD_ARCHIVE_MIN_OUTPUT_BYTES}
+  `;
+
   const workerToolOutputCandidates = (cutoffIso: string) =>
     sql<{ readonly thread_id: string }>`
       SELECT t.thread_id FROM orchestration_v2_projection_threads t
@@ -191,6 +212,22 @@ const make = Effect.gen(function* () {
           SELECT 1 FROM orchestration_v2_projection_turn_items AS item
             INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
           WHERE item.thread_id = t.thread_id AND ${prunableWorkerToolItem}
+        )
+      ORDER BY t.updated_at ASC
+      LIMIT ${MAX_THREADS_PER_STEP}
+    `.pipe(NodeSqliteClient.readOnly);
+
+  const mainThreadToolOutputCandidates = (cutoffIso: string) =>
+    sql<{ readonly thread_id: string }>`
+      SELECT t.thread_id FROM orchestration_v2_projection_threads t
+      WHERE t.deleted_at IS NULL
+        AND t.updated_at <= ${cutoffIso}
+        AND json_valid(t.payload_json)
+        AND ${candidateGuards}
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          WHERE item.thread_id = t.thread_id AND ${prunableLargeMainToolItem}
         )
       ORDER BY t.updated_at ASC
       LIMIT ${MAX_THREADS_PER_STEP}
@@ -552,66 +589,92 @@ const make = Effect.gen(function* () {
     return yield* familyIsFree(families, scheduled, ownerId);
   });
 
-  const pruneWorkerToolOutputs = Effect.fn("ThreadRetention.pruneWorkerToolOutputs")(function* (
-    threadId: string,
-    betweenPages: Effect.Effect<void>,
-  ) {
-    let total = 0;
-    while (true) {
-      const batch = yield* sql<{
-        readonly rowid: number;
-        readonly output: unknown;
-        readonly output_type: string;
-      }>`
-        SELECT
-          item.rowid AS rowid,
-          json_extract(item.payload_json, '$.output') AS output,
-          json_type(item.payload_json, '$.output') AS output_type
-        FROM orchestration_v2_projection_turn_items AS item
-          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
-        WHERE item.thread_id = ${threadId}
-          AND ${prunableWorkerToolItem}
-        LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
-      `.pipe(NodeSqliteClient.readOnly);
-      if (batch.length === 0) return total;
-      let updatedInBatch = 0;
-      for (const row of batch) {
-        const isJson = row.output_type !== "text";
-        const rawOutput =
-          row.output_type === "true"
-            ? "true"
-            : row.output_type === "false"
-              ? "false"
-              : typeof row.output === "string"
-                ? row.output
-                : String(row.output ?? "");
-        const marker = yield* Effect.sync(() =>
-          ColdArchive.archiveOutput(coldArchiveDir, rawOutput, isJson ? { json: true } : undefined),
+  const archiveToolOutputsForThread = Effect.fn("ThreadRetention.archiveToolOutputsForThread")(
+    function* (
+      threadId: string,
+      itemPredicate: typeof prunableWorkerToolItem,
+      betweenPages: Effect.Effect<void>,
+    ) {
+      let total = 0;
+      while (true) {
+        const batch = yield* sql<{
+          readonly rowid: number;
+          readonly output: unknown;
+          readonly output_type: string;
+        }>`
+          SELECT
+            item.rowid AS rowid,
+            json_extract(item.payload_json, '$.output') AS output,
+            json_type(item.payload_json, '$.output') AS output_type
+          FROM orchestration_v2_projection_turn_items AS item
+            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+          WHERE item.thread_id = ${threadId}
+            AND ${itemPredicate}
+          LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
+        `.pipe(NodeSqliteClient.readOnly);
+        if (batch.length === 0) return total;
+
+        const prepared = yield* Effect.forEach(
+          batch,
+          (row) => {
+            const isJson = row.output_type !== "text";
+            const rawOutput =
+              row.output_type === "true"
+                ? "true"
+                : row.output_type === "false"
+                  ? "false"
+                  : typeof row.output === "string"
+                    ? row.output
+                    : String(row.output ?? "");
+            return Effect.promise(() =>
+              ColdArchive.writeColdArchiveEntryAsync(
+                coldArchiveDir,
+                rawOutput,
+                isJson ? { json: true } : undefined,
+              ),
+            ).pipe(Effect.map((marker) => ({ rowid: row.rowid, marker })));
+          },
+          { concurrency: COLD_ARCHIVE_CONCURRENCY },
         );
-        const updated = yield* sql<{ readonly n: number }>`
-          UPDATE orchestration_v2_projection_turn_items
-          SET payload_json = json_set(payload_json, '$.output', ${marker})
-          WHERE rowid = ${row.rowid}
-            AND thread_id = ${threadId}
-            AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_runs r
-              WHERE r.thread_id = ${threadId}
-                AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-              WHERE q.thread_id = ${threadId} AND q.status = 'pending'
-            )
-          RETURNING 1 AS n
-        `;
-        if (updated.length === 0) return total;
-        updatedInBatch += updated.length;
-        total += updated.length;
+
+        const updatedInBatch = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const busy = yield* sql<{ readonly busy: number }>`
+              SELECT 1 AS busy
+              WHERE EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs r
+                WHERE r.thread_id = ${threadId}
+                  AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+              )
+              OR EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+                WHERE q.thread_id = ${threadId} AND q.status = 'pending'
+              )
+            `;
+            if (busy.length > 0) return -1;
+            const results = yield* sql.batch(
+              prepared.map(
+                ({ rowid, marker }) => sql<{ readonly n: number }>`
+                  UPDATE orchestration_v2_projection_turn_items
+                  SET payload_json = json_set(payload_json, '$.output', ${marker})
+                  WHERE rowid = ${rowid}
+                    AND thread_id = ${threadId}
+                  RETURNING 1 AS n
+                `,
+              ),
+            );
+            let changed = 0;
+            for (const rows of results) changed += rows.length;
+            return changed;
+          }),
+        );
+        if (updatedInBatch <= 0) return total;
+        total += updatedInBatch;
+        if (batch.length < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
+        yield* betweenPages;
       }
-      if (updatedInBatch < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
-      yield* betweenPages;
-    }
-  });
+    },
+  );
 
   const pruneWorkerToolOutputsStep = Effect.fn("ThreadRetention.pruneWorkerToolOutputsStep")(
     function* (days: number, betweenPages: Effect.Effect<void>) {
@@ -645,13 +708,137 @@ const make = Effect.gen(function* () {
           familyFreeCache.set(ownerId, familyFree);
         }
         if (!familyFree) continue;
-        const pruned = yield* pruneWorkerToolOutputs(worker.id, betweenPages);
+        const pruned = yield* archiveToolOutputsForThread(
+          worker.id,
+          prunableWorkerToolItem,
+          betweenPages,
+        );
         if (pruned > 0) {
           threads += 1;
           items += pruned;
         }
       }
       return { threads, items };
+    },
+  );
+
+  const archiveMainThreadToolOutputsStep = Effect.fn(
+    "ThreadRetention.archiveMainThreadToolOutputsStep",
+  )(function* (days: number, betweenPages: Effect.Effect<void>) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cutoffMs = nowMs - days * DAY_MS;
+    const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(cutoffMs));
+    const rows = yield* mainThreadToolOutputCandidates(cutoffIso);
+    if (rows.length === 0) return { threads: 0, items: 0 };
+    const families = yield* readFamilies;
+    const scheduled = yield* scheduledThreadIds;
+    let threads = 0;
+    let items = 0;
+    for (const row of rows) {
+      yield* betweenPages;
+      const thread = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
+      if (
+        thread === null ||
+        scheduled.has(thread.id) ||
+        !threadIsIdle(thread, yield* Clock.currentTimeMillis) ||
+        !olderThan(thread.updatedAt, cutoffMs) ||
+        !(yield* familyIsFree(families, scheduled, thread.id))
+      ) {
+        continue;
+      }
+      const archived = yield* archiveToolOutputsForThread(
+        thread.id,
+        prunableLargeMainToolItem,
+        betweenPages,
+      );
+      if (archived > 0) {
+        threads += 1;
+        items += archived;
+      }
+    }
+    return { threads, items };
+  });
+
+  const migrateLegacyToolImagesStep = Effect.fn("ThreadRetention.migrateLegacyToolImagesStep")(
+    function* (betweenPages: Effect.Effect<void>) {
+      let migrated = 0;
+      let cursor = 0;
+      for (
+        let page = 0;
+        page < LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES &&
+        migrated < LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE;
+        page += 1
+      ) {
+        const remaining = LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE - migrated;
+        const rows = yield* sql<{
+          readonly rowid: number;
+          readonly thread_id: string;
+          readonly payload_json: string;
+        }>`
+          SELECT item.rowid AS rowid, item.thread_id AS thread_id, item.payload_json AS payload_json
+          FROM orchestration_v2_projection_turn_items AS item
+          WHERE item.rowid > ${cursor}
+            AND item.type = 'dynamic_tool'
+            AND item.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+            AND octet_length(item.payload_json) > 4096
+            AND json_valid(item.payload_json)
+            AND instr(item.payload_json, '"image"') > 0
+            AND instr(item.payload_json, '"data"') > 0
+          ORDER BY item.rowid ASC
+          LIMIT ${remaining}
+        `.pipe(NodeSqliteClient.readOnly);
+        if (rows.length === 0) break;
+        cursor = rows.at(-1)!.rowid;
+
+        const updates: Array<{
+          readonly rowid: number;
+          readonly threadId: string;
+          readonly originalPayload: string;
+          readonly nextPayload: string;
+        }> = [];
+        for (const row of rows) {
+          const decoded = decodeUnknownJson(row.payload_json);
+          if (Option.isNone(decoded)) continue;
+          const parsed = decoded.value;
+          if (
+            !Predicate.isObject(parsed) ||
+            Predicate.hasProperty(parsed.output, MCP_APP_OUTPUT_KEY)
+          ) {
+            continue;
+          }
+          const nextOutput = yield* Effect.promise(() =>
+            offloadToolOutputImagesAsync(parsed.output, coldArchiveDir),
+          );
+          if (nextOutput === parsed.output) continue;
+          updates.push({
+            rowid: row.rowid,
+            threadId: row.thread_id,
+            originalPayload: row.payload_json,
+            nextPayload: encodeUnknownJson({ ...parsed, output: nextOutput }),
+          });
+        }
+
+        if (updates.length > 0) {
+          const results = yield* sql.withTransaction(
+            sql.batch(
+              updates.map(
+                (entry) => sql<{ readonly n: number }>`
+                  UPDATE orchestration_v2_projection_turn_items
+                  SET payload_json = ${entry.nextPayload}
+                  WHERE rowid = ${entry.rowid}
+                    AND thread_id = ${entry.threadId}
+                    AND payload_json = ${entry.originalPayload}
+                  RETURNING 1 AS n
+                `,
+              ),
+            ),
+          );
+          for (const updatedRows of results) migrated += updatedRows.length;
+        }
+        if (rows.length < remaining) break;
+        yield* betweenPages;
+      }
+      return migrated;
     },
   );
 
@@ -666,16 +853,23 @@ const make = Effect.gen(function* () {
       archiveDays === null ? 0 : yield* runStep("archive", archiveDays, betweenPages);
     const deleted = deleteDays === null ? 0 : yield* runStep("delete", deleteDays, betweenPages);
     const purged = yield* purgeStep(betweenPages);
+    const migratedLegacyToolImages = yield* migrateLegacyToolImagesStep(betweenPages);
     const prunedWorkerOutputs =
       workerToolOutputDays === null || workerToolOutputDays <= 0
         ? { threads: 0, items: 0 }
         : yield* pruneWorkerToolOutputsStep(workerToolOutputDays, betweenPages);
+    const archivedMainOutputs =
+      workerToolOutputDays === null || workerToolOutputDays <= 0
+        ? { threads: 0, items: 0 }
+        : yield* archiveMainThreadToolOutputsStep(workerToolOutputDays, betweenPages);
     if (
       family > 0 ||
       archived > 0 ||
       deleted > 0 ||
       purged.threads > 0 ||
-      prunedWorkerOutputs.items > 0
+      migratedLegacyToolImages > 0 ||
+      prunedWorkerOutputs.items > 0 ||
+      archivedMainOutputs.items > 0
     ) {
       yield* Effect.logInfo("Thread retention pass", {
         family,
@@ -684,11 +878,15 @@ const make = Effect.gen(function* () {
         purgedThreads: purged.threads,
         purgedProjectionRows: purged.projectionRows,
         purgedEvents: purged.events,
+        migratedLegacyToolImages,
         prunedWorkerThreads: prunedWorkerOutputs.threads,
         prunedWorkerToolOutputs: prunedWorkerOutputs.items,
+        archivedMainThreads: archivedMainOutputs.threads,
+        archivedMainToolOutputs: archivedMainOutputs.items,
       });
     }
-    yield* sql`PRAGMA optimize`;
+    yield* sql`PRAGMA analysis_limit = 400;`;
+    yield* sql`PRAGMA optimize;`;
   }).pipe(
     Effect.withSpan("ThreadRetention.pass"),
     Effect.catchCauseIf(

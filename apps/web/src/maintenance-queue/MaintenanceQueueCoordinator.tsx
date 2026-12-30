@@ -21,6 +21,8 @@ import {
   reportThisMachineBusySessions,
   watchDesktopUpdateGate,
 } from "./desktopGate";
+// Fork add-on(serve-efficiency)
+import { getQueuedUpdates } from "./queueStore";
 import { LONG_WAIT_MS, processQueuedUpdates, waitingLine } from "./runner";
 
 const CHECK_INTERVAL_MS = 30_000;
@@ -86,7 +88,18 @@ function useMaintenanceQueueChecks(): void {
     const unsubscribeActivity = subscribeActivity(() => {
       if (thisMachineBusySessionCount() !== lastReported) reportBusy(false);
     });
-    const interval = window.setInterval(check, CHECK_INTERVAL_MS);
+    // Fork add-on(serve-efficiency)
+    const onInterval = () => {
+      if (
+        document.hidden &&
+        getQueuedUpdates().length === 0 &&
+        getDesktopUpdateGateState().queuedAt === null
+      ) {
+        return;
+      }
+      check();
+    };
+    const interval = window.setInterval(onInterval, CHECK_INTERVAL_MS);
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("focus", check);
     window.addEventListener("online", check);

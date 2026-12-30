@@ -33,6 +33,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient"; // Fork add-on(serve-efficiency)
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -360,6 +361,7 @@ export const make = Effect.fn("ExternalSessionSync.make")(function* (
   const unresolvable = new Set<string>();
   const dirty = new Set<string>();
   const wake = yield* Queue.sliding<void>(1);
+  const tickWake = yield* Queue.sliding<void>(1); // Fork add-on(serve-efficiency)
   const running = yield* SubscriptionRef.make<ReadonlyArray<ThreadId>>([]);
   const watchers = new Map<
     string,
@@ -432,6 +434,7 @@ export const make = Effect.fn("ExternalSessionSync.make")(function* (
       watchers.set(directory, { fiber, threads: new Set([threadId]) });
     }
     // Catch up on anything written since the cursor.
+    yield* Queue.offer(tickWake, undefined); // Fork add-on(serve-efficiency)
     yield* markDirty(threadId);
   });
 
@@ -443,6 +446,7 @@ export const make = Effect.fn("ExternalSessionSync.make")(function* (
       watchers.delete(directory);
       yield* Fiber.interrupt(watcher.fiber);
     }
+    if (tracked.size === 0) yield* publishRunning; // Fork add-on(serve-efficiency)
   });
 
   const publishRunning = Effect.gen(function* () {
@@ -813,7 +817,7 @@ export const make = Effect.fn("ExternalSessionSync.make")(function* (
         END AS history_origin
       FROM orchestration_v2_projection_threads
       WHERE thread_id LIKE 'import:%'
-    `;
+    `.pipe(NodeSqliteClient.readOnly); // Fork add-on(serve-efficiency)
     const byId = new Map(rows.map((row) => [row.thread_id, row]));
     let changed = false;
     for (const threadId of entries.keys()) {
@@ -881,7 +885,17 @@ export const make = Effect.fn("ExternalSessionSync.make")(function* (
     ),
     scope,
   );
-  yield* Effect.forkIn(Effect.repeat(withLock(tick), Schedule.spaced(TICK)), scope);
+  // Fork add-on(serve-efficiency): park the 5s tick while no external threads are tracked.
+  const tickLoop = Effect.gen(function* () {
+    if (tracked.size === 0) {
+      yield* Queue.take(tickWake);
+      return;
+    }
+    yield* Effect.sleep(TICK);
+    if (tracked.size === 0) return;
+    yield* withLock(tick);
+  });
+  yield* Effect.forkIn(Effect.forever(tickLoop), scope);
 
   const register: ExternalSessionSync["register"] = (start) =>
     withLock(

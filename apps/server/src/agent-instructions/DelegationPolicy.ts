@@ -27,10 +27,17 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveThreadAgentSettings } from "./AgentInstructionsSync.ts";
-import { makeFleetWorkerRouter, type FleetWorkerRecommendation } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
+import { isPureReadOnlyDelegation, type ReadOnlyDelegationCacheInput } from "./DelegationCache.ts"; // Fork add-on(fleet-worker-routing)
+import {
+  isReadOnlyAutoDispatchCandidate,
+  makeFleetWorkerRouter,
+  type FleetAutoDispatchTarget,
+  type FleetWorkerRecommendation,
+} from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
 import { readWorkspaceStarterContext } from "./StarterContext.ts";
 import { balanceWorker, checkExplicitTarget, failoverWorker } from "./WorkerBalance.ts";
 
@@ -315,6 +322,8 @@ export interface PreparedDelegation extends Pick<
   readonly routing?: string;
   /** Idle peer selected by fleet worker routing when opted in and this host is busy. */
   readonly fleetRouting?: FleetWorkerRecommendation; // Fork add-on(fleet-worker-routing)
+  /** Cache descriptor for pure read-only delegations so `finalizeDelegation` can store hits. */
+  readonly cacheInput?: ReadOnlyDelegationCacheInput; // Fork add-on(fleet-worker-routing)
 }
 
 const orchestrationFailure = (message: string) =>
@@ -431,31 +440,48 @@ export const make = Effect.gen(function* () {
       mainSelection: top.thread.modelSelection,
       fallbackModelSelection,
     });
+    const resolveWorkspaceCwd = (
+      thread: Pick<OrchestrationV2ThreadProjection["thread"], "projectId" | "worktreePath">,
+      explicitCwd?: string,
+    ): Effect.Effect<string | undefined> =>
+      explicitCwd !== undefined
+        ? Effect.succeed(explicitCwd)
+        : thread.worktreePath !== null
+          ? Effect.succeed(thread.worktreePath)
+          : projects.getById(thread.projectId).pipe(
+              Effect.map((project) =>
+                Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
+              ),
+              Effect.orElseSucceed(() => undefined),
+            );
+
+    const workspaceCwd = input.isRetry
+      ? undefined
+      : yield* resolveWorkspaceCwd(parent.thread, input.cwd);
     let task: string;
     if (policy.headerLines === null) {
       task = input.request.task;
     } else {
-      let starterContext: string | null = null;
-      if (!input.isRetry) {
-        const workspaceCwd =
-          input.cwd ??
-          parent.thread.worktreePath ??
-          (yield* projects.getById(parent.thread.projectId).pipe(
-            Effect.map((project) =>
-              Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          ));
-        if (workspaceCwd !== undefined) {
-          starterContext = yield* readWorkspaceStarterContext(workspaceCwd);
-        }
-      }
+      const starterContext =
+        !input.isRetry && workspaceCwd !== undefined
+          ? yield* readWorkspaceStarterContext(workspaceCwd)
+          : null;
       task = [
         ...policy.headerLines,
         ...(starterContext === null ? [] : [starterContext]),
         input.request.task,
       ].join("\n\n");
     }
+    const rawCacheInput: ReadOnlyDelegationCacheInput = {
+      cwd: workspaceCwd,
+      role: input.request.role,
+      task: input.request.task,
+      title: input.request.title,
+      isolation: input.request.isolation,
+      agentReadOnlyReviewers: settings.agentReadOnlyReviewers,
+    };
+    const cacheInput =
+      !input.isRetry && isPureReadOnlyDelegation(rawCacheInput) ? rawCacheInput : undefined;
     // Fork add-on(fleet-worker-routing): recommend an idle linked peer for advisory work when busy.
     const fleetRouting = yield* fleetRouter
       .recommend({
@@ -479,10 +505,103 @@ export const make = Effect.gen(function* () {
       task,
       ...(routing === undefined ? {} : { routing }),
       ...(fleetRouting === null ? {} : { fleetRouting }),
+      ...(cacheInput === undefined ? {} : { cacheInput }),
       settings,
       isRetry: input.isRetry,
     };
   });
+
+  /**
+   * Resolves the best linked peer for automatic read-only worker offload when
+   * `fleetWorkerRoutingEnabled` is on and the caller left `target.environmentId` unspecified.
+   */
+  const resolveAutoDispatch = Effect.fn("DelegationPolicy.resolveAutoDispatch")(function* (input: {
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
+    readonly request: OrchestratorMcpDelegateTaskInput;
+    readonly isRetry: boolean;
+  }): Effect.fn.Return<FleetAutoDispatchTarget | null> {
+    if (
+      input.isRetry ||
+      input.scope.client?.linked === true ||
+      input.request.target?.environmentId !== undefined ||
+      input.request.target?.projectId !== undefined
+    ) {
+      return null;
+    }
+    const parent = yield* readThread(input.scope.thread.threadId).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (parent === null) return null;
+    const resolved = yield* resolveParent(parent).pipe(Effect.orElseSucceed(() => null));
+    if (resolved === null) return null;
+    const { chain, top, settings } = resolved;
+    if (
+      settings.agentDelegationMode === "off" ||
+      chain.length > settings.agentMaxDelegationDepth ||
+      !settings.fleetWorkerRoutingEnabled ||
+      !isReadOnlyAutoDispatchCandidate(settings, input.request)
+    ) {
+      return null;
+    }
+    const activeWorkers = yield* activeWorkersUnder(top, settings.agentMaxDelegationDepth).pipe(
+      Effect.orElseSucceed(() => 0),
+    );
+    const now = yield* Clock.currentTimeMillis;
+    return yield* fleetRouter
+      .selectAutoDispatchTarget({
+        scope: input.scope,
+        projectId: parent.thread.projectId,
+        settings,
+        request: input.request,
+        activeWorkers,
+        isRetry: input.isRetry,
+        now,
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+  });
+
+  /**
+   * Resolves workspace root and read-only eligibility context for cache lookup/storage without
+   * bypassing Delegation Off or depth limits.
+   */
+  const resolveReadOnlyCacheContext = Effect.fn("DelegationPolicy.resolveReadOnlyCacheContext")(
+    function* (input: {
+      readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+      readonly cwd?: string | undefined;
+    }): Effect.fn.Return<{
+      readonly eligible: boolean;
+      readonly cwd: string | undefined;
+      readonly agentReadOnlyReviewers: boolean;
+    }> {
+      const cwd =
+        input.cwd ??
+        input.parent.thread.worktreePath ??
+        (yield* projects.getById(input.parent.thread.projectId).pipe(
+          Effect.map((project) =>
+            Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        ));
+      const parentRecord = yield* readThread(input.parent.thread.id).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (parentRecord === null) {
+        return { eligible: false, cwd, agentReadOnlyReviewers: false };
+      }
+      const resolved = yield* resolveParent(parentRecord).pipe(Effect.orElseSucceed(() => null));
+      if (resolved === null) {
+        return { eligible: false, cwd, agentReadOnlyReviewers: false };
+      }
+      const { chain, settings } = resolved;
+      const eligible =
+        settings.agentDelegationMode !== "off" && chain.length <= settings.agentMaxDelegationDepth;
+      return {
+        eligible,
+        cwd,
+        agentReadOnlyReviewers: settings.agentReadOnlyReviewers,
+      };
+    },
+  );
 
   /**
    * With a Worker time limit, stops the worker's thread once it has run that
@@ -534,5 +653,12 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  return { prepare, checkRemote, startTimeLimit } as const;
+  return {
+    prepare,
+    checkRemote,
+    startTimeLimit,
+    resolveAutoDispatch,
+    resolveReadOnlyCacheContext,
+    markPeerDispatchFailed: fleetRouter.markPeerDispatchFailed,
+  } as const;
 });

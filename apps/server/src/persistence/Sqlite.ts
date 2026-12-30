@@ -139,6 +139,10 @@ const makeLayerSetup = <E, R>(
           yield* migrate;
         }
         yield* sql`PRAGMA temp_store = MEMORY;`;
+        // Fork add-on(serve-efficiency) — bound any runtime ANALYZE / PRAGMA optimize to 400 rows per index
+        // so maintenance never scans multi-GB tables, while still clearing sqlite_stat1 on boot to keep
+        // ProjectionStore query plans free of stale small-table stats across restarts.
+        yield* sql`PRAGMA analysis_limit = 400;`;
         // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
         // Connections cache stats; reload after deleting them.
         const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;

@@ -215,6 +215,10 @@ const settingPragma = new RegExp(
 // One thread history page can read more than SQLite's default 2 MiB cache holds.
 // Every pooled reader can fill its own cache, and 64 MiB measured no faster than this.
 const READER_CACHE_KIB = 16 * 1024;
+// Fork add-on(serve-efficiency) — give the single writer worker a 64 MiB page cache and 256 MiB mmap on non-NFS 64-bit hosts.
+const WRITER_CACHE_KIB = 64 * 1024;
+const WRITER_MMAP_BYTES = 256 * 1024 * 1024;
+const SIXTY_FOUR_BIT_ARCHS = new Set(["x64", "arm64", "ppc64", "s390x", "loong64", "riscv64"]);
 
 // Inline worker source also runs in bundles and single-executable builds without module files.
 const workerSource = `
@@ -234,7 +238,13 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
-  if (workerData.readOnly) next.exec("PRAGMA cache_size = -${READER_CACHE_KIB};");
+  if (workerData.readOnly) {
+    next.exec("PRAGMA cache_size = -${READER_CACHE_KIB};");
+  } else {
+    // Fork add-on(serve-efficiency)
+    next.exec("PRAGMA cache_size = -${WRITER_CACHE_KIB};");
+    if (workerData.mmapSize > 0) next.exec("PRAGMA mmap_size = " + workerData.mmapSize + ";");
+  }
   for (const setting of workerData.settings) next.prepare(setting).all();
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
@@ -500,6 +510,26 @@ type WhileWaiting = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A
 const NFS_SUPER_MAGIC = 0x6969;
 const NFS_FLUSH_INTERVAL = Duration.millis(10);
 
+// Fork add-on(serve-efficiency) — enable 256 MiB SQLite mmap on 64-bit non-NFS hosts.
+const resolveWriterMmapSize = Effect.fnUntraced(function* (filename: string) {
+  if (!SIXTY_FOUR_BIT_ARCHS.has(yield* HostProcess.Architecture)) return 0;
+  if ((yield* HostProcess.Platform) === "linux") {
+    const type = yield* Effect.promise(() =>
+      NodeFSP.statfs(filename)
+        .catch(() => {
+          const slash = Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\"));
+          return NodeFSP.statfs(slash > 0 ? filename.slice(0, slash) : ".");
+        })
+        .then(
+          (stats) => stats.type,
+          () => undefined,
+        ),
+    );
+    if (type === NFS_SUPER_MAGIC) return 0;
+  }
+  return WRITER_MMAP_BYTES;
+});
+
 // On Linux NFS, releasing a file lock waits until the process's writes to that file reach the server.
 // A page another connection dirties meanwhile, often in the mmapped -shm, stays until the kernel's 5 s
 // writeback, and the lock with it. Flush the files while a worker request waits.
@@ -582,6 +612,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   readonly filename: string;
   readonly role: "reader" | "writer";
   readonly readOnly: boolean;
+  readonly mmapSize?: number; // Fork add-on(serve-efficiency)
   readonly whileWaiting: WhileWaiting;
   readonly onReply?: () => void;
 }) {
@@ -605,6 +636,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       workerData: {
         filename: options.filename,
         readOnly,
+        mmapSize: options.mmapSize ?? 0, // Fork add-on(serve-efficiency)
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
@@ -1246,12 +1278,15 @@ const make = Effect.fn("makeWithDatabase")(function* (
     isFileDatabase && options.readonly !== true && (writerWorker || options.readerWorker === true)
       ? yield* makeNfsFlusher(options.filename)
       : (effect) => effect;
+  const writerMmapSize =
+    writerWorker && options.readonly !== true ? yield* resolveWriterMmapSize(options.filename) : 0; // Fork add-on(serve-efficiency)
   let checkpointAfterWrite: (() => void) | undefined;
   const writerConnection: Effect.Effect<SqlConnection.Connection, SqlError.SqlError> = writerWorker
     ? yield* makeWorkerConnection({
         filename: options.filename,
         role: "writer",
         readOnly: options.readonly ?? false,
+        mmapSize: writerMmapSize, // Fork add-on(serve-efficiency)
         whileWaiting,
         onReply: () => checkpointAfterWrite?.(),
       })

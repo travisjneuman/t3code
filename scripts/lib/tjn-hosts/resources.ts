@@ -788,11 +788,12 @@ function powershellArgs(script) {
   ];
 }
 
-function runSync(command, args, timeout = 30000) {
+function runSync(command, args, timeout = 30000, input = undefined) {
   const res = NodeChildProcess.spawnSync(command, args, {
     encoding: "utf8",
     timeout,
     maxBuffer: 4 * 1024 * 1024,
+    ...(input === undefined ? {} : { input }),
   });
   if (res.error) throw new Refusal(\`\${command} failed: \${res.error.message}\`, 1);
   if (res.status !== 0) {
@@ -831,16 +832,93 @@ function readFreeDiskBytes(dir) {
   return Number(fsStats.bavail) * Number(fsStats.bsize);
 }
 
-function readSqliteVersion() {
-  const res = NodeChildProcess.spawnSync("sqlite3", ["--version"], {
+function detectCompactBackend() {
+  const cli = NodeChildProcess.spawnSync("sqlite3", ["--version"], {
     encoding: "utf8",
     timeout: 5000,
   });
-  requireState(
-    !res.error && res.status === 0,
-    "sqlite3 CLI is not installed or not on PATH on this host; refusing to stop the service.",
+  if (!cli.error && cli.status === 0) {
+    const version = (cli.stdout || "").trim().split(/\\s+/)[0] || "unknown";
+    return { kind: "sqlite3", bin: "sqlite3", version };
+  }
+
+  // Fallback 1: python stdlib sqlite3 via stdin (avoids PowerShell/Windows quote stripping).
+  const pyProbe = "import sqlite3\\nprint(sqlite3.sqlite_version)\\n";
+  const pyCandidates = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  for (const pyBin of pyCandidates) {
+    const py = NodeChildProcess.spawnSync(pyBin, ["-"], {
+      input: pyProbe,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    const out = (py.stdout || "").trim();
+    if (!py.error && py.status === 0 && /^\\d+\\.\\d+/.test(out)) {
+      return { kind: "python", bin: pyBin, version: \`\${out} (\${pyBin} sqlite3)\` };
+    }
+  }
+
+  // Fallback 2: node:sqlite DatabaseSync via stdin using the active Node binary.
+  const nodeProbe = [
+    'import { DatabaseSync } from "node:sqlite";',
+    'const db = new DatabaseSync(":memory:");',
+    'try {',
+    '  const row = db.prepare("SELECT sqlite_version() AS v").get();',
+    '  console.log(String(row && row.v ? row.v : ""));',
+    "} finally {",
+    "  db.close();",
+    "}",
+  ].join("\\n");
+  const node = NodeChildProcess.spawnSync(process.execPath, ["--input-type=module", "-"], {
+    input: nodeProbe,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const nodeOut = (node.stdout || "").trim();
+  if (!node.error && node.status === 0 && /^\\d+\\.\\d+/.test(nodeOut)) {
+    return { kind: "node", bin: process.execPath, version: \`\${nodeOut} (node:sqlite)\` };
+  }
+
+  throw new Refusal(
+    "Neither sqlite3 CLI, python sqlite3, nor node:sqlite is available on this host; refusing to stop the service.",
   );
-  return (res.stdout || "").trim().split(/\\s+/)[0] || "unknown";
+}
+
+function runCompactSql(backend, dbPath) {
+  const timeout = 30 * 60 * 1000;
+  if (backend.kind === "sqlite3") {
+    runSync(backend.bin, [dbPath, COMPACT_SQL], timeout);
+    return;
+  }
+  const encoded = Buffer.from(JSON.stringify({ dbPath, sql: COMPACT_SQL }), "utf8").toString(
+    "base64",
+  );
+  if (backend.kind === "python") {
+    const script = [
+      "import base64, json, sqlite3",
+      \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
+      'conn = sqlite3.connect(cfg["dbPath"], isolation_level=None, timeout=30.0)',
+      "try:",
+      '    for stmt in cfg["sql"].split(";"):',
+      "        stmt = stmt.strip()",
+      "        if stmt:",
+      "            conn.execute(stmt)",
+      "finally:",
+      "    conn.close()",
+    ].join("\\n");
+    runSync(backend.bin, ["-"], timeout, script);
+    return;
+  }
+  const nodeScript = [
+    'import { DatabaseSync } from "node:sqlite";',
+    \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
+    "const db = new DatabaseSync(cfg.dbPath);",
+    "try {",
+    "  db.exec(cfg.sql);",
+    "} finally {",
+    "  db.close();",
+    "}",
+  ].join("\\n");
+  runSync(backend.bin, ["--input-type=module", "-"], timeout, nodeScript);
 }
 
 function readServiceStatus(host) {
@@ -981,7 +1059,8 @@ try {
     "Runtime PID is missing; refusing compact.",
   );
 
-  const sqliteVersion = readSqliteVersion();
+  const compactBackend = detectCompactBackend();
+  const sqliteVersion = compactBackend.version;
   const beforeSizes = readDbSizes(dbPath);
   const freeDiskBytes = readFreeDiskBytes(NodePath.dirname(dbPath));
   const requiredDiskBytes = beforeSizes.totalDbBytes * 2;
@@ -1023,7 +1102,7 @@ try {
   let compactError = null;
   try {
     // Runs SQLite VACUUM & optimize directly; never touches btrfs No_COW so checksums + zstd remain intact.
-    runSync("sqlite3", [dbPath, COMPACT_SQL], 30 * 60 * 1000);
+    runCompactSql(compactBackend, dbPath);
   } catch (error) {
     compactError = error;
   }

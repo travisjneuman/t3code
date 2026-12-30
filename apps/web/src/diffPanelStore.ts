@@ -294,6 +294,27 @@ interface DiffPanelSessionStoreState {
   setIgnoreWhitespace: (ignoreWhitespace: boolean) => void;
 }
 
+// Fork add-on(serve-efficiency)
+const MAX_DIFF_PANEL_SESSION_SCOPES = 128;
+
+// Fork add-on(serve-efficiency)
+function putBoundedSessionScopeEntry<T>(
+  record: Record<string, T>,
+  scopeKey: string,
+  value: T,
+): Record<string, T> {
+  const { [scopeKey]: _previous, ...others } = record;
+  const entries = { ...others, [scopeKey]: value };
+  const keys = Object.keys(entries);
+  for (let index = 0; index < keys.length - MAX_DIFF_PANEL_SESSION_SCOPES; index++) {
+    const oldestScopeKey = keys[index];
+    if (oldestScopeKey !== undefined) {
+      delete entries[oldestScopeKey];
+    }
+  }
+  return entries;
+}
+
 // Session-only so folds and the whitespace toggle survive right-panel switches without
 // changing reload defaults.
 export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((set) => ({
@@ -303,14 +324,13 @@ export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((se
   rememberRevealedFile: (scopeKey, requestKey) =>
     set((state) => {
       if (state.revealedFileRequestByScopeKey[scopeKey] === requestKey) return state;
-      const { [scopeKey]: _previous, ...others } = state.revealedFileRequestByScopeKey;
-      const entries = { ...others, [scopeKey]: requestKey };
-      const keys = Object.keys(entries);
-      const oldestScopeKey = keys.at(0);
-      if (keys.length > 128 && oldestScopeKey !== undefined) {
-        delete entries[oldestScopeKey];
-      }
-      return { revealedFileRequestByScopeKey: entries };
+      return {
+        revealedFileRequestByScopeKey: putBoundedSessionScopeEntry(
+          state.revealedFileRequestByScopeKey,
+          scopeKey,
+          requestKey,
+        ),
+      };
     }),
   updateCollapsedFileKeys: (scopeKey, fileKeys, defaults, update) =>
     set((state) => {
@@ -323,11 +343,17 @@ export const useDiffPanelSessionStore = create<DiffPanelSessionStoreState>()((se
       if (next === current) return state;
       const known = state.knownFileKeysByScopeKey[scopeKey] ?? [];
       return {
-        collapsedFileKeysByScopeKey: { ...state.collapsedFileKeysByScopeKey, [scopeKey]: next },
-        knownFileKeysByScopeKey: {
-          ...state.knownFileKeysByScopeKey,
-          [scopeKey]: new Set([...known, ...fileKeys]),
-        },
+        // Fork add-on(serve-efficiency)
+        collapsedFileKeysByScopeKey: putBoundedSessionScopeEntry(
+          state.collapsedFileKeysByScopeKey,
+          scopeKey,
+          next,
+        ),
+        knownFileKeysByScopeKey: putBoundedSessionScopeEntry(
+          state.knownFileKeysByScopeKey,
+          scopeKey,
+          new Set([...known, ...fileKeys]),
+        ),
       };
     }),
   ignoreWhitespace: null,

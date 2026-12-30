@@ -123,6 +123,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber"; // Fork add-on(serve-efficiency)
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -3564,11 +3565,18 @@ const make = Effect.gen(function* () {
                 enabledForCaller(provider) &&
                 orchestrationCapableInstanceIds.has(provider.instanceId),
             );
-      yield* Effect.forEach(
-        unhealthy,
-        (provider) => providerRegistry.refreshInstance(provider.instanceId),
-        { concurrency: "unbounded", discard: true },
-      );
+      // Fork add-on(serve-efficiency): bound unhealthy CLI re-probes to 1s so capabilities() never stalls multi-second.
+      if (unhealthy.length > 0) {
+        const probeFiber = yield* Effect.forEach(
+          unhealthy,
+          (provider) =>
+            providerRegistry
+              .refreshInstance(provider.instanceId)
+              .pipe(Effect.ignore({ log: true })),
+          { concurrency: "unbounded", discard: true },
+        ).pipe(Effect.forkDetach);
+        yield* Fiber.await(probeFiber).pipe(Effect.timeoutOption(Duration.millis(1_000)));
+      }
       const machineProviders = unhealthy.length > 0 ? yield* loadProviders : cachedProviders;
       const toScan =
         cwd === undefined
@@ -3616,6 +3624,7 @@ const make = Effect.gen(function* () {
       const searchTerms = foldSearchText(input.search ?? "")
         .split(/\s+/)
         .filter(Boolean);
+      const agentCaller = isAgentCaller(scope); // Fork add-on(serve-efficiency)
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3630,12 +3639,35 @@ const make = Effect.gen(function* () {
           ) ?? [],
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
-        providers: providers.map((provider) => {
+        providers: providers.flatMap((provider) => {
           // Snapshots list instances any project enables; delegate_task checks the caller's project.
           const constraints = providerConstraints(
             enabledForCaller(provider) ? provider : { ...provider, enabled: false },
             orchestrationCapableInstanceIds.has(provider.instanceId),
           );
+          const available = constraints.length === 0;
+          // Fork add-on(serve-efficiency): omit unavailable/disabled/uninstalled/unauthenticated
+          // providers from agent capabilities unless explicitly searched or inherited.
+          if (agentCaller && !available) {
+            const isInherited = inherited?.instanceId === provider.instanceId;
+            const providerText = foldSearchText(
+              `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
+            );
+            const matchesSearch =
+              searchTerms.length > 0 && searchTerms.every((term) => providerText.includes(term));
+            if (!isInherited && !matchesSearch) return [];
+            return [
+              {
+                providerInstanceId: provider.instanceId,
+                driverKind: provider.driver,
+                displayName: provider.displayName ?? null,
+                models: [],
+                canRunChildTask: false,
+                canRunCrossProviderChildTask: false,
+                constraints: [...constraints],
+              },
+            ];
+          }
           const isFavorite = (model: ServerProviderModel) =>
             (settings.favorites ?? []).some(
               (favorite) =>
@@ -3651,48 +3683,50 @@ const make = Effect.gen(function* () {
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
               isFavorite(model),
           });
-          return {
-            providerInstanceId: provider.instanceId,
-            driverKind: provider.driver,
-            displayName: provider.displayName ?? null,
-            models: listed.map((model) => {
-              const options = model.capabilities?.optionDescriptors ?? [];
-              // The tier a child gets when its target names none, as resolveTarget picks it.
-              const childOptions =
-                inherited !== undefined && selectsModel(inherited, provider, model.slug)
-                  ? inherited.options
-                  : isAgentCaller(scope)
-                    ? withoutUnrequestedFastTier(
-                        savedModelOptions(callerSettings, provider, model.slug),
-                        options,
-                      )
-                    : undefined;
-              const serviceTier = childOptions?.find(
-                ({ id }) => id === STANDARD_SERVICE_TIER.id,
-              )?.value;
-              return {
-                id: model.slug,
-                ...(model.name.toLowerCase() === model.slug.toLowerCase()
-                  ? {}
-                  : { label: model.name }),
-                ...(options.length === 0
-                  ? {}
-                  : {
-                      options: options.map((option) => capabilityModelOption(option, serviceTier)),
-                    }),
-                ...(isFavorite(model) ? { favorite: true as const } : {}),
-              };
-            }),
-            ...(omitted === 0 ? {} : { omittedModels: omitted }),
-            ...(provider.supportedRuntimeModes === undefined ||
-            provider.supportedRuntimeModes.length === 0
-              ? {}
-              : { runtimeModes: [...provider.supportedRuntimeModes] }),
-            canRunChildTask: constraints.length === 0,
-            canRunCrossProviderChildTask: constraints.length === 0,
-            constraints: [...constraints],
-            ...OrchestratorMcpForkHooks.headroomField(provider, now), // Fork add-on(agent-instructions)
-          };
+          return [
+            {
+              providerInstanceId: provider.instanceId,
+              driverKind: provider.driver,
+              displayName: provider.displayName ?? null,
+              models: listed.map((model) => {
+                const options = model.capabilities?.optionDescriptors ?? [];
+                // The tier a child gets when its target names none, as resolveTarget picks it.
+                const childOptions =
+                  inherited !== undefined && selectsModel(inherited, provider, model.slug)
+                    ? inherited.options
+                    : agentCaller
+                      ? withoutUnrequestedFastTier(
+                          savedModelOptions(callerSettings, provider, model.slug),
+                          options,
+                        )
+                      : undefined;
+                const serviceTier = childOptions?.find(
+                  ({ id }) => id === STANDARD_SERVICE_TIER.id,
+                )?.value;
+                const capabilityOptions = options
+                  .map((option) => capabilityModelOption(option, serviceTier))
+                  // Fork add-on(serve-efficiency): omit single-choice no-op options for agent callers.
+                  .filter((option) => !agentCaller || option.values.length > 1);
+                return {
+                  id: model.slug,
+                  ...(model.name.toLowerCase() === model.slug.toLowerCase()
+                    ? {}
+                    : { label: model.name }),
+                  ...(capabilityOptions.length === 0 ? {} : { options: capabilityOptions }),
+                  ...(isFavorite(model) ? { favorite: true as const } : {}),
+                };
+              }),
+              ...(omitted === 0 ? {} : { omittedModels: omitted }),
+              ...(provider.supportedRuntimeModes === undefined ||
+              provider.supportedRuntimeModes.length === 0
+                ? {}
+                : { runtimeModes: [...provider.supportedRuntimeModes] }),
+              canRunChildTask: available,
+              canRunCrossProviderChildTask: available,
+              constraints: [...constraints],
+              ...OrchestratorMcpForkHooks.headroomField(provider, now), // Fork add-on(agent-instructions)
+            },
+          ];
         }),
         features: {
           appOwnedSubagents: true,
@@ -3756,6 +3790,25 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const cachedDelegation = yield* forkHooks.lookupCachedReadOnlyResult({
+        parent,
+        request: input,
+        isRetry: isRetryOfAcceptedDelegation,
+      }); // Fork add-on(fleet-worker-routing)
+      if (cachedDelegation !== null) return cachedDelegation; // Fork add-on(fleet-worker-routing)
+      const autoRemoteDelegation = yield* forkHooks.tryAutoDispatchRemote({
+        scope,
+        parent,
+        request: input,
+        title,
+        isRetry: isRetryOfAcceptedDelegation,
+        delegateRemote: remoteDelegation.delegate,
+        readResult: (taskId) =>
+          input.mode === "wait"
+            ? awaitTask(scope, taskId, taskId, input.timeoutMs)
+            : readTask(scope, taskId, "delegate_task"),
+      }); // Fork add-on(fleet-worker-routing)
+      if (autoRemoteDelegation !== null) return autoRemoteDelegation; // Fork add-on(fleet-worker-routing)
       const { policy, target, runtimeMode, interactionMode } =
         yield* forkHooks.resolveLocalDelegation({
           parent,

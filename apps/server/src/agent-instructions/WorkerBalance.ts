@@ -17,6 +17,12 @@ import {
   remainingPercent,
   windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
+import {
+  isNvidiaModelCoolingDown,
+  isNvidiaModelSlug,
+  nvidiaModelCooldownRemainingMs,
+  pickHealthyNvidiaFallback,
+} from "./NvidiaNimHealth.ts";
 
 /** Older readings say nothing about pace; stops still apply until their window resets. */
 const STALE_AFTER_MS = 30 * 60 * 1000;
@@ -31,6 +37,8 @@ type StopKind = "unavailable" | "quota_ceiling" | "main_reserve";
 
 interface Standing {
   readonly selection: ModelSelection;
+  /** Original cooling-down NVIDIA NIM slug when substituted with a healthy live sibling. */
+  readonly nvidiaFailoverFrom?: string;
   /** Why the model takes no workers right now. */
   readonly stop: string | null;
   /** Category of stop so quota-window failover distinguishes hard ceilings from reserve/offline. */
@@ -57,6 +65,9 @@ const standingSummary = (entry: Standing): string => {
   if (entry.spare !== null && entry.paceBasis !== null) {
     const rem = entry.remaining === null ? "" : `${entry.remaining}% left, `;
     return `${rem}${points(entry.spare, entry.paceBasis)}`;
+  }
+  if (entry.nvidiaFailoverFrom !== undefined) {
+    return `healthy NVIDIA NIM fallback for ${entry.nvidiaFailoverFrom}`;
   }
   if (!entry.hasMeteredQuota) {
     return "unmetered API target";
@@ -250,6 +261,40 @@ function standing(context: Context, selection: ModelSelection): Standing {
       ceilingLabel: null,
       spare: null,
       remaining: null,
+      paceBasis: null,
+      hasMeteredQuota: false,
+    };
+  }
+  if (
+    provider.driver === "pi" &&
+    isNvidiaModelSlug(selection.model) &&
+    isNvidiaModelCoolingDown(selection.model, context.now)
+  ) {
+    const fallbackModel = pickHealthyNvidiaFallback(selection.model, provider.models, context.now);
+    if (fallbackModel !== null && fallbackModel !== selection.model) {
+      return {
+        selection: { ...selection, model: fallbackModel },
+        nvidiaFailoverFrom: selection.model,
+        stop: null,
+        stopKind: null,
+        ceilingLabel: null,
+        spare: null,
+        remaining: null,
+        paceBasis: null,
+        hasMeteredQuota: false,
+      };
+    }
+    const remainingSec = Math.max(
+      1,
+      Math.ceil(nvidiaModelCooldownRemainingMs(selection.model, context.now) / 1000),
+    );
+    return {
+      selection,
+      stop: `NVIDIA NIM cooling down (${remainingSec}s left; all live NVIDIA models in cooldown)`,
+      stopKind: "quota_ceiling",
+      ceilingLabel: "NVIDIA NIM rate limit",
+      spare: null,
+      remaining: 0,
       paceBasis: null,
       hasMeteredQuota: false,
     };
@@ -451,6 +496,12 @@ export function failoverWorker(
 ): Balanced | OrchestratorMcpFailure | null {
   if (!context.settings.workerQuotaFailoverEnabled) return null;
   const usualStanding = standing(context, usual);
+  if (usualStanding.nvidiaFailoverFrom !== undefined) {
+    return {
+      selection: usualStanding.selection,
+      routing: `NVIDIA NIM failover from ${label(usual)} (cooling down) -> ${label(usualStanding.selection)}.`,
+    };
+  }
   if (usualStanding.stopKind !== "quota_ceiling") return null;
 
   const fallbackCandidates: Array<ModelSelection> = [];
@@ -538,6 +589,12 @@ export function balanceWorker(
         routing: `${label(best.selection)} (${standingSummary(best)}) over unmetered ${label(usual)}.`,
       };
     }
+    if (usualStanding.nvidiaFailoverFrom !== undefined) {
+      return {
+        selection: usualStanding.selection,
+        routing: `NVIDIA NIM failover from ${label(usual)} (cooling down) -> ${label(usualStanding.selection)} (unmetered API; no subscription has +${TIE_BAND_POINTS} spare points).`,
+      };
+    }
     return {
       selection: undefined,
       routing: !usualStanding.hasMeteredQuota
@@ -607,6 +664,12 @@ export function checkExplicitTarget(
       ?.model;
   if (model === undefined) return undefined;
   const target = standing(context, { instanceId, model });
+  if (target.nvidiaFailoverFrom !== undefined) {
+    return new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `${label({ instanceId, model })} is in NVIDIA NIM cooldown. Leave target out, or use ${label(target.selection)} (healthy NVIDIA NIM fallback).`,
+    });
+  }
   if (target.stop === null) return undefined;
   const others = context.settings.agentWorkerBalanceModels
     .filter((selection) => !sameModel(selection, target.selection))

@@ -292,6 +292,7 @@ import {
   runForkThreadMenuItem,
 } from "../forkThreadMenu"; // Fork add-on(core)
 import "../sidebar-compact/threadCardLayout.css"; // Fork add-on(compact-cards)
+import { fleetHostFilterAtom } from "../fork-ux/FleetPulseStrip"; // Fork add-on(compact-cards)
 import { AGENT_LINE_ICON_CLASS, AGENT_MORE_BUTTON_CLASS } from "../sidebar-compact/agentLines"; // Fork add-on(compact-cards)
 import {
   filterNonHermesThreads, // Fork add-on(hermes)
@@ -1280,10 +1281,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = searchFocused && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
+  const fleetHostFilter = useAtomValue(fleetHostFilterAtom); // Fork add-on(compact-cards)
   const threads =
-    excludedEnvironmentIds.size === 0
+    excludedEnvironmentIds.size === 0 && fleetHostFilter === null
       ? allThreads
-      : allThreads.filter((thread) => !excludedEnvironmentIds.has(thread.environmentId));
+      : allThreads.filter(
+          (thread) =>
+            !excludedEnvironmentIds.has(thread.environmentId) &&
+            (fleetHostFilter === null || thread.environmentId === fleetHostFilter),
+        ); // Fork add-on(compact-cards)
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1352,7 +1358,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = widenedProjectScopeKeys === null
     ? chosenProjectScope
     : resolveProjectScope(widenedProjectScopeKeys);
-  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds]);
+  const projectScopeKey = JSON.stringify([projectScopeKeys, excludedIds, fleetHostFilter]); // Fork add-on(compact-cards)
   const changeEnvironmentFilter = useStableCallback((next: ReadonlySet<EnvironmentId>) => {
     const keys = filterSidebarProjectScopeKeysByEnvironment({
       groups: projectGroups,

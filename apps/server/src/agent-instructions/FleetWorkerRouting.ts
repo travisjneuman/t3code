@@ -1,11 +1,14 @@
 /**
- * Offload hints for read-only/advisory workers across linked peer hosts, ranking
- * reachable peers by load and preferred/avoid host rules. Fork add-on(fleet-worker-routing).
+ * Offload hints and true auto-dispatch routing for read-only/advisory workers across linked peer
+ * hosts, ranking reachable peers by load, project match, and preferred/avoid host rules with a
+ * 15-second TTL availability cache. Fork add-on(fleet-worker-routing).
  */
 import { EnvironmentId, type ProjectId } from "@t3tools/contracts/baseSchemas";
 import { agentWorkerIsReadOnly, type AgentSettings } from "@t3tools/contracts/forkExports";
 import type { OrchestratorMcpDelegateTaskInput } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { projectsWithRepository } from "@t3tools/shared/repositoryProjects";
+import type * as Tool from "effect/ai/Tool";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -19,10 +22,19 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { type ProjectListRow, ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 
 const MIN_LOCAL_WORKERS_FOR_OFFLOAD = 2;
 const PEER_PROBE_TIMEOUT_MS = 1_500;
+const PEER_PROJECT_LIST_TIMEOUT_MS = 2_500;
+const PEER_PROJECT_LIST_MAX_PAGES = 5;
+const PEER_AVAILABILITY_CACHE_TTL_MS = 15_000;
+const PEER_DISPATCH_COOLDOWN_MS = 15_000;
+const MAX_PEER_CACHE_ENTRIES = 64;
 const DNS_SUFFIX_PATTERN =
   /(?:\.[^.]+\.ts\.net|\.ts\.net|\.home\.arpa|\.local|\.lan|\.home|\.internal)$/i;
 
@@ -197,6 +209,120 @@ export interface FleetWorkerRecommendation {
   readonly routing: string;
 }
 
+/** Auto-dispatch peer target verified for a matching project/repository on a linked host. */
+export interface FleetAutoDispatchTarget {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly projectId: ProjectId;
+  readonly reason: string;
+}
+
+/** Candidate peer snapshot evaluated by `rankAutoDispatchPeers` / `selectAutoDispatchPeer`. */
+export interface FleetAutoDispatchPeerCandidate {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly recordedLabel?: string;
+  readonly hostnames?: ReadonlyArray<string>;
+  readonly activeRemoteWorkers: number;
+  readonly lastReachedAtMs: number;
+  readonly projectId?: ProjectId | null;
+}
+
+/** Ranked peer candidate with computed preference metadata. */
+export interface RankedAutoDispatchPeer extends FleetAutoDispatchPeerCandidate {
+  readonly preferredRank: number;
+  readonly identifiers: ReadonlyArray<string>;
+}
+
+interface ReachablePeer {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly recordedLabel: string;
+  readonly hostnames: ReadonlyArray<string>;
+  readonly lastReachedAtMs: number;
+}
+
+interface TtlCacheEntry<T> {
+  readonly value: T;
+  readonly cachedAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+const peerProbeCache = new Map<string, TtlCacheEntry<ReachablePeer | null>>();
+const peerProjectMatchCache = new Map<string, TtlCacheEntry<ProjectId | null>>();
+const peerDispatchCooldownUntil = new Map<string, number>();
+
+function pruneTtlCache<T>(cache: Map<string, TtlCacheEntry<T>>, now: number): void {
+  for (const [key, entry] of cache) {
+    if (entry.expiresAtMs <= now || entry.cachedAtMs > now) {
+      cache.delete(key);
+    }
+  }
+  while (cache.size >= MAX_PEER_CACHE_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    cache.delete(oldestKey);
+  }
+}
+
+function getCachedTtl<T>(
+  cache: Map<string, TtlCacheEntry<T>>,
+  key: string,
+  now: number,
+): Option.Option<T> {
+  const entry = cache.get(key);
+  if (entry === undefined) return Option.none();
+  if (entry.expiresAtMs <= now || entry.cachedAtMs > now) {
+    cache.delete(key);
+    return Option.none();
+  }
+  return Option.some(entry.value);
+}
+
+function setCachedTtl<T>(
+  cache: Map<string, TtlCacheEntry<T>>,
+  key: string,
+  value: T,
+  now: number,
+  ttlMs: number,
+): void {
+  cache.delete(key);
+  pruneTtlCache(cache, now);
+  cache.set(key, { value, cachedAtMs: now, expiresAtMs: now + ttlMs });
+}
+
+/** Temporarily suppresses auto-dispatch to a peer that just rejected or failed a remote launch. */
+export function markPeerDispatchFailed(environmentId: EnvironmentId, now: number): void {
+  peerDispatchCooldownUntil.set(environmentId, now + PEER_DISPATCH_COOLDOWN_MS);
+  for (const key of peerProbeCache.keys()) {
+    if (key.startsWith(`${environmentId}\n`)) {
+      peerProbeCache.delete(key);
+    }
+  }
+  for (const key of peerProjectMatchCache.keys()) {
+    if (key.startsWith(`${environmentId}\n`)) {
+      peerProjectMatchCache.delete(key);
+    }
+  }
+}
+
+/** Clears the 15-second peer availability, project match, and dispatch cooldown caches. */
+export function clearFleetRoutingCaches(): void {
+  peerProbeCache.clear();
+  peerProjectMatchCache.clear();
+  peerDispatchCooldownUntil.clear();
+}
+
+function isPeerInCooldown(environmentId: string, now: number): boolean {
+  const until = peerDispatchCooldownUntil.get(environmentId);
+  if (until === undefined) return false;
+  if (until <= now || until > now + PEER_DISPATCH_COOLDOWN_MS * 2) {
+    peerDispatchCooldownUntil.delete(environmentId);
+    return false;
+  }
+  return true;
+}
+
 /** Whether a delegation is read-only/advisory and left target.environmentId unspecified. */
 export function isAdvisoryFleetCandidate(
   settings: Pick<AgentSettings, "agentReadOnlyReviewers">,
@@ -211,6 +337,22 @@ export function isAdvisoryFleetCandidate(
   return request.title !== undefined && ADVISORY_TITLE_PATTERN.test(request.title);
 }
 
+/**
+ * Whether a delegation is eligible for automatic remote read-only offload: no explicit
+ * `environmentId` or `projectId`, not requesting a local git `worktree`, and scoped to a
+ * read-only/advisory role (`research`, `review`, `readonly`).
+ */
+export function isReadOnlyAutoDispatchCandidate(
+  settings: Pick<AgentSettings, "agentReadOnlyReviewers">,
+  request: Pick<OrchestratorMcpDelegateTaskInput, "role" | "title" | "target" | "isolation">,
+): boolean {
+  if (request.target?.environmentId !== undefined || request.target?.projectId !== undefined) {
+    return false;
+  }
+  if (request.isolation === "worktree") return false;
+  return isAdvisoryFleetCandidate(settings, request);
+}
+
 /** Whether local worker load crosses the fleet offload threshold. */
 export function isLocalHostBusyForFleetRouting(
   settings: Pick<AgentSettings, "fleetWorkerRoutingEnabled" | "agentMaxParallelWorkers">,
@@ -219,6 +361,98 @@ export function isLocalHostBusyForFleetRouting(
   if (!settings.fleetWorkerRoutingEnabled) return false;
   const halfCapacity = Math.ceil(settings.agentMaxParallelWorkers / 2);
   return localActiveWorkers >= MIN_LOCAL_WORKERS_FOR_OFFLOAD || localActiveWorkers >= halfCapacity;
+}
+
+/**
+ * Ranks eligible peer candidates for read-only auto-dispatch, honoring
+ * `fleetWorkerRoutingEnabled`, `fleetWorkerPreferredHosts`, and `fleetWorkerAvoidHosts`,
+ * excluding avoided hosts and peers on failure cooldown, and sorting preferred -> least-busy ->
+ * preferred order (`DESK -> YOGA -> OMARCHY`) -> healthiest recent reachability.
+ */
+export function rankAutoDispatchPeers(input: {
+  readonly settings: Pick<
+    AgentSettings,
+    | "fleetWorkerRoutingEnabled"
+    | "fleetWorkerPreferredHosts"
+    | "fleetWorkerAvoidHosts"
+    | "agentMaxParallelWorkers"
+  >;
+  readonly localEnvironmentId: EnvironmentId | null;
+  readonly localIdentifiers: ReadonlyArray<string>;
+  readonly localLoad: number;
+  readonly peers: ReadonlyArray<FleetAutoDispatchPeerCandidate>;
+  readonly now: number;
+}): ReadonlyArray<RankedAutoDispatchPeer> {
+  if (!input.settings.fleetWorkerRoutingEnabled || input.peers.length === 0) {
+    return [];
+  }
+
+  const avoidHosts = input.settings.fleetWorkerAvoidHosts;
+  const preferredHosts = input.settings.fleetWorkerPreferredHosts;
+  const localBusy = isLocalHostBusyForFleetRouting(input.settings, input.localLoad);
+  const localAvoided = isHostInList(input.localIdentifiers, avoidHosts);
+  const localPreferred =
+    preferredHosts.length > 0 && isHostInList(input.localIdentifiers, preferredHosts);
+  const preferRemoteIdle = preferredHosts.length > 0 && !localPreferred;
+
+  if (!localBusy && !localAvoided && !preferRemoteIdle) {
+    return [];
+  }
+
+  return input.peers
+    .map((peer) => {
+      const identifiers = [
+        peer.environmentId,
+        peer.label,
+        ...(peer.recordedLabel === undefined ? [] : [peer.recordedLabel]),
+        ...(peer.hostnames ?? []),
+      ];
+      return {
+        ...peer,
+        identifiers,
+        preferredRank: preferredHostRank(identifiers, preferredHosts),
+      };
+    })
+    .filter((peer) => {
+      if (input.localEnvironmentId !== null && peer.environmentId === input.localEnvironmentId) {
+        return false;
+      }
+      if (isPeerInCooldown(peer.environmentId, input.now)) {
+        return false;
+      }
+      if (isHostInList(peer.identifiers, avoidHosts)) {
+        return false;
+      }
+      if (peer.projectId === null) {
+        return false;
+      }
+      if (localAvoided) {
+        return peer.activeRemoteWorkers < input.settings.agentMaxParallelWorkers;
+      }
+      if (localBusy) {
+        return peer.activeRemoteWorkers === 0 || peer.activeRemoteWorkers < input.localLoad;
+      }
+      // Local host is neither busy nor avoided, but is not on preferredHosts: offload to an idle preferred peer.
+      return peer.activeRemoteWorkers === 0 && Number.isFinite(peer.preferredRank);
+    })
+    .toSorted((left, right) => {
+      const leftUnlisted = Number(!Number.isFinite(left.preferredRank));
+      const rightUnlisted = Number(!Number.isFinite(right.preferredRank));
+      return (
+        leftUnlisted - rightUnlisted ||
+        left.activeRemoteWorkers - right.activeRemoteWorkers ||
+        left.preferredRank - right.preferredRank ||
+        right.lastReachedAtMs - left.lastReachedAtMs ||
+        left.label.localeCompare(right.label)
+      );
+    });
+}
+
+/** Picks the single healthiest least-busy preferred peer from `rankAutoDispatchPeers`. */
+export function selectAutoDispatchPeer(
+  input: Parameters<typeof rankAutoDispatchPeers>[0],
+): RankedAutoDispatchPeer | null {
+  return rankAutoDispatchPeers(input)[0] ?? null;
 }
 
 const probePeerDescriptor = Effect.fn("FleetWorkerRouting.probePeerDescriptor")(function* (
@@ -249,7 +483,7 @@ const probePeerDescriptor = Effect.fn("FleetWorkerRouting.probePeerDescriptor")(
 /** Proves a linked peer currently answers as its recorded environment id. */
 const checkPeerReachable = Effect.fn("FleetWorkerRouting.checkPeerReachable")(function* (
   row: PeerLinkCandidateRow,
-) {
+): Effect.fn.Return<ReachablePeer | null> {
   const urls = Option.getOrElse(decodeUrlArray(row.urls_json), () => []);
   if (urls.length === 0) return null;
   const results = yield* Effect.forEach(
@@ -268,11 +502,31 @@ const checkPeerReachable = Effect.fn("FleetWorkerRouting.checkPeerReachable")(fu
   };
 });
 
+/** 15-second TTL cached peer reachability check. */
+const checkPeerReachableCached = Effect.fn("FleetWorkerRouting.checkPeerReachableCached")(
+  function* (row: PeerLinkCandidateRow, now: number): Effect.fn.Return<ReachablePeer | null> {
+    const cacheKey = `${row.environment_id}\n${row.urls_json}`;
+    const cached = getCachedTtl(peerProbeCache, cacheKey, now);
+    if (Option.isSome(cached)) {
+      return cached.value;
+    }
+    const result = yield* checkPeerReachable(row);
+    setCachedTtl(peerProbeCache, cacheKey, result, now, PEER_AVAILABILITY_CACHE_TTL_MS);
+    return result;
+  },
+);
+
 export const makeFleetWorkerRouter = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const projects = yield* ProjectService.ProjectService;
   const serverEnvironment = Option.getOrUndefined(
     yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment),
+  );
+  const peerForwarding = Option.getOrUndefined(
+    yield* Effect.serviceOption(PeerForwarding.PeerForwarding),
+  );
+  const repositoryIdentities = Option.getOrUndefined(
+    yield* Effect.serviceOption(RepositoryIdentityResolver.RepositoryIdentityResolver),
   );
 
   const readLocalHostIdentity = Effect.fn("FleetWorkerRouting.readLocalHostIdentity")(function* () {
@@ -424,9 +678,13 @@ export const makeFleetWorkerRouter = Effect.gen(function* () {
     });
     if (eligibleRows.length === 0) return null;
 
-    const reachable = (yield* Effect.forEach(eligibleRows, checkPeerReachable, {
-      concurrency: "unbounded",
-    })).filter((peer) => peer !== null);
+    const reachable = (yield* Effect.forEach(
+      eligibleRows,
+      (row) => checkPeerReachableCached(row, input.now),
+      {
+        concurrency: "unbounded",
+      },
+    )).filter((peer) => peer !== null);
     if (reachable.length === 0) return null;
 
     const candidates = reachable
@@ -486,5 +744,233 @@ export const makeFleetWorkerRouter = Effect.gen(function* () {
     };
   });
 
-  return { recommend } as const;
+  const resolvePeerMatchingProject = Effect.fn("FleetWorkerRouting.resolvePeerMatchingProject")(
+    function* (input: {
+      readonly scope: McpInvocationContext.McpThreadInvocationScope;
+      readonly peerEnvironmentId: EnvironmentId;
+      readonly localProjectId: ProjectId;
+      readonly localLinkKey: string | null;
+      readonly now: number;
+    }): Effect.fn.Return<ProjectId | null> {
+      if (peerForwarding === undefined) return null;
+      const cacheKey = `${input.peerEnvironmentId}\n${input.localProjectId}`;
+      const cached = getCachedTtl(peerProjectMatchCache, cacheKey, input.now);
+      if (Option.isSome(cached)) {
+        return cached.value;
+      }
+
+      const localProject = yield* projects.getById(input.localProjectId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      if (localProject === undefined) {
+        setCachedTtl(
+          peerProjectMatchCache,
+          cacheKey,
+          null,
+          input.now,
+          PEER_AVAILABILITY_CACHE_TTL_MS,
+        );
+        return null;
+      }
+
+      const identity =
+        repositoryIdentities === undefined
+          ? (localProject.repositoryIdentity ?? null)
+          : yield* repositoryIdentities
+              .resolve(localProject.workspaceRoot)
+              .pipe(Effect.orElseSucceed(() => localProject.repositoryIdentity ?? null));
+      const linkKey = input.localLinkKey ?? localProject.linkKey ?? null;
+      if (identity === null && linkKey === null) {
+        setCachedTtl(
+          peerProjectMatchCache,
+          cacheKey,
+          null,
+          input.now,
+          PEER_AVAILABILITY_CACHE_TTL_MS,
+        );
+        return null;
+      }
+
+      const rows = yield* Effect.gen(function* () {
+        const collected: Array<ProjectListRow> = [];
+        let cursor: number | null = 0;
+        for (let page = 0; page < PEER_PROJECT_LIST_MAX_PAGES && cursor !== null; page += 1) {
+          const listed: Tool.Success<typeof ProjectToolkit.tools.t3_project_list> =
+            yield* peerForwarding.call(
+              input.scope,
+              ProjectToolkit.tools.t3_project_list,
+              input.peerEnvironmentId,
+              { cursor, limit: 100 },
+            );
+          collected.push(...listed.projects);
+          cursor = listed.nextCursor;
+        }
+        return collected;
+      }).pipe(
+        Effect.timeout(Duration.millis(PEER_PROJECT_LIST_TIMEOUT_MS)),
+        Effect.orElseSucceed(() => null),
+      );
+
+      let matchedProjectId: ProjectId | null = null;
+      if (rows !== null) {
+        if (identity !== null) {
+          const repoMatches = projectsWithRepository(rows, identity);
+          if (repoMatches.length === 1) {
+            matchedProjectId = repoMatches[0]!.id;
+          } else if (repoMatches.length > 1 && linkKey !== null) {
+            const linkedMatches = repoMatches.filter((project) => project.linkKey === linkKey);
+            if (linkedMatches.length === 1) {
+              matchedProjectId = linkedMatches[0]!.id;
+            }
+          }
+        }
+        if (matchedProjectId === null && linkKey !== null) {
+          const activeLinked = rows.filter(
+            (project) => project.archivedAt == null && project.linkKey === linkKey,
+          );
+          if (activeLinked.length === 1) {
+            matchedProjectId = activeLinked[0]!.id;
+          }
+        }
+      }
+
+      setCachedTtl(
+        peerProjectMatchCache,
+        cacheKey,
+        matchedProjectId,
+        input.now,
+        PEER_AVAILABILITY_CACHE_TTL_MS,
+      );
+      return matchedProjectId;
+    },
+  );
+
+  /**
+   * Selects the healthiest, least-busy preferred linked peer that holds a matching project or
+   * repository so read-only workers can auto-dispatch remotely (with local fallback on failure).
+   */
+  const selectAutoDispatchTarget = Effect.fn("FleetWorkerRouting.selectAutoDispatchTarget")(
+    function* (input: {
+      readonly scope: McpInvocationContext.McpThreadInvocationScope;
+      readonly projectId: ProjectId;
+      readonly settings: AgentSettings;
+      readonly request: OrchestratorMcpDelegateTaskInput;
+      readonly activeWorkers: number;
+      readonly isRetry: boolean;
+      readonly now: number;
+    }): Effect.fn.Return<FleetAutoDispatchTarget | null> {
+      if (
+        input.isRetry ||
+        input.scope.client?.linked === true ||
+        !input.settings.fleetWorkerRoutingEnabled ||
+        !isReadOnlyAutoDispatchCandidate(input.settings, input.request) ||
+        peerForwarding === undefined
+      ) {
+        return null;
+      }
+
+      const avoidHosts = input.settings.fleetWorkerAvoidHosts;
+      const preferredHosts = input.settings.fleetWorkerPreferredHosts;
+      const [hostActiveWorkers, localIdentity] = yield* Effect.all(
+        [readLocalActiveWorkers, readLocalHostIdentity()],
+        { concurrency: "unbounded" },
+      );
+      const localLoad = Math.max(input.activeWorkers, hostActiveWorkers);
+      const localBusy = isLocalHostBusyForFleetRouting(input.settings, localLoad);
+      const localAvoided = isHostInList(localIdentity.identifiers, avoidHosts);
+      const localPreferred =
+        preferredHosts.length > 0 && isHostInList(localIdentity.identifiers, preferredHosts);
+      if (!localBusy && !localAvoided && !(preferredHosts.length > 0 && !localPreferred)) {
+        return null;
+      }
+
+      const [peerRows, remoteCounts, localLinkKey] = yield* Effect.all(
+        [
+          readHealthyPeerLinks(input.now),
+          readRemoteActiveCounts,
+          readProjectLinkKey(input.projectId),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (peerRows.length === 0) return null;
+
+      // Skip self, cooldown peers, and strictly avoided hosts before probing.
+      const eligibleRows = peerRows.filter((row) => {
+        if (
+          localIdentity.environmentId !== null &&
+          row.environment_id === localIdentity.environmentId
+        ) {
+          return false;
+        }
+        if (isPeerInCooldown(row.environment_id, input.now)) {
+          return false;
+        }
+        const urls = Option.getOrElse(decodeUrlArray(row.urls_json), () => []);
+        const rowIdentifiers = [row.environment_id, row.label, ...hostnamesFromUrls(urls)];
+        return !isHostInList(rowIdentifiers, avoidHosts);
+      });
+      if (eligibleRows.length === 0) return null;
+
+      const reachable = (yield* Effect.forEach(
+        eligibleRows,
+        (row) => checkPeerReachableCached(row, input.now),
+        {
+          concurrency: "unbounded",
+        },
+      )).filter((peer) => peer !== null);
+      if (reachable.length === 0) return null;
+
+      const ranked = rankAutoDispatchPeers({
+        settings: input.settings,
+        localEnvironmentId: localIdentity.environmentId,
+        localIdentifiers: localIdentity.identifiers,
+        localLoad,
+        peers: reachable.map((peer) => ({
+          environmentId: peer.environmentId,
+          label: peer.label,
+          recordedLabel: peer.recordedLabel,
+          hostnames: peer.hostnames,
+          activeRemoteWorkers: remoteCounts.get(peer.environmentId) ?? 0,
+          lastReachedAtMs: peer.lastReachedAtMs,
+        })),
+        now: input.now,
+      });
+
+      for (const candidate of ranked) {
+        const matchedProjectId = yield* resolvePeerMatchingProject({
+          scope: input.scope,
+          peerEnvironmentId: candidate.environmentId,
+          localProjectId: input.projectId,
+          localLinkKey,
+          now: input.now,
+        });
+        if (matchedProjectId === null) continue;
+
+        const loadLabel =
+          candidate.activeRemoteWorkers === 0
+            ? "idle"
+            : `${candidate.activeRemoteWorkers} active ${candidate.activeRemoteWorkers === 1 ? "worker" : "workers"}`;
+        const priorityTag = Number.isFinite(candidate.preferredRank)
+          ? `, preferred #${candidate.preferredRank + 1}`
+          : "";
+        const triggerReason = localAvoided
+          ? "local host is on fleetWorkerAvoidHosts"
+          : localBusy
+            ? `local host has ${localLoad} active workers`
+            : "preferred peer is idle";
+
+        return {
+          environmentId: candidate.environmentId,
+          label: candidate.label,
+          projectId: matchedProjectId,
+          reason: `Fleet auto-dispatch: routed read-only worker to ${candidate.label} (${candidate.environmentId}, ${loadLabel}${priorityTag}, project ${matchedProjectId}; ${triggerReason}).`,
+        };
+      }
+
+      return null;
+    },
+  );
+
+  return { recommend, selectAutoDispatchTarget, markPeerDispatchFailed } as const;
 });

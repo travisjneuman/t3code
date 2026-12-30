@@ -8,6 +8,8 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 
+import { offloadToolOutputImagesSync } from "./toolImageStore.ts"; // Fork add-on(thread-retention)
+
 type ToolItem = Extract<
   OrchestrationV2TurnItem,
   { readonly type: "command_execution" | "dynamic_tool" }
@@ -45,7 +47,10 @@ function capStrings(value: unknown, max: number, depth = 0): unknown {
 }
 
 /** Bounds what one tool call can add to the database. */
-export function capToolItemForStorage(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
+export function capToolItemForStorage(
+  item: OrchestrationV2TurnItem,
+  options?: { readonly stateDir?: string }, // Fork add-on(thread-retention)
+): OrchestrationV2TurnItem {
   switch (item.type) {
     case "command_execution": {
       const input = keepEnds(item.input, MAX_STORED_TEXT_LENGTH);
@@ -59,7 +64,10 @@ export function capToolItemForStorage(item: OrchestrationV2TurnItem): Orchestrat
       // An MCP app's frame receives its call's exact arguments and result.
       if (Predicate.hasProperty(item.output, MCP_APP_OUTPUT_KEY)) return item;
       const input = capStrings(item.input, MAX_STORED_TEXT_LENGTH);
-      const output = capStrings(item.output, MAX_STORED_TEXT_LENGTH);
+      const output = offloadToolOutputImagesSync(
+        capStrings(item.output, MAX_STORED_TEXT_LENGTH),
+        options?.stateDir,
+      ); // Fork add-on(thread-retention)
       return input === item.input && output === item.output ? item : { ...item, input, output };
     }
     default:

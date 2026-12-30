@@ -69,6 +69,8 @@ export class ProjectionMaintenanceV2 extends Context.Service<
 
 // Reconnect replay and command-id retries read this tail; older cursors resync from a snapshot.
 const RETAINED_EVENT_HISTORY = Duration.days(1);
+// Fork add-on(serve-efficiency): retain expired/revoked auth records and command receipts for 30 days.
+const AUTH_AND_RECEIPT_RETENTION = Duration.days(30);
 // Small pages bound work on the reader worker and synchronous fallback.
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
@@ -118,9 +120,41 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       CASE WHEN json_type(payload_json, '$.promptSequence') = 'integer'
         THEN json_extract(payload_json, '$.promptSequence') END
     END`;
-    const isRunning = sql`(
-      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.status') END
+    const isRunning = (table: "event" | "orchestration_events") => sql`(
+      CASE WHEN json_valid(${sql(table)}.payload_json) THEN json_extract(${sql(table)}.payload_json, '$.status') END
     ) IS 'running'`;
+    // Fork add-on(serve-efficiency): only Codex usage history reads historical running run.updated events.
+    const isCodexRunning = (table: "event" | "orchestration_events") => sql`(
+      ${isRunning(table)}
+      AND NOT (
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_provider_threads AS pt
+          WHERE pt.provider_thread_id = (
+            CASE WHEN json_valid(${sql(table)}.payload_json)
+              THEN json_extract(${sql(table)}.payload_json, '$.providerThreadId') END
+          )
+            AND pt.driver <> 'codex'
+        )
+        OR (
+          (CASE WHEN json_valid(${sql(table)}.metadata_json)
+            THEN json_extract(${sql(table)}.metadata_json, '$.driver') END) IS NOT NULL
+          AND (CASE WHEN json_valid(${sql(table)}.metadata_json)
+            THEN json_extract(${sql(table)}.metadata_json, '$.driver') END) <> 'codex'
+        )
+        OR (
+          NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_provider_threads AS pt
+            WHERE pt.provider_thread_id = (
+              CASE WHEN json_valid(${sql(table)}.payload_json)
+                THEN json_extract(${sql(table)}.payload_json, '$.providerThreadId') END
+            )
+          )
+          AND (CASE WHEN json_valid(${sql(table)}.payload_json)
+            THEN json_extract(${sql(table)}.payload_json, '$.providerInstanceId') END)
+            IN ('claudeAgent', 'opencode', 'antigravity', 'copilot', 'githubCopilot', 'cursor', 'pi', 'grok', 'muse', 'openbot', 'gemini')
+        )
+      )
+    )`;
 
     const writeMetadata = (name: string, sequence: number, at: DateTime.Utc) => sql`
       INSERT INTO orchestration_v2_projection_metadata (
@@ -240,8 +274,9 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               -- The legacy importer treats a thread without thread.created as not yet imported.
               WHEN event.event_type = 'thread.created' THEN 0
               -- Codex usage history reads the selection a run attempt started with.
+              -- Fork add-on(serve-efficiency): prune expired non-Codex run.updated rows.
               WHEN event.event_type = 'run.updated'
-                AND ${isRunning} THEN 0
+                AND ${isCodexRunning("event")} THEN 0
               -- The newest row keeps each stream's high water, stream_version, and snapshot sequence.
               WHEN event.stream_version = (
                 SELECT MAX(newer.stream_version) FROM orchestration_events AS newer
@@ -345,7 +380,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 AND event_type <> 'thread.created'
                 AND NOT (
                   event_type = 'run.updated'
-                  AND ${isRunning}
+                  AND ${isCodexRunning("orchestration_events")}
                 )
                 AND NOT EXISTS (
                   SELECT 1 FROM _prune_keep_sequences AS keep
@@ -571,7 +606,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                     AND event_type NOT IN ('thread.created', 'thread.deleted')
                     AND NOT (
                       event_type = 'run.updated'
-                      AND ${isRunning}
+                      AND ${isCodexRunning("orchestration_events")}
                     )
                 )`,
                 // The purge deletes settled requests and clears a failed one's error.
@@ -648,7 +683,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             )
             AND event_type NOT IN ('thread.created', 'thread.deleted')
             AND NOT (
-              event_type = 'run.updated' AND ${isRunning}
+              event_type = 'run.updated' AND ${isCodexRunning("orchestration_events")}
             )
             AND ${stillDeleted}
         `;
@@ -673,7 +708,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               AND stream_id = ${threadId}
               AND event_type NOT IN ('thread.created', 'thread.deleted')
               AND NOT (
-                event_type = 'run.updated' AND ${isRunning}
+                event_type = 'run.updated' AND ${isCodexRunning("orchestration_events")}
               )
               AND sequence < (
                 SELECT MAX(sequence) FROM orchestration_events
@@ -765,7 +800,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 )
                 AND event_type NOT IN ('thread.created', 'thread.deleted')
                 AND NOT (
-                  event_type = 'run.updated' AND ${isRunning}
+                  event_type = 'run.updated' AND ${isCodexRunning("orchestration_events")}
                 )
             `;
             for (const table of DELETED_THREAD_CONTENT_TABLES) {
@@ -779,7 +814,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                 AND stream_id = ${threadId}
                 AND event_type NOT IN ('thread.created', 'thread.deleted')
                 AND NOT (
-                  event_type = 'run.updated' AND ${isRunning}
+                  event_type = 'run.updated' AND ${isCodexRunning("orchestration_events")}
                 )
                 AND sequence < (
                   SELECT MAX(sequence) FROM orchestration_events
@@ -899,6 +934,93 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           yield* writeMetadata(LEGACY_RECEIPTS_THROUGH, legacy.legacyReceiptsThrough, now);
         }
 
+        // Fork add-on(serve-efficiency): prune expired/revoked auth rows and command receipts older than 30 days.
+        const retentionCutoffIso = DateTime.formatIso(
+          DateTime.subtract(now, { milliseconds: Duration.toMillis(AUTH_AND_RECEIPT_RETENTION) }),
+        );
+        let deletedOldReceiptCount = 0;
+        if (offline) {
+          deletedOldReceiptCount = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`
+                DELETE FROM auth_sessions
+                WHERE (revoked_at IS NOT NULL AND revoked_at < ${retentionCutoffIso})
+                  OR expires_at < ${retentionCutoffIso}
+              `;
+              yield* sql`
+                DELETE FROM auth_pairing_links
+                WHERE (revoked_at IS NOT NULL AND revoked_at < ${retentionCutoffIso})
+                  OR (consumed_at IS NOT NULL AND consumed_at < ${retentionCutoffIso})
+                  OR expires_at < ${retentionCutoffIso}
+              `;
+              if (receiptRowId <= 0) return 0;
+              yield* sql`
+                DELETE FROM orchestration_command_receipts
+                WHERE rowid <= ${receiptRowId}
+                  AND accepted_at < ${retentionCutoffIso}
+              `;
+              return yield* readChanges();
+            }),
+          );
+        } else {
+          for (;;) {
+            const expiredSessions = yield* sql<{ readonly session_id: string }>`
+              SELECT session_id
+              FROM auth_sessions
+              WHERE (revoked_at IS NOT NULL AND revoked_at < ${retentionCutoffIso})
+                OR expires_at < ${retentionCutoffIso}
+              LIMIT ${PURGE_BATCH_SIZE}
+            `.pipe(NodeSqliteClient.readOnly);
+            if (expiredSessions.length === 0) break;
+            const ids = expiredSessions.map((row) => row.session_id);
+            yield* Effect.yieldNow;
+            yield* sql`DELETE FROM auth_sessions WHERE session_id IN ${sql.in(ids)}`;
+            yield* Effect.yieldNow;
+            yield* betweenPages;
+            if (expiredSessions.length < PURGE_BATCH_SIZE) break;
+          }
+          for (;;) {
+            const expiredLinks = yield* sql<{ readonly id: string }>`
+              SELECT id
+              FROM auth_pairing_links
+              WHERE (revoked_at IS NOT NULL AND revoked_at < ${retentionCutoffIso})
+                OR (consumed_at IS NOT NULL AND consumed_at < ${retentionCutoffIso})
+                OR expires_at < ${retentionCutoffIso}
+              LIMIT ${PURGE_BATCH_SIZE}
+            `.pipe(NodeSqliteClient.readOnly);
+            if (expiredLinks.length === 0) break;
+            const ids = expiredLinks.map((row) => row.id);
+            yield* Effect.yieldNow;
+            yield* sql`DELETE FROM auth_pairing_links WHERE id IN ${sql.in(ids)}`;
+            yield* Effect.yieldNow;
+            yield* betweenPages;
+            if (expiredLinks.length < PURGE_BATCH_SIZE) break;
+          }
+          for (let cursor = 0; receiptRowId > 0;) {
+            const oldReceipts = yield* sql<{
+              readonly row_id: number;
+              readonly command_id: string;
+            }>`
+              SELECT rowid AS row_id, command_id
+              FROM orchestration_command_receipts
+              WHERE rowid > ${cursor}
+                AND rowid <= ${receiptRowId}
+                AND accepted_at < ${retentionCutoffIso}
+              ORDER BY rowid ASC
+              LIMIT ${PAGE_SIZE}
+            `.pipe(NodeSqliteClient.readOnly);
+            if (oldReceipts.length === 0) break;
+            const ids = oldReceipts.map((row) => row.command_id);
+            yield* Effect.yieldNow;
+            yield* sql`DELETE FROM orchestration_command_receipts WHERE command_id IN ${sql.in(ids)}`;
+            deletedOldReceiptCount += ids.length;
+            yield* Effect.yieldNow;
+            yield* betweenPages;
+            if (oldReceipts.length < PAGE_SIZE) break;
+            cursor = oldReceipts.at(-1)?.row_id ?? cursor;
+          }
+        }
+
         const freelistRows = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
         const pageSizeRows = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
         const reclaimableBytes =
@@ -906,7 +1028,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
 
         return {
           deletedEventCount,
-          deletedReceiptCount: legacy.deletedReceiptCount,
+          deletedReceiptCount: legacy.deletedReceiptCount + deletedOldReceiptCount,
           purgedRowCount,
           reclaimableBytes,
         };

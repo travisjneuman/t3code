@@ -32,7 +32,11 @@ import {
   PROJECT_FAVICON_FALLBACK_MARKER,
 } from "@t3tools/shared/projectFavicon";
 import { isNetworkPath } from "@t3tools/shared/path";
-import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
+import {
+  MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
+  readToolOutputImage as readSharedToolOutputImage, // Fork add-on(thread-retention)
+  toolOutputImageBlocks, // Fork add-on(thread-retention)
+} from "@t3tools/shared/toolOutput";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -50,6 +54,10 @@ import { parseAttachmentFileExtension, resolveAttachmentPathById } from "../atta
 import * as ServerConfig from "../config.ts";
 import { findThemeBackground } from "../environmentTheme.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import {
+  readToolImageSha256,
+  readToolOutputImageBuffer,
+} from "../orchestration-v2/toolImageStore.ts"; // Fork add-on(thread-retention)
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as BuiltInDrivers from "../sourceControl/builtInDrivers.ts";
@@ -277,9 +285,25 @@ const readToolOutputImage = Effect.fn("AssetAccess.readToolOutputImage")(functio
 }) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const item = yield* orchestrator.getTurnItem(input);
-  const image =
-    item?.type === "dynamic_tool" ? toolOutputImages(item.output)[input.index] : undefined;
-  return image?.data === undefined || image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
+  // Fork add-on(thread-retention) — serve disk-offloaded tool output images via toolImageStore with legacy base64 fallback.
+  const block =
+    item?.type === "dynamic_tool" ? toolOutputImageBlocks(item.output)[input.index] : undefined;
+  const image = block === undefined ? null : readSharedToolOutputImage(block);
+  if (image === null) return null;
+  const toolImageSha256 = readToolImageSha256(block);
+  if (toolImageSha256 !== null) {
+    const config = yield* ServerConfig.ServerConfig;
+    const bytes = yield* Effect.promise(() =>
+      readToolOutputImageBuffer(config.stateDir, toolImageSha256, image.mimeType),
+    );
+    if (
+      bytes !== null &&
+      Math.ceil(bytes.byteLength / 3) * 4 <= MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
+    ) {
+      return { mimeType: image.mimeType, bytes };
+    }
+  }
+  return image.data === undefined || image.data.length > MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH
     ? null
     : { mimeType: image.mimeType, bytes: Buffer.from(image.data, "base64") };
 });

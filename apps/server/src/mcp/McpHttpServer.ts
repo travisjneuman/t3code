@@ -374,6 +374,36 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
+// Fork add-on(serve-efficiency): only tool-discovery requests consult `hiddenWithoutForge`; skip
+// forge lookups on normal `tools/call`, `ping`, notifications, and non-POST requests.
+const messageNeedsForgeLookup = (message: unknown): boolean => {
+  if (!Predicate.isReadonlyObject(message)) return false;
+  const method = message.method;
+  if (method === "tools/list" || method === "initialize") return true;
+  if (method === "tools/call") {
+    const params = message.params;
+    return Predicate.isReadonlyObject(params) && params.name === McpToolExposure.TOOL_SEARCH;
+  }
+  return false;
+};
+
+const requestNeedsForgeLookup = Effect.fnUntraced(function* (
+  request: HttpServerRequest.HttpServerRequest,
+) {
+  if (request.method !== "POST") return false;
+  const headerMethod = request.headers["mcp-method"]?.trim();
+  if (headerMethod !== undefined && headerMethod.length > 0) {
+    if (headerMethod === "tools/list" || headerMethod === "initialize") return true;
+    if (headerMethod !== "tools/call") return false;
+    const headerName = request.headers["mcp-name"]?.trim();
+    if (headerName !== undefined && headerName.length > 0) {
+      return headerName === McpToolExposure.TOOL_SEARCH;
+    }
+  }
+  const body = yield* Effect.orElseSucceed(request.json, () => undefined);
+  return Array.isArray(body) ? body.some(messageNeedsForgeLookup) : messageNeedsForgeLookup(body);
+});
+
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
@@ -574,7 +604,9 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
-      limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
+      limited.thread === undefined || !(yield* requestNeedsForgeLookup(request)) // Fork add-on(serve-efficiency)
+        ? undefined
+        : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,

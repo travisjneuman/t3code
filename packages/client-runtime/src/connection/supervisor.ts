@@ -1380,11 +1380,45 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
     // Ticks always run: the check skips the preferred route itself, and the
     // route list can grow while connected (learned routes).
+    // Fork add-on(serve-efficiency)
+    const isDocumentHidden = (): boolean =>
+      typeof document !== "undefined" && document.visibilityState === "hidden";
+    let missedBetterRouteCheckWhileHidden = false;
     yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
       Stream.drop(1),
-      Stream.runForEach(() => requestBetterRouteCheck(lease)),
+      Stream.runForEach(() =>
+        isDocumentHidden()
+          ? Effect.sync(() => {
+              missedBetterRouteCheckWhileHidden = true;
+            })
+          : requestBetterRouteCheck(lease),
+      ),
       Effect.forkScoped,
     );
+    // Fork add-on(serve-efficiency)
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      yield* Stream.callback<void>((queue) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const onVisibilityChange = () => {
+              if (document.visibilityState === "visible" && missedBetterRouteCheckWhileHidden) {
+                missedBetterRouteCheckWhileHidden = false;
+                Queue.offerUnsafe(queue, undefined);
+              }
+            };
+            document.addEventListener("visibilitychange", onVisibilityChange);
+            return onVisibilityChange;
+          }),
+          (onVisibilityChange) =>
+            Effect.sync(() => {
+              document.removeEventListener("visibilitychange", onVisibilityChange);
+            }),
+        ).pipe(Effect.asVoid),
+      ).pipe(
+        Stream.runForEach(() => requestBetterRouteCheck(lease)),
+        Effect.forkScoped,
+      );
+    }
     const routeKind = yield* leaseRouteKind(lease);
     // Skip idle ticks. Keep the same sampling times so a request must still
     // span two checks without an inbound frame before we probe.
@@ -1415,6 +1449,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         (next._tag === "NetworkChanged" && next.network !== "offline") ||
         (next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason))
       ) {
+        // Fork add-on(serve-efficiency)
+        missedBetterRouteCheckWhileHidden = false;
         yield* requestBetterRouteCheck(lease);
       }
       const probeTimeout = probeTimeoutFor(next, routeKind);

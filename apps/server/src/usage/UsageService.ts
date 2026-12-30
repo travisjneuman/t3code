@@ -120,6 +120,7 @@ const SUMMARY_CACHE_CAPACITY = 16;
 const PERSISTED_SUMMARY_LIMIT = 6;
 const SUMMARY_DISK_CACHE_FILE_NAME = "usage-summary-cache-v1.json";
 const FILE_ROLLUP_CONTEXT_LIMIT = 2;
+const FILE_CACHE_IDLE_EVICT_MS = 10 * 60 * 1000; // Fork add-on(serve-efficiency)
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
@@ -1143,10 +1144,17 @@ export const make = Effect.gen(function* () {
 
   let base: ReturnType<typeof scanCacheBase> | undefined;
   let scanCacheLoaded = false;
+  let fileCacheDiskFingerprint: string | undefined; // Fork add-on(serve-efficiency)
+  let evictedFileCacheVersion: number | undefined; // Fork add-on(serve-efficiency)
+  let lastUsageActivityMs = 0; // Fork add-on(serve-efficiency)
+  let idleEvictFiber: Fiber.Fiber<void> | undefined; // Fork add-on(serve-efficiency)
+  const scanCacheLoadLock = yield* Semaphore.make(1); // Fork add-on(serve-efficiency)
   const unmergedLegacyPaths = new Set<string>();
-  // Share first loads so concurrent readers cannot scan against a still-empty cache.
-  const ensureScanCacheLoaded = yield* Effect.cached(
+  // Share loads so concurrent readers cannot scan against a still-empty cache, and allow reload after idle eviction.
+  const ensureScanCacheLoaded = scanCacheLoadLock.withPermit(
+    // Fork add-on(serve-efficiency)
     Effect.gen(function* () {
+      if (scanCacheLoaded) return; // Fork add-on(serve-efficiency)
       const readDocument = (filePath: string) =>
         fileSystem.readFileString(filePath).pipe(
           Effect.flatMap((raw) => decodeScanCacheFile(raw)),
@@ -1223,8 +1231,21 @@ export const make = Effect.gen(function* () {
         }
       }
       for (const [path, entry] of decoded) setFileCache(path, entry);
+      if (
+        // Fork add-on(serve-efficiency): preserve fileCacheVersion across an unchanged idle-evict reload.
+        evictedFileCacheVersion !== undefined &&
+        current &&
+        !cacheDirty &&
+        fileCacheDiskFingerprint !== undefined &&
+        fileCacheDiskFingerprint === (yield* summaryFingerprint)
+      ) {
+        fileCacheVersion = evictedFileCacheVersion;
+      }
+      evictedFileCacheVersion = undefined; // Fork add-on(serve-efficiency)
+      fileCacheDiskFingerprint = undefined; // Fork add-on(serve-efficiency)
       if (current && !cacheDirty) persistedFileCacheVersion = fileCacheVersion;
       scanCacheLoaded = true;
+      lastUsageActivityMs = yield* Clock.currentTimeMillis; // Fork add-on(serve-efficiency)
       const sources = decodeCachedSources(document);
       if (Option.isSome(sources)) {
         for (const [key, source] of Object.entries(sources.value.sources))
@@ -1496,6 +1517,11 @@ export const make = Effect.gen(function* () {
           };
           yield* encodePersistedSummaryCache(payload).pipe(
             Effect.flatMap((contents) => writeCacheFile(summaryCachePath, contents)),
+            Effect.tap(() =>
+              Effect.sync(() => {
+                persistedFingerprint = fingerprint; // Fork add-on(serve-efficiency)
+              }),
+            ),
             Effect.catchCause(() =>
               Effect.sync(() => {
                 summaryCacheDirty = true;
@@ -1537,9 +1563,13 @@ export const make = Effect.gen(function* () {
     );
   });
   const awaitPersisted = Effect.suspend(() => {
+    const idleEvict = idleEvictFiber; // Fork add-on(serve-efficiency)
+    idleEvictFiber = undefined; // Fork add-on(serve-efficiency)
     const waiting = persistDebounceFiber;
     persistDebounceFiber = undefined;
-    return (waiting !== undefined ? Fiber.interrupt(waiting) : Effect.void).pipe(
+    return (idleEvict !== undefined ? Fiber.interrupt(idleEvict) : Effect.void).pipe(
+      // Fork add-on(serve-efficiency)
+      Effect.andThen(waiting !== undefined ? Fiber.interrupt(waiting) : Effect.void),
       Effect.andThen(Fiber.awaitAll([...pendingPersists])),
       Effect.andThen(
         Effect.suspend(() =>
@@ -2185,7 +2215,7 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    yield* ensureScanCacheLoaded;
+    // Fork add-on(serve-efficiency): serve warm summaryCache hits without reloading an idle-evicted fileCache.
     const maxStaleMs = provisional ? undefined : input.maxStaleMs;
     if (maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
@@ -2199,6 +2229,8 @@ export const make = Effect.gen(function* () {
         };
       }
     }
+
+    yield* ensureScanCacheLoaded;
 
     const windowStartMs =
       (hourlyWindow?.sinceTimeMs ?? DateTime.toEpochMillis(windowStart.value)) - MTIME_SLACK_MS;
@@ -2866,6 +2898,61 @@ export const make = Effect.gen(function* () {
 
   const inflightScans = new Map<string, Deferred.Deferred<UsageSummary, UsageReadError>>();
 
+  // Fork add-on(serve-efficiency): evict fileCache after 10 minutes without usage queries/scans.
+  const evictFileCacheIfIdle = Effect.gen(function* () {
+    if (!scanCacheLoaded || fileCache.size === 0 || inflightScans.size > 0) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (now - lastUsageActivityMs < FILE_CACHE_IDLE_EVICT_MS) return;
+    if (
+      cacheDirty ||
+      summaryCacheDirty ||
+      persistDebounceFiber !== undefined ||
+      pendingPersists.size > 0
+    ) {
+      const waiting = persistDebounceFiber;
+      persistDebounceFiber = undefined;
+      if (waiting !== undefined) yield* Fiber.interrupt(waiting);
+      yield* Fiber.awaitAll([...pendingPersists]);
+      if (cacheDirty || summaryCacheDirty) yield* persistCaches;
+    }
+    yield* scanCacheLoadLock.withPermit(
+      Effect.gen(function* () {
+        if (!scanCacheLoaded || fileCache.size === 0 || inflightScans.size > 0 || cacheDirty) {
+          return;
+        }
+        const checkNow = yield* Clock.currentTimeMillis;
+        if (checkNow - lastUsageActivityMs < FILE_CACHE_IDLE_EVICT_MS) return;
+        const diskFingerprint = yield* summaryFingerprint;
+        if (diskFingerprint === undefined) return;
+        fileCacheDiskFingerprint = diskFingerprint;
+        evictedFileCacheVersion = fileCacheVersion;
+        fileCache.clear();
+        claudeRecords.clear();
+        dedupeKeyCounts.clear();
+        base = undefined;
+        scanCacheLoaded = false;
+        dedupeCollisionVersion += 1;
+      }),
+    );
+  }).pipe(Effect.ignoreCause);
+
+  const scheduleFileCacheIdleEvict = Effect.gen(function* () {
+    lastUsageActivityMs = yield* Clock.currentTimeMillis;
+    const previous = idleEvictFiber;
+    idleEvictFiber = undefined;
+    if (previous !== undefined) yield* Fiber.interrupt(previous);
+    const fiber = yield* Effect.sleep(Duration.millis(FILE_CACHE_IDLE_EVICT_MS)).pipe(
+      Effect.andThen(evictFileCacheIfIdle),
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (idleEvictFiber === fiber) idleEvictFiber = undefined;
+        }),
+      ),
+      Effect.forkIn(serviceScope),
+    );
+    idleEvictFiber = fiber;
+  });
+
   const scanKey = (
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
@@ -2888,6 +2975,7 @@ export const make = Effect.gen(function* () {
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
     requested: UsageSummaryInput,
   ) {
+    yield* scheduleFileCacheIdleEvict; // Fork add-on(serve-efficiency)
     const { modelFilter: requestedFilter, ifRevision, ...unfiltered } = requested;
     const modelFilter = canonicalModelFilter(requestedFilter);
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
@@ -2908,6 +2996,7 @@ export const make = Effect.gen(function* () {
           Effect.onExit((exit) =>
             Effect.sync(() => inflightScans.delete(key)).pipe(
               Effect.andThen(Exit.isSuccess(exit) ? schedulePersist : Effect.void),
+              Effect.andThen(scheduleFileCacheIdleEvict), // Fork add-on(serve-efficiency)
               Effect.andThen(Deferred.done(created, exit)),
             ),
           ),

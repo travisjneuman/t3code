@@ -541,3 +541,21 @@ records the answer.
   results (>24k chars) losslessly into the zstd cold archive. Full Monty (`tjn-hosts services-update`
   / `cli-update`) also keeps `agy`, `codex`, and `pi` CLIs updated across every host, and
   **All environments** provider toggles always write explicit `enabled: true`.
+- **Wave 7 Storage/RAM Diet, Auto-Dispatch Fleet Offload, NVIDIA NIM Resilience & Calm UX.**
+  Served inline base64 tool-output images offload automatically to content-addressed files under
+  `<stateDir>/tool-images/` (`T3S-8`, with bounded legacy migration and full fallback), lossless
+  finished step-node pruning runs unconditionally, async batched zstd Cold Archive extends to idle
+  settled main-thread outputs, and SQLite runs with a 64 MiB writer cache, 256 MiB non-NFS `mmap`,
+  and bounded `analysis_limit = 400`. `UsageService.fileCache` evicts after 10 minutes idle,
+  unbounded `auth_*`/receipt/non-Codex `run.updated` rows prune at 30 days, idle server/window
+  pollers park cleanly, Alt+Tab VCS revalidation enforces a 25s cooldown, hidden Electron
+  `<webview>` guests cap at 3 LRU, diff workers cap at 2, hidden Ghostty terminals cap at 3,
+  IndexedDB `thread`/`vcs-refs` prune per environment, and tab-merged/draft storage flushes
+  debounce cleanly. OpenCode sessions use `deferred-proxy` MCP tool exposure, `tools/call` skips
+  redundant forge lookups, and `orchestrator_capabilities` slims disabled providers and bounds
+  unhealthy CLI probes to 1s. Read-only delegated workers support true auto-dispatch to the best
+  preferred idle peer (`fleet-worker-routing`) with a git-fingerprinted read-only delegation cache.
+  `NvidiaNimHealth` passively tracks `429`/`503`/`504` congestion per `nvidia/*` model and
+  auto-fails over across Pi's live NVIDIA catalog (`tjn-hosts nvidia-status` shows live NIM diffs
+  and Tier 1/2 rankings). The sidebar adds a calm 24px **Fleet Pulse Strip** (1-click host filter)
+  and the chat header adds a **Host Identity Pill** with same-host switching and 1-click handoff.

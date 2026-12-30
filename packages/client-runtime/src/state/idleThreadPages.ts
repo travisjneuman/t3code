@@ -12,8 +12,45 @@ import { effectiveSnoozed } from "./threadSettled.ts";
 const MAX_IDLE_PAGES_PER_UPDATE = 8;
 
 type ListedThread = Pick<EnvironmentThreadShell, "environmentId" | "id" | "settledOverride"> &
+  // Fork add-on(serve-efficiency)
+  Pick<EnvironmentThreadShell, "lastVisitedAt" | "opens"> &
   Parameters<typeof isThreadRunWorking>[0] &
   Parameters<typeof effectiveSnoozed>[0];
+
+// Fork add-on(serve-efficiency)
+export interface IdleThreadPrefetchScope {
+  readonly primaryEnvironmentId?: EnvironmentId | null;
+  readonly isVisited?: (ref: ScopedThreadRef) => boolean;
+}
+
+// Fork add-on(serve-efficiency)
+function shouldPrefetchIdleThread(thread: ListedThread, scope?: IdleThreadPrefetchScope): boolean {
+  if (
+    scope?.primaryEnvironmentId !== undefined &&
+    scope.primaryEnvironmentId !== null &&
+    thread.environmentId === scope.primaryEnvironmentId
+  ) {
+    return true;
+  }
+  if (scope?.isVisited?.({ environmentId: thread.environmentId, threadId: thread.id }) === true) {
+    return true;
+  }
+  const hasVisitedWatermark =
+    typeof thread.lastVisitedAt === "string" && thread.lastVisitedAt.length > 0;
+  const hasOpenHistory =
+    thread.opens !== undefined && thread.opens !== null && thread.opens.openedAt > 0;
+  if (hasVisitedWatermark || hasOpenHistory) {
+    return true;
+  }
+  if (
+    scope?.primaryEnvironmentId == null &&
+    thread.lastVisitedAt === undefined &&
+    thread.opens === undefined
+  ) {
+    return true;
+  }
+  return false;
+}
 
 interface SeenThread {
   readonly environmentId: EnvironmentId;
@@ -31,6 +68,8 @@ export function threadsThatWentIdle(
   seen: ReadonlyMap<string, SeenThread>,
   threads: ReadonlyArray<ListedThread>,
   now: string,
+  // Fork add-on(serve-efficiency)
+  scope?: IdleThreadPrefetchScope,
 ): {
   readonly seen: ReadonlyMap<string, SeenThread>;
   readonly idle: ReadonlyArray<ScopedThreadRef>;
@@ -54,6 +93,8 @@ export function threadsThatWentIdle(
         : !previous.working && previous.runId === runId && previous.finished === finished;
     if (unchanged) continue;
     if (thread.settledOverride === "settled" || effectiveSnoozed(thread, { now })) continue;
+    // Fork add-on(serve-efficiency)
+    if (!shouldPrefetchIdleThread(thread, scope)) continue;
     idle.push(thread);
   }
   const finishedAt = (thread: ListedThread) => thread.latestRun?.completedAt ?? "";
@@ -75,6 +116,9 @@ export function startIdleThreadPageSaver(input: {
   /** The rows a thread list can show: no archived rows and no subagents shown under a parent. */
   readonly threadsAtom: Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
   readonly save: (ref: ScopedThreadRef) => void;
+  // Fork add-on(serve-efficiency)
+  readonly primaryEnvironmentIdAtom?: Atom.Atom<EnvironmentId | null>;
+  readonly isVisited?: (ref: ScopedThreadRef) => boolean;
 }): () => void {
   let seen: ReadonlyMap<string, SeenThread> = new Map();
   let previous: ReadonlyArray<EnvironmentThreadShell> = [];
@@ -83,8 +127,18 @@ export function startIdleThreadPageSaver(input: {
     const threads = listed.filter((thread, index) => thread !== previous[index]);
     previous = listed;
     if (threads.length === 0) return;
+    // Fork add-on(serve-efficiency)
+    const scope: IdleThreadPrefetchScope | undefined =
+      input.primaryEnvironmentIdAtom !== undefined || input.isVisited !== undefined
+        ? {
+            ...(input.primaryEnvironmentIdAtom === undefined
+              ? {}
+              : { primaryEnvironmentId: input.registry.get(input.primaryEnvironmentIdAtom) }),
+            ...(input.isVisited === undefined ? {} : { isVisited: input.isVisited }),
+          }
+        : undefined;
     // oxlint-disable-next-line effecttsgo/global-date -- Atom subscriptions run outside an Effect runtime
-    const result = threadsThatWentIdle(seen, threads, new Date().toISOString());
+    const result = threadsThatWentIdle(seen, threads, new Date().toISOString(), scope);
     seen = result.seen;
     for (const ref of result.idle) input.save(ref);
   };

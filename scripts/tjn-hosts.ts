@@ -39,6 +39,7 @@ import {
   type ResourceRow,
 } from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
+import { nvidiaStatus } from "./lib/tjn-hosts/nvidia.ts";
 import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
 const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
@@ -64,6 +65,7 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis]
        node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run]
+       node scripts/tjn-hosts.ts nvidia-status [--local]
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
             4 fleet build may be partial (inspect host output before continuing).
 For compact/prune/rollback/service-install, --dry-run prints the read-only preflight and steps; it changes
@@ -109,7 +111,10 @@ only hosts.json services); exit 3 means one held, 1 that one failed.
 cli-update updates PATH-installed coding-agent CLIs across selected hosts (plus the local Mac when
 --all or no host is given, or \`local\`/\`mac\` for Mac only): runs \`agy update\` when \`agy\` is on
 PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\` when managed by \`aiup\`,
-reporting per-host before -> after, current, or skipped summaries; --dry-run changes nothing.`;
+reporting per-host before -> after, current, or skipped summaries; --dry-run changes nothing.
+nvidia-status fetches the free public NVIDIA NIM model catalog, compares live coding/reasoning
+models against local ~/.pi/agent/models-store.json (and configured fleet hosts unless --local),
+flags newly added or retired models, and prints a dynamic Tier 1 / Tier 2 strength ranking.`;
 
 interface Release {
   tag_name: string;
@@ -2351,6 +2356,7 @@ async function main() {
   let includeResources = false;
   let withClis = false;
   let noClis = false;
+  let localOnly = false;
   while (args.length > 0) {
     const arg = args.shift()!;
     const changingCommand =
@@ -2381,6 +2387,8 @@ async function main() {
       includeSessions = true;
     } else if (arg === "--resources" && command === "doctor" && !includeResources) {
       includeResources = true;
+    } else if (arg === "--local" && command === "nvidia-status" && !localOnly) {
+      localOnly = true;
     } else if (arg === "--expect-sha" && expectsSha && !expectSha) {
       expectSha = args.shift();
       if (!expectSha || !/^[a-f0-9]{40}$/.test(expectSha)) {
@@ -2424,6 +2432,7 @@ async function main() {
       "service-install",
       "services-update",
       "cli-update",
+      "nvidia-status",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
     ((command === "doctor" || command === "cli-update") && all && Boolean(hostName)) ||
@@ -2442,6 +2451,11 @@ async function main() {
       idle,
       "Restart interrupts agent turns and terminals. Confirm all selected hosts are idle with --confirm-idle. No host was changed.",
     );
+  }
+  if (command === "nvidia-status") {
+    const cfg = localOnly ? null : await config().catch(() => null);
+    process.exitCode = await nvidiaStatus(cfg?.hosts, { localOnly });
+    return;
   }
   const cfg = await config();
   if (command === "services-update") {

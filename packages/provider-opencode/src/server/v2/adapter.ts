@@ -6059,7 +6059,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         new Mcp.RemoteConfig({
           type: "remote",
           url: endpoint,
-          headers: { Authorization: mcp.credential },
+          headers: {
+            Authorization: mcp.credential,
+            [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy", // Fork add-on(serve-efficiency)
+          },
           oauth: false,
         }),
       );

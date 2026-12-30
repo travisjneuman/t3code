@@ -1376,7 +1376,10 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
               config: {
                 type: "remote",
                 url: mcpSession.endpoint,
-                headers: { Authorization: mcpSession.authorizationHeader },
+                headers: {
+                  Authorization: mcpSession.authorizationHeader,
+                  [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy", // Fork add-on(serve-efficiency)
+                },
                 oauth: false,
               },
             }),
@@ -5756,11 +5759,13 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   Effect.map((response) => openCodeMcpServers(response.data ?? {})), // Fork add-on(session-details)
                   /* Fork add-on(session-details) */ Effect.mapError(
                     (cause /* Fork add-on(session-details) */) =>
-                      /* Fork add-on(session-details) */ new ProviderAdapter.ProviderAdapterProtocolError({
-                        driver: OPENCODE_PROVIDER, // Fork add-on(session-details)
-                        detail: "OpenCode MCP status request failed", // Fork add-on(session-details)
-                        cause, // Fork add-on(session-details)
-                      }), // Fork add-on(session-details)
+                      /* Fork add-on(session-details) */ new ProviderAdapter.ProviderAdapterProtocolError(
+                        {
+                          driver: OPENCODE_PROVIDER, // Fork add-on(session-details)
+                          detail: "OpenCode MCP status request failed", // Fork add-on(session-details)
+                          cause, // Fork add-on(session-details)
+                        },
+                      ), // Fork add-on(session-details)
                   ), // Fork add-on(session-details)
                 ), // Fork add-on(session-details)
           }, // Fork add-on(session-details)

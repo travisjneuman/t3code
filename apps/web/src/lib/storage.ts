@@ -140,6 +140,9 @@ type SavedFields = Record<string, SavedField>;
 const recordOf = (field: SavedField | undefined) =>
   typeof field === "string" ? {} : (field ?? {});
 
+// Fork add-on(serve-efficiency)
+const TAB_MERGED_STORAGE_DEBOUNCE_MS = 200;
+
 /** Local storage for a store of keyed records that keeps the entries other tabs saved. */
 export function createTabMergedStorage(options?: {
   /** Each companion entry is saved from the same tab as the source entry it describes. */
@@ -151,6 +154,8 @@ export function createTabMergedStorage(options?: {
    * field leaves the key's entries in the other fields to the merge.
    */
   claim: (key: string, recordField?: string) => void;
+  // Fork add-on(serve-efficiency)
+  flush: () => void;
 } {
   const memory = createMemoryStorage();
   const storage = () => (typeof window === "undefined" ? memory : window.localStorage);
@@ -163,6 +168,10 @@ export function createTabMergedStorage(options?: {
   let ownText: string | null = null;
   /** Claimed keys by the record field they were claimed for; `undefined` holds those for every field. */
   const claimed = new Map<string | undefined, Set<string>>();
+  // Fork add-on(serve-efficiency)
+  let pendingWrite: { name: string; value: StorageValue<SavedFields> } | null = null;
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let unloadListenersAttached = false;
 
   const readStored = (text: unknown) => {
     if (text === lastWrite?.text) return lastWrite?.value;
@@ -173,8 +182,93 @@ export function createTabMergedStorage(options?: {
     }
   };
 
+  const writeNow = (name: string, value: StorageValue<SavedFields>) => {
+    try {
+      // A failed read or write leaves the baseline alone, so the next change saves this one too.
+      const storedText = storage().getItem(name);
+      const own = storedText === ownText;
+      if (!own && claimed.size === 0 && baseline && Equal.equals(baseline, value)) return;
+      const stored = own ? null : readStored(storedText);
+      const merges = stored?.version === value.version;
+      const state: SavedFields = { ...value.state };
+      if (stored && merges) {
+        for (const [field, local] of Object.entries(value.state)) {
+          if (typeof local === "string") {
+            if (!claimed.get(undefined)?.has(field)) state[field] = stored.state[field] ?? local;
+            continue;
+          }
+          const entries = mergeTabRecord(
+            recordOf(stored.state[field]),
+            local,
+            recordOf(baseline?.state[field]),
+          );
+          for (const keys of [claimed.get(undefined), claimed.get(field)]) {
+            for (const key of keys ?? []) {
+              if (key in local) entries[key] = local[key];
+              else delete entries[key];
+            }
+          }
+          state[field] = entries;
+        }
+        for (const [sourceField, companionField] of options?.pairedFields ?? []) {
+          const local = recordOf(value.state[sourceField]);
+          const previous = recordOf(baseline?.state[sourceField]);
+          const companion = recordOf(state[companionField]);
+          state[companionField] = companion;
+          for (const key of new Set([
+            ...Object.keys(recordOf(state[sourceField])),
+            ...Object.keys(previous),
+          ])) {
+            const changed = !Equal.equals(local[key], previous[key]);
+            const paired = recordOf((changed ? value : stored).state[companionField])[key];
+            if (companion[key] === paired) continue;
+            if (!changed && Equal.equals(local[key], recordOf(stored.state[sourceField])[key]))
+              continue;
+            if (paired === undefined) delete companion[key];
+            else companion[key] = paired;
+          }
+        }
+      }
+      const merged = { ...value, state };
+      const text = JSON.stringify(merged);
+      if (text !== storedText) storage().setItem(name, text);
+      lastWrite = { text, value: merged };
+      ownText = merges ? null : text;
+      baseline = value;
+      claimed.clear();
+    } catch {}
+  };
+
+  // Fork add-on(serve-efficiency)
+  const flushPending = () => {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+    if (pendingWrite === null) return;
+    const next = pendingWrite;
+    pendingWrite = null;
+    writeNow(next.name, next.value);
+  };
+
+  // Fork add-on(serve-efficiency)
+  const ensureUnloadListeners = () => {
+    if (unloadListenersAttached) return;
+    unloadListenersAttached = true;
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("beforeunload", flushPending);
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushPending();
+      });
+    }
+  };
+
   return {
     getItem: (name) => {
+      // Fork add-on(serve-efficiency)
+      flushPending();
       baseline = null;
       ownText = null;
       let text: unknown = null;
@@ -186,62 +280,20 @@ export function createTabMergedStorage(options?: {
       return baseline;
     },
     setItem: (name, value) => {
-      try {
-        // A failed read or write leaves the baseline alone, so the next change saves this one too.
-        const storedText = storage().getItem(name);
-        const own = storedText === ownText;
-        if (!own && claimed.size === 0 && baseline && Equal.equals(baseline, value)) return;
-        const stored = own ? null : readStored(storedText);
-        const merges = stored?.version === value.version;
-        const state: SavedFields = { ...value.state };
-        if (stored && merges) {
-          for (const [field, local] of Object.entries(value.state)) {
-            if (typeof local === "string") {
-              if (!claimed.get(undefined)?.has(field)) state[field] = stored.state[field] ?? local;
-              continue;
-            }
-            const entries = mergeTabRecord(
-              recordOf(stored.state[field]),
-              local,
-              recordOf(baseline?.state[field]),
-            );
-            for (const keys of [claimed.get(undefined), claimed.get(field)]) {
-              for (const key of keys ?? []) {
-                if (key in local) entries[key] = local[key];
-                else delete entries[key];
-              }
-            }
-            state[field] = entries;
-          }
-          for (const [sourceField, companionField] of options?.pairedFields ?? []) {
-            const local = recordOf(value.state[sourceField]);
-            const previous = recordOf(baseline?.state[sourceField]);
-            const companion = recordOf(state[companionField]);
-            state[companionField] = companion;
-            for (const key of new Set([
-              ...Object.keys(recordOf(state[sourceField])),
-              ...Object.keys(previous),
-            ])) {
-              const changed = !Equal.equals(local[key], previous[key]);
-              const paired = recordOf((changed ? value : stored).state[companionField])[key];
-              if (companion[key] === paired) continue;
-              if (!changed && Equal.equals(local[key], recordOf(stored.state[sourceField])[key]))
-                continue;
-              if (paired === undefined) delete companion[key];
-              else companion[key] = paired;
-            }
-          }
-        }
-        const merged = { ...value, state };
-        const text = JSON.stringify(merged);
-        if (text !== storedText) storage().setItem(name, text);
-        lastWrite = { text, value: merged };
-        ownText = merges ? null : text;
-        baseline = value;
-        claimed.clear();
-      } catch {}
+      // Fork add-on(serve-efficiency)
+      ensureUnloadListeners();
+      pendingWrite = { name, value };
+      if (flushTimer !== undefined) clearTimeout(flushTimer);
+      flushTimer = setTimeout(flushPending, TAB_MERGED_STORAGE_DEBOUNCE_MS);
     },
     removeItem: (name) => {
+      // Fork add-on(serve-efficiency)
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+      pendingWrite = null;
+      claimed.clear();
       baseline = null;
       ownText = null;
       try {
@@ -253,5 +305,7 @@ export function createTabMergedStorage(options?: {
       if (keys) keys.add(key);
       else claimed.set(recordField, new Set([key]));
     },
+    // Fork add-on(serve-efficiency)
+    flush: flushPending,
   };
 }

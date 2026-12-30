@@ -28,6 +28,7 @@ import { externalSessionEntriesAtom } from "../external-sessions/atoms"; // Fork
 import { ExternalSessionsSidebarSection } from "../external-sessions/ExternalSessionsSidebarSection"; // Fork add-on(other-agents)
 import { isBulkThreadMenuId, useBulkThreadMenu } from "../fork-sidebar/useBulkThreadMenu"; // Fork add-on(multi-select-menu)
 import { useScratchThreadClick } from "../fork-sidebar/useScratchThreadClick"; // Fork add-on(no-project-start)
+import { FleetPulseStrip } from "../fork-ux/FleetPulseStrip"; // Fork add-on(compact-cards)
 import { HermesSidebarSection } from "../hermes/HermesSidebarSection"; // Fork add-on(hermes)
 import { isHermesThread } from "../hermes/hermesSessions"; // Fork add-on(hermes)
 // fork-addons:end
@@ -201,6 +202,7 @@ export function ForkSidebarSections({ hidden }: { readonly hidden: boolean }) {
   return (
     <>
       {/* fork-addons:begin */}
+      <FleetPulseStrip /* Fork add-on(compact-cards) */ />
       <ForkCommandCenterButton /* Fork add-on(command-center) */ />
       <HermesSidebarSection /* Fork add-on(hermes) */ />
       <ExternalSessionsSidebarSection /* Fork add-on(other-agents) */ />

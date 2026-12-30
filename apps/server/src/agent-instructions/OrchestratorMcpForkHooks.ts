@@ -5,7 +5,8 @@
  *
  * @module OrchestratorMcpForkHooks
  */
-import type { CommandId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { AGENT_READ_ONLY_WORKER_LINE } from "@t3tools/contracts/forkExports";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type {
@@ -18,13 +19,19 @@ import type {
 } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { lookupReadOnlyDelegation, storeReadOnlyDelegation } from "./DelegationCache.ts"; // Fork add-on(fleet-worker-routing)
 import * as DelegationPolicy from "./DelegationPolicy.ts";
+import type { FleetAutoDispatchTarget } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
 import { foldLargeToolText } from "./SmartLogFolding.ts";
 import { usageHeadroom } from "./WorkerBalance.ts";
+
+export type { FleetAutoDispatchTarget } from "./FleetWorkerRouting.ts";
 
 export interface ResolvedDelegationTarget {
   readonly modelSelection: ModelSelection;
@@ -164,7 +171,145 @@ export const make = Effect.gen(function* () {
       Effect.map((result) =>
         foldDelegationResult(withRouting(result, policy.routing), coldArchiveDir),
       ),
+      Effect.tap((result) =>
+        policy.cacheInput === undefined || policy.isRetry
+          ? Effect.void
+          : storeReadOnlyDelegation(policy.cacheInput, result).pipe(Effect.asVoid),
+      ),
     );
+
+  /**
+   * Returns a cached result for an identical pure read-only delegation against the exact current
+   * workspace git fingerprint, or `null` on miss / ineligible request.
+   */
+  const lookupCachedReadOnlyResult = Effect.fn(
+    "OrchestratorMcpForkHooks.lookupCachedReadOnlyResult",
+  )(function* (input: {
+    readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly request: OrchestratorMcpDelegateTaskInput;
+    readonly isRetry?: boolean | undefined;
+    readonly cwd?: string | undefined;
+  }): Effect.fn.Return<OrchestratorMcpDelegateTaskResult | null> {
+    if (input.isRetry === true || input.request.target?.environmentId !== undefined) {
+      return null;
+    }
+    const context = yield* forkPolicy.resolveReadOnlyCacheContext({
+      parent: input.parent,
+      cwd: input.cwd,
+    });
+    if (!context.eligible) return null;
+    return yield* lookupReadOnlyDelegation({
+      cwd: context.cwd,
+      role: input.request.role,
+      task: input.request.task,
+      title: input.request.title,
+      isolation: input.request.isolation,
+      agentReadOnlyReviewers: context.agentReadOnlyReviewers,
+    });
+  });
+
+  /**
+   * Resolves the best preferred linked peer for read-only auto-dispatch when
+   * `fleetWorkerRoutingEnabled` is on and the caller did not pin `target.environmentId`.
+   */
+  const resolveAutoDispatchEnvironment = Effect.fn(
+    "OrchestratorMcpForkHooks.resolveAutoDispatchEnvironment",
+  )(function* (input: {
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
+    readonly request: OrchestratorMcpDelegateTaskInput;
+    readonly isRetry: boolean;
+  }): Effect.fn.Return<FleetAutoDispatchTarget | null> {
+    return yield* forkPolicy.resolveAutoDispatch(input);
+  });
+
+  /**
+   * Attempts true remote auto-dispatch for a read-only worker onto the selected preferred peer,
+   * putting a failing peer on a 15-second cooldown and returning `null` so `delegateTask` falls
+   * back cleanly to local execution.
+   */
+  const tryAutoDispatchRemote = Effect.fn("OrchestratorMcpForkHooks.tryAutoDispatchRemote")(
+    function* <E1, E2>(input: {
+      readonly scope: McpInvocationContext.McpThreadInvocationScope;
+      readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+      readonly request: OrchestratorMcpDelegateTaskInput;
+      readonly title: string | undefined;
+      readonly isRetry: boolean;
+      readonly cwd?: string | undefined;
+      readonly delegateRemote: (
+        scope: McpInvocationContext.McpThreadInvocationScope,
+        remoteInput: OrchestratorMcpDelegateTaskInput & {
+          readonly target: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
+            readonly environmentId: EnvironmentId;
+          };
+        },
+      ) => Effect.Effect<{ readonly taskId: NodeId }, E1>;
+      readonly readResult: (taskId: NodeId) => Effect.Effect<OrchestratorMcpDelegateTaskResult, E2>;
+    }): Effect.fn.Return<OrchestratorMcpDelegateTaskResult | null, E2> {
+      const target = yield* resolveAutoDispatchEnvironment({
+        scope: input.scope,
+        request: input.request,
+        isRetry: input.isRetry,
+      });
+      if (target === null) return null;
+
+      const cacheContext = yield* forkPolicy.resolveReadOnlyCacheContext({
+        parent: input.parent,
+        cwd: input.cwd,
+      });
+      const remoteTask =
+        cacheContext.agentReadOnlyReviewers &&
+        !input.request.task.startsWith(AGENT_READ_ONLY_WORKER_LINE)
+          ? `${AGENT_READ_ONLY_WORKER_LINE}\n\n${input.request.task}`
+          : input.request.task;
+
+      const launched = yield* input
+        .delegateRemote(input.scope, {
+          ...input.request,
+          task: remoteTask,
+          ...(input.title === undefined ? {} : { title: input.title }),
+          target: {
+            ...input.request.target,
+            environmentId: target.environmentId,
+            projectId: target.projectId,
+          },
+        })
+        .pipe(
+          Effect.tapError((error) =>
+            Effect.gen(function* () {
+              const now = yield* Clock.currentTimeMillis;
+              forkPolicy.markPeerDispatchFailed(target.environmentId, now);
+              yield* Effect.logWarning("fleet-worker-routing.auto-dispatch-fallback", {
+                environmentId: target.environmentId,
+                label: target.label,
+                projectId: target.projectId,
+                error,
+              });
+            }),
+          ),
+          Effect.orElseSucceed(() => null),
+        );
+      if (launched === null) return null;
+
+      const result = foldDelegationResult(
+        withRouting(yield* input.readResult(launched.taskId), target.reason),
+        coldArchiveDir,
+      );
+      if (cacheContext.eligible) {
+        yield* storeReadOnlyDelegation(
+          {
+            cwd: cacheContext.cwd,
+            role: input.request.role,
+            task: input.request.task,
+            title: input.request.title,
+            isolation: input.request.isolation,
+            agentReadOnlyReviewers: cacheContext.agentReadOnlyReviewers,
+          },
+          result,
+        );
+      }
+      return result;
+    },
+  );
 
   const checkRemote = (parentThreadId: ThreadId): Effect.Effect<void, OrchestratorMcpFailure> =>
     forkPolicy.checkRemote(parentThreadId);
@@ -173,5 +318,9 @@ export const make = Effect.gen(function* () {
     checkRemote,
     resolveLocalDelegation,
     finalizeDelegation,
+    lookupCachedReadOnlyResult,
+    resolveAutoDispatchEnvironment,
+    tryAutoDispatchRemote,
+    markPeerDispatchFailed: forkPolicy.markPeerDispatchFailed,
   } as const;
 });

@@ -45,7 +45,6 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as RcRef from "effect/RcRef";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -248,6 +247,8 @@ interface Registry {
    * history window (an older search result), which then stays registered.
    */
   readonly resolve: (key: string) => Effect.Effect<Entry | undefined>;
+  /** Fork add-on(serve-efficiency): resume parked liveness/held-open polling when a UI client subscribes. */
+  readonly wakePolling: Effect.Effect<void>;
 }
 
 const sessionKey = (source: ExternalSessionSource, id: string) => `${source.driver}:${id}`;
@@ -501,6 +502,19 @@ const make = Effect.gen(function* () {
     (now) => (now - ownedAt <= OWNED_REFRESH_MS ? Effect.succeed(owned) : refreshOwnedIds),
   );
 
+  // Fork add-on(serve-efficiency): track active UI subscribers so idle polling parks cleanly.
+  let subscriberCount = 0;
+  const trackSubscriber = (registry: Registry) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        subscriberCount += 1;
+      }).pipe(Effect.andThen(registry.wakePolling)),
+      () =>
+        Effect.sync(() => {
+          subscriberCount = Math.max(0, subscriberCount - 1);
+        }),
+    );
+
   const acquireRegistry = Effect.gen(function* () {
     const entries = new Map<string, Entry>();
     const keysByPath = new Map<string, ReadonlyArray<string>>();
@@ -662,6 +676,20 @@ const make = Effect.gen(function* () {
     // File events collect here; one flush re-reads each touched session once.
     const pending = new Map<string, ExternalSessionSource>();
     const wake = yield* Queue.sliding<void>(1);
+    // Fork add-on(serve-efficiency): park periodic polling when 0 sessions are running and 0 UI clients subscribe.
+    const livenessWake = yield* Queue.sliding<void>(1);
+    const heldOpenWake = yield* Queue.sliding<void>(1);
+    const wakePolling = Queue.offer(livenessWake, undefined).pipe(
+      Effect.andThen(Queue.offer(heldOpenWake, undefined)),
+      Effect.asVoid,
+    );
+    const hasRunningSession = (now: number) => {
+      for (const entry of entries.values()) {
+        if (liveness(entry.info, now) === "running") return true;
+      }
+      return false;
+    };
+    const shouldPollNow = (now: number) => subscriberCount > 0 || hasRunningSession(now);
     const watchRoot = (
       source: ExternalSessionSource,
       root: ExternalSessionSource["roots"][number],
@@ -675,6 +703,7 @@ const make = Effect.gen(function* () {
             if (paths.length === 0) return;
             for (const path of paths) pending.set(path, source);
             yield* Queue.offer(wake, undefined);
+            yield* wakePolling; // Fork add-on(serve-efficiency)
           }),
         ),
         // A missing store just means that agent is not installed here.
@@ -686,7 +715,10 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const paths = yield* discover(source);
             for (const path of paths) pending.set(path, source);
-            if (paths.length > 0) yield* Queue.offer(wake, undefined);
+            if (paths.length > 0) {
+              yield* Queue.offer(wake, undefined);
+              yield* wakePolling; // Fork add-on(serve-efficiency)
+            }
           }),
         ),
         Effect.forever,
@@ -706,11 +738,26 @@ const make = Effect.gen(function* () {
         discard: true,
       });
       yield* publish;
+      yield* wakePolling; // Fork add-on(serve-efficiency)
       yield* PubSub.publish(changed, new Set(batch.map(([path]) => path)));
     });
     yield* Effect.forkScoped(Effect.forever(flush));
     // Liveness is time-based: "running" decays to "idle" without any file event.
-    yield* Effect.forkScoped(Effect.repeat(publish, Schedule.spaced(LIVENESS_INTERVAL)));
+    // Fork add-on(serve-efficiency): park when no sessions are running and no UI clients subscribe.
+    const livenessLoop = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (!shouldPollNow(now)) {
+        yield* Queue.take(livenessWake);
+        const wokeNow = yield* Clock.currentTimeMillis;
+        if (shouldPollNow(wokeNow)) yield* publish;
+        return;
+      }
+      yield* Effect.sleep(LIVENESS_INTERVAL);
+      const afterSleep = yield* Clock.currentTimeMillis;
+      if (!shouldPollNow(afterSleep)) return;
+      yield* publish;
+    });
+    yield* Effect.forkScoped(Effect.forever(livenessLoop));
 
     // Fork add-on: writes to files a provider holds open raise no event on macOS
     // until the file closes, so poll their mtimes and feed changes to the flush.
@@ -736,9 +783,21 @@ const make = Effect.gen(function* () {
       if (touched) yield* Queue.offer(wake, undefined);
     });
     if (sources.some((source) => source.writesHeldOpen)) {
-      yield* Effect.forkScoped(
-        Effect.repeat(pollHeldOpen, Schedule.spaced(HELD_OPEN_POLL_INTERVAL)),
-      );
+      // Fork add-on(serve-efficiency): park held-open polling when idle and no UI clients subscribe.
+      const heldOpenLoop = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        if (!shouldPollNow(now)) {
+          yield* Queue.take(heldOpenWake);
+          const wokeNow = yield* Clock.currentTimeMillis;
+          if (shouldPollNow(wokeNow)) yield* pollHeldOpen;
+          return;
+        }
+        yield* Effect.sleep(HELD_OPEN_POLL_INTERVAL);
+        const afterSleep = yield* Clock.currentTimeMillis;
+        if (!shouldPollNow(afterSleep)) return;
+        yield* pollHeldOpen;
+      });
+      yield* Effect.forkScoped(Effect.forever(heldOpenLoop));
     }
 
     const registry: Registry = {
@@ -747,6 +806,7 @@ const make = Effect.gen(function* () {
       archivedInClaude,
       changed,
       publish,
+      wakePolling, // Fork add-on(serve-efficiency)
       summaryFor: (key) => {
         const entry = entries.get(key);
         // Details ride only on the session stream; the list stays lean.
@@ -795,7 +855,10 @@ const make = Effect.gen(function* () {
         for (const path of yield* provide(findSessionPaths(source, key.slice(separator + 1)))) {
           yield* summarizePath(source, path);
           const found = entries.get(key);
-          if (found !== undefined) return found;
+          if (found !== undefined) {
+            yield* wakePolling; // Fork add-on(serve-efficiency)
+            return found;
+          }
         }
         return undefined;
       }),
@@ -810,7 +873,11 @@ const make = Effect.gen(function* () {
   });
 
   const subscribeList: ExternalSessions["Service"]["subscribeList"] = Stream.unwrap(
-    Effect.map(RcRef.get(registryRef), (registry) => SubscriptionRef.changes(registry.list)),
+    Effect.gen(function* () {
+      const registry = yield* RcRef.get(registryRef);
+      yield* trackSubscriber(registry); // Fork add-on(serve-efficiency)
+      return SubscriptionRef.changes(registry.list);
+    }),
   );
 
   const listOlder: ExternalSessions["Service"]["listOlder"] = (before) =>
@@ -878,6 +945,7 @@ const make = Effect.gen(function* () {
     Stream.unwrap(
       Effect.gen(function* () {
         const registry = yield* RcRef.get(registryRef);
+        yield* trackSubscriber(registry); // Fork add-on(serve-efficiency)
         const entry = yield* registry.resolve(key);
         const summary = registry.summaryFor(key);
         if (entry === undefined || summary === null) {
@@ -1161,13 +1229,15 @@ const make = Effect.gen(function* () {
 
   // Holds the registry, which knows the titles of sessions Claude desktop archived.
   const subscribeArchived: ExternalSessions["Service"]["subscribeArchived"] = Stream.unwrap(
-    Effect.map(RcRef.get(registryRef), (registry) =>
-      Stream.zipLatestWith(
+    Effect.gen(function* () {
+      const registry = yield* RcRef.get(registryRef);
+      yield* trackSubscriber(registry); // Fork add-on(serve-efficiency)
+      return Stream.zipLatestWith(
         SubscriptionRef.changes(archive.sessions),
         SubscriptionRef.changes(registry.archivedInClaude),
         (inT3, inClaude) => ({ sessions: mergeArchived(inT3, inClaude) }),
-      ),
-    ),
+      );
+    }),
   );
 
   // The session is listed again right away, not on the next ownership re-read.

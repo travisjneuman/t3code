@@ -30,6 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts"; // Fork add-on(serve-efficiency)
 import * as GitManager from "../git/GitManager.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
@@ -423,6 +424,8 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy); // Fork add-on(serve-efficiency)
+  let hadNoCandidates = false; // Fork add-on(serve-efficiency)
   // A shell merge or close sends no event, and the branch lookup caches an open pull request for
   // a minute, so these threads' next lookup reads the host fresh.
   const shellClosedThreads = new Set<ThreadId>();
@@ -470,6 +473,7 @@ export const make = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings;
     const automaticSettlementEnabled = autoSettlementConfigured(settings);
     const threads = yield* projections.getSettlementCandidates(threadId);
+    if (threadId === undefined) hadNoCandidates = threads.length === 0; // Fork add-on(serve-efficiency)
     if (threads.length === 0) return;
     let projectShells = threadId === undefined ? yield* projectStore.listShells() : [];
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1139,6 +1143,7 @@ export const make = Effect.gen(function* () {
 
   const isForegroundItem = makeForegroundWorkTracker();
   const processEvent = (event: OrchestrationV2DomainEvent) => {
+    hadNoCandidates = false; // Fork add-on(serve-efficiency)
     const foreground = isForegroundItem(event);
     switch (event.type) {
       case "thread.settled":
@@ -1213,11 +1218,23 @@ export const make = Effect.gen(function* () {
         runSettleScript(script.threadId, script.settledAt).pipe(FiberSet.run(settleScriptRuns)),
       ),
     );
+    // Fork add-on(serve-efficiency): run once on start, then gate 1-minute sweeps when idle or empty.
     yield* forkParked(
       Effect.gen(function* () {
         yield* enqueueFullSweep();
         yield* fullSweeps.drain;
-      }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+        yield* Effect.gen(function* () {
+          if (hadNoCandidates) return;
+          if (
+            Option.isSome(backgroundPolicy) &&
+            !(yield* backgroundPolicy.value.shouldRunOpportunisticWork)
+          ) {
+            return;
+          }
+          yield* enqueueFullSweep();
+          yield* fullSweeps.drain;
+        }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.delay("1 minute"));
+      }).pipe(Effect.asVoid),
     );
     yield* forkParked(
       Stream.runForEach(settingsChanges, (settings) => {
@@ -1226,10 +1243,16 @@ export const make = Effect.gen(function* () {
           return Effect.void;
         }
         lastSettlementSettings = key;
+        hadNoCandidates = false; // Fork add-on(serve-efficiency)
         return enqueueFullSweep();
       }),
     );
-    yield* forkParked(Stream.runForEach(mergedPullRequests, (event) => runSweep(event)));
+    yield* forkParked(
+      Stream.runForEach(mergedPullRequests, (event) => {
+        hadNoCandidates = false; // Fork add-on(serve-efficiency)
+        return runSweep(event);
+      }),
+    );
     yield* forkParked(Stream.runForEach(pullRequests.subscribeRefreshes, pauseQuietReads));
     yield* forkParked(
       Stream.runForEach(events, processEvent).pipe(

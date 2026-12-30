@@ -9,6 +9,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 import {
   formatColdArchiveMarker,
@@ -19,9 +20,22 @@ import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2
 
 const COLD_ARCHIVE_DIR_NAME = "cold-archive";
 
+const zstdCompressAsync =
+  typeof (NodeZlib as { readonly zstdCompress?: unknown }).zstdCompress === "function"
+    ? NodeUtil.promisify(NodeZlib.zstdCompress)
+    : undefined;
+const gzipAsync = NodeUtil.promisify(NodeZlib.gzip);
+
 function hasZstd(): boolean {
   return (
     typeof (NodeZlib as { readonly zstdCompressSync?: unknown }).zstdCompressSync === "function" &&
+    typeof (NodeZlib as { readonly zstdDecompressSync?: unknown }).zstdDecompressSync === "function"
+  );
+}
+
+function hasAsyncZstd(): boolean {
+  return (
+    zstdCompressAsync !== undefined &&
     typeof (NodeZlib as { readonly zstdDecompressSync?: unknown }).zstdDecompressSync === "function"
   );
 }
@@ -72,6 +86,54 @@ export function archiveOutput(
         // Best-effort temp cleanup.
       }
       if (!NodeFS.existsSync(targetPath)) throw error;
+    }
+  }
+
+  return formatColdArchiveMarker({
+    codec,
+    sha256,
+    bytes: utf8.byteLength,
+    ...(options?.json === true ? { json: true } : {}),
+  });
+}
+
+/**
+ * Asynchronously compresses and writes UTF-8 text into the content-addressed cold archive.
+ * Uses libuv worker-pool compression and async file I/O to avoid stalling the main event loop.
+ */
+export async function writeColdArchiveEntryAsync(
+  baseDir: string,
+  text: string,
+  options?: ArchiveOutputOptions,
+): Promise<string> {
+  const utf8 = Buffer.from(text, "utf8");
+  const sha256 = NodeCrypto.createHash("sha256").update(utf8).digest("hex");
+  const codec: ColdArchiveCodec = hasAsyncZstd() ? "zstd" : "gzip";
+  const targetPath = archiveFilePath(baseDir, codec, sha256);
+
+  let exists = false;
+  try {
+    await NodeFS.promises.access(targetPath);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+
+  if (!exists) {
+    const shardDir = NodePath.dirname(targetPath);
+    await NodeFS.promises.mkdir(shardDir, { recursive: true });
+    const compressed = codec === "zstd" ? await zstdCompressAsync!(utf8) : await gzipAsync(utf8);
+    const tempPath = `${targetPath}.tmp-${process.pid}-${NodeCrypto.randomBytes(6).toString("hex")}`;
+    try {
+      await NodeFS.promises.writeFile(tempPath, compressed, { mode: 0o600 });
+      await NodeFS.promises.rename(tempPath, targetPath);
+    } catch (error) {
+      await NodeFS.promises.rm(tempPath, { force: true }).catch(() => undefined);
+      try {
+        await NodeFS.promises.access(targetPath);
+      } catch {
+        throw error;
+      }
     }
   }
 
