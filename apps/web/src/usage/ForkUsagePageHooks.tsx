@@ -8,6 +8,7 @@ import type { ModelTotals } from "@t3tools/shared/usageMerge";
 import { T } from "gt-react";
 
 import { forkSlots } from "../forkSlots";
+import { ApiCreditBudgetsSection } from "./ApiCreditBudgetsSection";
 import { UsageEfficiencySection } from "./UsageEfficiencySection";
 
 export function findForkUsageModel(
@@ -58,6 +59,7 @@ export function renderForkUsageModelTable(props: {
           onSelectModel={props.onSelectModel}
         />
       </table>
+      <ApiCreditBudgetsSection models={props.models} loadingProviders={props.loadingProviders} />
       <UsageEfficiencySection
         models={props.models}
         metric={props.metric}

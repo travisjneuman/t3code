@@ -951,7 +951,7 @@ function readRuntime(host) {
   }
 }
 
-function stopService(host, before) {
+async function stopService(host, before) {
   if (host.service.kind === "systemd") {
     const fragment = runSync("systemctl", [
       "--user",
@@ -990,16 +990,51 @@ if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments -or !$task.Actions
 $descendants = @($seen.Keys | ForEach-Object { [int]$_ })
 & taskkill.exe /PID $console.ProcessId /T /F
 if ($LASTEXITCODE -ne 0) { throw 'taskkill failed' }
-& schtasks.exe /end /tn \${psQuote(host.service.name)}
-if ($LASTEXITCODE -ne 0) { throw 'schtasks end failed' }
-foreach ($processId in $descendants) {
-  if (Get-Process -Id $processId -ErrorAction SilentlyContinue) { throw 'Service process remains alive' }
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& schtasks.exe /end /tn \${psQuote(host.service.name)} 2>&1 | Out-Null
+$schtasksExit = $LASTEXITCODE
+$ErrorActionPreference = $prevErrorAction
+if ($schtasksExit -ne 0) {
+  $taskState = (Get-ScheduledTask -TaskName \${psQuote(host.service.name)}).State.ToString()
+  if ($taskState -ine 'Ready') {
+    $endDeadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ($taskState -ine 'Ready' -and [DateTime]::UtcNow -lt $endDeadline) {
+      Start-Sleep -Milliseconds 200
+      $taskState = (Get-ScheduledTask -TaskName \${psQuote(host.service.name)}).State.ToString()
+    }
+    if ($taskState -ine 'Ready') {
+      throw 'schtasks end failed'
+    }
+  }
+}
+$drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while ($true) {
+  $stillAlive = $false
+  foreach ($processId in $descendants) {
+    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+      $stillAlive = $true
+      break
+    }
+  }
+  if (-not $stillAlive) { break }
+  if ([DateTime]::UtcNow -ge $drainDeadline) {
+    throw 'Service process remains alive'
+  }
+  Start-Sleep -Milliseconds 200
 }
 \`;
-    runSync("powershell.exe", powershellArgs(script), 30000);
+    runSync("powershell.exe", powershellArgs(script), 45000);
   }
   const expectedStopped = host.os === "win32" ? "ready" : "inactive";
-  const status = readServiceStatus(host).toLowerCase();
+  let status = readServiceStatus(host).toLowerCase();
+  if (host.os === "win32" && status !== expectedStopped) {
+    const stopDeadline = Date.now() + 10000;
+    while (status !== expectedStopped && Date.now() < stopDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      status = readServiceStatus(host).toLowerCase();
+    }
+  }
   requireState(status === expectedStopped, \`Service did not stop (state: \${status}); database was not touched.\`);
   try {
     process.kill(before.runtime.pid, 0);
@@ -1087,7 +1122,7 @@ try {
   }
 
   const startedAt = Date.now();
-  stopService(host, before);
+  await stopService(host, before);
 
   // Recheck sizes and free disk after a clean stop before mutating the database.
   const stoppedSizes = readDbSizes(dbPath);

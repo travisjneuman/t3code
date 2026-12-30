@@ -559,3 +559,17 @@ records the answer.
   auto-fails over across Pi's live NVIDIA catalog (`tjn-hosts nvidia-status` shows live NIM diffs
   and Tier 1/2 rankings). The sidebar adds a calm 24px **Fleet Pulse Strip** (1-click host filter)
   and the chat header adds a **Host Identity Pill** with same-host switching and 1-click handoff.
+- **Wave 8 Sync Fork 10x–40x Pipeline, Windows Drain Fix, Fleet CLI Parity & API Credit Budgets.**
+  Source sync (`LocalSourceUpdates.ts` + `mergeAutoResolvers.ts`) now auto-resolves
+  `apps/(web|mobile|desktop)/src/i18n/translations/*.json`, `package.json`, `knip.jsonc`, and
+  `routeTree.gen.ts` deterministically before launching a repair agent, merges with `diff3` + an
+  inline Conflict Context Pack, unifies conflict resolution and fork-marker dispositions into a
+  single pass with missing-only marker diffs and phase-tiered effort, skips redundant `vp i` via a
+  lockfile hash stamp, scans dangling names via batched `git grep`, and runs the fast desktop
+  compile gate before pushing once. `tjn-hosts` adds a bounded 15s Windows process drain loop + 10s
+  Task Scheduler stop wait (eliminating `Service process remains alive` races on `DESK`), adds
+  `claude` alongside `agy`/`codex`/`pi` in `cli-update`/`services-update`, emits a 5-host CLI
+  parity matrix flagging version drift, and surfaces service outcomes in `HostReleasePublisher`.
+  **Usage** and the **`Cmd+Shift+A` Command Center** add a zero-polling **API Credit Budgets** card
+  tracking fleet-scanned API spend vs credit pool and monthly spend cap (pre-seeded for Google
+  Gemini API and OpenAI API, with inline editing and optional balance anchors).

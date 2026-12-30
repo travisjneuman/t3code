@@ -1,16 +1,18 @@
 // Fork add-on(fleet-service-updates): runs the service updaters listed in the private hosts.json
-// `services` array and updates PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`) across
-// configured hosts and the local Mac. Each service updater owns its own idle gate, lock and
+// `services` array and updates PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`, `claude`)
+// across configured hosts and the local Mac. Each service updater owns its own idle gate, lock and
 // restart, and prints one JSON line `{state, from, to, detail}` last on stdout, with state
 // updated | current | held | failed.
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- tjn-hosts runs as plain Node without an Effect runtime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { powershellArgs, psQuote, record, requireState, shellQuote, type Host } from "./remote.ts";
 
 type State = "updated" | "current" | "held" | "failed";
+export type CliToolName = "agy" | "codex" | "pi" | "claude";
 export type CliToolState = "updated" | "current" | "skipped" | "held" | "failed";
 
 interface Service {
@@ -28,7 +30,7 @@ interface Outcome {
 }
 
 export interface CliToolOutcome {
-  tool: "agy" | "codex" | "pi";
+  tool: CliToolName;
   state: CliToolState;
   from: string | null;
   to: string | null;
@@ -41,26 +43,67 @@ export interface CliHostOutcome {
   error: string | null;
 }
 
+export interface CliToolParity {
+  tool: CliToolName;
+  status: "ok" | "DRIFT";
+  version: string | null;
+  versions: Record<string, string>;
+  missingHosts: string[];
+  unreachableHosts: string[];
+}
+
 export interface CliUpdateOptions {
   dryRun?: boolean;
   idleGate?: boolean;
   includeLocal?: boolean;
+  cliTools?: readonly CliToolName[];
 }
 
 export interface ServicesUpdateOptions {
   withClis?: boolean;
   idleGate?: boolean;
+  cliTools?: readonly CliToolName[];
 }
 
 // Updaters wait up to 20 minutes for their service to go idle before they hold.
 const SERVICE_TIMEOUT_MS = 45 * 60 * 1000;
-// Per-host CLI update ceiling (agy + aiup update + version probes).
+// Per-host CLI update ceiling (agy + aiup update + claude update + version probes).
 const CLI_HOST_TIMEOUT_MS = 12 * 60 * 1000;
 const STATES: readonly string[] = ["updated", "current", "held", "failed"];
 const CLI_STATES: readonly string[] = ["updated", "current", "skipped", "held", "failed"];
-const CLI_TOOLS: readonly CliToolOutcome["tool"][] = ["agy", "codex", "pi"];
+const CLI_TOOLS: readonly CliToolName[] = ["agy", "codex", "pi", "claude"];
 const line = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && !/[\r\n\0]/.test(value);
+
+function normalizeCliTools(raw: unknown): CliToolName[] | undefined {
+  if (raw === undefined) return undefined;
+  requireState(
+    Array.isArray(raw) &&
+      raw.every(
+        (item): item is CliToolName =>
+          typeof item === "string" && (CLI_TOOLS as readonly string[]).includes(item),
+      ),
+    `cliTools must be an array of supported tools (${CLI_TOOLS.join(", ")}).`,
+  );
+  return [...new Set(raw)];
+}
+
+async function readConfiguredCliTools(): Promise<CliToolName[] | undefined> {
+  const configPath = NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
+  let rawText: string;
+  try {
+    rawText = await NodeFSP.readFile(configPath, "utf8");
+  } catch {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return undefined;
+  }
+  return record(parsed) ? normalizeCliTools(parsed.cliTools) : undefined;
+}
 
 export function services(raw: unknown, hosts: Record<string, Host>): Service[] {
   if (raw === undefined) return [];
@@ -187,8 +230,9 @@ function runService(service: Service, hosts: Record<string, Host>): Promise<Outc
 }
 
 // Self-contained Node payload executed locally on Mac and remotely over SSH on Linux/Windows hosts.
-// Updates PATH-installed `agy` (via `agy update`) and aiup-managed `codex`/`pi` (via
-// `aiup only --no-install --no-sudo --plain ...`) without hanging or printing secrets.
+// Updates PATH-installed `agy` (via `agy update`), aiup-managed `codex`/`pi`/`claude` (via
+// `aiup only --no-install --no-sudo --plain ...`), and native PATH-installed `claude` (via
+// `claude update` when not aiup-managed) without hanging or printing secrets.
 const CLI_UPDATE_PAYLOAD = `
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
@@ -198,6 +242,9 @@ import * as path from "node:path";
 const request = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
 const dryRun = Boolean(request.dryRun);
 const idleGate = Boolean(request.idleGate);
+const requestedTools = Array.isArray(request.tools)
+  ? request.tools.filter((name) => typeof name === "string")
+  : ["agy", "codex", "pi", "claude"];
 const isWin = process.platform === "win32";
 const home = os.homedir();
 
@@ -208,6 +255,7 @@ function buildEnv() {
   const extras = isWin
     ? [
         path.join(home, ".local", "bin"),
+        path.join(home, ".claude", "local"),
         path.join(home, ".local", "share", "aiup", "npm", "bin"),
         ...(env.LOCALAPPDATA
           ? [
@@ -219,6 +267,7 @@ function buildEnv() {
       ]
     : [
         path.join(home, ".local", "bin"),
+        path.join(home, ".claude", "local"),
         path.join(home, ".local", "share", "aiup", "npm", "bin"),
         path.join(home, ".cargo", "bin"),
         "/opt/homebrew/bin",
@@ -459,6 +508,7 @@ function detectActiveTools() {
         if (name === "agy.exe") active.add("agy");
         if (name === "codex.exe") active.add("codex");
         if (name === "pi.exe") active.add("pi");
+        if (name === "claude.exe") active.add("claude");
       }
     }
     return active;
@@ -488,6 +538,17 @@ function detectActiveTools() {
         ((base === "node" || base === "bun") && /pi-coding-agent/i.test(args))
       ) {
         active.add("pi");
+      }
+      const isClaudeDesktop = /Claude\\.app/i.test(comm) || /Claude\\.app/i.test(args);
+      if (
+        !isClaudeDesktop &&
+        (base === "claude" ||
+          /\\.local\\/share\\/claude\\/versions\\//i.test(comm) ||
+          /\\.local\\/share\\/claude\\/versions\\//i.test(args) ||
+          ((base === "node" || base === "bun") &&
+            /(?:^|[\\s/])(?:@anthropic-ai\\/claude-code|claude-code|claude)(?:[\\s/]|$)/i.test(args)))
+      ) {
+        active.add("claude");
       }
     }
   }
@@ -556,33 +617,87 @@ async function updateAgy(active) {
   return { tool: "agy", state: "current", from: before, to: after ?? before, detail: null };
 }
 
-async function updateAiupTools(active) {
-  const names = ["codex", "pi"];
+async function updateNativeClaude(info, active) {
+  const claudePath = info.bin;
+  const before = info.version;
+  if (!claudePath) {
+    return {
+      tool: "claude",
+      state: "skipped",
+      from: before,
+      to: before,
+      detail: "not installed on PATH",
+    };
+  }
+  if (dryRun) {
+    return {
+      tool: "claude",
+      state: "skipped",
+      from: before,
+      to: before,
+      detail: "dry-run (would run claude update)",
+    };
+  }
+  if (active.has("claude")) {
+    return {
+      tool: "claude",
+      state: "held",
+      from: before,
+      to: before,
+      detail: "claude process is active",
+    };
+  }
+  const res = await execTool(claudePath, ["update"], 300_000);
+  const after = await readVersion(findExecutable("claude") || claudePath);
+  if (before && after && before !== after) {
+    return {
+      tool: "claude",
+      state: "updated",
+      from: before,
+      to: after,
+      detail:
+        res.code !== 0
+          ? "updated before claude update exited " + String(res.code ?? "error")
+          : null,
+    };
+  }
+  if (res.timedOut) {
+    return {
+      tool: "claude",
+      state: "failed",
+      from: before,
+      to: after ?? before,
+      detail: "claude update timed out after 300s",
+    };
+  }
+  if (res.code !== 0) {
+    return {
+      tool: "claude",
+      state: "failed",
+      from: before,
+      to: after ?? before,
+      detail: sanitizeDetail(res.stderr || res.stdout, "claude update exited " + String(res.code)),
+    };
+  }
+  return { tool: "claude", state: "current", from: before, to: after ?? before, detail: null };
+}
+
+async function updateManagedAndNativeTools(names, active) {
+  if (names.length === 0) return new Map();
   const aiupPath = findExecutable("aiup");
   const initial = new Map();
   for (const name of names) {
     const bin = findExecutable(name);
     initial.set(name, { bin, version: await readVersion(bin) });
   }
-  if (!aiupPath) {
-    return names.map((name) => {
-      const info = initial.get(name);
-      return {
-        tool: name,
-        state: "skipped",
-        from: info.version,
-        to: info.version,
-        detail: info.bin ? "aiup not installed" : "not installed on PATH",
-      };
-    });
-  }
-  const inventory = await readAiupInventory(aiupPath);
   const results = new Map();
-  const toUpdate = [];
+  const inventory = aiupPath ? await readAiupInventory(aiupPath) : null;
+  const toUpdateAiup = [];
+  let nativeClaudeInfo = null;
   for (const name of names) {
     const info = initial.get(name);
     let before = info.version;
-    if (inventory !== null) {
+    if (aiupPath && inventory !== null) {
       const matches = inventory.filter(
         (item) => item && (item.id === name || item.catalog_id === name),
       );
@@ -595,6 +710,10 @@ async function updateAiupTools(active) {
       }
       info.version = before;
       if (!managed) {
+        if (name === "claude" && info.bin) {
+          nativeClaudeInfo = info;
+          continue;
+        }
         results.set(name, {
           tool: name,
           state: "skipped",
@@ -604,15 +723,35 @@ async function updateAiupTools(active) {
         });
         continue;
       }
-    } else if (!info.bin) {
+    } else if (!aiupPath) {
+      if (name === "claude" && info.bin) {
+        nativeClaudeInfo = info;
+        continue;
+      }
       results.set(name, {
         tool: name,
         state: "skipped",
-        from: null,
-        to: null,
-        detail: "not installed on PATH",
+        from: before,
+        to: before,
+        detail: info.bin ? "aiup not installed" : "not installed on PATH",
       });
       continue;
+    } else {
+      // aiup exists, but inventory --json was unavailable; fall back to PATH detection.
+      if (!info.bin) {
+        results.set(name, {
+          tool: name,
+          state: "skipped",
+          from: null,
+          to: null,
+          detail: "not installed on PATH",
+        });
+        continue;
+      }
+      if (name === "claude" && !/aiup/i.test(info.bin)) {
+        nativeClaudeInfo = info;
+        continue;
+      }
     }
     if (dryRun) {
       results.set(name, {
@@ -634,16 +773,16 @@ async function updateAiupTools(active) {
       });
       continue;
     }
-    toUpdate.push(name);
+    toUpdateAiup.push(name);
   }
-  if (toUpdate.length > 0) {
+  if (toUpdateAiup.length > 0 && aiupPath) {
     const res = await execTool(
       aiupPath,
-      ["only", "--no-install", "--no-sudo", "--plain", ...toUpdate],
+      ["only", "--no-install", "--no-sudo", "--plain", ...toUpdateAiup],
       300_000,
     );
     let afterInventory;
-    for (const name of toUpdate) {
+    for (const name of toUpdateAiup) {
       const info = initial.get(name);
       const before = info.version;
       let after = await readVersion(findExecutable(name) || info.bin);
@@ -694,14 +833,25 @@ async function updateAiupTools(active) {
       }
     }
   }
-  return names.map((name) => results.get(name));
+  if (nativeClaudeInfo !== null) {
+    results.set("claude", await updateNativeClaude(nativeClaudeInfo, active));
+  }
+  return results;
 }
 
 try {
   const active = detectActiveTools();
-  const agy = await updateAgy(active);
-  const aiupTools = await updateAiupTools(active);
-  console.log(JSON.stringify({ tools: [agy, ...aiupTools] }));
+  const byTool = new Map();
+  if (requestedTools.includes("agy")) {
+    byTool.set("agy", await updateAgy(active));
+  }
+  const otherNames = requestedTools.filter((name) => name !== "agy");
+  const otherResults = await updateManagedAndNativeTools(otherNames, active);
+  for (const [name, outcome] of otherResults) {
+    byTool.set(name, outcome);
+  }
+  const ordered = requestedTools.map((name) => byTool.get(name)).filter(Boolean);
+  console.log(JSON.stringify({ tools: ordered }));
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
@@ -765,8 +915,11 @@ function parseCliHostOutcome(
 function runCliUpdateOnTarget(
   hostName: string,
   host: Host | null,
-  payload: { dryRun: boolean; idleGate: boolean },
+  payload: { dryRun: boolean; idleGate: boolean; tools: readonly CliToolName[] },
 ): Promise<CliHostOutcome> {
+  if (payload.tools.length === 0) {
+    return Promise.resolve({ host: hostName, tools: [], error: null });
+  }
   const [command, args] =
     host === null
       ? [
@@ -844,6 +997,71 @@ export function printCliOutcomes(outcomes: readonly CliHostOutcome[]): void {
   }
 }
 
+export function computeCliParity(
+  outcomes: readonly CliHostOutcome[],
+  tools: readonly CliToolName[] = CLI_TOOLS,
+): CliToolParity[] {
+  return tools.map((tool) => {
+    const versions: Record<string, string> = {};
+    const missingHosts: string[] = [];
+    const unreachableHosts: string[] = [];
+    for (const hostOutcome of outcomes) {
+      if (hostOutcome.error !== null) {
+        unreachableHosts.push(hostOutcome.host);
+        continue;
+      }
+      const match = hostOutcome.tools.find((item) => item.tool === tool);
+      const finalVersion = match?.to ?? match?.from ?? null;
+      if (finalVersion !== null) {
+        versions[hostOutcome.host] = finalVersion;
+      } else {
+        missingHosts.push(hostOutcome.host);
+      }
+    }
+    const uniqueVersions = [...new Set(Object.values(versions))];
+    const status = uniqueVersions.length > 1 ? "DRIFT" : "ok";
+    return {
+      tool,
+      status,
+      version: status === "ok" ? (uniqueVersions[0] ?? null) : null,
+      versions,
+      missingHosts,
+      unreachableHosts,
+    };
+  });
+}
+
+export function printCliParity(parity: readonly CliToolParity[]): void {
+  if (parity.length === 0) return;
+  console.log("Fleet CLI Parity:");
+  for (const item of parity) {
+    const notes: string[] = [];
+    if (item.missingHosts.length > 0) {
+      notes.push(`not installed on ${item.missingHosts.join(", ")}`);
+    }
+    if (item.unreachableHosts.length > 0) {
+      notes.push(`unreachable: ${item.unreachableHosts.join(", ")}`);
+    }
+    const noteSuffix = notes.length > 0 ? `; ${notes.join("; ")}` : "";
+    if (item.status === "DRIFT") {
+      const pairs = Object.entries(item.versions)
+        .map(([host, ver]) => `${host}->${ver}`)
+        .join(", ");
+      console.log(`  ${item.tool}: DRIFT (${pairs}${noteSuffix})`);
+      continue;
+    }
+    const installedCount = Object.keys(item.versions).length;
+    if (installedCount === 0 || item.version === null) {
+      console.log(`  ${item.tool}: ok (not installed${noteSuffix})`);
+    } else {
+      const hostWord = installedCount === 1 ? "host" : "hosts";
+      console.log(
+        `  ${item.tool}: ok (${item.version} across ${installedCount} ${hostWord}${noteSuffix})`,
+      );
+    }
+  }
+}
+
 function cliExitCode(outcomes: readonly CliHostOutcome[]): number {
   if (
     outcomes.some(
@@ -859,21 +1077,37 @@ function cliExitCode(outcomes: readonly CliHostOutcome[]): number {
   return 0;
 }
 
+async function resolveDefaultCliTools(
+  optionsTools: readonly CliToolName[] | undefined,
+): Promise<CliToolName[]> {
+  const fromOptions = normalizeCliTools(optionsTools);
+  if (fromOptions !== undefined) return fromOptions;
+  const fromConfig = await readConfiguredCliTools();
+  return fromConfig ?? [...CLI_TOOLS];
+}
+
 export async function runCliUpdateTargets(
   hosts: Record<string, Host>,
   selectedHosts: readonly string[],
   options: CliUpdateOptions = {},
 ): Promise<CliHostOutcome[]> {
-  const payload = {
-    dryRun: options.dryRun === true,
-    idleGate: options.idleGate === true,
-  };
-  const targets: Array<{ name: string; host: Host | null }> = [
-    ...(options.includeLocal ? [{ name: "local", host: null }] : []),
-    ...selectedHosts.map((name) => ({ name, host: hosts[name]! })),
+  const defaultTools = await resolveDefaultCliTools(options.cliTools);
+  const targets: Array<{ name: string; host: Host | null; tools: CliToolName[] }> = [
+    ...(options.includeLocal ? [{ name: "local", host: null, tools: defaultTools }] : []),
+    ...selectedHosts.map((name) => {
+      const host = hosts[name]!;
+      const hostTools = normalizeCliTools(host.cliTools) ?? defaultTools;
+      return { name, host, tools: hostTools };
+    }),
   ];
   return Promise.all(
-    targets.map((target) => runCliUpdateOnTarget(target.name, target.host, payload)),
+    targets.map((target) =>
+      runCliUpdateOnTarget(target.name, target.host, {
+        dryRun: options.dryRun === true,
+        idleGate: options.idleGate === true,
+        tools: target.tools,
+      }),
+    ),
   );
 }
 
@@ -882,8 +1116,19 @@ export async function cliUpdate(
   selectedHosts: readonly string[],
   options: CliUpdateOptions = {},
 ): Promise<number> {
-  const outcomes = await runCliUpdateTargets(hosts, selectedHosts, options);
+  const defaultTools = await resolveDefaultCliTools(options.cliTools);
+  const outcomes = await runCliUpdateTargets(hosts, selectedHosts, {
+    ...options,
+    cliTools: defaultTools,
+  });
+  const parityTools = [
+    ...new Set([
+      ...defaultTools,
+      ...selectedHosts.flatMap((name) => normalizeCliTools(hosts[name]?.cliTools) ?? []),
+    ]),
+  ];
   printCliOutcomes(outcomes);
+  printCliParity(computeCliParity(outcomes, parityTools));
   return cliExitCode(outcomes);
 }
 
@@ -931,21 +1176,33 @@ export async function servicesUpdate(
   }
 
   let cliOutcomes: CliHostOutcome[] = [];
+  let parity: CliToolParity[] = [];
   if (withClis) {
+    const defaultTools = await resolveDefaultCliTools(options.cliTools);
+    const hostNames = Object.keys(hosts);
     console.log("Updating coding-agent CLIs across fleet...");
-    cliOutcomes = await runCliUpdateTargets(hosts, Object.keys(hosts), {
+    cliOutcomes = await runCliUpdateTargets(hosts, hostNames, {
       dryRun: false,
       idleGate,
       includeLocal: true,
+      cliTools: defaultTools,
     });
+    const parityTools = [
+      ...new Set([
+        ...defaultTools,
+        ...hostNames.flatMap((name) => normalizeCliTools(hosts[name]?.cliTools) ?? []),
+      ]),
+    ];
+    parity = computeCliParity(cliOutcomes, parityTools);
     printCliOutcomes(cliOutcomes);
+    printCliParity(parity);
   }
 
   await NodeFSP.mkdir(NodePath.dirname(resultFile), { recursive: true });
   const body = {
     finishedAt: new Date().toISOString(),
     services: serviceOutcomes,
-    ...(withClis ? { clis: cliOutcomes } : {}),
+    ...(withClis ? { clis: cliOutcomes, parity } : {}),
   };
   await NodeFSP.writeFile(`${resultFile}.tmp`, `${JSON.stringify(body, null, 2)}\n`, {
     mode: 0o600,

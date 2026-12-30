@@ -71,6 +71,7 @@ import {
 import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { environmentThreadShells } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { CompactApiCreditBudgets } from "../usage/ApiCreditBudgetsSection";
 
 const RECENT_ITEMS_LIMIT = 8;
 
@@ -755,6 +756,11 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
     });
   };
 
+  const handleOpenUsage = () => {
+    onClose();
+    void navigate({ to: "/usage" });
+  };
+
   return (
     <Dialog
       open
@@ -907,6 +913,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
                   )}
                 </div>
               )}
+              <CompactApiCreditBudgets onNavigateUsage={handleOpenUsage} />
             </section>
           </div>
         </DialogPanel>

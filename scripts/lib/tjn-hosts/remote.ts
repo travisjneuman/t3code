@@ -33,6 +33,8 @@ export interface Host {
   archiveFrom?: ArchiveSource;
   // Opt-in: fail closed instead of falling back to a local build when archiveFrom cannot be used.
   requireArchive?: boolean;
+  // Opt-in: per-host subset of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`).
+  cliTools?: string[];
 }
 export interface ArchiveSource {
   host: string;
@@ -53,6 +55,8 @@ export interface HostConfig {
   hosts: Record<string, Host>;
   // Retained for old private inventories; local builds use every configured host.
   buildHosts?: Record<"win32-x64" | "linux-x64", string[]>;
+  // Opt-in: fleet-wide override of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`).
+  cliTools?: string[];
 }
 export interface State {
   protocol: number;
@@ -665,23 +669,54 @@ $descendants = @($seen.Keys | ForEach-Object { [int]$_ })
 if ($LASTEXITCODE -ne 0) {
   throw 'taskkill failed'
 }
-& schtasks.exe /end /tn ${psQuote(host.service.name)}
-if ($LASTEXITCODE -ne 0) {
-  throw 'schtasks end failed'
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& schtasks.exe /end /tn ${psQuote(host.service.name)} 2>&1 | Out-Null
+$schtasksExit = $LASTEXITCODE
+$ErrorActionPreference = $prevErrorAction
+if ($schtasksExit -ne 0) {
+  $taskState = (Get-ScheduledTask -TaskName ${psQuote(host.service.name)}).State.ToString()
+  if ($taskState -ine 'Ready') {
+    $endDeadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ($taskState -ine 'Ready' -and [DateTime]::UtcNow -lt $endDeadline) {
+      Start-Sleep -Milliseconds 200
+      $taskState = (Get-ScheduledTask -TaskName ${psQuote(host.service.name)}).State.ToString()
+    }
+    if ($taskState -ine 'Ready') {
+      throw 'schtasks end failed'
+    }
+  }
 }
-foreach ($processId in $descendants) {
-  if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+$drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while ($true) {
+  $stillAlive = $false
+  foreach ($processId in $descendants) {
+    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+      $stillAlive = $true
+      break
+    }
+  }
+  if (-not $stillAlive) {
+    break
+  }
+  if ([DateTime]::UtcNow -ge $drainDeadline) {
     throw 'Service process remains alive'
   }
+  Start-Sleep -Milliseconds 200
 }
 `;
     await run("powershell.exe", powershellArgs(script));
   }
-  const status = (await serviceStatus(host)).toLowerCase();
-  requireState(
-    status === (host.os === "win32" ? "ready" : "inactive"),
-    "Service did not stop; no files were changed.",
-  );
+  const expectedStopped = host.os === "win32" ? "ready" : "inactive";
+  let status = (await serviceStatus(host)).toLowerCase();
+  if (host.os === "win32" && status !== expectedStopped) {
+    const stopDeadline = Date.now() + 10_000;
+    while (status !== expectedStopped && Date.now() < stopDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      status = (await serviceStatus(host)).toLowerCase();
+    }
+  }
+  requireState(status === expectedStopped, "Service did not stop; no files were changed.");
   try {
     process.kill(before.runtime.pid, 0);
     throw new Refusal("Server PID is still alive; no files were changed.");
