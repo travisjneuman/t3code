@@ -175,6 +175,7 @@ import { ContinuedFromLine } from "../../external-sessions/handBack"; // Fork ad
 import { SubagentToggle } from "../../subagents/SidebarSubagentRows"; // Fork add-on(subagent-tree)
 import { forkSlots } from "../../forkSlots"; // Fork add-on(core)
 import { THREAD_CARD_LAYOUT } from "../../sidebar-compact/threadCardLayout"; // Fork add-on(compact-cards)
+import { hostAccentColor } from "../../fork-ux/hostColors"; // Fork add-on(compact-cards)
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
@@ -1699,6 +1700,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
           >
             {environmentIcon}
+            <span // Fork add-on(compact-cards)
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: hostAccentColor(props.environmentLabel) }}
+            />
             <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
               {props.environmentLabel}
             </span>

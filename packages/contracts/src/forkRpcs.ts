@@ -5,6 +5,7 @@
 // fork-addons:begin
 import { ExistingCheckoutRpcs } from "./existingCheckout.ts"; // Fork add-on(existing-checkout)
 import { ExternalSessionsRpcs } from "./externalSessions.ts"; // Fork add-on(other-agents)
+import { ForkHealthRpcs } from "./forkHealth.ts"; // Fork add-on(thread-retention)
 import { HermesSessionsRpcs } from "./hermesSessions.ts"; // Fork add-on(hermes)
 import { HostBackupsRpcs } from "./hostBackups.ts"; // Fork add-on(host-backups)
 import { MaintenanceQueueRpcs } from "./maintenanceQueue.ts"; // Fork add-on(maintenance-queue)
@@ -23,5 +24,6 @@ export const FORK_WS_RPCS = [
   ...HostBackupsRpcs, // Fork add-on(host-backups)
   ...ExistingCheckoutRpcs, // Fork add-on(existing-checkout)
   ...ThreadRetentionRpcs, // Fork add-on(thread-retention)
+  ...ForkHealthRpcs, // Fork add-on(thread-retention)
 ] as const;
 // fork-addons:end

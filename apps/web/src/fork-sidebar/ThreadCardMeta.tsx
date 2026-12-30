@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { EnvironmentMachineIcon } from "../components/EnvironmentMachineIcon";
 import { MiddleTruncate } from "../components/ui/middle-truncate";
 import { ContinuedThreadMarker } from "../external-sessions/handBack";
+import { hostAccentColor } from "../fork-ux/hostColors";
 import { SubagentToggle } from "../subagents/SidebarSubagentRows";
 import type { SidebarThreadSummary } from "../types";
 
@@ -19,7 +20,6 @@ export function ThreadCardMeta(props: {
   prBadge: ReactNode;
   providerStack: ReactNode;
 }) {
-  const showsMachine = props.environmentLabel !== null;
   return (
     <div
       data-fork-card-part="meta"
@@ -40,8 +40,13 @@ export function ThreadCardMeta(props: {
         ) : null}
       </span>
       <span className="flex min-w-0 items-center gap-1.5">
-        {showsMachine ? (
+        {props.environmentLabel !== null ? (
           <>
+            <span
+              aria-hidden
+              className="size-1.5 shrink-0 rounded-full opacity-80"
+              style={{ backgroundColor: hostAccentColor(props.environmentLabel) }}
+            />
             <EnvironmentMachineIcon
               aria-hidden
               kind={props.environmentMachine}

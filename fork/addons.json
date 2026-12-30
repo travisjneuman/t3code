@@ -71,7 +71,7 @@
       "name": "client RPC guards",
       "registry": "packages/contracts/src/forkClientRpcScopes.ts",
       "hookedFrom": ["packages/contracts/src/clientRpcPermissions.ts"],
-      "addons": ["other-agents", "hermes", "save-to-notes", "maintenance-queue"]
+      "addons": ["other-agents", "hermes", "save-to-notes", "maintenance-queue", "thread-retention"]
     },
     {
       "name": "WebSocket RPC handlers",
@@ -122,9 +122,12 @@
       "registry": "apps/web/src/forkRootHosts.tsx",
       "hookedFrom": ["apps/web/src/routes/__root.tsx"],
       "addons": [
+        "command-center",
+        "core",
         "maintenance-queue",
         "existing-checkout",
         "host-releases",
+        "serve-efficiency",
         "thread-retention",
         "other-agents-alerts"
       ]
@@ -151,7 +154,7 @@
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/hooks/useThreadActionMenu.ts"
       ],
-      "addons": ["other-agents", "save-to-notes", "thread-export"]
+      "addons": ["other-agents", "fleet-worker-routing", "save-to-notes", "thread-export"]
     },
     {
       "name": "context menu icons",
@@ -227,6 +230,7 @@
       "registry": "apps/web/src/sidebar-compact/ForkSidebarExtensions.tsx",
       "hookedFrom": ["apps/web/src/components/Sidebar.tsx"],
       "addons": [
+        "command-center",
         "default-project",
         "hermes",
         "multi-select-menu",
@@ -269,6 +273,7 @@
         "apps/web/src/forkSlots.ts",
         "apps/web/src/forkThreadMenu.ts",
         "apps/web/src/forkTimelineLiveFollow.ts",
+        "apps/web/src/fork-ux/WorkingThreadJumpHost.tsx",
         "apps/web/src/sidebar-compact/AgentSectionParts.tsx",
         "apps/web/src/sidebar-compact/ForkSidebarExtensions.tsx",
         "apps/web/src/sidebar-compact/agentLines.ts",
@@ -299,6 +304,7 @@
         "apps/server/src/orchestration-v2/runtimeLayer.ts",
         "apps/server/src/server.ts",
         "apps/server/src/ws.ts",
+        "apps/web/src/components/CommandPalette.tsx",
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/components/chat/ChatOverlayHosts.tsx",
         "apps/web/src/components/settings/ArchivedThreadsPanel.tsx",
@@ -535,6 +541,8 @@
         "apps/server/src/agent-instructions/AgentInstructionsSync.ts",
         "apps/server/src/agent-instructions/DelegationPolicy.ts",
         "apps/server/src/agent-instructions/OrchestratorMcpForkHooks.ts",
+        "apps/server/src/agent-instructions/SmartLogFolding.ts",
+        "apps/server/src/agent-instructions/StarterContext.ts",
         "apps/server/src/agent-instructions/WorkerBalance.ts",
         "apps/server/src/agent-instructions/fairCompletionNotice.ts",
         "apps/server/src/provider/codexForkAgentContext.ts",
@@ -745,6 +753,7 @@
       "surfaces": ["web"],
       "files": [
         "apps/web/src/fork-sidebar/ThreadCardMeta.tsx",
+        "apps/web/src/fork-ux/hostColors.ts",
         "apps/web/src/sidebar-compact/footerButtons.css",
         "apps/web/src/sidebar-compact/sectionHeaders.css",
         "apps/web/src/sidebar-compact/threadCardLayout.css",
@@ -950,14 +959,17 @@
       "dependsOn": [],
       "surfaces": ["contracts", "server", "web"],
       "files": [
+        "apps/server/src/host-health/HostResourcesService.ts",
         "apps/server/src/thread-retention/ColdArchive.ts",
         "apps/server/src/thread-retention/ThreadRetention.ts",
         "apps/server/src/thread-retention/ThreadRetentionRpc.ts",
         "apps/server/src/thread-retention/ThreadRetentionStorage.ts",
         "apps/server/src/thread-retention/threadFamily.ts",
+        "apps/web/src/fork-environments/FleetHealthSection.tsx",
         "apps/web/src/fork-sidebar/ForkSidebarOrphanCleanup.tsx",
         "apps/web/src/thread-retention/ThreadRetentionSections.tsx",
         "apps/web/src/thread-retention/threadRetentionSettingsSearch.ts",
+        "packages/contracts/src/forkHealth.ts",
         "packages/contracts/src/threadRetention.ts"
       ],
       "hooks": [
@@ -965,6 +977,7 @@
         "apps/web/src/components/chat/CommandOutputPanel.tsx",
         "apps/web/src/components/chat/V2ItemInspector.tsx",
         "apps/web/src/components/settings/ArchivedThreadsPanel.tsx",
+        "apps/web/src/components/settings/SavedEnvironmentRows.tsx",
         "apps/web/src/components/settings/settingsSearch.ts"
       ],
       "data": {
@@ -1588,7 +1601,7 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["contracts", "server", "web"],
-      "files": [],
+      "files": ["apps/web/src/fork-ux/ZeroGpuIdleHost.tsx", "apps/web/src/fork-ux/zeroGpuIdle.css"],
       "hooks": [
         "apps/desktop/src/app/DesktopApp.ts",
         "apps/server/src/environment/DirectEndpoints.ts",
@@ -1612,6 +1625,7 @@
         "apps/server/src/vcs/GitVcsDriver.ts",
         "apps/server/src/vcs/GitVcsDriverCore.ts",
         "apps/server/src/vcs/checkpointCaptureIndex.ts",
+        "apps/web/src/index.css",
         "packages/client-runtime/src/connection/hostFreeze.ts",
         "packages/client-runtime/src/state/environmentShells.ts",
         "packages/client-runtime/src/state/environmentThreads.ts",
@@ -2046,7 +2060,10 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": ["agent-instructions", "project-links"],
       "surfaces": ["contracts", "server", "web"],
-      "files": ["apps/server/src/agent-instructions/FleetWorkerRouting.ts"],
+      "files": [
+        "apps/server/src/agent-instructions/FleetWorkerRouting.ts",
+        "apps/web/src/fork-environments/sendToBestHost.ts"
+      ],
       "hooks": [],
       "data": {
         "settings": ["fleetWorkerRoutingEnabled (default false)"]
@@ -2066,6 +2083,21 @@
       "data": {
         "storage": ["localStorage t3.fork.otherAgentsAlerts (default enabled)"]
       }
+    },
+    {
+      "id": "command-center",
+      "tier": "feature",
+      "title": "Active Now Command Center",
+      "summary": "Calm zero-polling Mod+Shift+A modal showing active threads/agents across all connected hosts, recent completions needing eyes, and live provider quota headroom.",
+      "upstream": "Nothing like it.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "other-agents"],
+      "surfaces": ["web"],
+      "files": [
+        "apps/web/src/command-center/CommandCenterHost.tsx",
+        "apps/web/src/command-center/CommandCenterModal.tsx"
+      ],
+      "hooks": []
     }
   ]
 }

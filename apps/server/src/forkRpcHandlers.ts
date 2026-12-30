@@ -10,6 +10,7 @@ import * as ExistingCheckoutRpc from "./existing-checkout/ExistingCheckoutRpc.ts
 import * as ExternalSessionsRpc from "./external-sessions/ExternalSessionsRpc.ts"; // Fork add-on(other-agents)
 import * as HermesSessionsRpc from "./hermes/HermesSessionsRpc.ts"; // Fork add-on(hermes)
 import * as HostBackupsRpc from "./host-backups/HostBackupsRpc.ts"; // Fork add-on(host-backups)
+import * as HostResourcesService from "./host-health/HostResourcesService.ts"; // Fork add-on(thread-retention)
 import * as MaintenanceQueueRpc from "./maintenance-queue/MaintenanceQueueRpc.ts"; // Fork add-on(maintenance-queue)
 import * as SaveToNotesRpc from "./save-to-notes/SaveToNotesRpc.ts"; // Fork add-on(save-to-notes)
 import * as SessionSearchRpc from "./session-search/SessionSearchRpc.ts"; // Fork add-on(session-search)
@@ -27,6 +28,7 @@ export const makeHandlers = Effect.gen(function* () {
     ...(yield* HostBackupsRpc.makeHandlers), // Fork add-on(host-backups)
     ...(yield* ExistingCheckoutRpc.makeHandlers), // Fork add-on(existing-checkout)
     ...(yield* ThreadRetentionRpc.makeHandlers), // Fork add-on(thread-retention)
+    ...(yield* HostResourcesService.makeHandlers), // Fork add-on(thread-retention)
   };
 });
 // fork-addons:end

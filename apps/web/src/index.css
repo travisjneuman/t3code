@@ -1,6 +1,7 @@
 /* Clerk injects its component styles into the clerk layer (clerkAppearance.cssLayerName). */
 @layer theme, base, clerk, components, utilities;
 @import "tailwindcss";
+@import "./fork-ux/zeroGpuIdle.css"; /* Fork add-on(serve-efficiency) */
 /* The terminal surface builds its DOM with utility classes from the shared package. */
 @source "../../../packages/terminal-ghostty/src";
 

@@ -23,12 +23,15 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveThreadAgentSettings } from "./AgentInstructionsSync.ts";
 import { makeFleetWorkerRouter, type FleetWorkerRecommendation } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
+import { readWorkspaceStarterContext } from "./StarterContext.ts";
 import { balanceWorker, checkExplicitTarget, failoverWorker } from "./WorkerBalance.ts";
 
 const ACTIVE_WORKER_STATUSES = new Set(["pending", "running", "waiting"]);
@@ -148,8 +151,9 @@ function applyDelegationPolicy(input: {
   /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
   readonly fallbackModelSelection?: ModelSelection | null;
 }): Effect.Effect<
-  Pick<OrchestratorMcpDelegateTaskInput, "target" | "task" | "isolation"> & {
+  Pick<OrchestratorMcpDelegateTaskInput, "target" | "isolation"> & {
     readonly routing?: string;
+    readonly headerLines: ReadonlyArray<string> | null;
   },
   OrchestratorMcpFailure
 > {
@@ -160,8 +164,8 @@ function applyDelegationPolicy(input: {
     }
     return Effect.succeed({
       target: request.target,
-      task: request.task,
       isolation: request.isolation,
+      headerLines: null,
     });
   }
   const workerDepth = level.depth + 1;
@@ -285,18 +289,16 @@ function applyDelegationPolicy(input: {
   const isolation =
     request.isolation ?? (settings.agentWorkerWorkspace === "worktree" ? "worktree" : undefined);
   const readOnly = agentWorkerIsReadOnly(settings, request.role);
+  const headerLines = [
+    isolation === "worktree" && !readOnly ? WORKTREE_WORKER_LINE : null,
+    readOnly ? AGENT_READ_ONLY_WORKER_LINE : null,
+    workerDepthLine(settings, workerDepth),
+  ].filter((part) => part !== null);
   return Effect.succeed({
     target,
     isolation,
     ...(routing === undefined ? {} : { routing }),
-    task: [
-      isolation === "worktree" && !readOnly ? WORKTREE_WORKER_LINE : null,
-      readOnly ? AGENT_READ_ONLY_WORKER_LINE : null,
-      workerDepthLine(settings, workerDepth),
-      request.task,
-    ]
-      .filter((part) => part !== null)
-      .join("\n\n"),
+    headerLines,
   });
 }
 
@@ -321,6 +323,7 @@ const orchestrationFailure = (message: string) =>
 export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
   const fleetRouter = yield* makeFleetWorkerRouter; // Fork add-on(fleet-worker-routing)
 
   const readThread = (threadId: ThreadId) =>
@@ -405,6 +408,7 @@ export const make = Effect.gen(function* () {
     readonly request: OrchestratorMcpDelegateTaskInput;
     readonly providers: ReadonlyArray<ServerProvider>;
     readonly isRetry: boolean;
+    readonly cwd?: string | undefined;
   }): Effect.fn.Return<PreparedDelegation, OrchestratorMcpFailure> {
     // The caller's projection omits subagents (upstream loads them per task), so read them here.
     const parent: DelegationParent = {
@@ -427,6 +431,31 @@ export const make = Effect.gen(function* () {
       mainSelection: top.thread.modelSelection,
       fallbackModelSelection,
     });
+    let task: string;
+    if (policy.headerLines === null) {
+      task = input.request.task;
+    } else {
+      let starterContext: string | null = null;
+      if (!input.isRetry) {
+        const workspaceCwd =
+          input.cwd ??
+          parent.thread.worktreePath ??
+          (yield* projects.getById(parent.thread.projectId).pipe(
+            Effect.map((project) =>
+              Option.getOrUndefined(Option.map(project, ({ workspaceRoot }) => workspaceRoot)),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          ));
+        if (workspaceCwd !== undefined) {
+          starterContext = yield* readWorkspaceStarterContext(workspaceCwd);
+        }
+      }
+      task = [
+        ...policy.headerLines,
+        ...(starterContext === null ? [] : [starterContext]),
+        input.request.task,
+      ].join("\n\n");
+    }
     // Fork add-on(fleet-worker-routing): recommend an idle linked peer for advisory work when busy.
     const fleetRouting = yield* fleetRouter
       .recommend({
@@ -445,7 +474,9 @@ export const make = Effect.gen(function* () {
           ? fleetRouting.routing
           : `${policy.routing} ${fleetRouting.routing}`;
     return {
-      ...policy,
+      target: policy.target,
+      isolation: policy.isolation,
+      task,
       ...(routing === undefined ? {} : { routing }),
       ...(fleetRouting === null ? {} : { fleetRouting }),
       settings,

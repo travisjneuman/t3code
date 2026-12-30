@@ -39,7 +39,7 @@ import {
   type ResourceRow,
 } from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
-import { services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
+import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
 const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 const CONFIG = NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
@@ -62,7 +62,8 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
-       node scripts/tjn-hosts.ts services-update
+       node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis]
+       node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run]
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
             4 fleet build may be partial (inspect host output before continuing).
 For compact/prune/rollback/service-install, --dry-run prints the read-only preflight and steps; it changes
@@ -102,7 +103,13 @@ for the pushed origin/main, the one-time local step a launcher protocol change n
 hosts whose existing database has pending upstream, fork, or V2 preview migrations (it takes no
 backup; use the normal Update queue or manual paired recovery in docs/operations/fork-host-releases.md).
 services-update runs the updaters listed in hosts.json \`services\` (each waits for its own service
-to be idle and prints a JSON result); exit 3 means one held, 1 that one failed.`;
+to be idle and prints a JSON result) and runs an automatic idle-gated CLI update across all
+configured hosts and the local Mac (pass --with-clis to skip the idle gate, or --no-clis to run
+only hosts.json services); exit 3 means one held, 1 that one failed.
+cli-update updates PATH-installed coding-agent CLIs across selected hosts (plus the local Mac when
+--all or no host is given, or \`local\`/\`mac\` for Mac only): runs \`agy update\` when \`agy\` is on
+PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\` when managed by \`aiup\`,
+reporting per-host before -> after, current, or skipped summaries; --dry-run changes nothing.`;
 
 interface Release {
   tag_name: string;
@@ -2342,6 +2349,8 @@ async function main() {
   let dryRun = false;
   let includeSessions = false;
   let includeResources = false;
+  let withClis = false;
+  let noClis = false;
   while (args.length > 0) {
     const arg = args.shift()!;
     const changingCommand =
@@ -2353,14 +2362,21 @@ async function main() {
     const expectsSha = command === "build-local" || command === "stage-host";
     if (
       arg === "--all" &&
-      (command === "prune" || command === "service-install" || command === "doctor") &&
+      (command === "prune" ||
+        command === "service-install" ||
+        command === "doctor" ||
+        command === "cli-update") &&
       !all
     ) {
       all = true;
     } else if (arg === "--confirm-idle" && changingCommand && !idle) {
       idle = true;
-    } else if (arg === "--dry-run" && changingCommand && !dryRun) {
+    } else if (arg === "--dry-run" && (changingCommand || command === "cli-update") && !dryRun) {
       dryRun = true;
+    } else if (arg === "--with-clis" && command === "services-update" && !withClis && !noClis) {
+      withClis = true;
+    } else if (arg === "--no-clis" && command === "services-update" && !noClis && !withClis) {
+      noClis = true;
     } else if (arg === "--sessions" && command === "doctor" && !includeSessions) {
       includeSessions = true;
     } else if (arg === "--resources" && command === "doctor" && !includeResources) {
@@ -2380,7 +2396,11 @@ async function main() {
       if (!target || target.startsWith("-")) {
         throw new Refusal("--to needs an exact version.\n" + USAGE, 2);
       }
-    } else if (!arg.startsWith("-") && (expectsHost || command === "doctor") && !hostName) {
+    } else if (
+      !arg.startsWith("-") &&
+      (expectsHost || command === "doctor" || command === "cli-update") &&
+      !hostName
+    ) {
       hostName = arg;
     } else {
       throw new Refusal(USAGE, 2);
@@ -2403,9 +2423,10 @@ async function main() {
       "rollback",
       "service-install",
       "services-update",
+      "cli-update",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
-    (command === "doctor" && all && Boolean(hostName)) ||
+    ((command === "doctor" || command === "cli-update") && all && Boolean(hostName)) ||
     (command === "build-local" && !expectSha) ||
     (command === "stage-host" && (!hostName || !expectSha))
   ) {
@@ -2425,7 +2446,28 @@ async function main() {
   const cfg = await config();
   if (command === "services-update") {
     const list = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
-    process.exitCode = await servicesUpdate(list, cfg.hosts, SERVICES_RESULT_FILE);
+    process.exitCode = await servicesUpdate(list, cfg.hosts, SERVICES_RESULT_FILE, {
+      withClis: !noClis,
+      idleGate: !withClis,
+    });
+    return;
+  }
+  if (command === "cli-update") {
+    const isLocalOnly =
+      hostName !== undefined &&
+      !Object.hasOwn(cfg.hosts, hostName) &&
+      (hostName.toLowerCase() === "local" || hostName.toLowerCase() === "mac");
+    const selectedHosts = isLocalOnly ? [] : hostName ? [hostName] : Object.keys(cfg.hosts);
+    requireState(
+      selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
+      "Unknown configured host.",
+    );
+    const includeLocal = isLocalOnly || all || hostName === undefined;
+    process.exitCode = await cliUpdate(cfg.hosts, selectedHosts, {
+      dryRun,
+      idleGate: false,
+      includeLocal,
+    });
     return;
   }
   if (command === "build-local") {

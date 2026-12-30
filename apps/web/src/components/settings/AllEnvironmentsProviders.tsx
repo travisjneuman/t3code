@@ -5,7 +5,10 @@
  */
 import { useAtomValue } from "@effect/atom-react";
 import { backgroundActivityOverrideSettings } from "@t3tools/client-runtime/provider-advanced";
-import { buildProviderInstanceOverridePatch } from "@t3tools/client-runtime/provider-instance-settings";
+import {
+  buildProviderInstanceOverridePatch,
+  withProviderEnabled,
+} from "@t3tools/client-runtime/provider-instance-settings";
 import { getProviderVersionLabel } from "@t3tools/client-runtime/provider-status";
 import { canUpdateProvider, isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
 import {
@@ -32,7 +35,8 @@ import {
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
 import { resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import type * as Duration from "effect/Duration";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg, T, useGT, Var } from "gt-react";
 import { createContext, use, type ReactNode } from "react";
 
@@ -105,16 +109,31 @@ function mirrorInstanceConfig(
   const { config: previousConfig, ...previousTop } = previous;
   const { config: nextConfig, ...nextTop } = next;
   const { config: targetConfig, ...targetTop } = target;
+  const topChanges = changedKeys(previousTop, nextTop);
   const configChanges = changedKeys(asRecord(previousConfig), asRecord(nextConfig));
   const config =
     configChanges.length > 0
       ? applyChanges(asRecord(targetConfig), asRecord(previousConfig), asRecord(nextConfig))
       : targetConfig;
-  const result = {
+  const base = {
     ...applyChanges(targetTop, previousTop, nextTop),
     ...(config === undefined ? {} : { config }),
     driver: target.driver,
   } as ProviderInstanceConfig;
+  const previousEnabled = resolveProviderInstanceEnabled(previous);
+  const nextEnabled = resolveProviderInstanceEnabled(next);
+  const toggledOn =
+    nextEnabled && (!previousEnabled || (previous.enabled !== true && next.enabled === true));
+  const toggledOff = !nextEnabled && previousEnabled;
+  const hasMirroredChanges = topChanges.length > 0 || configChanges.length > 0;
+  // Always write explicit `enabled: true` when toggling On or mirroring an enabled provider so
+  // remote hosts never leave `enabled` omitted/undefined or keep a stale `config.enabled: false`.
+  const result =
+    toggledOn || (nextEnabled && hasMirroredChanges && base.enabled !== false)
+      ? withProviderEnabled(base, true)
+      : toggledOff
+        ? withProviderEnabled(base, false)
+        : base;
   return same(result, target) ? null : result;
 }
 
@@ -288,16 +307,20 @@ function useCreateProviderMirror(
     found: TargetInstance,
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
-  ) =>
-    outcome(found.target.label, () =>
+  ) => {
+    const normalized = resolveProviderInstanceEnabled(instance)
+      ? withProviderEnabled(instance, true)
+      : instance;
+    return outcome(found.target.label, () =>
       mutateInstance({
         environmentId: found.target.environmentId,
         input: {
           patch: {},
-          providerInstanceMutation: { operation: "upsert", instanceId, instance },
+          providerInstanceMutation: { operation: "upsert", instanceId, instance: normalized },
         },
       }),
     );
+  };
   const saveModelPreferences = (
     target: ProviderMirrorTarget,
     settings: ServerSettings,
@@ -363,11 +386,21 @@ function useCreateProviderMirror(
       previous: ProviderInstanceConfig,
       next: ProviderInstanceConfig,
     ) => {
+      const nextEnabled = resolveProviderInstanceEnabled(next);
+      const toggledOn = nextEnabled && !resolveProviderInstanceEnabled(previous);
       reportOutcomes(
         "Provider not changed everywhere",
         writable(targetsWith(targets, instanceId, next.driver)).flatMap((found) => {
           const mirrored = mirrorInstanceConfig(found.instance, previous, next);
-          return mirrored ? [upsert(found, instanceId, mirrored)] : [];
+          if (mirrored) return [upsert(found, instanceId, mirrored)];
+          if (
+            nextEnabled &&
+            (toggledOn || (found.instance.enabled !== false && found.live?.enabled === false)) &&
+            (found.instance.enabled !== true || found.live?.enabled === false)
+          ) {
+            return [upsert(found, instanceId, withProviderEnabled(found.instance, true))];
+          }
+          return [];
         }),
       );
     },
@@ -487,8 +520,9 @@ function useCreateProviderMirror(
       reportOutcomes(
         "Provider not matched everywhere",
         writable(targetsWith(targets, instanceId, driver)).flatMap((found) => [
-          ...(resolveProviderInstanceEnabled(found.instance) !== enabled
-            ? [upsert(found, instanceId, { ...found.instance, enabled })]
+          ...(resolveProviderInstanceEnabled(found.instance) !== enabled ||
+          (enabled && (found.instance.enabled !== true || found.live?.enabled === false))
+            ? [upsert(found, instanceId, withProviderEnabled(found.instance, enabled))]
             : []),
           ...((patch) =>
             patch ? [saveModelPreferences(found.target, found.settings, patch)] : [])(
@@ -540,8 +574,8 @@ export function ModelPreferencesScopeNote({
     <p className="px-3 text-xs text-muted-foreground sm:px-4">
       {mirrored ? (
         <T>
-          Hiding, showing, reordering and favoriting models apply on every connected environment with
-          this provider.
+          Hiding, showing, reordering and favoriting models apply on every connected environment
+          with this provider.
         </T>
       ) : (
         <T>
@@ -649,11 +683,14 @@ const providerStatusesAtom = Atom.family((key: string) => {
         latestStatus !== "broken" &&
         latestStatus !== "unsupported";
       const enabled = resolveProviderInstanceEnabled(found.instance);
+      const leadEnabled = resolveProviderInstanceEnabled(lead.instance);
       const differs =
         environmentId === leadId
           ? []
           : [
-              ...(enabled !== resolveProviderInstanceEnabled(lead.instance) ? ["on/off"] : []),
+              ...(enabled !== leadEnabled || (leadEnabled && found.live?.enabled === false)
+                ? ["on/off"]
+                : []),
               ...(alignModelPreferencesPatch(lead.settings, found.settings, instanceId)
                 ? ["models"]
                 : []),

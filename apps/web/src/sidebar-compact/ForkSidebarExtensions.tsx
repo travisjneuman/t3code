@@ -1,18 +1,30 @@
+// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 /**
  * Fork extensions mounted from Sidebar.tsx so upstream sidebar changes stay isolated to one-line
  * hook calls.
  *
  * @module ForkSidebarExtensions
  */
+import { useAtomValue } from "@effect/atom-react";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import * as Atom from "effect/reactivity/Atom";
+import { CircleDashedIcon, RadioIcon } from "lucide-react";
 import type { MouseEvent } from "react";
 
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
 import type { joinMenuGroups } from "../components/threadActionMenu.logic";
+import { useSidebar } from "../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
+import { cn, isMacPlatform } from "../lib/utils";
+import { environmentThreadShells } from "../state/threads";
 // fork-addons:begin
+import { openCommandCenter } from "../command-center/CommandCenterHost"; // Fork add-on(command-center)
 import { startInDefaultProject } from "../default-project/defaultProject"; // Fork add-on(default-project)
+import { externalSessionEntriesAtom } from "../external-sessions/atoms"; // Fork add-on(command-center)
 import { ExternalSessionsSidebarSection } from "../external-sessions/ExternalSessionsSidebarSection"; // Fork add-on(other-agents)
 import { isBulkThreadMenuId, useBulkThreadMenu } from "../fork-sidebar/useBulkThreadMenu"; // Fork add-on(multi-select-menu)
 import { useScratchThreadClick } from "../fork-sidebar/useScratchThreadClick"; // Fork add-on(no-project-start)
@@ -21,6 +33,7 @@ import { isHermesThread } from "../hermes/hermesSessions"; // Fork add-on(hermes
 // fork-addons:end
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import type { SidebarThreadSummary } from "../types";
+import { AGENT_LINE_CLASS, AGENT_LINE_ICON_CLASS } from "./agentLines";
 
 export { isBulkThreadMenuId };
 
@@ -112,12 +125,83 @@ export function useForkBulkThreadMenu(upstreamJoinMenuGroups: typeof joinMenuGro
   };
 }
 
+/**
+ * Derived primitive running count from already-mounted sidebar atoms so the
+ * trigger button re-renders only when the total active count changes.
+ */
+const activeNowCountAtom = Atom.make((get) => {
+  let count = 0;
+  for (const thread of get(environmentThreadShells.quietThreadShellsAtom)) {
+    if (thread.archivedAt !== null || thread.deletedAt !== null) continue;
+    const isSubagent = thread.lineage.relationshipToParent === "subagent";
+    if (isThreadWorking(thread) || (isSubagent && threadRuntimeIsActive(thread.runtime))) {
+      count += 1;
+    }
+  }
+  for (const entry of get(externalSessionEntriesAtom)) {
+    if (entry.session.liveness === "running") count += 1;
+  }
+  return count;
+}).pipe(Atom.withLabel("command-center:active-now-count"));
+
+/** Compact sidebar trigger for the "Active Now" Command Center modal (Mod+Shift+A). */
+export function ForkCommandCenterButton() {
+  const activeCount = useAtomValue(activeNowCountAtom);
+  const { isMobile, setOpenMobile } = useSidebar();
+  const shortcutHint =
+    typeof navigator !== "undefined" && isMacPlatform(navigator.platform) ? "⇧⌘A" : "Ctrl+Shift+A";
+
+  return (
+    <div className="mt-1 px-0.5">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+                openCommandCenter();
+              }}
+              onMouseDown={(event) => event.preventDefault()}
+              className={cn(
+                AGENT_LINE_CLASS,
+                "group h-6 px-(--sidebar-row-content-inset) text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+              )}
+            />
+          }
+        >
+          <RadioIcon
+            aria-hidden
+            className={cn(
+              AGENT_LINE_ICON_CLASS,
+              activeCount > 0 ? "text-info-foreground" : "opacity-75",
+            )}
+          />
+          <span className="min-w-0 flex-1 truncate font-medium">Active Now</span>
+          {activeCount > 0 ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-info-foreground tabular-nums">
+              <CircleDashedIcon aria-hidden className="size-2.5 shrink-0" />
+              {activeCount}
+            </span>
+          ) : (
+            <span className="shrink-0 text-3xs text-sidebar-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100">
+              {shortcutHint}
+            </span>
+          )}
+        </TooltipTrigger>
+        <TooltipPopup side="right">{`Active Now Command Center (${shortcutHint})`}</TooltipPopup>
+      </Tooltip>
+    </div>
+  );
+}
+
 /** Fork sidebar sections mounted below upstream shelves when not searching threads. */
 export function ForkSidebarSections({ hidden }: { readonly hidden: boolean }) {
   if (hidden) return null;
   return (
     <>
       {/* fork-addons:begin */}
+      <ForkCommandCenterButton /* Fork add-on(command-center) */ />
       <HermesSidebarSection /* Fork add-on(hermes) */ />
       <ExternalSessionsSidebarSection /* Fork add-on(other-agents) */ />
       {/* fork-addons:end */}

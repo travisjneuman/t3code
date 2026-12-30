@@ -93,6 +93,7 @@ export const FORK_ADDONS = [
   "antigravity-skill-usage",
   "fleet-worker-routing",
   "other-agents-alerts",
+  "command-center",
 ] as const;
 
 export const FORK_SERVER_CAPABILITIES = {

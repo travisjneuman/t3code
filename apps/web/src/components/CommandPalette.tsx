@@ -294,6 +294,7 @@ import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { useSessionSearchPaletteGroup } from "../session-search/commandPaletteGroup"; // Fork add-on(session-search)
+import { buildForkUxPaletteActions } from "../fork-ux/WorkingThreadJumpHost"; // Fork add-on(core)
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -2161,6 +2162,16 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push(
+    ...buildForkUxPaletteActions({
+      navigate,
+      currentThreadKey:
+        paletteRouteTarget?.kind === "server"
+          ? scopedThreadKey(paletteRouteTarget.threadRef)
+          : null,
+    }),
+  ); // Fork add-on(core)
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =

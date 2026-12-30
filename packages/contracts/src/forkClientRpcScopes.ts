@@ -5,10 +5,12 @@
  */
 // fork-addons:begin
 import {
+  AuthEnvironmentMaintainScope, // Fork add-on(thread-retention)
   AuthOrchestrationOperateScope, // Fork add-on(other-agents,hermes,save-to-notes)
   AuthProvidersManageScope, // Fork add-on(hermes,maintenance-queue)
 } from "./auth.ts";
 import { EXTERNAL_SESSIONS_WS_METHODS } from "./externalSessions.ts"; // Fork add-on(other-agents)
+import { FORK_HEALTH_WS_METHODS } from "./forkHealth.ts"; // Fork add-on(thread-retention)
 import { HERMES_SESSIONS_WS_METHODS } from "./hermesSessions.ts"; // Fork add-on(hermes)
 import { MAINTENANCE_QUEUE_WS_METHODS } from "./maintenanceQueue.ts"; // Fork add-on(maintenance-queue)
 import { SAVE_TO_NOTES_WS_METHODS } from "./saveToNotes.ts"; // Fork add-on(save-to-notes)
@@ -31,5 +33,6 @@ export const FORK_CLIENT_GUARDED_RPC_SCOPES = {
   [SAVE_TO_NOTES_WS_METHODS.saveCopy]: AuthOrchestrationOperateScope, // Fork add-on(save-to-notes)
   [SAVE_TO_NOTES_WS_METHODS.requestSummary]: AuthOrchestrationOperateScope, // Fork add-on(save-to-notes)
   [MAINTENANCE_QUEUE_WS_METHODS.releaseProviderSessions]: AuthProvidersManageScope, // Fork add-on(maintenance-queue)
+  [FORK_HEALTH_WS_METHODS.compactDatabase]: AuthEnvironmentMaintainScope, // Fork add-on(thread-retention)
 } as const;
 // fork-addons:end

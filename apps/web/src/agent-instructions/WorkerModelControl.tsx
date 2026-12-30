@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only settings UI */
 /**
  * Provider, model and traits pickers plus an on/off switch for one Agents
  * worker model setting. Off stores null, which means the row's fallback: the
@@ -76,8 +77,19 @@ export function WorkerModelPicker({
     providers,
     selection?.instanceId,
     selection?.model,
+    { keepHiddenSelection: true },
   );
   if (!selection || !entry) return null;
+  const instanceOptions = modelOptions.get(selection.instanceId) ?? [];
+  const hasSavedModel = instanceOptions.some(
+    (option) =>
+      option.slug === selection.model || option.supersedes?.includes(selection.model) === true,
+  );
+  const triggerLabel = mixed
+    ? "Mixed"
+    : hasSavedModel
+      ? undefined
+      : `${selection.model} (Unavailable)`;
   return (
     <>
       <ProviderModelPicker
@@ -89,7 +101,7 @@ export function WorkerModelPicker({
         modelOptionsByInstance={modelOptions}
         triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
         settingLabel={label}
-        {...(mixed ? { triggerLabel: "Mixed" } : {})}
+        {...(triggerLabel ? { triggerLabel } : {})}
         getModelDisabledReason={modelDisabledReason}
         onOpenProviderSetup={(instanceId) => {
           if (environment)

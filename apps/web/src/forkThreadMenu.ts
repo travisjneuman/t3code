@@ -11,9 +11,30 @@ import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 
 // fork-addons:begin
-import { handBackThread, isHandBackMenuId, type HandBackMenuId, withHandBackMenuItem } from "./external-sessions/handBack"; // Fork add-on(other-agents)
-import { isSaveToNotesMenuId, saveThreadToNotes, type SaveToNotesMenuId, withSaveToNotesMenuItem } from "./save-to-notes/saveToNotes"; // Fork add-on(save-to-notes)
-import { exportThread, isExportMenuId, type ThreadExportMenuId, withExportMenuItem } from "./thread-export/threadExport"; // Fork add-on(thread-export)
+import {
+  handBackThread,
+  isHandBackMenuId,
+  type HandBackMenuId,
+  withHandBackMenuItem,
+} from "./external-sessions/handBack"; // Fork add-on(other-agents)
+import {
+  isSendToBestHostMenuId,
+  sendThreadToBestHost,
+  type SendToBestHostMenuId,
+  withSendToBestHostMenuItem,
+} from "./fork-environments/sendToBestHost"; // Fork add-on(fleet-worker-routing)
+import {
+  isSaveToNotesMenuId,
+  saveThreadToNotes,
+  type SaveToNotesMenuId,
+  withSaveToNotesMenuItem,
+} from "./save-to-notes/saveToNotes"; // Fork add-on(save-to-notes)
+import {
+  exportThread,
+  isExportMenuId,
+  type ThreadExportMenuId,
+  withExportMenuItem,
+} from "./thread-export/threadExport"; // Fork add-on(thread-export)
 // fork-addons:end
 import { buildSidebarThreadMenuItems } from "./components/threadActionMenu.logic";
 import type { AppRouter } from "./router";
@@ -30,8 +51,8 @@ export type ForkThreadMenuId =
   | ThreadExportMenuId // Fork add-on(thread-export)
   | SaveToNotesMenuId // Fork add-on(save-to-notes)
   | HandBackMenuId // Fork add-on(other-agents)
-  // fork-addons:end
-  ;
+  | SendToBestHostMenuId; // Fork add-on(fleet-worker-routing)
+// fork-addons:end
 
 export const withForkThreadMenuItems = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
@@ -42,6 +63,7 @@ export const withForkThreadMenuItems = <T extends string>(
   result = withExportMenuItem(result); // Fork add-on(thread-export)
   result = withSaveToNotesMenuItem(result, _thread.environmentId); // Fork add-on(save-to-notes)
   result = withHandBackMenuItem(result, _thread); // Fork add-on(other-agents)
+  result = withSendToBestHostMenuItem(result, _thread); // Fork add-on(fleet-worker-routing)
   // fork-addons:end
   return result;
 };
@@ -61,6 +83,7 @@ export const isForkThreadMenuId = (_value: string | null): _value is ForkThreadM
   if (isExportMenuId(_value)) return true; // Fork add-on(thread-export)
   if (isSaveToNotesMenuId(_value)) return true; // Fork add-on(save-to-notes)
   if (isHandBackMenuId(_value)) return true; // Fork add-on(other-agents)
+  if (isSendToBestHostMenuId(_value)) return true; // Fork add-on(fleet-worker-routing)
   // fork-addons:end
   return false;
 };
@@ -74,6 +97,7 @@ export const runForkThreadMenuItem = (
   if (isExportMenuId(_menuId)) return exportThread(_threadRef, _menuId); // Fork add-on(thread-export)
   if (isSaveToNotesMenuId(_menuId)) return saveThreadToNotes(_threadRef, _menuId); // Fork add-on(save-to-notes)
   if (isHandBackMenuId(_menuId)) return handBackThread(_threadRef, _menuId); // Fork add-on(other-agents)
+  if (isSendToBestHostMenuId(_menuId)) return sendThreadToBestHost(_threadRef); // Fork add-on(fleet-worker-routing)
   // fork-addons:end
   return Promise.resolve();
 };

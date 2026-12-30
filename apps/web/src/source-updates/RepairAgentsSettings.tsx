@@ -114,7 +114,11 @@ export function RepairAgentsSettings() {
   const entries = providerInstanceEntriesFor(providers, settings, target?.projectId ?? null).filter(
     (entry) => entry.isDefault,
   );
-  const scopedDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const scopedDisabledReason = useScopedModelDisabledReason(
+    "defaultModelSelection",
+    settings,
+    entries,
+  );
   // The order belongs to the machine whose app builds from source, not to a project.
   if (scope.kind !== "all" && scope.kind !== "environment") return null;
 

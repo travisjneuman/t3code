@@ -15,10 +15,10 @@ export interface RepairAgent {
   readonly effort: string;
 }
 
-/** Pi on Google Gemini Neon High first (included plan credits), then OpenAI. */
+/** Pi on Google Gemini Neon High first (included plan credits), then Gemini Helium High. */
 export const DEFAULT_REPAIR_AGENTS = [
   "pi google/gemini-4-neon high",
-  "pi openai/gpt-6.2-sol medium",
+  "pi google/gemini-helium high",
 ].join("\n");
 
 const EFFORTS: Readonly<Record<RepairAgentKind, ReadonlySet<string>>> = {

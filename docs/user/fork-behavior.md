@@ -528,3 +528,16 @@ records the answer.
   transcripts, collapsible subagent nesting, empty draft filtering, and full-text search) alongside
   Claude, Codex, Grok, Pi, OpenCode, Copilot, and archived OpenBot, and obeys T3's notification
   settings without alerting on subagents.
+- **Wave 6 UX, Fleet Health, Starter Context, Smart Log Folding, and Full Monty CLI updates.**
+  Press `Mod+Shift+A` (or click **Active now** in the sidebar) for the zero-polling **Active Now
+  Command Center** showing live work across all connected hosts, recent completions needing eyes,
+  and live quota headroom; press `Mod+Shift+J` to jump straight to the next active or recently
+  finished thread. Sidebar thread rows and compact cards carry a subtle per-host color dot, and
+  unfocused/hidden or battery-powered windows enter **Zero-GPU Idle Mode** to pause background
+  animations. **Settings → Environments** adds a live **Fleet Health** card with 1-click live
+  database compaction (`fork.hostResources` / `fork.compactDatabase`), and the thread menu adds
+  **Send to best host** honoring preferred/avoid routing rules. Delegated workers receive a cached
+  <=10-line workspace starter snapshot (branch, dirty count, recent commits) and fold oversized
+  results (>24k chars) losslessly into the zstd cold archive. Full Monty (`tjn-hosts services-update`
+  / `cli-update`) also keeps `agy`, `codex`, and `pi` CLIs updated across every host, and
+  **All environments** provider toggles always write explicit `enabled: true`.

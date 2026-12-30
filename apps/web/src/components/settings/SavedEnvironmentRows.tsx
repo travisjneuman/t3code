@@ -53,7 +53,12 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { ForkEnvironmentRowDialogs, ForkEnvironmentRowMenuItems, useForkEnvironmentRowExtras } from "~/host-release/ForkEnvironmentRowExtras"; // Fork add-on(host-releases, host-backups, remote-pairing)
+import {
+  ForkEnvironmentRowDialogs,
+  ForkEnvironmentRowMenuItems,
+  useForkEnvironmentRowExtras,
+} from "~/host-release/ForkEnvironmentRowExtras"; // Fork add-on(host-releases, host-backups, remote-pairing)
+import { FleetHealthSection } from "~/fork-environments/FleetHealthSection"; // Fork add-on(thread-retention)
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
@@ -430,6 +435,8 @@ export function SavedBackendListRow({
               />
             </div>
           )}
+          {initialRoutesOpen ? <FleetHealthSection onlyEnvironmentId={environmentId} /> : null}{" "}
+          {/* Fork add-on(thread-retention) */}
         </>
       }
     >
@@ -553,14 +560,16 @@ export function SavedBackendListRow({
               <T>Copy trace ID</T>
             </MenuItem>
           ) : null}
-          <ForkEnvironmentRowMenuItems extras={forkExtras} /> {/* Fork add-on(host-backups, remote-pairing) */}
+          <ForkEnvironmentRowMenuItems extras={forkExtras} />{" "}
+          {/* Fork add-on(host-backups, remote-pairing) */}
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
             {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
           </MenuItem>
         </MenuPopup>
       </Menu>
-      <ForkEnvironmentRowDialogs extras={forkExtras} /> {/* Fork add-on(host-backups, remote-pairing) */}
+      <ForkEnvironmentRowDialogs extras={forkExtras} />{" "}
+      {/* Fork add-on(host-backups, remote-pairing) */}
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}
@@ -1083,13 +1092,18 @@ export function CloudRemoteEnvironmentRows({
       />
     );
   }
-  return hasCloudPublicConfig() ? (
-    <CloudEnvironmentConnectRows
-      primaryEnvironmentId={primaryEnvironmentId}
-      savedEnvironments={savedEnvironments}
-      empty={<EmptyRemoteEnvironments />}
-    />
-  ) : savedEnvironments.length === 0 ? (
-    <EmptyRemoteEnvironments cloudEnabled={false} />
-  ) : null;
+  return (
+    <>
+      {hasCloudPublicConfig() ? (
+        <CloudEnvironmentConnectRows
+          primaryEnvironmentId={primaryEnvironmentId}
+          savedEnvironments={savedEnvironments}
+          empty={<EmptyRemoteEnvironments />}
+        />
+      ) : savedEnvironments.length === 0 ? (
+        <EmptyRemoteEnvironments cloudEnabled={false} />
+      ) : null}
+      <FleetHealthSection /> {/* Fork add-on(thread-retention) */}
+    </>
+  );
 }

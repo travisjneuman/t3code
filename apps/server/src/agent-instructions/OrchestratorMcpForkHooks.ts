@@ -19,8 +19,11 @@ import type {
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
+import * as ServerConfig from "../config.ts";
 import * as DelegationPolicy from "./DelegationPolicy.ts";
+import { foldLargeToolText } from "./SmartLogFolding.ts";
 import { usageHeadroom } from "./WorkerBalance.ts";
 
 export interface ResolvedDelegationTarget {
@@ -44,8 +47,38 @@ export function withRouting(
   return routing === undefined ? result : { ...result, routing };
 }
 
+/**
+ * Folds oversized worker task summaries in a delegation result while archiving the verbatim text
+ * into the zstd Cold Archive when `baseDir` is available.
+ */
+export function foldDelegationResult(
+  result: OrchestratorMcpDelegateTaskResult,
+  baseDir: string | null,
+): OrchestratorMcpDelegateTaskResult {
+  const foldedSummary = result.summary === null ? null : foldLargeToolText(baseDir, result.summary);
+  const foldedLatestTerminalSummary =
+    result.latestTerminalSummary === null
+      ? null
+      : foldLargeToolText(baseDir, result.latestTerminalSummary);
+  if (
+    (foldedSummary === null || !foldedSummary.folded) &&
+    (foldedLatestTerminalSummary === null || !foldedLatestTerminalSummary.folded)
+  ) {
+    return result;
+  }
+  return {
+    ...result,
+    ...(foldedSummary !== null && foldedSummary.folded ? { summary: foldedSummary.text } : {}),
+    ...(foldedLatestTerminalSummary !== null && foldedLatestTerminalSummary.folded
+      ? { latestTerminalSummary: foldedLatestTerminalSummary.text }
+      : {}),
+  };
+}
+
 export const make = Effect.gen(function* () {
   const forkPolicy = yield* DelegationPolicy.make;
+  const coldArchiveDir =
+    Option.getOrNull(yield* Effect.serviceOption(ServerConfig.ServerConfig))?.stateDir ?? null;
 
   const resolveLocalDelegation = Effect.fn("OrchestratorMcpForkHooks.resolveLocalDelegation")(
     function* <E1, E2, E3, E4, E5>(input: {
@@ -128,7 +161,9 @@ export const make = Effect.gen(function* () {
   ): Effect.Effect<OrchestratorMcpDelegateTaskResult, E, R> =>
     forkPolicy.startTimeLimit(policy, meta).pipe(
       Effect.andThen(resultEffect),
-      Effect.map((result) => withRouting(result, policy.routing)),
+      Effect.map((result) =>
+        foldDelegationResult(withRouting(result, policy.routing), coldArchiveDir),
+      ),
     );
 
   const checkRemote = (parentThreadId: ThreadId): Effect.Effect<void, OrchestratorMcpFailure> =>
