@@ -327,6 +327,15 @@ function groupExternalSessions(
   }));
 }
 
+const SYNC_REPAIR_TITLE_PATTERN = /^t3 \d{6} \d{6}$/u;
+
+/** Automated upstream-sync merge-repair sessions run via Pi under `t3 MMDDYY HHMMSS`. */
+function isSyncRepairSession(entry: ExternalSessionEntry): boolean {
+  return (
+    entry.session.driver === "pi" && SYNC_REPAIR_TITLE_PATTERN.test(entry.session.title.trim())
+  );
+}
+
 /**
  * "Other Agents" sidebar shelf merging sessions running outside T3 across
  * connected environments, with Load more paging and bulk context actions.
@@ -344,6 +353,7 @@ export function ExternalSessionsSidebarSection() {
   const [toggledChildGroups, setToggledChildGroups] = useState<ReadonlyMap<string, boolean>>(
     () => new Map(),
   );
+  const [syncRepairsExpanded, setSyncRepairsExpanded] = useState(false);
   const [revealed, setRevealed] = useState(0);
   const nowMinute = useNowMinute();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -437,6 +447,18 @@ export function ExternalSessionsSidebarSection() {
       group.entry.session.liveness !== "running" &&
       !group.children.some((child) => child.session.liveness === "running"),
   );
+  const isSettledSyncRepairGroup = (group: GroupedExternalSession): boolean => {
+    if (!isSyncRepairSession(group.entry)) return false;
+    if (rowKey(group.entry.environmentId, group.entry.session.key) === activeKey) return false;
+    if (
+      group.children.some((child) => rowKey(child.environmentId, child.session.key) === activeKey)
+    ) {
+      return false;
+    }
+    return true;
+  };
+  const regularRestGroups = restGroups.filter((group) => !isSettledSyncRepairGroup(group));
+  const syncRepairGroups = restGroups.filter((group) => isSettledSyncRepairGroup(group));
   const isChildGroupOpen = (group: GroupedExternalSession): boolean => {
     const parentKey = rowKey(group.entry.environmentId, group.entry.session.key);
     const manual = toggledChildGroups.get(parentKey);
@@ -451,7 +473,11 @@ export function ExternalSessionsSidebarSection() {
     });
   };
   const screenEntries: Array<ExternalSessionEntry> = [];
-  for (const group of [...activeGroups, ...(expanded ? restGroups : [])]) {
+  for (const group of [
+    ...activeGroups,
+    ...(expanded ? regularRestGroups : []),
+    ...(expanded && syncRepairsExpanded ? syncRepairGroups : []),
+  ]) {
     screenEntries.push(group.entry);
     if (group.children.length > 0 && isChildGroupOpen(group)) {
       screenEntries.push(...group.children);
@@ -1166,7 +1192,36 @@ export function ExternalSessionsSidebarSection() {
         <ExternalSessionRows groups={activeGroups} {...rowProps} />
         {expanded ? (
           <>
-            <ExternalSessionRows groups={restGroups} {...rowProps} />
+            <ExternalSessionRows groups={regularRestGroups} {...rowProps} />
+            {syncRepairGroups.length > 0 ? (
+              <div>
+                <button
+                  type="button"
+                  aria-expanded={syncRepairsExpanded}
+                  onClick={() => setSyncRepairsExpanded((value) => !value)}
+                  onMouseDown={preventMouseFocus}
+                  className={cn(
+                    AGENT_LINE_CLASS,
+                    "px-(--sidebar-row-content-inset) text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  )}
+                >
+                  {syncRepairsExpanded ? (
+                    <ChevronDownIcon aria-hidden className={AGENT_LINE_ICON_CLASS} />
+                  ) : (
+                    <ChevronRightIcon aria-hidden className={AGENT_LINE_ICON_CLASS} />
+                  )}
+                  <span className="min-w-0 truncate tabular-nums">
+                    Sync repairs
+                    <span className="text-secondary-label">{` · ${syncRepairGroups.length}`}</span>
+                  </span>
+                </button>
+                {syncRepairsExpanded ? (
+                  <div className="ml-2 border-l border-sidebar-border/60 pl-1">
+                    <ExternalSessionRows groups={syncRepairGroups} {...rowProps} />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {canLoadMore ? (
               <button
                 type="button"

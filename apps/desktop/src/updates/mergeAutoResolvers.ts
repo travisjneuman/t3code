@@ -7,6 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 const FORK_MARKER = "Fork add-on";
+const FORK_MARKER_CALL = "Fork add-on(";
 const GIT_MAX_BUFFER = 64 * 1024 * 1024;
 const TRANSLATION_CATALOG_PATTERN =
   /^apps\/(?:web|mobile|desktop)\/src\/i18n\/translations\/[^/]+\.json$/u;
@@ -14,11 +15,17 @@ const PACKAGE_JSON_PATTERN = /(?:^|\/)package\.json$/u;
 const GENERATED_ROUTE_TREE_PATH = "apps/web/src/routeTree.gen.ts";
 const KNIP_CONFIG_PATH = "knip.jsonc";
 
-const CONFLICT_HUNK_CONTEXT_LINES = 15;
-const CONFLICT_HUNK_MAX_LINES_PER_FILE = 60;
+const CONFLICT_HUNK_CONTEXT_LINES = 6;
+const CONFLICT_HUNK_MAX_LINES_PER_FILE = 120;
 const UPSTREAM_LOG_MAX_LINES = 20;
 const HEAD_MARKER_MAX_LINES = 60;
 const CONTEXT_PACK_MAX_CHARS = 16_000;
+
+const DIFF3_OURS_START = /^<{7}(?: |$)/u;
+const DIFF3_BASE_START = /^\|{7}(?: |$)/u;
+const DIFF3_THEIRS_START = /^={7}$/u;
+const DIFF3_END = /^>{7}(?: |$)/u;
+const CLEAN_STATEMENT_ENDINGS = new Set([";", "}", ")", ">"]);
 
 export const INSTALL_HASH_FILE = "node_modules/.t3-install-hash";
 
@@ -604,6 +611,331 @@ export async function tryAutoResolveConflict(repo: string, filePath: string): Pr
   return false;
 }
 
+function areDelimitersBalanced(lines: ReadonlyArray<string>): boolean {
+  const stack: Array<"{" | "(" | "[" | "${"> = [];
+  let inBlockComment = false;
+  let inTemplate = false;
+
+  for (const line of lines) {
+    let inSingle = false;
+    let inDouble = false;
+
+    for (let index = 0; index < line.length; index += 1) {
+      const ch = line[index]!;
+      const next = line[index + 1];
+
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          index += 1;
+        }
+        continue;
+      }
+
+      if (inSingle) {
+        if (ch === "\\") {
+          index += 1;
+          continue;
+        }
+        if (ch === "'") inSingle = false;
+        continue;
+      }
+
+      if (inDouble) {
+        if (ch === "\\") {
+          index += 1;
+          continue;
+        }
+        if (ch === '"') inDouble = false;
+        continue;
+      }
+
+      if (inTemplate) {
+        if (ch === "\\") {
+          index += 1;
+          continue;
+        }
+        if (ch === "`") {
+          inTemplate = false;
+          continue;
+        }
+        if (ch === "$" && next === "{") {
+          stack.push("${");
+          inTemplate = false;
+          index += 1;
+        }
+        continue;
+      }
+
+      if (ch === "/" && next === "/") break;
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        index += 1;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        continue;
+      }
+      if (ch === "`") {
+        inTemplate = true;
+        continue;
+      }
+
+      if (ch === "{" || ch === "(" || ch === "[") {
+        stack.push(ch);
+      } else if (ch === "}") {
+        const top = stack.pop();
+        if (top === "${") {
+          inTemplate = true;
+        } else if (top !== "{") {
+          return false;
+        }
+      } else if (ch === ")") {
+        if (stack.pop() !== "(") return false;
+      } else if (ch === "]") {
+        if (stack.pop() !== "[") return false;
+      }
+    }
+
+    if (inSingle || inDouble) return false;
+  }
+
+  return stack.length === 0 && !inBlockComment && !inTemplate;
+}
+
+function stripInlineCommentsFromLine(line: string): string {
+  let out = "";
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index]!;
+    const next = line[index + 1];
+
+    if (inSingle) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        index += 1;
+        continue;
+      }
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+
+    if (inDouble) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        index += 1;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+
+    if (inTemplate) {
+      out += ch;
+      if (ch === "\\" && next !== undefined) {
+        out += next;
+        index += 1;
+        continue;
+      }
+      if (ch === "`") inTemplate = false;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") break;
+    if (ch === "/" && next === "*") {
+      const close = line.indexOf("*/", index + 2);
+      if (close < 0) break;
+      index = close + 1;
+      continue;
+    }
+    if (ch === "{") {
+      const jsxComment = /^\{\s*\/\*[\s\S]*?\*\/\s*\}/u.exec(line.slice(index));
+      if (jsxComment) {
+        index += jsxComment[0].length - 1;
+        continue;
+      }
+    }
+    if (ch === "'") inSingle = true;
+    else if (ch === '"') inDouble = true;
+    else if (ch === "`") inTemplate = true;
+
+    out += ch;
+  }
+
+  return out.trim();
+}
+
+function lastNonCommentCodeLine(lines: ReadonlyArray<string>): string | null {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const stripped = stripInlineCommentsFromLine(lines[index]!);
+    if (stripped.length > 0) return stripped;
+  }
+  return null;
+}
+
+function indentationOf(line: string): string {
+  const match = /^[ \t]*/u.exec(line);
+  return match ? match[0] : "";
+}
+
+function resolveEmptyBaseAdditiveHunk(
+  oursLines: ReadonlyArray<string>,
+  baseLines: ReadonlyArray<string>,
+  theirsLines: ReadonlyArray<string>,
+): ReadonlyArray<string> | null {
+  // 1. Base must have 0 non-empty lines.
+  if (baseLines.some((line) => line.trim().length > 0)) return null;
+
+  // 2. Ours must have >= 1 non-empty line, and every non-empty line must carry `Fork add-on(`.
+  const oursNonEmpty = oursLines.filter((line) => line.trim().length > 0);
+  if (oursNonEmpty.length === 0) return null;
+  if (!oursNonEmpty.every((line) => line.includes(FORK_MARKER_CALL))) return null;
+
+  // 3. Both sides must be delimiter-balanced on their own.
+  if (!areDelimitersBalanced(oursLines) || !areDelimitersBalanced(theirsLines)) return null;
+
+  // 4. Deduplicate verbatim ours lines already present in theirs and combine safely.
+  const theirsSet = new Set(theirsLines);
+  const remainingOurs = oursLines.filter(
+    (line) => line.trim().length === 0 || !theirsSet.has(line),
+  );
+  const remainingOursNonEmpty = remainingOurs.filter((line) => line.trim().length > 0);
+  if (remainingOursNonEmpty.length === 0) return theirsLines;
+
+  const theirsNonEmpty = theirsLines.filter((line) => line.trim().length > 0);
+  if (theirsNonEmpty.length === 0) return remainingOurs;
+
+  const firstTheirs = theirsNonEmpty[0]!;
+  const firstOurs = remainingOursNonEmpty[0]!;
+  if (indentationOf(firstTheirs) !== indentationOf(firstOurs)) return null;
+
+  const theirsLastCode = lastNonCommentCodeLine(theirsLines);
+  const oursLastCode = lastNonCommentCodeLine(remainingOurs);
+  if (theirsLastCode === null || oursLastCode === null) {
+    return [...theirsLines, ...remainingOurs];
+  }
+
+  const theirsEnd = theirsLastCode.at(-1)!;
+  const oursEnd = oursLastCode.at(-1)!;
+
+  if (oursEnd === ",") {
+    if (theirsEnd === ",") return [...theirsLines, ...remainingOurs];
+    if (theirsEnd !== ";" && theirsEnd !== ":") return [...remainingOurs, ...theirsLines];
+    return null;
+  }
+
+  if (CLEAN_STATEMENT_ENDINGS.has(oursEnd) && CLEAN_STATEMENT_ENDINGS.has(theirsEnd)) {
+    return [...theirsLines, ...remainingOurs];
+  }
+
+  return null;
+}
+
+/**
+ * Deterministically resolves a diff3-conflicted file when EVERY hunk has an empty base,
+ * pure `Fork add-on(...)` additive lines on `ours`, balanced delimiters on both sides,
+ * and unambiguous trailing-comma / statement-ending syntax. Returns null if any hunk
+ * fails safety checks or is malformed/2-way.
+ */
+export function resolveEmptyBaseAdditiveDiff3(content: string): string | null {
+  const eol = content.includes("\r\n") ? "\r\n" : "\n";
+  const lines = content.replace(/\r\n/gu, "\n").split("\n");
+  const output: Array<string> = [];
+
+  let state: "outside" | "ours" | "base" | "theirs" = "outside";
+  let hunkCount = 0;
+  let oursLines: Array<string> = [];
+  let baseLines: Array<string> = [];
+  let theirsLines: Array<string> = [];
+
+  for (const line of lines) {
+    const isOursStart = DIFF3_OURS_START.test(line);
+    const isBaseStart = DIFF3_BASE_START.test(line);
+    const isTheirsStart = DIFF3_THEIRS_START.test(line);
+    const isEnd = DIFF3_END.test(line);
+
+    if (state === "outside") {
+      if (isOursStart) {
+        state = "ours";
+        oursLines = [];
+        baseLines = [];
+        theirsLines = [];
+        continue;
+      }
+      if (isBaseStart || isTheirsStart || isEnd) return null;
+      output.push(line);
+      continue;
+    }
+
+    if (state === "ours") {
+      if (isBaseStart) {
+        state = "base";
+        continue;
+      }
+      if (isOursStart || isTheirsStart || isEnd) return null;
+      oursLines.push(line);
+      continue;
+    }
+
+    if (state === "base") {
+      if (isTheirsStart) {
+        state = "theirs";
+        continue;
+      }
+      if (isOursStart || isBaseStart || isEnd) return null;
+      baseLines.push(line);
+      continue;
+    }
+
+    // state === "theirs"
+    if (isEnd) {
+      hunkCount += 1;
+      const resolved = resolveEmptyBaseAdditiveHunk(oursLines, baseLines, theirsLines);
+      if (resolved === null) return null;
+      output.push(...resolved);
+      state = "outside";
+      continue;
+    }
+    if (isOursStart || isBaseStart || isTheirsStart) return null;
+    theirsLines.push(line);
+  }
+
+  if (state !== "outside" || hunkCount === 0) return null;
+  return output.join(eol);
+}
+
+/**
+ * Resolves empty-base additive `Fork add-on(...)` diff3 conflicts on disk.
+ * Leaves the working-tree file completely untouched and returns false if any hunk fails checks.
+ */
+export async function tryAutoResolveEmptyBaseAdditiveConflicts(
+  repo: string,
+  filePath: string,
+): Promise<boolean> {
+  const normalized = normalizePosixPath(filePath);
+  const fullPath = NodePath.join(repo, normalized);
+  let content: string;
+  try {
+    content = await NodeFSP.readFile(fullPath, "utf8");
+  } catch {
+    return false;
+  }
+  const resolved = resolveEmptyBaseAdditiveDiff3(content);
+  if (resolved === null) return false;
+  await NodeFSP.writeFile(fullPath, resolved, "utf8");
+  return true;
+}
+
 interface AddOnManifestSummary {
   readonly id: string;
   readonly tier?: string;
@@ -672,62 +1004,94 @@ export async function readExtensionPointRegistries(repo: string): Promise<Readon
   return [...new Set(manifest.extensionPoints.map((entry) => entry.registry))];
 }
 
+function markdownFenceFor(content: string): string {
+  let maxRun = 2;
+  for (const match of content.matchAll(/`{3,}/gu)) {
+    if (match[0].length > maxRun) maxRun = match[0].length;
+  }
+  return "`".repeat(maxRun + 1);
+}
+
 function extractConflictHunks(text: string): string {
-  const lines = text.split("\n");
-  const intervals: Array<[number, number]> = [];
+  const lines = text.replace(/\r\n/gu, "\n").split("\n");
+  const hunks: Array<readonly [number, number]> = [];
   let openStart: number | null = null;
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
-    if (/^<{7}(?: |$)/u.test(line)) {
+    if (DIFF3_OURS_START.test(line)) {
       if (openStart === null) openStart = index;
-    } else if (/^>{7}(?: |$)/u.test(line) && openStart !== null) {
-      intervals.push([
-        Math.max(0, openStart - CONFLICT_HUNK_CONTEXT_LINES),
-        Math.min(lines.length - 1, index + CONFLICT_HUNK_CONTEXT_LINES),
-      ]);
+    } else if (DIFF3_END.test(line) && openStart !== null) {
+      hunks.push([openStart, index]);
       openStart = null;
     }
   }
   if (openStart !== null) {
-    intervals.push([
-      Math.max(0, openStart - CONFLICT_HUNK_CONTEXT_LINES),
-      Math.min(lines.length - 1, openStart + CONFLICT_HUNK_MAX_LINES_PER_FILE),
-    ]);
+    hunks.push([openStart, lines.length - 1]);
   }
-  if (intervals.length === 0) return "(no conflict markers found in working tree)";
-
-  const merged: Array<[number, number]> = [];
-  for (const [start, end] of intervals) {
-    const prev = merged.at(-1);
-    if (prev && start <= prev[1] + 1) {
-      prev[1] = Math.max(prev[1], end);
-    } else {
-      merged.push([start, end]);
-    }
-  }
+  if (hunks.length === 0) return "(no conflict markers found in working tree)";
 
   const output: Array<string> = [];
-  let emitted = 0;
-  let omitted = 0;
-  for (let rangeIndex = 0; rangeIndex < merged.length; rangeIndex += 1) {
-    const [start, end] = merged[rangeIndex]!;
-    if (rangeIndex > 0 && emitted < CONFLICT_HUNK_MAX_LINES_PER_FILE) {
-      output.push("---");
+  let emittedLines = 0;
+  let omittedHunks = 0;
+
+  for (let hunkIndex = 0; hunkIndex < hunks.length; hunkIndex += 1) {
+    const [hunkStart, hunkEnd] = hunks[hunkIndex]!;
+    const hunkLength = hunkEnd - hunkStart + 1;
+    if (emittedLines + hunkLength > CONFLICT_HUNK_MAX_LINES_PER_FILE) {
+      omittedHunks = hunks.length - hunkIndex;
+      break;
     }
-    for (let lineIndex = start; lineIndex <= end; lineIndex += 1) {
-      if (emitted < CONFLICT_HUNK_MAX_LINES_PER_FILE) {
-        output.push(`L${lineIndex + 1}: ${lines[lineIndex]!}`);
-        emitted += 1;
-      } else {
-        omitted += 1;
+
+    const prevEnd = hunkIndex > 0 ? hunks[hunkIndex - 1]![1] : -1;
+    const nextStart = hunkIndex + 1 < hunks.length ? hunks[hunkIndex + 1]![0] : lines.length;
+    const beforeStart = Math.max(prevEnd + 1, hunkStart - CONFLICT_HUNK_CONTEXT_LINES);
+    const beforeEnd = hunkStart - 1;
+    const afterStart = hunkEnd + 1;
+    const afterEnd = Math.min(nextStart - 1, hunkEnd + CONFLICT_HUNK_CONTEXT_LINES);
+
+    const hunkParts: Array<string> = [
+      `##### Hunk ${hunkIndex + 1} (lines ${hunkStart + 1}-${hunkEnd + 1})`,
+    ];
+
+    if (beforeStart <= beforeEnd) {
+      const beforeLines: Array<string> = [];
+      for (let i = beforeStart; i <= beforeEnd; i += 1) {
+        beforeLines.push(`L${i + 1}: ${lines[i]!}`);
       }
+      hunkParts.push(
+        `Context before (L${beforeStart + 1}-L${beforeEnd + 1}):\n${beforeLines.join("\n")}`,
+      );
+      emittedLines += beforeLines.length;
     }
+
+    const verbatimBlock = lines.slice(hunkStart, hunkEnd + 1).join("\n");
+    const fence = markdownFenceFor(verbatimBlock);
+    hunkParts.push(
+      `Verbatim conflict block (exact \`oldText\` for \`edit\`):\n${fence}\n${verbatimBlock}\n${fence}`,
+    );
+    emittedLines += hunkLength;
+
+    if (afterStart <= afterEnd) {
+      const afterLines: Array<string> = [];
+      for (let i = afterStart; i <= afterEnd; i += 1) {
+        afterLines.push(`L${i + 1}: ${lines[i]!}`);
+      }
+      hunkParts.push(
+        `Context after (L${afterStart + 1}-L${afterEnd + 1}):\n${afterLines.join("\n")}`,
+      );
+      emittedLines += afterLines.length;
+    }
+
+    output.push(hunkParts.join("\n"));
   }
-  if (omitted > 0) {
-    output.push(`... (${omitted} more conflict/context lines omitted; read the file directly)`);
+
+  if (omittedHunks > 0) {
+    output.push(
+      `... (${omittedHunks} more conflict hunk${omittedHunks === 1 ? "" : "s"} omitted; read the file directly)`,
+    );
   }
-  return output.join("\n");
+  return output.join("\n\n");
 }
 
 function parseMarkerIdsFromLines(lines: ReadonlyArray<string>): ReadonlySet<string> {
@@ -843,7 +1207,7 @@ export async function buildConflictContextPack(
 
   const hunkBlocks = fileHunks.map(({ filePath, hunks }) => `#### ${filePath}\n${hunks}`);
   sections.push(
-    `### Conflict hunks (diff3, ±${CONFLICT_HUNK_CONTEXT_LINES} lines)\n${hunkBlocks.join("\n\n")}`,
+    `### Conflict hunks (diff3, verbatim blocks + ±${CONFLICT_HUNK_CONTEXT_LINES} context lines)\n${hunkBlocks.join("\n\n")}`,
   );
 
   const pack = sections.join("\n\n");

@@ -43,6 +43,7 @@ import {
   INSTALL_HASH_FILE,
   readExtensionPointRegistries,
   tryAutoResolveConflict,
+  tryAutoResolveEmptyBaseAdditiveConflicts,
 } from "./mergeAutoResolvers.ts";
 
 const COMMAND_OUTPUT_LIMIT = 16_000;
@@ -118,7 +119,7 @@ const MERGE_AGENT_RULES = [
   "Fork features live in fork-owned files. The fork's identity lives in apps/desktop/src/remote-apps/RemoteAppDistribution.ts and packages/shared/src/branding.ts.",
   "Where upstream renamed or moved code a fork add-on uses, update the add-on and every reference to the moved module or renamed identifier, not just the first.",
   "Relevant conflict hunks, upstream commit subjects, HEAD markers, and matching add-on entries are already provided inline below. Do not read full fork/addons.json, docs/internals/fork-add-ons.md, or scripts/fork-addons.ts.",
-  "Edit the target files directly and stop as soon as all conflict markers or build errors are fixed; the harness verifies markers and builds deterministically.",
+  "Exact verbatim `<<<<<<< ... >>>>>>>` conflict blocks are included below when resolving conflicts. Call `edit` directly in Turn 1 using those verbatim blocks; do NOT `grep` for conflict markers before or after editing. Edit the target files directly and stop as soon as all conflict markers or build errors are fixed; the harness verifies markers and builds deterministically.",
   "Change only what the task needs.",
 ].join(" ");
 const NIGHTLY_TAG_GLOB = "v*-nightly.*";
@@ -605,6 +606,25 @@ interface RepairAgentAttempt {
   readonly checkReady: boolean;
   /** A failed token run is reported only if the own-sign-in retry after it fails too. */
   readonly usesToken: boolean;
+}
+
+const BILLING_CAP_PATTERN =
+  /monthly spending cap|exceeded its monthly spending cap|credit_balance_exhausted|prepayment credits depleted|insufficient_quota|billing hard limit|spending cap/iu;
+
+function repairAgentProviderKey(agent: RepairAgent): string | null {
+  if (agent.agent === "claude") return "claude";
+  const providerPrefix = agent.model.split("/")[0]?.trim();
+  return providerPrefix ? `pi:${providerPrefix}` : null;
+}
+
+/**
+ * Returns the provider key (`"pi:<providerPrefix>"` or `"claude"`) when an agent's failure output
+ * signals a project-level billing or spending-cap exhaustion, so subsequent models on the same
+ * provider can be short-circuited immediately.
+ */
+export function billingCapProviderKey(agent: RepairAgent, output: string): string | null {
+  if (!BILLING_CAP_PATTERN.test(output)) return null;
+  return repairAgentProviderKey(agent);
 }
 
 /** The last line an agent printed, which is where a CLI puts why it stopped. */
@@ -1631,7 +1651,16 @@ const make = Effect.gen(function* () {
     );
     return yield* Effect.gen(function* () {
       const failures: Array<string> = [];
+      const blockedBillingProviders = new Set<string>();
       for (const agent of agents) {
+        const providerKey = repairAgentProviderKey(agent);
+        if (providerKey !== null && blockedBillingProviders.has(providerKey)) {
+          const label = repairAgentLabel(agent);
+          const reason = "skipped (same provider hit spending cap)";
+          failures.push(`${label}: ${reason}`);
+          yield* recordSkippedAgent(label, reason);
+          continue;
+        }
         const pending: { token: { readonly label: string; readonly reason: string } | null } = {
           token: null,
         };
@@ -1692,6 +1721,8 @@ const make = Effect.gen(function* () {
           }
           yield* Effect.annotateCurrentSpan({ exitCode: result.value.exitCode, agent: label });
           if (result.value.exitCode !== 0) {
+            const capProvider = billingCapProviderKey(agent, trimOutput(result.value));
+            if (capProvider !== null) blockedBillingProviders.add(capProvider);
             const output = lastOutputLine(result.value);
             const reason = `exited with code ${result.value.exitCode}${output ? `: ${output}` : ""}`;
             failures.push(`${label} ${reason}`);
@@ -1750,9 +1781,12 @@ const make = Effect.gen(function* () {
       try: () => buildConflictContextPack(repo, paths),
       catch: (cause) => makeError("merge", "could not build conflict context pack", cause, repo),
     }).pipe(Effect.orElseSucceed(() => ""));
+    const directEditInstruction =
+      "Exact verbatim `<<<<<<< ... >>>>>>>` conflict blocks are included below. Call `edit` directly in Turn 1 using those verbatim blocks; do NOT `grep` for conflict markers before or after editing; the harness verifies deterministically.";
     const dispositionFormat = `If resolving these conflicts moves or makes obsolete any line marked ${FORK_MARKER}, end your final response with one fenced json block: {"dispositions":[{"path":"<HEAD path>","line":<HEAD line number>,"status":"moved"|"obsolete","destination":"<current path, moved only>","reason":"<one sentence>"}]}. Include only lines not restored in place. A moved line needs a real destination with a new marker; obsolete lines need a reason. If all ${FORK_MARKER} lines stay in place, omit the json block.`;
     const task = [
       `These files still have merge conflicts: ${paths.join(", ")}. Resolve every conflict so no file contains conflict markers.`,
+      ...(contextPack ? [directEditInstruction] : []),
       dispositionFormat,
       ...(contextPack ? [contextPack] : []),
     ].join("\n\n");
@@ -1802,6 +1836,16 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.orElseSucceed(() => false));
       if (autoResolved) {
         yield* logSourceInfo("auto-resolved merge conflict", { path });
+        yield* gitMerge(repo, ["add", "--", path]);
+        continue;
+      }
+      const additiveAutoResolved = yield* Effect.tryPromise({
+        try: () => tryAutoResolveEmptyBaseAdditiveConflicts(repo, path),
+        catch: (cause) =>
+          makeError("merge", `empty-base additive auto-resolve failed for ${path}`, cause, repo),
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (additiveAutoResolved) {
+        yield* logSourceInfo("auto-resolved empty-base additive merge conflict", { path });
         yield* gitMerge(repo, ["add", "--", path]);
         continue;
       }

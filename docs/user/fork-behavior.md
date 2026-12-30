@@ -573,3 +573,10 @@ records the answer.
   **Usage** and the **`Cmd+Shift+A` Command Center** add a zero-polling **API Credit Budgets** card
   tracking fleet-scanned API spend vs credit pool and monthly spend cap (pre-seeded for Google
   Gemini API and OpenAI API, with inline editing and optional balance anchors).
+- **Wave 9 Zero-Session Sync & Clean Other Agents Grouping.** Source sync adds a deterministic
+  empty-base `diff3` additive `Fork add-on(...)` auto-resolver (keeping both upstream and fork
+  additions in milliseconds with zero LLM calls when the merge base is empty and delimiters are
+  balanced), passes exact verbatim copy-pasteable conflict blocks for Turn-1 direct edits, and
+  short-circuits same-provider fallback agents after a project-level spending-cap or billing `429`.
+  Other Agents groups settled automated `t3 MMDDYY HHMMSS` merge-repair sessions into a clean
+  collapsible **Sync repairs** row while keeping active or open repair runs visible at the top.
