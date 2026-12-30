@@ -642,13 +642,14 @@ async function updateAiupTools(active) {
       ["only", "--no-install", "--no-sudo", "--plain", ...toUpdate],
       300_000,
     );
-    const afterInventory = await readAiupInventory(aiupPath);
+    let afterInventory;
     for (const name of toUpdate) {
       const info = initial.get(name);
       const before = info.version;
       let after = await readVersion(findExecutable(name) || info.bin);
-      if (!after && afterInventory !== null) {
-        const versioned = afterInventory.find(
+      if (!after) {
+        if (afterInventory === undefined) afterInventory = await readAiupInventory(aiupPath);
+        const versioned = afterInventory?.find(
           (item) =>
             item &&
             (item.id === name || item.catalog_id === name) &&
