@@ -332,17 +332,18 @@ export const makeAntigravitySource = (
     driver: ProviderDriverKind.make("antigravity"),
     roots: specs.map((spec) => ({ path: spec.root, recursive: false })),
     writesHeldOpen: true,
-    sessionPathsFor: (changed) => {
-      const parent = NodePath.dirname(changed);
-      const spec = rootByPath.get(parent);
-      if (spec !== undefined && NodePath.basename(changed).startsWith(DATABASE)) {
+    sessionPathsFor: Effect.fn("AntigravitySource.sessionPathsFor")((changed) => {
+      const spec = rootByPath.get(NodePath.dirname(changed));
+      const basename = NodePath.basename(changed);
+      // SQLite readers can update the shared WAL index and trigger their own reloads.
+      if (spec !== undefined && basename !== `${DATABASE}-shm` && basename.startsWith(DATABASE)) {
         return Effect.succeed(reloadRoot(spec));
       }
-      if (NodePath.basename(changed) === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
+      if (basename === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
         return Effect.succeed([changed]);
       }
       return Effect.succeed([]);
-    },
+    }),
     discover: () => Effect.succeed(specs.flatMap(reloadRoot)),
     summarize: Effect.fn("AntigravitySource.summarize")(function* (sessionPath) {
       const entry = entriesByPath.get(sessionPath);
