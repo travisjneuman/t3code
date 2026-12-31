@@ -9,3 +9,11 @@ packages/issue-tracker-linear/schema/** linguist-generated
 apps/server/schema/** linguist-generated
 **/*.graphql.ts linguist-generated
 packages/shared/src/htmlRender/assets.generated.ts linguist-generated
+# Fork add-on(upstream-sync): deterministic merge driver for translation catalogs.
+apps/*/src/i18n/translations/*.json merge=t3fork
+# Fork add-on(upstream-sync): deterministic merge driver for package manifests.
+package.json merge=t3fork
+# Fork add-on(upstream-sync): deterministic merge driver for knip config.
+knip.jsonc merge=t3fork
+# Fork add-on(upstream-sync): deterministic merge driver for generated route tree.
+apps/web/src/routeTree.gen.ts merge=t3fork

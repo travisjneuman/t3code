@@ -1,11 +1,14 @@
 import type * as Electron from "electron";
 import * as Effect from "effect/Effect";
 // fork-addons:begin
+import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap"; // Fork add-on(upstream-sync)
 import * as Cause from "effect/Cause"; // Fork add-on(upstream-sync)
 import * as Duration from "effect/Duration"; // Fork add-on(upstream-sync)
+import * as FileSystem from "effect/FileSystem"; // Fork add-on(upstream-sync)
 import * as Option from "effect/Option"; // Fork add-on(upstream-sync)
 import * as Ref from "effect/Ref"; // Fork add-on(upstream-sync)
 import * as Result from "effect/Result"; // Fork add-on(upstream-sync)
+import * as DesktopEnvironment from "../app/DesktopEnvironment.ts"; // Fork add-on(upstream-sync)
 import { makeComponentLogger } from "../app/DesktopObservability.ts"; // Fork add-on(upstream-sync)
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts"; // Fork add-on(upstream-sync)
 import * as ElectronApp from "../electron/ElectronApp.ts"; // Fork add-on(upstream-sync)
@@ -16,7 +19,7 @@ import * as LocalSourceUpdates from "../updates/LocalSourceUpdates.ts"; // Fork 
 
 // fork-addons:begin
 const SYNC_AND_BUILD_LABEL = "Sync & Build (Full Monty)"; // Fork add-on(upstream-sync)
-const { logError: logMenuError } = makeComponentLogger("desktop-menu"); // Fork add-on(upstream-sync)
+const { logError: logMenuError, logWarning: logMenuWarning } = makeComponentLogger("desktop-menu"); // Fork add-on(upstream-sync)
 
 const showNoticeDialog = (
   // Fork add-on(upstream-sync)
@@ -36,6 +39,8 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
   electronDialog: ElectronDialog.ElectronDialog["Service"], // Fork add-on(upstream-sync)
   electronApp: ElectronApp.ElectronApp["Service"], // Fork add-on(upstream-sync)
   backendPool: Option.Option<DesktopBackendPool.DesktopBackendPool["Service"]>, // Fork add-on(upstream-sync)
+  environment: Option.Option<DesktopEnvironment.DesktopEnvironment["Service"]>, // Fork add-on(upstream-sync)
+  fileSystem: Option.Option<FileSystem.FileSystem>, // Fork add-on(upstream-sync)
 ) {
   // Fork add-on(upstream-sync)
   const checked = yield* updates.check("menu-sync-and-build"); // Fork add-on(upstream-sync)
@@ -135,6 +140,25 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
     } // Fork add-on(upstream-sync)
   } // Fork add-on(upstream-sync)
 
+  const updateRestartMarkerPath = // Fork add-on(upstream-sync)
+    Option.isSome(environment) && Option.isSome(fileSystem) // Fork add-on(upstream-sync)
+      ? environment.value.path.join( // Fork add-on(upstream-sync)
+          environment.value.baseDir, // Fork add-on(upstream-sync)
+          "runtime", // Fork add-on(upstream-sync)
+          DESKTOP_UPDATE_RESTART_MARKER_FILE, // Fork add-on(upstream-sync)
+        ) // Fork add-on(upstream-sync)
+      : null; // Fork add-on(upstream-sync)
+  if (updateRestartMarkerPath !== null && Option.isSome(environment) && Option.isSome(fileSystem)) { // Fork add-on(upstream-sync)
+    const markerDir = environment.value.path.join(environment.value.baseDir, "runtime"); // Fork add-on(upstream-sync)
+    yield* fileSystem.value // Fork add-on(upstream-sync)
+      .makeDirectory(markerDir, { recursive: true }) // Fork add-on(upstream-sync)
+      .pipe( // Fork add-on(upstream-sync)
+        Effect.andThen(fileSystem.value.writeFileString(updateRestartMarkerPath, "")), // Fork add-on(upstream-sync)
+        Effect.catch((error) => // Fork add-on(upstream-sync)
+          logMenuWarning("Could not write the update restart marker.", { errorTag: error._tag }), // Fork add-on(upstream-sync)
+        ), // Fork add-on(upstream-sync)
+      ); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
   if (Option.isSome(backendPool)) {
     // Fork add-on(upstream-sync)
     const instances = yield* backendPool.value.list; // Fork add-on(upstream-sync)
@@ -148,6 +172,11 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
   const installed = yield* localSourceUpdates.install.pipe(Effect.result); // Fork add-on(upstream-sync)
   if (Result.isFailure(installed)) {
     // Fork add-on(upstream-sync)
+    if (updateRestartMarkerPath !== null && Option.isSome(fileSystem)) { // Fork add-on(upstream-sync)
+      yield* fileSystem.value // Fork add-on(upstream-sync)
+        .remove(updateRestartMarkerPath, { force: true }) // Fork add-on(upstream-sync)
+        .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
     yield* showNoticeDialog(electronDialog, {
       // Fork add-on(upstream-sync)
       type: "error", // Fork add-on(upstream-sync)
@@ -167,6 +196,8 @@ const makeSyncAndBuildMenuItem = Effect.gen(function* () {
   const electronDialog = yield* ElectronDialog.ElectronDialog; // Fork add-on(upstream-sync)
   const localSourceUpdates = yield* Effect.serviceOption(LocalSourceUpdates.LocalSourceUpdates); // Fork add-on(upstream-sync)
   const backendPool = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool); // Fork add-on(upstream-sync)
+  const environment = yield* Effect.serviceOption(DesktopEnvironment.DesktopEnvironment); // Fork add-on(upstream-sync)
+  const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem); // Fork add-on(upstream-sync)
   const runFork = Effect.runForkWith(yield* Effect.context<never>()); // Fork add-on(upstream-sync)
   const runningRef = yield* Ref.make(false); // Fork add-on(upstream-sync)
 
@@ -210,6 +241,8 @@ const makeSyncAndBuildMenuItem = Effect.gen(function* () {
         electronDialog, // Fork add-on(upstream-sync)
         electronApp, // Fork add-on(upstream-sync)
         backendPool, // Fork add-on(upstream-sync)
+        environment, // Fork add-on(upstream-sync)
+        fileSystem, // Fork add-on(upstream-sync)
       ).pipe(
         // Fork add-on(upstream-sync)
         Effect.catchCauseIf(

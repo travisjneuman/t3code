@@ -14,6 +14,7 @@ import {
   requireState,
   run,
   shellQuote,
+  sshControlMasterArgs,
   type Host,
   type Snapshot,
 } from "./remote.ts";
@@ -25,7 +26,82 @@ export const RESOURCE_THRESHOLDS = {
 } as const;
 
 export const COMPACT_SQL =
-  "PRAGMA synchronous=NORMAL; PRAGMA auto_vacuum=INCREMENTAL; VACUUM; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;";
+  "PRAGMA synchronous=NORMAL; PRAGMA auto_vacuum=INCREMENTAL; VACUUM; -- + rebuild FTS5 message search indexes; PRAGMA incremental_vacuum; PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;";
+
+// Pure-ASCII SQL mirror of apps/server/src/orchestration-v2/messageSearchIndex.ts so contentless
+// FTS5 search indexes stay valid after VACUUM renumbers rowids across sqlite3, python, and node.
+const FTS5_BOOTSTRAP_PROMPT =
+  "[User attached one or more files without additional text. Respond using the conversation context and the attached files.]";
+const FTS5_BOOTSTRAP_WS_SQL =
+  "char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)";
+const FTS5_EXCLUDED_THREAD_SQL = `
+  excluded_threads.deleted_at IS NOT NULL
+  OR excluded_threads.archived_at IS NOT NULL
+  OR (
+    json_valid(excluded_threads.payload_json) IS 1
+    AND (
+      json_extract(excluded_threads.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+      OR json_extract(excluded_threads.payload_json, '$.lineage.sideChat') IS 1
+      OR json_extract(excluded_threads.payload_json, '$.lineage.workflowStep') IS 1
+      OR json_type(excluded_threads.payload_json, '$.delegatedFrom') IS 'object'
+      OR json_extract(excluded_threads.payload_json, '$.handoff.state') IS 'departed'
+    )
+  )
+`;
+const FTS5_INDEXED_MESSAGE_CONDITION_SQL = `
+  messages.streaming = 0
+  AND json_valid(messages.payload_json)
+  AND (
+    messages.role = 'assistant'
+    OR (
+      messages.role = 'user'
+      AND COALESCE(json_extract(messages.payload_json, '$.createdBy'), 'user') = 'user'
+    )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM orchestration_v2_projection_threads AS excluded_threads
+    WHERE excluded_threads.thread_id = messages.thread_id
+      AND (${FTS5_EXCLUDED_THREAD_SQL})
+  )
+  AND CASE
+    WHEN NOT json_valid(messages.payload_json) THEN NULL
+    WHEN substr(json_extract(messages.payload_json, '$.text'), 1, 11) = 'Ultrathink:' COLLATE NOCASE
+      THEN ltrim(substr(json_extract(messages.payload_json, '$.text'), 12), ${FTS5_BOOTSTRAP_WS_SQL})
+    ELSE json_extract(messages.payload_json, '$.text')
+  END COLLATE BINARY <> '${FTS5_BOOTSTRAP_PROMPT.replaceAll("'", "''")}'
+`;
+const FTS5_SCHEMA_PROBE_SQL = `
+  SELECT
+    EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_search') AS has_search,
+    EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'orchestration_v2_message_cjk_search') AS has_cjk,
+    EXISTS(SELECT 1 FROM pragma_table_info('orchestration_v2_projection_messages') WHERE name = 'search_text') AS has_search_text
+`.trim();
+
+export interface DbTableBreakdownEntry {
+  readonly name: string;
+  readonly bytes: number;
+  readonly indexBytes: number;
+  readonly unusedBytes: number;
+  readonly rows: number | null;
+}
+
+export interface DbBreakdownReport {
+  readonly dbPath: string;
+  readonly dbExists: boolean;
+  readonly dbBytes: number;
+  readonly walBytes: number;
+  readonly freelistBytes: number;
+  readonly method: "dbstat" | "column-length" | "absent";
+  readonly tables: readonly DbTableBreakdownEntry[];
+  readonly error: string | null;
+}
+
+export interface DbBreakdownRow {
+  readonly name: string;
+  readonly osLabel: string;
+  readonly report: DbBreakdownReport | null;
+  readonly error: string | null;
+}
 
 export interface HostResourceReport {
   readonly hostname: string;
@@ -130,6 +206,7 @@ function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
     "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=3",
+    ...sshControlMasterArgs(),
     host.ssh,
     command,
   ];
@@ -753,13 +830,280 @@ export function formatResourcesTable(rows: readonly ResourceRow[]): string {
   return lines.join("\n");
 }
 
+// Self-contained read-only per-table DB breakdown probe (`doctor --db-breakdown`).
+const DB_BREAKDOWN_PROBE_SOURCE = `
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+const PRIORITY_TABLES = [
+  "orchestration_events",
+  "orchestration_v2_events",
+  "orchestration_v2_projection_turn_items",
+  "orchestration_v2_projection_messages",
+  "projection_thread_messages",
+  "orchestration_v2_message_search_data",
+  "orchestration_v2_message_cjk_search_data",
+  "thread_message_search",
+];
+
+function quoteIdent(name) {
+  return '"' + String(name).replaceAll('"', '""') + '"';
+}
+
+async function probeDb(t3Home) {
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  let dbBytes = 0;
+  let walBytes = 0;
+  try {
+    dbBytes = NodeFS.statSync(dbPath).size;
+  } catch {
+    return {
+      dbPath,
+      dbExists: false,
+      dbBytes: 0,
+      walBytes: 0,
+      freelistBytes: 0,
+      method: "absent",
+      tables: [],
+      error: null,
+    };
+  }
+  try {
+    walBytes = NodeFS.statSync(dbPath + "-wal").size;
+  } catch {}
+
+  let sqlite;
+  try {
+    sqlite = await import("node:sqlite");
+  } catch (error) {
+    return {
+      dbPath,
+      dbExists: true,
+      dbBytes,
+      walBytes,
+      freelistBytes: 0,
+      method: "absent",
+      tables: [],
+      error: "node:sqlite unavailable: " + (error instanceof Error ? error.message : String(error)),
+    };
+  }
+
+  const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 10000 });
+  try {
+    const pageSizeRow = db.prepare("PRAGMA page_size").get();
+    const freelistRow = db.prepare("PRAGMA freelist_count").get();
+    const pageSize = Number(pageSizeRow?.page_size ?? 4096);
+    const freelistCount = Number(freelistRow?.freelist_count ?? 0);
+    const freelistBytes = pageSize * freelistCount;
+
+    try {
+      const rows = db
+        .prepare(\`
+          SELECT
+            COALESCE(
+              CASE
+                WHEN m.type = 'index' AND m.tbl_name IS NOT NULL THEN m.tbl_name
+                ELSE s.name
+              END,
+              s.name
+            ) AS table_name,
+            SUM(s.pgsize) AS total_bytes,
+            SUM(CASE WHEN m.type = 'index' THEN s.pgsize ELSE 0 END) AS index_bytes,
+            SUM(s.unused) AS unused_bytes,
+            SUM(CASE WHEN (m.type IS NULL OR m.type = 'table') AND s.pagetype = 'leaf' THEN s.ncell ELSE 0 END) AS row_estimate
+          FROM dbstat AS s
+          LEFT JOIN sqlite_master AS m ON m.name = s.name
+          GROUP BY table_name
+          ORDER BY total_bytes DESC
+          LIMIT 20
+        \`)
+        .all();
+      return {
+        dbPath,
+        dbExists: true,
+        dbBytes,
+        walBytes,
+        freelistBytes,
+        method: "dbstat",
+        tables: rows.map((row) => ({
+          name: String(row.table_name),
+          bytes: Number(row.total_bytes ?? 0),
+          indexBytes: Number(row.index_bytes ?? 0),
+          unusedBytes: Number(row.unused_bytes ?? 0),
+          rows: row.row_estimate === null || row.row_estimate === undefined ? null : Number(row.row_estimate),
+        })),
+        error: null,
+      };
+    } catch {
+      // dbstat not compiled in; fall back to SUM(length(...)) over user tables.
+    }
+
+    const masterRows = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND (sql IS NULL OR lower(sql) NOT LIKE 'create virtual table%')",
+      )
+      .all();
+    const allNames = masterRows.map((row) => String(row.name));
+    const priorityIndex = new Map(PRIORITY_TABLES.map((name, idx) => [name, idx]));
+    allNames.sort((a, b) => {
+      const pa = priorityIndex.has(a) ? priorityIndex.get(a) : 999;
+      const pb = priorityIndex.has(b) ? priorityIndex.get(b) : 999;
+      return pa !== pb ? pa - pb : a.localeCompare(b);
+    });
+
+    const tables = [];
+    for (const tableName of allNames) {
+      try {
+        const cols = db.prepare("PRAGMA table_info(" + quoteIdent(tableName) + ")").all();
+        if (!Array.isArray(cols) || cols.length === 0) continue;
+        const sumExpr = cols
+          .map((col) => "COALESCE(length(CAST(" + quoteIdent(String(col.name)) + " AS BLOB)), 0)")
+          .join(" + ");
+        const stat = db
+          .prepare(
+            "SELECT COUNT(*) AS row_count, COALESCE(SUM(" +
+              sumExpr +
+              "), 0) AS payload_bytes FROM " +
+              quoteIdent(tableName),
+          )
+          .get();
+        tables.push({
+          name: tableName,
+          bytes: Number(stat?.payload_bytes ?? 0),
+          indexBytes: 0,
+          unusedBytes: 0,
+          rows: stat?.row_count === undefined ? null : Number(stat.row_count),
+        });
+      } catch {
+        // Skip unreadable or shadow tables that require virtual module callbacks.
+      }
+    }
+    tables.sort((a, b) => b.bytes - a.bytes);
+    return {
+      dbPath,
+      dbExists: true,
+      dbBytes,
+      walBytes,
+      freelistBytes,
+      method: "column-length",
+      tables: tables.slice(0, 20),
+      error: null,
+    };
+  } catch (error) {
+    return {
+      dbPath,
+      dbExists: true,
+      dbBytes,
+      walBytes,
+      freelistBytes: 0,
+      method: "absent",
+      tables: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+try {
+  const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
+  console.log(JSON.stringify(await probeDb(payload.t3Home)));
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+`;
+
+export async function probeLocalDbBreakdown(
+  t3Home = NodePath.join(NodeOS.homedir(), ".t3"),
+): Promise<DbBreakdownReport> {
+  const payload = Buffer.from(JSON.stringify({ t3Home })).toString("base64");
+  const output = await run(process.execPath, ["--input-type=module-typescript", "-", payload], {
+    input: DB_BREAKDOWN_PROBE_SOURCE,
+  });
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) && typeof parsed.dbPath === "string" && Array.isArray(parsed.tables),
+    "Invalid local DB breakdown probe response.",
+  );
+  return parsed as unknown as DbBreakdownReport;
+}
+
+export async function probeHostDbBreakdown(host: Host): Promise<DbBreakdownReport> {
+  const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home }), {
+    input: DB_BREAKDOWN_PROBE_SOURCE,
+  });
+  const parsed: unknown = JSON.parse(output);
+  requireState(
+    record(parsed) && typeof parsed.dbPath === "string" && Array.isArray(parsed.tables),
+    "Invalid host DB breakdown probe response.",
+  );
+  return parsed as unknown as DbBreakdownReport;
+}
+
+export function formatDbBreakdownTable(rows: readonly DbBreakdownRow[]): string {
+  const color = useAnsiColor();
+  const lines: string[] = [];
+  const title = "Database Table Breakdown (read-only)";
+  lines.push("");
+  lines.push(color ? `${ANSI_BOLD}${title}${ANSI_RESET}` : title);
+
+  for (const row of rows) {
+    if (row.report === null) {
+      const msg = `[${row.name}] (${row.osLabel}): ERR (${row.error ?? "unreachable"})`;
+      lines.push(color ? `${ANSI_RED}${msg}${ANSI_RESET}` : msg);
+      continue;
+    }
+    const r = row.report;
+    if (!r.dbExists) {
+      lines.push(`[${row.name}] (${row.osLabel}): absent (no statev2.sqlite)`);
+      continue;
+    }
+    if (r.error !== null) {
+      const msg = `[${row.name}] (${row.osLabel}): error (${r.error})`;
+      lines.push(color ? `${ANSI_RED}${msg}${ANSI_RESET}` : msg);
+      continue;
+    }
+    const totalDb = r.dbBytes + r.walBytes;
+    const freeNote = r.freelistBytes > 0 ? `, freelist ${formatBytes(r.freelistBytes)}` : "";
+    lines.push(
+      `[${row.name}] (${row.osLabel}) DB ${formatBytes(r.dbBytes)} + WAL ${formatBytes(r.walBytes)} = ${formatBytes(totalDb)}${freeNote} [${r.method}]`,
+    );
+    if (r.tables.length === 0) {
+      lines.push("  (no tables reported)");
+      continue;
+    }
+    const headers = ["Table", "Size", "% DB", "Indexes", "Rows"];
+    const baseBytes = r.dbBytes > 0 ? r.dbBytes : 1;
+    const tableCells = r.tables.map((entry) => [
+      entry.name,
+      formatBytes(entry.bytes),
+      `${((entry.bytes / baseBytes) * 100).toFixed(1)}%`,
+      entry.indexBytes > 0 ? formatBytes(entry.indexBytes) : "-",
+      entry.rows === null ? "-" : entry.rows.toLocaleString("en-US"),
+    ]);
+    const widths = headers.map((header, idx) =>
+      Math.max(header.length, ...tableCells.map((cells) => cells[idx]!.length)),
+    );
+    const pad = (val: string, idx: number) =>
+      idx === 0 ? val.padEnd(widths[idx]!) : val.padStart(widths[idx]!);
+    lines.push("  " + headers.map((h, idx) => pad(h, idx)).join("  "));
+    lines.push("  " + widths.map((w) => "-".repeat(w)).join("  "));
+    for (const cells of tableCells) {
+      lines.push("  " + cells.map((c, idx) => pad(c, idx)).join("  "));
+    }
+  }
+  return lines.join("\n");
+}
+
 // Remote preflight + offline compact payload run on the target host over SSH.
 const COMPACT_HOST_SOURCE = `
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const COMPACT_SQL = ${JSON.stringify(COMPACT_SQL)};
+const FTS5_SCHEMA_PROBE_SQL = ${JSON.stringify(FTS5_SCHEMA_PROBE_SQL)};
+const FTS5_INDEXED_MESSAGE_CONDITION_SQL = ${JSON.stringify(FTS5_INDEXED_MESSAGE_CONDITION_SQL)};
 
 class Refusal extends Error {
   constructor(message, exitCode = 3) {
@@ -883,13 +1227,105 @@ function detectCompactBackend() {
   );
 }
 
+function probeSearchSchema(backend, dbPath) {
+  const timeout = 30_000;
+  let line = "";
+  if (backend.kind === "sqlite3") {
+    line = runSync(
+      backend.bin,
+      ["-batch", "-noheader", "-separator", "|", dbPath, FTS5_SCHEMA_PROBE_SQL],
+      timeout,
+    );
+  } else if (backend.kind === "python") {
+    const encoded = Buffer.from(
+      JSON.stringify({ dbPath, sql: FTS5_SCHEMA_PROBE_SQL }),
+      "utf8",
+    ).toString("base64");
+    const script = [
+      "import base64, json, sqlite3",
+      \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
+      'conn = sqlite3.connect(cfg["dbPath"], timeout=30.0)',
+      "try:",
+      '    row = conn.execute(cfg["sql"]).fetchone()',
+      '    print("|".join(str(int(v)) for v in row))',
+      "finally:",
+      "    conn.close()",
+    ].join("\\n");
+    line = runSync(backend.bin, ["-"], timeout, script);
+  } else {
+    const encoded = Buffer.from(
+      JSON.stringify({ dbPath, sql: FTS5_SCHEMA_PROBE_SQL }),
+      "utf8",
+    ).toString("base64");
+    const nodeScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
+      "const db = new DatabaseSync(cfg.dbPath, { readOnly: true, timeout: 10000 });",
+      "try {",
+      "  const row = db.prepare(cfg.sql).get();",
+      '  console.log([row.has_search, row.has_cjk, row.has_search_text].map((v) => Number(v ? 1 : 0)).join("|"));',
+      "} finally {",
+      "  db.close();",
+      "}",
+    ].join("\\n");
+    line = runSync(backend.bin, ["--input-type=module", "-"], timeout, nodeScript);
+  }
+  const parts = line.trim().split("|");
+  return {
+    hasSearch: parts[0] === "1",
+    hasCjk: parts[1] === "1",
+    hasSearchText: parts[2] === "1",
+  };
+}
+
+function buildCompactStatements(schema) {
+  const statements = [
+    "PRAGMA synchronous=NORMAL",
+    "PRAGMA auto_vacuum=INCREMENTAL",
+    "VACUUM",
+  ];
+  if (schema.hasSearch || schema.hasCjk) {
+    // VACUUM can renumber implicit rowids on orchestration_v2_projection_messages.
+    // Rebuild contentless FTS5 search indexes in one transaction matching messageSearchIndex.ts.
+    const rawText = schema.hasSearchText
+      ? "COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text'))"
+      : "json_extract(messages.payload_json, '$.text')";
+    const foldedText = \`replace(replace(\${rawText}, char(8217), ''''), char(8216), '''')\`;
+    statements.push("BEGIN IMMEDIATE");
+    if (schema.hasSearch) {
+      statements.push(
+        "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search) VALUES ('delete-all')",
+      );
+      statements.push(
+        \`INSERT INTO orchestration_v2_message_search (rowid, text) SELECT messages.rowid, \${foldedText} FROM orchestration_v2_projection_messages AS messages WHERE \${FTS5_INDEXED_MESSAGE_CONDITION_SQL} AND json_extract(messages.payload_json, '$.text') IS NOT NULL\`,
+      );
+    }
+    if (schema.hasCjk) {
+      statements.push(
+        "INSERT INTO orchestration_v2_message_cjk_search (orchestration_v2_message_cjk_search) VALUES ('delete-all')",
+      );
+      statements.push(
+        \`INSERT INTO orchestration_v2_message_cjk_search (rowid, text) SELECT messages.rowid, messages.cjk_bigrams FROM orchestration_v2_projection_messages AS messages WHERE messages.cjk_bigrams IS NOT NULL AND \${FTS5_INDEXED_MESSAGE_CONDITION_SQL}\`,
+      );
+    }
+    statements.push("COMMIT");
+    statements.push("PRAGMA incremental_vacuum");
+  }
+  statements.push("PRAGMA wal_checkpoint(TRUNCATE)");
+  statements.push("PRAGMA optimize");
+  return statements;
+}
+
 function runCompactSql(backend, dbPath) {
   const timeout = 30 * 60 * 1000;
+  const schema = probeSearchSchema(backend, dbPath);
+  const statements = buildCompactStatements(schema);
   if (backend.kind === "sqlite3") {
-    runSync(backend.bin, [dbPath, COMPACT_SQL], timeout);
+    const sqlInput = statements.map((stmt) => stmt + ";").join("\\n") + "\\n";
+    runSync(backend.bin, ["-bail", dbPath], timeout, sqlInput);
     return;
   }
-  const encoded = Buffer.from(JSON.stringify({ dbPath, sql: COMPACT_SQL }), "utf8").toString(
+  const encoded = Buffer.from(JSON.stringify({ dbPath, statements }), "utf8").toString(
     "base64",
   );
   if (backend.kind === "python") {
@@ -898,10 +1334,8 @@ function runCompactSql(backend, dbPath) {
       \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
       'conn = sqlite3.connect(cfg["dbPath"], isolation_level=None, timeout=30.0)',
       "try:",
-      '    for stmt in cfg["sql"].split(";"):',
-      "        stmt = stmt.strip()",
-      "        if stmt:",
-      "            conn.execute(stmt)",
+      '    for stmt in cfg["statements"]:',
+      "        conn.execute(stmt)",
       "finally:",
       "    conn.close()",
     ].join("\\n");
@@ -913,7 +1347,9 @@ function runCompactSql(backend, dbPath) {
     \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
     "const db = new DatabaseSync(cfg.dbPath);",
     "try {",
-    "  db.exec(cfg.sql);",
+    "  for (const stmt of cfg.statements) {",
+    "    db.exec(stmt);",
+    "  }",
     "} finally {",
     "  db.close();",
     "}",

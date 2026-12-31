@@ -2,7 +2,13 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import {
+  DEFAULT_VARIANT_CHOICE_ID, // Fork add-on(core)
+  createModelSelection,
+  getProviderOptionCurrentValue, // Fork add-on(core)
+  getProviderOptionDescriptors, // Fork add-on(core)
+  pickModelSelection,
+} from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
@@ -13,6 +19,7 @@ import {
   getCustomModelOptionsByInstance,
 } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
+import { getProviderModelCapabilities } from "../../providerModels"; // Fork add-on(core)
 import {
   useEnvironmentProvidersIgnoringCheckedAt,
   useEnvironments,
@@ -138,6 +145,36 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     ? modelDisabledReason(selection.instanceId, selection.model)
     : null;
 
+  // Fork add-on(core): persist the resolved primary effort/select option explicitly so hosts with
+  // different local provider defaults (e.g. ~/.codex/config.toml) honor the saved selection.
+  const withExplicitPrimarySelectOption = (value: ModelSelection): ModelSelection => { // Fork add-on(core)
+    const entry = entries.find((candidate) => candidate.instanceId === value.instanceId); // Fork add-on(core)
+    if (!entry) return value; // Fork add-on(core)
+    const caps = getProviderModelCapabilities(entry.models, value.model, entry.driverKind); // Fork add-on(core)
+    const descriptors = getProviderOptionDescriptors({ caps, selections: value.options }); // Fork add-on(core)
+    const primarySelect = descriptors.find((descriptor) => descriptor.type === "select"); // Fork add-on(core)
+    if ( // Fork add-on(core)
+      !primarySelect || // Fork add-on(core)
+      primarySelect.type !== "select" || // Fork add-on(core)
+      value.options?.some((option) => option.id === primarySelect.id) // Fork add-on(core)
+    ) { // Fork add-on(core)
+      return value; // Fork add-on(core)
+    } // Fork add-on(core)
+    const resolvedValue = getProviderOptionCurrentValue(primarySelect); // Fork add-on(core)
+    if ( // Fork add-on(core)
+      typeof resolvedValue !== "string" || // Fork add-on(core)
+      resolvedValue.length === 0 || // Fork add-on(core)
+      resolvedValue === DEFAULT_VARIANT_CHOICE_ID || // Fork add-on(core)
+      primarySelect.promptInjectedValues?.includes(resolvedValue) // Fork add-on(core)
+    ) { // Fork add-on(core)
+      return value; // Fork add-on(core)
+    } // Fork add-on(core)
+    return createModelSelection(value.instanceId, value.model, [ // Fork add-on(core)
+      ...(value.options ?? []), // Fork add-on(core)
+      { id: primarySelect.id, value: resolvedValue }, // Fork add-on(core)
+    ]); // Fork add-on(core)
+  }; // Fork add-on(core)
+
   const setModel = (value: ModelSelection | null) => {
     const reason = value ? modelDisabledReason(value.instanceId, value.model) : null;
     if (reason) {
@@ -148,7 +185,9 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       });
       return;
     }
-    updateSettings({ defaultModelSelection: value });
+    updateSettings({
+      defaultModelSelection: value ? withExplicitPrimarySelectOption(value) : null, // Fork add-on(core)
+    });
   };
 
   const modelRow = (
@@ -328,11 +367,13 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                   return;
                 }
                 updateSettings({
-                  fallbackModelSelection: pickModelSelection(
-                    mixedFallback ? null : settings.fallbackModelSelection,
-                    instanceId,
-                    model,
-                  ),
+                  fallbackModelSelection: withExplicitPrimarySelectOption( // Fork add-on(core)
+                    pickModelSelection(
+                      mixedFallback ? null : settings.fallbackModelSelection,
+                      instanceId,
+                      model,
+                    ),
+                  ), // Fork add-on(core)
                 });
               }}
             />
@@ -346,11 +387,13 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                 triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                 onModelOptionsChange={(options) =>
                   updateSettings({
-                    fallbackModelSelection: createModelSelection(
-                      fallbackSelection.instanceId,
-                      fallbackSelection.model,
-                      options,
-                    ),
+                    fallbackModelSelection: withExplicitPrimarySelectOption( // Fork add-on(core)
+                      createModelSelection(
+                        fallbackSelection.instanceId,
+                        fallbackSelection.model,
+                        options,
+                      ),
+                    ), // Fork add-on(core)
                   })
                 }
               />

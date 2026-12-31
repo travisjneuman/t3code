@@ -31,6 +31,7 @@ import {
   disabledServiceTask,
   encodeServiceTask,
   parseServiceState,
+  serviceStateHasPendingUpdate, // Fork add-on(host-releases)
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf,
   serviceUnitLogPathOf,
@@ -73,6 +74,16 @@ const LOCK_ATTEMPTS = 240;
 // Match contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED without depending on Effect.
 const STATE_DIR_OWNED_EXIT_CODE = 78;
 const STATE_DIR_OWNER_POLL_MS = 30_000;
+// Fork add-on(host-releases): match desktopBootstrap update-in-progress marker without Effect.
+const UPDATE_IN_PROGRESS_MARKER_FILE = "desktop-update-in-progress"; // Fork add-on(host-releases)
+const UPDATE_IN_PROGRESS_TTL_MS = 60_000; // Fork add-on(host-releases)
+const UPDATE_IN_PROGRESS_POLL_MS = 1_000; // Fork add-on(host-releases)
+const ZERO_MIGRATION_PREFLIGHT_TIMEOUT_MS = 15_000; // Fork add-on(host-releases)
+const CRASH_LOOP_WINDOW_MS = 60_000; // Fork add-on(host-releases)
+const CRASH_LOOP_THRESHOLD = 2; // Fork add-on(host-releases)
+const CRASH_BUNDLE_MAX_KEEP = 10; // Fork add-on(host-releases)
+const CRASH_BUNDLE_MAX_LOG_LINES = 120; // Fork add-on(host-releases)
+const CRASH_BUNDLE_LOG_TAIL_BYTES = 128 * 1024; // Fork add-on(host-releases)
 
 type TerminalStatus = "committed" | "rolled-back" | "failed";
 type ChildRole = "active" | "trial";
@@ -361,6 +372,222 @@ async function pathExists(target: string): Promise<boolean> {
     throw cause;
   }
 }
+
+// Fork add-on(host-releases): remaining wait for a fresh update handoff marker (capped at 60s TTL).
+async function updateInProgressRemainingMs(baseDir: string): Promise<number> { // Fork add-on(host-releases)
+  const markerPath = NodePath.join(baseDir, "runtime", UPDATE_IN_PROGRESS_MARKER_FILE); // Fork add-on(host-releases)
+  let raw: string; // Fork add-on(host-releases)
+  try { // Fork add-on(host-releases)
+    raw = await NodeFSP.readFile(markerPath, "utf8"); // Fork add-on(host-releases)
+  } catch { // Fork add-on(host-releases)
+    return 0; // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  let parsed: unknown; // Fork add-on(host-releases)
+  try { // Fork add-on(host-releases)
+    parsed = JSON.parse(raw); // Fork add-on(host-releases)
+  } catch { // Fork add-on(host-releases)
+    return 0; // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  if (typeof parsed !== "object" || parsed === null) return 0; // Fork add-on(host-releases)
+  const { startedAt, expiresAt } = parsed as { startedAt?: unknown; expiresAt?: unknown }; // Fork add-on(host-releases)
+  const now = Date.now(); // Fork add-on(host-releases)
+  if ( // Fork add-on(host-releases)
+    typeof startedAt === "number" && // Fork add-on(host-releases)
+    typeof expiresAt === "number" && // Fork add-on(host-releases)
+    Number.isFinite(startedAt) && // Fork add-on(host-releases)
+    Number.isFinite(expiresAt) && // Fork add-on(host-releases)
+    startedAt <= now && // Fork add-on(host-releases)
+    expiresAt > now && // Fork add-on(host-releases)
+    expiresAt > startedAt // Fork add-on(host-releases)
+  ) { // Fork add-on(host-releases)
+    return Math.min(expiresAt - now, UPDATE_IN_PROGRESS_TTL_MS); // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  return 0; // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
+
+// Fork add-on(host-releases): poll gently while desktop-update-in-progress is fresh instead of exiting 1.
+async function waitForUpdateInProgress( // Fork add-on(host-releases)
+  baseDir: string, // Fork add-on(host-releases)
+  signal: AbortSignal, // Fork add-on(host-releases)
+  log: (line: string) => void, // Fork add-on(host-releases)
+): Promise<boolean> { // Fork add-on(host-releases)
+  let remaining = await updateInProgressRemainingMs(baseDir); // Fork add-on(host-releases)
+  if (remaining <= 0) return false; // Fork add-on(host-releases)
+  log( // Fork add-on(host-releases)
+    `[service-launcher] Update handoff in progress (${Math.ceil(remaining / 1000)}s remaining); waiting before starting.\n`, // Fork add-on(host-releases)
+  ); // Fork add-on(host-releases)
+  const deadline = Date.now() + remaining; // Fork add-on(host-releases)
+  while (!signal.aborted && Date.now() < deadline) { // Fork add-on(host-releases)
+    const sleepMs = Math.min(UPDATE_IN_PROGRESS_POLL_MS, remaining, Math.max(1, deadline - Date.now())); // Fork add-on(host-releases)
+    await new Promise<void>((resolve) => { // Fork add-on(host-releases)
+      if (signal.aborted) { // Fork add-on(host-releases)
+        resolve(); // Fork add-on(host-releases)
+        return; // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+      const onAbort = () => { // Fork add-on(host-releases)
+        clearTimeout(timer); // Fork add-on(host-releases)
+        resolve(); // Fork add-on(host-releases)
+      }; // Fork add-on(host-releases)
+      const timer = setTimeout(() => { // Fork add-on(host-releases)
+        signal.removeEventListener("abort", onAbort); // Fork add-on(host-releases)
+        resolve(); // Fork add-on(host-releases)
+      }, sleepMs); // Fork add-on(host-releases)
+      signal.addEventListener("abort", onAbort, { once: true }); // Fork add-on(host-releases)
+    }); // Fork add-on(host-releases)
+    if (signal.aborted) return true; // Fork add-on(host-releases)
+    remaining = await updateInProgressRemainingMs(baseDir); // Fork add-on(host-releases)
+    if (remaining <= 0) break; // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  return true; // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
+
+// Fork add-on(host-releases): ask the staged target runtime whether both ledgers have zero pending
+// migrations against the live database; fail safe (false -> take backup) on any uncertainty.
+async function targetSkipsDatabaseBackup( // Fork add-on(host-releases)
+  baseDir: string, // Fork add-on(host-releases)
+  targetVersion: string, // Fork add-on(host-releases)
+  dbPath: string, // Fork add-on(host-releases)
+  environment: Readonly<NodeJS.ProcessEnv>, // Fork add-on(host-releases)
+  signal?: AbortSignal, // Fork add-on(host-releases)
+): Promise<boolean> { // Fork add-on(host-releases)
+  try { // Fork add-on(host-releases)
+    if (signal?.aborted) return false; // Fork add-on(host-releases)
+    if (!(await pathExists(dbPath))) return false; // Fork add-on(host-releases)
+    const paths = runtimePaths(baseDir, targetVersion); // Fork add-on(host-releases)
+    const timeoutSignal = AbortSignal.timeout(ZERO_MIGRATION_PREFLIGHT_TIMEOUT_MS); // Fork add-on(host-releases)
+    const combinedSignal = // Fork add-on(host-releases)
+      signal === undefined ? timeoutSignal : AbortSignal.any([signal, timeoutSignal]); // Fork add-on(host-releases)
+    const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)( // Fork add-on(host-releases)
+      paths.entryPath, // Fork add-on(host-releases)
+      [ // Fork add-on(host-releases)
+        "__service-preflight", // Fork add-on(host-releases)
+        "--database-path", // Fork add-on(host-releases)
+        dbPath, // Fork add-on(host-releases)
+        "--launcher-protocol", // Fork add-on(host-releases)
+        String(SERVICE_LAUNCHER_PROTOCOL), // Fork add-on(host-releases)
+        "--reject-pending-migrations", // Fork add-on(host-releases)
+      ], // Fork add-on(host-releases)
+      { // Fork add-on(host-releases)
+        env: { ...environment, [SERVICE_LAUNCHER_CONTEXT_ENV]: "" }, // Fork add-on(host-releases)
+        signal: combinedSignal, // Fork add-on(host-releases)
+        maxBuffer: 64 * 1024, // Fork add-on(host-releases)
+        windowsHide: true, // Fork add-on(host-releases)
+      }, // Fork add-on(host-releases)
+    ); // Fork add-on(host-releases)
+    const parsed: unknown = JSON.parse(stdout.trim()); // Fork add-on(host-releases)
+    return ( // Fork add-on(host-releases)
+      typeof parsed === "object" && // Fork add-on(host-releases)
+      parsed !== null && // Fork add-on(host-releases)
+      (parsed as Record<string, unknown>).status === "ready" && // Fork add-on(host-releases)
+      (parsed as Record<string, unknown>).version === targetVersion && // Fork add-on(host-releases)
+      (parsed as Record<string, unknown>).launcherProtocol === SERVICE_LAUNCHER_PROTOCOL // Fork add-on(host-releases)
+    ); // Fork add-on(host-releases)
+  } catch { // Fork add-on(host-releases)
+    return false; // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
+
+// Fork add-on(host-releases): strip credential/token patterns before persisting diagnostic log lines.
+function redactCrashLogLine(line: string): string { // Fork add-on(host-releases)
+  return line // Fork add-on(host-releases)
+    .replace(/\bBearer\s+[^\s"',;)\]]+/gi, "Bearer [REDACTED]") // Fork add-on(host-releases)
+    .replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g, "[REDACTED_KEY]") // Fork add-on(host-releases)
+    .replace(/\b(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{12,}\b/g, "[REDACTED_TOKEN]") // Fork add-on(host-releases)
+    .replace( // Fork add-on(host-releases)
+      /\b(token|api[_-]?key|secret|password|authorization|cookie)\s*([=:])\s*["']?[^\s"'&,;)}\]]+["']?/gi, // Fork add-on(host-releases)
+      "$1$2[REDACTED]", // Fork add-on(host-releases)
+    ) // Fork add-on(host-releases)
+    .replace(/([?&](?:token|access_token|auth|key|secret)=)[^&#\s"']+/gi, "$1[REDACTED]"); // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
+
+// Fork add-on(host-releases): read at most the last 120 redacted lines from service-launcher.log / server.log.
+async function readRedactedTailLogLines( // Fork add-on(host-releases)
+  baseDir: string, // Fork add-on(host-releases)
+  preferredLogPath?: string | undefined, // Fork add-on(host-releases)
+): Promise<string[]> { // Fork add-on(host-releases)
+  const candidates = [ // Fork add-on(host-releases)
+    ...(preferredLogPath === undefined ? [] : [preferredLogPath]), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "userdata", "logs", "service-launcher.log"), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "userdata", "logs", "server.log"), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "logs", "service-launcher.log"), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "logs", "server.log"), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "service-launcher.log"), // Fork add-on(host-releases)
+    NodePath.join(baseDir, "server.log"), // Fork add-on(host-releases)
+  ]; // Fork add-on(host-releases)
+  const seen = new Set<string>(); // Fork add-on(host-releases)
+  for (const filePath of candidates) { // Fork add-on(host-releases)
+    if (seen.has(filePath)) continue; // Fork add-on(host-releases)
+    seen.add(filePath); // Fork add-on(host-releases)
+    let handle: NodeFSP.FileHandle | undefined; // Fork add-on(host-releases)
+    try { // Fork add-on(host-releases)
+      handle = await NodeFSP.open(filePath, "r"); // Fork add-on(host-releases)
+      const stat = await handle.stat(); // Fork add-on(host-releases)
+      if (!stat.isFile() || stat.size === 0) continue; // Fork add-on(host-releases)
+      const readSize = Math.min(stat.size, CRASH_BUNDLE_LOG_TAIL_BYTES); // Fork add-on(host-releases)
+      const buffer = Buffer.allocUnsafe(readSize); // Fork add-on(host-releases)
+      const { bytesRead } = await handle.read(buffer, 0, readSize, stat.size - readSize); // Fork add-on(host-releases)
+      const lines = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/); // Fork add-on(host-releases)
+      if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop(); // Fork add-on(host-releases)
+      return lines.slice(-CRASH_BUNDLE_MAX_LOG_LINES).map(redactCrashLogLine); // Fork add-on(host-releases)
+    } catch { // Fork add-on(host-releases)
+      continue; // Fork add-on(host-releases)
+    } finally { // Fork add-on(host-releases)
+      await handle?.close().catch(() => undefined); // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  return []; // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
+
+// Fork add-on(host-releases): persist and prune compact crash-loop bundles under <stateDir>/crash-bundles.
+async function writeCrashLoopBundle(input: { // Fork add-on(host-releases)
+  readonly baseDir: string; // Fork add-on(host-releases)
+  readonly version: string; // Fork add-on(host-releases)
+  readonly exitCode: number | null; // Fork add-on(host-releases)
+  readonly signal: NodeJS.Signals | null; // Fork add-on(host-releases)
+  readonly restartCountIn60s: number; // Fork add-on(host-releases)
+  readonly dbPath: string; // Fork add-on(host-releases)
+  readonly now: number; // Fork add-on(host-releases)
+  readonly logPath?: string | undefined; // Fork add-on(host-releases)
+}): Promise<string> { // Fork add-on(host-releases)
+  const bundleDir = NodePath.join(input.baseDir, "userdata", "crash-bundles"); // Fork add-on(host-releases)
+  await NodeFSP.mkdir(bundleDir, { recursive: true, mode: 0o700 }); // Fork add-on(host-releases)
+  // oxlint-disable-next-line effecttsgo/global-date -- Standalone launcher has no Effect runtime. // Fork add-on(host-releases)
+  const timestamp = new Date(input.now).toISOString(); // Fork add-on(host-releases)
+  const safeTimestamp = timestamp.replace(/[:.]/g, "-"); // Fork add-on(host-releases)
+  const safeVersion = input.version.replace(/[^A-Za-z0-9._+-]/g, "_"); // Fork add-on(host-releases)
+  const bundlePath = NodePath.join(bundleDir, `${safeTimestamp}-${safeVersion}.json`); // Fork add-on(host-releases)
+  const lastLogLines = await readRedactedTailLogLines(input.baseDir, input.logPath); // Fork add-on(host-releases)
+  const payload = { // Fork add-on(host-releases)
+    timestamp, // Fork add-on(host-releases)
+    version: input.version, // Fork add-on(host-releases)
+    exitCode: input.exitCode, // Fork add-on(host-releases)
+    signal: input.signal, // Fork add-on(host-releases)
+    restartCountIn60s: input.restartCountIn60s, // Fork add-on(host-releases)
+    lastLogLines, // Fork add-on(host-releases)
+    dbPath: input.dbPath, // Fork add-on(host-releases)
+  }; // Fork add-on(host-releases)
+  const tmpPath = `${bundlePath}.${process.pid}.${NodeCrypto.randomBytes(2).toString("hex")}.tmp`; // Fork add-on(host-releases)
+  await NodeFSP.writeFile(tmpPath, `${JSON.stringify(payload, null, 2)}\n`, { // Fork add-on(host-releases)
+    flag: "wx", // Fork add-on(host-releases)
+    mode: 0o600, // Fork add-on(host-releases)
+    flush: true, // Fork add-on(host-releases)
+  }); // Fork add-on(host-releases)
+  try { // Fork add-on(host-releases)
+    await NodeFSP.rename(tmpPath, bundlePath); // Fork add-on(host-releases)
+  } catch (error) { // Fork add-on(host-releases)
+    await NodeFSP.rm(tmpPath, { force: true }).catch(() => undefined); // Fork add-on(host-releases)
+    throw error; // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  const entries = (await NodeFSP.readdir(bundleDir).catch(() => [] as string[])) // Fork add-on(host-releases)
+    .filter((entry) => entry.endsWith(".json") && !entry.startsWith(".")) // Fork add-on(host-releases)
+    .sort(); // Fork add-on(host-releases)
+  if (entries.length > CRASH_BUNDLE_MAX_KEEP) { // Fork add-on(host-releases)
+    for (const stale of entries.slice(0, entries.length - CRASH_BUNDLE_MAX_KEEP)) { // Fork add-on(host-releases)
+      await NodeFSP.rm(NodePath.join(bundleDir, stale), { force: true }).catch(() => undefined); // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
+  return bundlePath; // Fork add-on(host-releases)
+} // Fork add-on(host-releases)
 
 const MANAGED_SERVICE_ENV_NAMES = new Set([
   "PATH",
@@ -1580,6 +1807,10 @@ export class Launcher {
   readonly #lockPath: string | undefined;
   #servingLock: { readonly close: () => void } | undefined;
   readonly #stopChildOverIpc: boolean;
+  readonly #zeroMigrationUpdateIds = new Set<string>(); // Fork add-on(host-releases)
+  readonly #logPath: string | undefined; // Fork add-on(host-releases)
+  #recentUnexpectedExits: number[] = []; // Fork add-on(host-releases)
+  #recentUnexpectedExitsVersion: string | undefined; // Fork add-on(host-releases)
 
   constructor(
     baseDir: string,
@@ -1592,6 +1823,7 @@ export class Launcher {
       readonly stateDirOwnerPollMs?: number;
       /** Launcher and server output, for managers that cannot redirect it. */
       readonly output?: number;
+      readonly logPath?: string | undefined; // Fork add-on(host-releases)
       readonly writeLog?: (line: string) => void;
       readonly onChildSpawn?: (child: NodeChildProcess.ChildProcess) => void;
       readonly removeBackupStaging?: (stagingDir: string) => Promise<void>;
@@ -1608,6 +1840,7 @@ export class Launcher {
     this.#serviceUnit = options.serviceUnit;
     this.#environment = { ...(options.environment ?? process.env) };
     this.#output = options.output;
+    this.#logPath = options.logPath; // Fork add-on(host-releases)
     this.#writeLog = options.writeLog;
     this.#onChildSpawn = options.onChildSpawn;
     this.#removeBackupStaging = options.removeBackupStaging;
@@ -1629,6 +1862,16 @@ export class Launcher {
       try {
         // The launcher that held the lock may have moved the state since main read it.
         if (lock !== undefined) this.#state = await readServiceState(this.#statePath);
+        if ( // Fork add-on(host-releases): wait out fresh handoff markers before starting.
+          !this.#stopRequested && // Fork add-on(host-releases)
+          this.#state.update?.status !== "pending" && // Fork add-on(host-releases)
+          (await waitForUpdateInProgress(this.#baseDir, this.#stopSignal.signal, (line) => // Fork add-on(host-releases)
+            this.#log(line), // Fork add-on(host-releases)
+          )) && // Fork add-on(host-releases)
+          !this.#stopRequested // Fork add-on(host-releases)
+        ) { // Fork add-on(host-releases)
+          this.#state = await readServiceState(this.#statePath).catch(() => this.#state); // Fork add-on(host-releases)
+        } // Fork add-on(host-releases)
         // A stop that arrived before this point leaves nothing to start or recover.
         if (!this.#stopRequested) this.#enqueue(() => this.#recover());
         await this.#completion.promise;
@@ -1893,17 +2136,35 @@ export class Launcher {
 
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
-    try {
-      await backupDatabaseOnce(this.#baseDir, pending, this.#stopSignal.signal);
-    } catch (error) {
-      // A stop aborts the copy and leaves the update pending for the next start.
-      if (this.#stopRequested) return;
-      this.#log(
-        `[service-launcher] Backing up the database before the update failed: ${error instanceof Error ? error.message : String(error)}\n`,
-      );
-      await this.#returnToPrevious(pending, "failed", "db-backup-failed");
-      return;
-    }
+    const skipDatabaseBackup = // Fork add-on(host-releases)
+      this.#zeroMigrationUpdateIds.has(pending.id) || // Fork add-on(host-releases)
+      (await targetSkipsDatabaseBackup( // Fork add-on(host-releases)
+        this.#baseDir, // Fork add-on(host-releases)
+        pending.targetVersion, // Fork add-on(host-releases)
+        pending.dbPath, // Fork add-on(host-releases)
+        this.#environment, // Fork add-on(host-releases)
+        this.#stopSignal.signal, // Fork add-on(host-releases)
+      )); // Fork add-on(host-releases)
+    if (skipDatabaseBackup) { // Fork add-on(host-releases)
+      if (!this.#zeroMigrationUpdateIds.has(pending.id)) { // Fork add-on(host-releases)
+        this.#zeroMigrationUpdateIds.add(pending.id); // Fork add-on(host-releases)
+        this.#log( // Fork add-on(host-releases)
+          `[service-launcher] Target t3@${pending.targetVersion} adds no database migrations; skipping pre-update database backup.\n`, // Fork add-on(host-releases)
+        ); // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+    } else { // Fork add-on(host-releases)
+      try {
+        await backupDatabaseOnce(this.#baseDir, pending, this.#stopSignal.signal);
+      } catch (error) {
+        // A stop aborts the copy and leaves the update pending for the next start.
+        if (this.#stopRequested) return;
+        this.#log(
+          `[service-launcher] Backing up the database before the update failed: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+        await this.#returnToPrevious(pending, "failed", "db-backup-failed");
+        return;
+      }
+    } // Fork add-on(host-releases)
     if (this.#stopRequested) return;
     try {
       await this.#startChild(pending.targetVersion, "trial", pending);
@@ -2058,18 +2319,29 @@ export class Launcher {
       await reject("The requested target runtime is missing or incomplete.");
       return;
     }
+    const skipDatabaseBackup = await targetSkipsDatabaseBackup( // Fork add-on(host-releases)
+      this.#baseDir, // Fork add-on(host-releases)
+      message.targetVersion, // Fork add-on(host-releases)
+      message.dbPath, // Fork add-on(host-releases)
+      this.#environment, // Fork add-on(host-releases)
+      AbortSignal.timeout( // Fork add-on(host-releases)
+        Math.max(0, Math.ceil(UPDATE_SELECTION_BUDGET_MS - (performance.now() - receivedAt))), // Fork add-on(host-releases)
+      ), // Fork add-on(host-releases)
+    ); // Fork add-on(host-releases)
     // Failed checks must refuse updates rather than stop the server with unknown backup capacity.
-    const backupBlocker = await databaseBackupBlocker(
-      this.#baseDir,
-      message.dbPath,
-      this.#backupSpaceProbe,
-      AbortSignal.timeout(
-        Math.max(0, Math.ceil(UPDATE_SELECTION_BUDGET_MS - (performance.now() - receivedAt))),
-      ),
-    ).catch(
-      (error: unknown) =>
-        `Could not check that the database backup fits before updating: ${error instanceof Error ? error.message : String(error)}. The server was not stopped.`,
-    );
+    const backupBlocker = skipDatabaseBackup // Fork add-on(host-releases)
+      ? undefined // Fork add-on(host-releases)
+      : await databaseBackupBlocker( // Fork add-on(host-releases)
+          this.#baseDir,
+          message.dbPath,
+          this.#backupSpaceProbe,
+          AbortSignal.timeout(
+            Math.max(0, Math.ceil(UPDATE_SELECTION_BUDGET_MS - (performance.now() - receivedAt))),
+          ),
+        ).catch(
+          (error: unknown) =>
+            `Could not check that the database backup fits before updating: ${error instanceof Error ? error.message : String(error)}. The server was not stopped.`,
+        );
     if (!child.process.connected) return;
     if (backupBlocker !== undefined) {
       await reject(backupBlocker);
@@ -2090,6 +2362,12 @@ export class Launcher {
       await reject(error instanceof Error ? error.message : String(error));
       return;
     }
+    if (skipDatabaseBackup) { // Fork add-on(host-releases)
+      this.#zeroMigrationUpdateIds.add(pending.id); // Fork add-on(host-releases)
+      this.#log( // Fork add-on(host-releases)
+        `[service-launcher] Target t3@${pending.targetVersion} adds no database migrations; skipping pre-update database backup.\n`, // Fork add-on(host-releases)
+      ); // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
     await sendMessage(child.process, { type: "update-accepted", updateId: pending.id }).catch(
       () => undefined,
     );
@@ -2103,13 +2381,15 @@ export class Launcher {
     }
     this.#timer = undefined;
     // Anything thrown outside its own fallback still leaves the offline backup to run.
-    const finishOnlineBackup = await startOnlineDatabaseBackup(
-      this.#baseDir,
-      pending,
-      this.#stopSignal.signal,
-      (line) => this.#log(line),
-      this.#backupSpaceProbe,
-    ).catch(() => undefined);
+    const finishOnlineBackup = this.#zeroMigrationUpdateIds.has(pending.id) // Fork add-on(host-releases)
+      ? undefined // Fork add-on(host-releases)
+      : await startOnlineDatabaseBackup( // Fork add-on(host-releases)
+          this.#baseDir,
+          pending,
+          this.#stopSignal.signal,
+          (line) => this.#log(line),
+          this.#backupSpaceProbe,
+        ).catch(() => undefined);
     this.#child = null;
     await this.#terminate(child.process);
     await finishOnlineBackup?.();
@@ -2146,6 +2426,7 @@ export class Launcher {
         () => undefined,
       );
     } finally {
+      this.#zeroMigrationUpdateIds.delete(committed.id); // Fork add-on(host-releases)
       await this.#discardDatabaseBackup(committed.id).catch(reportRecoveryCleanupFailure); // Fork add-on(host-releases)
       await this.#repointServiceUnit(committed.targetVersion);
     }
@@ -2244,8 +2525,93 @@ export class Launcher {
       )
     )
       return;
+    if ( // Fork add-on(host-releases): avoid exit-1 crash loop when child exits during update handoff.
+      await waitForUpdateInProgress(this.#baseDir, this.#stopSignal.signal, (line) => // Fork add-on(host-releases)
+        this.#log(line), // Fork add-on(host-releases)
+      ) // Fork add-on(host-releases)
+    ) { // Fork add-on(host-releases)
+      if (this.#stopRequested) return; // Fork add-on(host-releases)
+      this.#state = await readServiceState(this.#statePath).catch(() => this.#state); // Fork add-on(host-releases)
+      if (await stateDirOwned(this.#baseDir)) { // Fork add-on(host-releases)
+        await this.#idleWhileStateDirOwned(); // Fork add-on(host-releases)
+        return; // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+      const nextUpdate = this.#state.update; // Fork add-on(host-releases)
+      if (nextUpdate?.status === "pending") await this.#startTrial(nextUpdate); // Fork add-on(host-releases)
+      else await this.#startChild(this.#state.activeVersion, "active", nextUpdate); // Fork add-on(host-releases)
+      return; // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
+    await this.#recordUnexpectedActiveExit(child.version, code, signal); // Fork add-on(host-releases)
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
   }
+
+  // Fork add-on(host-releases): track unexpected active exits within 60s and capture a crash bundle at >= 2.
+  async #recordUnexpectedActiveExit( // Fork add-on(host-releases)
+    version: string, // Fork add-on(host-releases)
+    exitCode: number | null, // Fork add-on(host-releases)
+    signal: NodeJS.Signals | null, // Fork add-on(host-releases)
+  ): Promise<void> { // Fork add-on(host-releases)
+    try { // Fork add-on(host-releases)
+      const now = Date.now(); // Fork add-on(host-releases)
+      const cutoff = now - CRASH_LOOP_WINDOW_MS; // Fork add-on(host-releases)
+      const bundleDir = NodePath.join(this.#baseDir, "userdata", "crash-bundles"); // Fork add-on(host-releases)
+      const windowFile = NodePath.join(bundleDir, ".recent-exits.json"); // Fork add-on(host-releases)
+      if (this.#recentUnexpectedExitsVersion !== version) { // Fork add-on(host-releases)
+        this.#recentUnexpectedExitsVersion = version; // Fork add-on(host-releases)
+        this.#recentUnexpectedExits = []; // Fork add-on(host-releases)
+        // Merge persisted timestamps across supervisor restarts for the same active version. // Fork add-on(host-releases)
+        const raw = await NodeFSP.readFile(windowFile, "utf8").catch(() => undefined); // Fork add-on(host-releases)
+        if (raw !== undefined) { // Fork add-on(host-releases)
+          let parsed: unknown; // Fork add-on(host-releases)
+          try { // Fork add-on(host-releases)
+            parsed = JSON.parse(raw); // Fork add-on(host-releases)
+          } catch { // Fork add-on(host-releases)
+            parsed = undefined; // Fork add-on(host-releases)
+          } // Fork add-on(host-releases)
+          if ( // Fork add-on(host-releases)
+            typeof parsed === "object" && // Fork add-on(host-releases)
+            parsed !== null && // Fork add-on(host-releases)
+            (parsed as { version?: unknown }).version === version && // Fork add-on(host-releases)
+            Array.isArray((parsed as { exits?: unknown }).exits) // Fork add-on(host-releases)
+          ) { // Fork add-on(host-releases)
+            this.#recentUnexpectedExits = (parsed as { exits: unknown[] }).exits.filter( // Fork add-on(host-releases)
+              (ts): ts is number => typeof ts === "number" && Number.isFinite(ts) && ts >= cutoff, // Fork add-on(host-releases)
+            ); // Fork add-on(host-releases)
+          } // Fork add-on(host-releases)
+        } // Fork add-on(host-releases)
+      } else { // Fork add-on(host-releases)
+        this.#recentUnexpectedExits = this.#recentUnexpectedExits.filter((ts) => ts >= cutoff); // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+      this.#recentUnexpectedExits.push(now); // Fork add-on(host-releases)
+      await NodeFSP.mkdir(bundleDir, { recursive: true, mode: 0o700 }); // Fork add-on(host-releases)
+      const windowTmp = `${windowFile}.${process.pid}.${NodeCrypto.randomBytes(2).toString("hex")}.tmp`; // Fork add-on(host-releases)
+      await NodeFSP.writeFile( // Fork add-on(host-releases)
+        windowTmp, // Fork add-on(host-releases)
+        JSON.stringify({ version, exits: this.#recentUnexpectedExits }), // Fork add-on(host-releases)
+        { flag: "wx", mode: 0o600, flush: true }, // Fork add-on(host-releases)
+      ); // Fork add-on(host-releases)
+      await NodeFSP.rename(windowTmp, windowFile).catch(() => // Fork add-on(host-releases)
+        NodeFSP.rm(windowTmp, { force: true }).catch(() => undefined), // Fork add-on(host-releases)
+      ); // Fork add-on(host-releases)
+      if (this.#recentUnexpectedExits.length < CRASH_LOOP_THRESHOLD) return; // Fork add-on(host-releases)
+      const dbPath = NodePath.join(this.#baseDir, "userdata", "statev2.sqlite"); // Fork add-on(host-releases)
+      const bundlePath = await writeCrashLoopBundle({ // Fork add-on(host-releases)
+        baseDir: this.#baseDir, // Fork add-on(host-releases)
+        version, // Fork add-on(host-releases)
+        exitCode, // Fork add-on(host-releases)
+        signal, // Fork add-on(host-releases)
+        restartCountIn60s: this.#recentUnexpectedExits.length, // Fork add-on(host-releases)
+        dbPath, // Fork add-on(host-releases)
+        now, // Fork add-on(host-releases)
+        ...(this.#logPath === undefined ? {} : { logPath: this.#logPath }), // Fork add-on(host-releases)
+      }); // Fork add-on(host-releases)
+      this.#log( // Fork add-on(host-releases)
+        `[service-launcher] Captured crash-loop bundle (${this.#recentUnexpectedExits.length} exits in 60s): ${bundlePath}\n`, // Fork add-on(host-releases)
+      ); // Fork add-on(host-releases)
+    } catch { // Fork add-on(host-releases)
+      // Best-effort diagnostics: never mask the child exit failure. // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
+  } // Fork add-on(host-releases)
 
   // Stay idle until the lock frees to avoid supervisor restart loops. A pending update resumes its
   // trial, since the other owner may have migrated the database past fromVersion. Exit 78 comes
@@ -2350,6 +2716,7 @@ export class Launcher {
       update: outcome,
     };
     await this.#selectState(next);
+    this.#zeroMigrationUpdateIds.delete(pending.id); // Fork add-on(host-releases)
     await this.#retainDatabaseBackup(pending.id, reason);
     try {
       await this.#startChild(next.activeVersion, "active", outcome);
@@ -2389,6 +2756,25 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     const environment = await readServiceEnvironment(baseDir, managerEnvironment);
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
+    const initialContents = await readStateContents(statePath); // Fork add-on(host-releases)
+    if (initialContents === undefined || !serviceStateHasPendingUpdate(initialContents)) { // Fork add-on(host-releases)
+      const startupAbort = new AbortController(); // Fork add-on(host-releases)
+      const onStartupSignal = () => startupAbort.abort(); // Fork add-on(host-releases)
+      process.once("SIGTERM", onStartupSignal); // Fork add-on(host-releases)
+      process.once("SIGINT", onStartupSignal); // Fork add-on(host-releases)
+      try { // Fork add-on(host-releases)
+        await waitForUpdateInProgress(baseDir, startupAbort.signal, (line) => { // Fork add-on(host-releases)
+          try { // Fork add-on(host-releases)
+            if (output === undefined) process.stderr.write(line); // Fork add-on(host-releases)
+            else NodeFS.writeSync(output, line); // Fork add-on(host-releases)
+          } catch {} // Fork add-on(host-releases)
+        }); // Fork add-on(host-releases)
+      } finally { // Fork add-on(host-releases)
+        process.off("SIGTERM", onStartupSignal); // Fork add-on(host-releases)
+        process.off("SIGINT", onStartupSignal); // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+      if (startupAbort.signal.aborted) return; // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
     const contents =
       (await readStateContents(statePath)) ??
       (await recoverServiceState(baseDir, statePath, serviceUnit));
@@ -2412,6 +2798,7 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
       environment,
       ...(serviceUnit === undefined ? {} : { serviceUnit }),
       ...(output === undefined ? {} : { output }),
+      ...(logPath === undefined ? {} : { logPath }), // Fork add-on(host-releases)
       ...(windows ? { lockPath: serviceLauncherLockPath(baseDir) } : {}),
     });
     // Ending a scheduled task kills its console host without a signal; the console read fails instead.

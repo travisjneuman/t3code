@@ -1,0 +1,1784 @@
+// Fork add-on: Post-Monty fleet health gate (`doctor --post-monty`) and unified resumable
+// Full Monty orchestration (`full-monty`).
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers, t3code/no-global-process-runtime -- tjn-hosts runs as plain Node without an Effect runtime.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  powershellArgs,
+  psQuote,
+  record,
+  Refusal,
+  run,
+  shellQuote,
+  sshControlMasterArgs,
+  type Host,
+  type HostConfig,
+} from "./remote.ts";
+
+export type GateStatus = "PASS" | "WARN" | "FAIL";
+
+export interface MigrationHead {
+  readonly id: number;
+  readonly name: string;
+}
+
+export interface HostLiveProbe {
+  readonly name: string;
+  readonly os: string;
+  readonly local: boolean;
+  readonly reachable: boolean;
+  readonly error: string | null;
+  readonly activeVersion: string | null;
+  readonly forkCommit: string | null;
+  readonly pid: number | null;
+  readonly pidAlive: boolean;
+  readonly postSoakPid: number | null;
+  readonly postSoakPidAlive: boolean | null;
+  readonly soakStatus: "pass" | "fail" | "skipped" | "unavailable";
+  readonly httpHealth: {
+    readonly ok: boolean;
+    readonly port: number;
+    readonly statusCode: number | null;
+    readonly error: string | null;
+  };
+  readonly database: {
+    readonly exists: boolean;
+    readonly upstream: MigrationHead | null;
+    readonly fork: MigrationHead | null;
+    readonly error: string | null;
+  };
+  readonly crashBundleCount: number;
+  readonly maintenanceLockPath: string | null;
+}
+
+export interface ServicesParityReport {
+  readonly status: GateStatus;
+  readonly resultFilePresent: boolean;
+  readonly finishedAt: string | null;
+  readonly ageHours: number | null;
+  readonly hermesState: string | null;
+  readonly hermesVersion: string | null;
+  readonly failedServices: readonly string[];
+  readonly heldServices: readonly string[];
+  readonly cliParity: ReadonlyArray<{
+    readonly tool: string;
+    readonly status: string;
+    readonly version: string | null;
+    readonly versions: Record<string, string>;
+  }>;
+  readonly shadowedPaths: ReadonlyArray<{
+    readonly host: string;
+    readonly tool: string;
+    readonly paths: readonly string[];
+  }>;
+  readonly summary: string;
+}
+
+export interface OwnerCoreEntry {
+  readonly label: string;
+  readonly path: string;
+  readonly exists: boolean;
+  readonly hasMarkers: boolean;
+  readonly sha256Short: string | null;
+  readonly matchesCanonical: boolean | null;
+}
+
+export interface OwnerCoreParityReport {
+  readonly status: GateStatus;
+  readonly canonicalPath: string;
+  readonly canonicalExists: boolean;
+  readonly canonicalSha256Short: string | null;
+  readonly targets: readonly OwnerCoreEntry[];
+  readonly summary: string;
+}
+
+export interface ServeMaintenanceReport {
+  readonly status: GateStatus;
+  readonly active: boolean;
+  readonly code: "SERVE_MAINTENANCE_ACTIVE" | "CLEAR";
+  readonly inWeeklyWindow: boolean;
+  readonly easternTimeLabel: string;
+  readonly lockHost: string | null;
+  readonly lockPath: string | null;
+  readonly summary: string;
+}
+
+export interface ProviderAuthExpiryItem {
+  readonly provider: string;
+  readonly instanceId: string;
+  readonly authStatus: string;
+  readonly loginExpiresAt: string | null;
+  readonly remainingDays: number | null;
+  readonly state: "ok" | "near-expiry" | "expired" | "unauthenticated";
+}
+
+export interface AddonsAndAuthReport {
+  readonly status: GateStatus;
+  readonly addonsStatus: GateStatus;
+  readonly addonsCount: number;
+  readonly extensionPointsCount: number;
+  readonly checkedPaths: number;
+  readonly missingPaths: readonly string[];
+  readonly addonsError: string | null;
+  readonly authStatus: GateStatus;
+  readonly providersChecked: number;
+  readonly authWarnings: readonly ProviderAuthExpiryItem[];
+  readonly summary: string;
+}
+
+export interface PostMontyGateRow {
+  readonly gate: string;
+  readonly status: GateStatus;
+  readonly detail: string;
+}
+
+export interface PostMontyReport {
+  readonly timestamp: string;
+  readonly soakSeconds: number;
+  readonly overallStatus: GateStatus;
+  readonly hosts: readonly HostLiveProbe[];
+  readonly servicesParity: ServicesParityReport;
+  readonly ownerCoreParity: OwnerCoreParityReport;
+  readonly serveMaintenance: ServeMaintenanceReport;
+  readonly addonsAndAuth: AddonsAndAuthReport;
+  readonly matrix: readonly PostMontyGateRow[];
+}
+
+export interface PostMontyOptions {
+  readonly repoRoot: string;
+  readonly servicesResultFile: string;
+  readonly soakSeconds?: number | undefined;
+  readonly json?: boolean | undefined;
+  readonly selectedHosts?: readonly string[] | undefined;
+  readonly includeLocal?: boolean | undefined;
+  readonly writeOut?: ((line: string) => void) | undefined;
+}
+
+export type FullMontyStageName = "preflight" | "build-fleet" | "verify-post-monty" | "receipt";
+export type FullMontyStageStatus = "pending" | "running" | "done" | "skipped" | "failed";
+
+export interface FullMontyStageState {
+  status: FullMontyStageStatus;
+  startedAt: string | null;
+  finishedAt: string | null;
+  durationMs: number | null;
+  detail: string | null;
+}
+
+export interface FullMontyState {
+  schemaVersion: 1;
+  headSha: string;
+  startedAt: string;
+  updatedAt: string;
+  finishedAt: string | null;
+  status: "running" | "succeeded" | "failed";
+  options: {
+    skipServices: boolean;
+    soakSeconds: number;
+    writeReceipt: boolean;
+    summary: string | null;
+  };
+  stages: Record<FullMontyStageName, FullMontyStageState>;
+}
+
+export interface FullMontyCliOptions {
+  readonly repoRoot: string;
+  readonly servicesResultFile: string;
+  readonly stateFile?: string | undefined;
+  readonly dryRun: boolean;
+  readonly resume: boolean;
+  readonly skipServices: boolean;
+  readonly soakSeconds: number;
+  readonly writeReceipt: boolean;
+  readonly summary?: string | undefined;
+  readonly writeOut?: ((line: string) => void) | undefined;
+  readonly runBuildLocal: (headSha: string) => Promise<void>;
+  readonly runServicesUpdate: () => Promise<number>;
+  readonly runReceipt: (options: { summary?: string | undefined; write: boolean }) => Promise<void>;
+}
+
+export const FULL_MONTY_STATE_FILE = NodePath.join(
+  NodeOS.homedir(),
+  "Library",
+  "Application Support",
+  "t3code-fork",
+  "full-monty-state.json",
+);
+
+const FULL_MONTY_STAGES: readonly FullMontyStageName[] = [
+  "preflight",
+  "build-fleet",
+  "verify-post-monty",
+  "receipt",
+];
+const OWNER_CORE_START = "<!-- owner-core:start -->";
+const OWNER_CORE_END = "<!-- owner-core:end -->";
+const SERVICES_FRESHNESS_WARN_HOURS = 24;
+const PROVIDER_EXPIRY_WARN_DAYS = 7;
+const DEFAULT_T3_PORT = 3773;
+const HTTP_HEALTH_TIMEOUT_MS = 2500;
+const DAY_MS = 86_400_000;
+
+function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
+  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
+  const argv = [...host.node, "--input-type=module-typescript", "-", payload];
+  let command: string;
+  if (host.os === "win32") {
+    const env = Object.entries(host.env)
+      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
+      .join("\n");
+    const script = `${env}\n& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
+    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
+  } else {
+    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
+    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
+    if (host.loginShell) {
+      command = `bash -lc ${shellQuote(command)}`;
+    }
+  }
+  return [
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+    ...sshControlMasterArgs(),
+    host.ssh,
+    command,
+  ];
+}
+
+// Read-only probe executed over SSH on each remote host. Never reads tokens or secret files.
+const REMOTE_POST_MONTY_PROBE_SOURCE = `
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+function isPidAlive(pid) {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && error.code === "EPERM");
+  }
+}
+
+function readRuntimeInfo(t3Home) {
+  let activeVersion = null;
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "runtime", "service-state.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.activeVersion === "string") activeVersion = parsed.activeVersion;
+  } catch {}
+
+  let forkCommit = null;
+  if (activeVersion) {
+    try {
+      const sha = NodeFS.readFileSync(
+        NodePath.join(t3Home, "runtime", "versions", activeVersion, ".fork-source-sha"),
+        "utf8",
+      ).trim();
+      if (/^[a-f0-9]{40}$/.test(sha)) forkCommit = sha.slice(0, 12);
+    } catch {}
+    if (!forkCommit) {
+      const plus = activeVersion.indexOf("+");
+      if (plus !== -1) forkCommit = activeVersion.slice(plus + 1, plus + 13);
+    }
+  }
+
+  let pid = null;
+  let port = 3773;
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "server-runtime.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.pid === "number" && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
+      pid = parsed.pid;
+    }
+    if (typeof parsed?.port === "number" && Number.isSafeInteger(parsed.port) && parsed.port > 0) {
+      port = parsed.port;
+    }
+    if (!activeVersion && typeof parsed?.serverVersion === "string") {
+      activeVersion =
+        typeof parsed?.forkBuild === "string" && parsed.forkBuild
+          ? \`\${parsed.serverVersion}+\${parsed.forkBuild}\`
+          : parsed.serverVersion;
+    }
+  } catch {}
+
+  return { activeVersion, forkCommit, pid, pidAlive: isPidAlive(pid), port };
+}
+
+function checkHttpHealth(port) {
+  return new Promise((resolve) => {
+    const req = NodeHttp.request(
+      { host: "127.0.0.1", port, path: "/health", method: "GET", timeout: 2500 },
+      (res) => {
+        res.resume();
+        const statusCode = res.statusCode ?? null;
+        resolve({
+          ok: statusCode !== null && statusCode >= 200 && statusCode < 500,
+          port,
+          statusCode,
+          error: null,
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", (error) => {
+      resolve({
+        ok: false,
+        port,
+        statusCode: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    req.end();
+  });
+}
+
+async function readDatabaseMigrations(t3Home) {
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  if (!NodeFS.existsSync(dbPath)) {
+    return { exists: false, upstream: null, fork: null, error: null };
+  }
+  try {
+    const sqlite = await import("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const readHead = (table) => {
+        const exists = db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+          .get(table);
+        if (exists === undefined) return null;
+        const row = db
+          .prepare(\`SELECT migration_id AS id, name FROM \${table} ORDER BY migration_id DESC LIMIT 1\`)
+          .get();
+        return row === undefined ? null : { id: Number(row.id), name: String(row.name) };
+      };
+      return {
+        exists: true,
+        upstream: readHead("effect_sql_migrations"),
+        fork: readHead("fork_sql_migrations"),
+        error: null,
+      };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return {
+      exists: true,
+      upstream: null,
+      fork: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function countCrashBundles(t3Home) {
+  try {
+    const dir = NodePath.join(t3Home, "userdata", "crash-bundles");
+    return NodeFS.readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith(".")).length;
+  } catch {
+    return 0;
+  }
+}
+
+function findMaintenanceLock(t3Home, checkMaintenanceLock) {
+  if (!checkMaintenanceLock) return null;
+  const home = NodeOS.homedir();
+  const candidates = [
+    NodePath.join(t3Home, "maintenance.lock"),
+    NodePath.join(home, ".t3", "maintenance.lock"),
+    NodePath.join(home, "maintenance.lock"),
+    "/var/lock/maintenance.lock",
+    "/tmp/maintenance.lock",
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (NodeFS.existsSync(candidate)) return candidate;
+    } catch {}
+  }
+  return null;
+}
+
+try {
+  const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
+  if (payload.pidOnly) {
+    const info = readRuntimeInfo(payload.t3Home);
+    console.log(JSON.stringify({ pid: info.pid, pidAlive: info.pidAlive }));
+  } else {
+    const info = readRuntimeInfo(payload.t3Home);
+    const [httpHealth, database] = await Promise.all([
+      checkHttpHealth(info.port),
+      readDatabaseMigrations(payload.t3Home),
+    ]);
+    console.log(
+      JSON.stringify({
+        activeVersion: info.activeVersion,
+        forkCommit: info.forkCommit,
+        pid: info.pid,
+        pidAlive: info.pidAlive,
+        httpHealth,
+        database,
+        crashBundleCount: countCrashBundles(payload.t3Home),
+        maintenanceLockPath: findMaintenanceLock(payload.t3Home, Boolean(payload.checkMaintenanceLock)),
+      }),
+    );
+  }
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+}
+`;
+
+function isServeHost(name: string, host: Host): boolean {
+  return /serve/i.test(name) || /serve/i.test(host.ssh);
+}
+
+function shortError(error: unknown): string {
+  const msg = error instanceof Error ? error.message : String(error);
+  const first = msg
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  return first ?? "unknown error";
+}
+
+function isLocalPidAlive(pid: number | null): boolean {
+  if (pid === null || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function checkLocalHttpHealth(
+  port: number,
+): Promise<{ ok: boolean; port: number; statusCode: number | null; error: string | null }> {
+  return new Promise((resolve) => {
+    const req = NodeHttp.request(
+      { host: "127.0.0.1", port, path: "/health", method: "GET", timeout: HTTP_HEALTH_TIMEOUT_MS },
+      (res) => {
+        res.resume();
+        const statusCode = res.statusCode ?? null;
+        resolve({
+          ok: statusCode !== null && statusCode >= 200 && statusCode < 500,
+          port,
+          statusCode,
+          error: null,
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("timeout"));
+    });
+    req.on("error", (error) => {
+      resolve({
+        ok: false,
+        port,
+        statusCode: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    req.end();
+  });
+}
+
+async function readLocalDatabaseMigrations(t3Home: string): Promise<HostLiveProbe["database"]> {
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  if (!NodeFS.existsSync(dbPath)) {
+    return { exists: false, upstream: null, fork: null, error: null };
+  }
+  try {
+    const sqlite = await import("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const readHead = (table: string): MigrationHead | null => {
+        const exists = db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+          .get(table);
+        if (exists === undefined) return null;
+        const row = db
+          .prepare(`SELECT migration_id AS id, name FROM ${table} ORDER BY migration_id DESC LIMIT 1`)
+          .get() as { id?: unknown; name?: unknown } | undefined;
+        return row === undefined ? null : { id: Number(row.id), name: String(row.name) };
+      };
+      return {
+        exists: true,
+        upstream: readHead("effect_sql_migrations"),
+        fork: readHead("fork_sql_migrations"),
+        error: null,
+      };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    return {
+      exists: true,
+      upstream: null,
+      fork: null,
+      error: shortError(error),
+    };
+  }
+}
+
+function readLocalRuntimeSnapshot(t3Home: string): {
+  activeVersion: string | null;
+  forkCommit: string | null;
+  pid: number | null;
+  pidAlive: boolean;
+  port: number;
+  crashBundleCount: number;
+} {
+  let activeVersion: string | null = null;
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "runtime", "service-state.json"), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (record(parsed) && typeof parsed.activeVersion === "string") {
+      activeVersion = parsed.activeVersion;
+    }
+  } catch {
+    // Mac desktop app may run without a boot-service state file.
+  }
+
+  let pid: number | null = null;
+  let port = DEFAULT_T3_PORT;
+  let forkCommit: string | null = null;
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "server-runtime.json"), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (record(parsed)) {
+      if (typeof parsed.pid === "number" && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
+        pid = parsed.pid;
+      }
+      if (typeof parsed.port === "number" && Number.isSafeInteger(parsed.port) && parsed.port > 0) {
+        port = parsed.port;
+      }
+      if (typeof parsed.forkBuild === "string" && parsed.forkBuild.trim() !== "") {
+        forkCommit = parsed.forkBuild.trim().slice(0, 12);
+      }
+      if (activeVersion === null && typeof parsed.serverVersion === "string") {
+        activeVersion =
+          forkCommit !== null ? `${parsed.serverVersion}+${forkCommit}` : parsed.serverVersion;
+      }
+    }
+  } catch {
+    // No active server-runtime.json.
+  }
+
+  if (forkCommit === null && activeVersion !== null) {
+    const plus = activeVersion.indexOf("+");
+    if (plus !== -1) forkCommit = activeVersion.slice(plus + 1, plus + 13);
+  }
+
+  let crashBundleCount = 0;
+  try {
+    const dir = NodePath.join(t3Home, "userdata", "crash-bundles");
+    crashBundleCount = NodeFS.readdirSync(dir).filter(
+      (name) => name.endsWith(".json") && !name.startsWith("."),
+    ).length;
+  } catch {
+    // No crash-bundles directory yet.
+  }
+
+  return {
+    activeVersion,
+    forkCommit,
+    pid,
+    pidAlive: isLocalPidAlive(pid),
+    port,
+    crashBundleCount,
+  };
+}
+
+async function probeLocalHost(t3Home: string): Promise<HostLiveProbe> {
+  const localName = `${NodeOS.hostname().replace(/\.local$/i, "")} (local)`;
+  const info = readLocalRuntimeSnapshot(t3Home);
+  const [httpHealth, database] = await Promise.all([
+    checkLocalHttpHealth(info.port),
+    readLocalDatabaseMigrations(t3Home),
+  ]);
+  return {
+    name: localName,
+    os: "darwin",
+    local: true,
+    reachable: true,
+    error: null,
+    activeVersion: info.activeVersion,
+    forkCommit: info.forkCommit,
+    pid: info.pid,
+    pidAlive: info.pidAlive,
+    postSoakPid: null,
+    postSoakPidAlive: null,
+    soakStatus: "skipped",
+    httpHealth,
+    database,
+    crashBundleCount: info.crashBundleCount,
+    maintenanceLockPath: null,
+  };
+}
+
+async function probeRemoteHost(name: string, host: Host): Promise<HostLiveProbe> {
+  try {
+    const output = await run(
+      "ssh",
+      remoteNodeArgs(host, {
+        t3Home: host.t3Home,
+        pidOnly: false,
+        checkMaintenanceLock: isServeHost(name, host),
+      }),
+      { input: REMOTE_POST_MONTY_PROBE_SOURCE },
+    );
+    const parsed: unknown = JSON.parse(output);
+    if (!record(parsed) || !record(parsed.httpHealth) || !record(parsed.database)) {
+      throw new Error("Invalid post-monty probe payload.");
+    }
+    const db = parsed.database;
+    const http = parsed.httpHealth;
+    const parseHead = (val: unknown): MigrationHead | null =>
+      record(val) && typeof val.id === "number" && typeof val.name === "string"
+        ? { id: val.id, name: val.name }
+        : null;
+    return {
+      name,
+      os: host.os,
+      local: false,
+      reachable: true,
+      error: null,
+      activeVersion: typeof parsed.activeVersion === "string" ? parsed.activeVersion : null,
+      forkCommit: typeof parsed.forkCommit === "string" ? parsed.forkCommit : null,
+      pid: typeof parsed.pid === "number" ? parsed.pid : null,
+      pidAlive: parsed.pidAlive === true,
+      postSoakPid: null,
+      postSoakPidAlive: null,
+      soakStatus: "skipped",
+      httpHealth: {
+        ok: http.ok === true,
+        port: typeof http.port === "number" ? http.port : DEFAULT_T3_PORT,
+        statusCode: typeof http.statusCode === "number" ? http.statusCode : null,
+        error: typeof http.error === "string" ? http.error : null,
+      },
+      database: {
+        exists: db.exists === true,
+        upstream: parseHead(db.upstream),
+        fork: parseHead(db.fork),
+        error: typeof db.error === "string" ? db.error : null,
+      },
+      crashBundleCount: typeof parsed.crashBundleCount === "number" ? parsed.crashBundleCount : 0,
+      maintenanceLockPath:
+        typeof parsed.maintenanceLockPath === "string" ? parsed.maintenanceLockPath : null,
+    };
+  } catch (error) {
+    return {
+      name,
+      os: host.os,
+      local: false,
+      reachable: false,
+      error: shortError(error),
+      activeVersion: null,
+      forkCommit: null,
+      pid: null,
+      pidAlive: false,
+      postSoakPid: null,
+      postSoakPidAlive: null,
+      soakStatus: "unavailable",
+      httpHealth: { ok: false, port: DEFAULT_T3_PORT, statusCode: null, error: "unreachable" },
+      database: { exists: false, upstream: null, fork: null, error: null },
+      crashBundleCount: 0,
+      maintenanceLockPath: null,
+    };
+  }
+}
+
+async function probeRemotePidOnly(
+  host: Host,
+): Promise<{ pid: number | null; pidAlive: boolean } | null> {
+  try {
+    const output = await run(
+      "ssh",
+      remoteNodeArgs(host, { t3Home: host.t3Home, pidOnly: true }),
+      { input: REMOTE_POST_MONTY_PROBE_SOURCE },
+    );
+    const parsed: unknown = JSON.parse(output);
+    if (!record(parsed)) return null;
+    return {
+      pid: typeof parsed.pid === "number" ? parsed.pid : null,
+      pidAlive: parsed.pidAlive === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function isInServeWeeklyMaintenanceWindow(now: Date = new Date()): {
+  inWindow: boolean;
+  easternTimeLabel: string;
+} {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const weekday = parts.find((p) => p.type === "weekday")?.value ?? "";
+  const rawHour = Number.parseInt(parts.find((p) => p.type === "hour")?.value ?? "0", 10);
+  const hour = rawHour === 24 ? 0 : rawHour;
+  const minute = Number.parseInt(parts.find((p) => p.type === "minute")?.value ?? "0", 10);
+  const mins = hour * 60 + minute;
+  const inWindow =
+    (weekday === "Thu" && mins >= 22 * 60 + 45) || (weekday === "Fri" && mins <= 1 * 60 + 30);
+  const easternTimeLabel = `${weekday} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")} ET`;
+  return { inWindow, easternTimeLabel };
+}
+
+export async function checkServeMaintenance(
+  cfg: HostConfig,
+  preProbedHosts?: readonly HostLiveProbe[],
+  now: Date = new Date(),
+): Promise<ServeMaintenanceReport> {
+  const { inWindow, easternTimeLabel } = isInServeWeeklyMaintenanceWindow(now);
+  let lockHost: string | null = null;
+  let lockPath: string | null = null;
+
+  if (preProbedHosts !== undefined) {
+    for (const host of preProbedHosts) {
+      if (host.maintenanceLockPath !== null) {
+        lockHost = host.name;
+        lockPath = host.maintenanceLockPath;
+        break;
+      }
+    }
+  } else {
+    for (const [name, host] of Object.entries(cfg.hosts)) {
+      if (!isServeHost(name, host)) continue;
+      const probe = await probeRemoteHost(name, host);
+      if (probe.maintenanceLockPath !== null) {
+        lockHost = name;
+        lockPath = probe.maintenanceLockPath;
+        break;
+      }
+    }
+  }
+
+  const active = inWindow || lockPath !== null;
+  const reasons: string[] = [];
+  if (inWindow) reasons.push(`inside weekly Thu 22:45-01:30 ET window (${easternTimeLabel})`);
+  if (lockPath !== null) reasons.push(`maintenance.lock present on ${lockHost} (${lockPath})`);
+
+  return {
+    status: active ? "WARN" : "PASS",
+    active,
+    code: active ? "SERVE_MAINTENANCE_ACTIVE" : "CLEAR",
+    inWeeklyWindow: inWindow,
+    easternTimeLabel,
+    lockHost,
+    lockPath,
+    summary: active
+      ? `SERVE_MAINTENANCE_ACTIVE: ${reasons.join("; ")}`
+      : `clear (${easternTimeLabel}; no maintenance.lock)`,
+  };
+}
+
+async function checkServicesAndCliParity(
+  servicesResultFile: string,
+  now: Date,
+): Promise<ServicesParityReport> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await NodeFSP.readFile(servicesResultFile, "utf8"));
+  } catch {
+    return {
+      status: "WARN",
+      resultFilePresent: false,
+      finishedAt: null,
+      ageHours: null,
+      hermesState: null,
+      hermesVersion: null,
+      failedServices: [],
+      heldServices: [],
+      cliParity: [],
+      shadowedPaths: [],
+      summary: "host-services-result.json absent (run `services-update` to record parity)",
+    };
+  }
+  if (!record(parsed)) {
+    return {
+      status: "FAIL",
+      resultFilePresent: true,
+      finishedAt: null,
+      ageHours: null,
+      hermesState: null,
+      hermesVersion: null,
+      failedServices: [],
+      heldServices: [],
+      cliParity: [],
+      shadowedPaths: [],
+      summary: "host-services-result.json is malformed",
+    };
+  }
+
+  const finishedAt = typeof parsed.finishedAt === "string" ? parsed.finishedAt : null;
+  const finishedMs = finishedAt !== null ? Date.parse(finishedAt) : Number.NaN;
+  const ageHours = Number.isFinite(finishedMs)
+    ? Math.max(0, (now.getTime() - finishedMs) / 3_600_000)
+    : null;
+
+  const failedServices: string[] = [];
+  const heldServices: string[] = [];
+  let hermesState: string | null = null;
+  let hermesVersion: string | null = null;
+
+  const serviceItems = Array.isArray(parsed.services) ? parsed.services : [];
+  for (const item of serviceItems) {
+    if (!record(item) || typeof item.name !== "string" || typeof item.state !== "string") continue;
+    if (item.state === "failed") failedServices.push(item.name);
+    if (item.state === "held") heldServices.push(item.name);
+    if (/hermes/i.test(item.name)) {
+      hermesState = item.state;
+      hermesVersion =
+        typeof item.to === "string" && item.to
+          ? item.to
+          : typeof item.from === "string" && item.from
+            ? item.from
+            : null;
+    }
+  }
+
+  const cliParity: Array<{
+    tool: string;
+    status: string;
+    version: string | null;
+    versions: Record<string, string>;
+  }> = [];
+  const driftedTools: string[] = [];
+  const parityItems = Array.isArray(parsed.parity) ? parsed.parity : [];
+  for (const item of parityItems) {
+    if (!record(item) || typeof item.tool !== "string" || typeof item.status !== "string") continue;
+    const versions: Record<string, string> = {};
+    if (record(item.versions)) {
+      for (const [h, v] of Object.entries(item.versions)) {
+        if (typeof v === "string") versions[h] = v;
+      }
+    }
+    const ver = typeof item.version === "string" ? item.version : null;
+    cliParity.push({ tool: item.tool, status: item.status, version: ver, versions });
+    if (item.status !== "ok") driftedTools.push(item.tool);
+  }
+
+  const shadowedPaths: Array<{ host: string; tool: string; paths: string[] }> = [];
+  const cliHostItems = Array.isArray(parsed.clis) ? parsed.clis : [];
+  for (const hostItem of cliHostItems) {
+    if (!record(hostItem) || typeof hostItem.host !== "string" || !Array.isArray(hostItem.tools)) {
+      continue;
+    }
+    for (const toolItem of hostItem.tools) {
+      if (
+        record(toolItem) &&
+        typeof toolItem.tool === "string" &&
+        Array.isArray(toolItem.shadowedPaths) &&
+        toolItem.shadowedPaths.length > 0
+      ) {
+        shadowedPaths.push({
+          host: hostItem.host,
+          tool: toolItem.tool,
+          paths: toolItem.shadowedPaths.map((p) => String(p)),
+        });
+      }
+    }
+  }
+
+  let status: GateStatus = "PASS";
+  if (failedServices.length > 0) {
+    status = "FAIL";
+  } else if (
+    heldServices.length > 0 ||
+    driftedTools.length > 0 ||
+    shadowedPaths.length > 0 ||
+    ageHours === null ||
+    ageHours > SERVICES_FRESHNESS_WARN_HOURS
+  ) {
+    status = "WARN";
+  }
+
+  const parts: string[] = [];
+  parts.push(ageHours !== null ? `age ${ageHours.toFixed(1)}h` : "age unknown");
+  parts.push(
+    hermesState !== null
+      ? `Hermes ${hermesState}${hermesVersion ? ` (${hermesVersion})` : ""}`
+      : "Hermes absent",
+  );
+  if (failedServices.length > 0) parts.push(`failed=[${failedServices.join(",")}]`);
+  if (heldServices.length > 0) parts.push(`held=[${heldServices.join(",")}]`);
+  if (cliParity.length > 0) {
+    parts.push(
+      driftedTools.length === 0
+        ? `CLI parity ok (${cliParity.map((c) => `${c.tool}=${c.version ?? "?"}`).join(", ")})`
+        : `CLI DRIFT (${driftedTools.join(",")})`,
+    );
+  }
+  if (shadowedPaths.length > 0) {
+    parts.push(`${shadowedPaths.length} shadowed PATH warning${shadowedPaths.length === 1 ? "" : "s"}`);
+  }
+
+  return {
+    status,
+    resultFilePresent: true,
+    finishedAt,
+    ageHours: ageHours !== null ? Number(ageHours.toFixed(2)) : null,
+    hermesState,
+    hermesVersion,
+    failedServices,
+    heldServices,
+    cliParity,
+    shadowedPaths,
+    summary: parts.join("; "),
+  };
+}
+
+function hashOwnerCoreBlock(markdown: string): { hasMarkers: boolean; sha256Short: string | null } {
+  const normalized = markdown.replace(/\r\n/g, "\n");
+  const startIdx = normalized.indexOf(OWNER_CORE_START);
+  if (startIdx === -1) return { hasMarkers: false, sha256Short: null };
+  const endIdx = normalized.indexOf(OWNER_CORE_END, startIdx + OWNER_CORE_START.length);
+  if (endIdx === -1) return { hasMarkers: false, sha256Short: null };
+  const block = normalized.slice(startIdx, endIdx + OWNER_CORE_END.length).trim();
+  const sha = NodeCrypto.createHash("sha256").update(block, "utf8").digest("hex").slice(0, 12);
+  return { hasMarkers: true, sha256Short: sha };
+}
+
+async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityReport> {
+  const home = NodeOS.homedir();
+  const canonicalPath = NodePath.resolve(
+    repoRoot,
+    "..",
+    "_meta.notes",
+    "Projects",
+    "Agent Operating Layer",
+    "Owner Core Rules.md",
+  );
+  let canonicalExists = false;
+  let canonicalSha: string | null = null;
+  try {
+    const raw = await NodeFSP.readFile(canonicalPath, "utf8");
+    canonicalExists = true;
+    canonicalSha = hashOwnerCoreBlock(raw).sha256Short;
+  } catch {
+    // Sibling _meta.notes may be absent in standalone checkouts.
+  }
+
+  const targetDefs = [
+    { label: "gemini", path: NodePath.join(home, ".gemini", "GEMINI.md") },
+    { label: "claude", path: NodePath.join(home, ".claude", "CLAUDE.md") },
+    { label: "codex", path: NodePath.join(home, ".codex", "AGENTS.md") },
+  ];
+
+  const targets: OwnerCoreEntry[] = [];
+  for (const def of targetDefs) {
+    try {
+      const raw = await NodeFSP.readFile(def.path, "utf8");
+      const hashed = hashOwnerCoreBlock(raw);
+      const matchesCanonical =
+        canonicalSha !== null && hashed.sha256Short !== null
+          ? hashed.sha256Short === canonicalSha
+          : null;
+      targets.push({
+        label: def.label,
+        path: def.path,
+        exists: true,
+        hasMarkers: hashed.hasMarkers,
+        sha256Short: hashed.sha256Short,
+        matchesCanonical,
+      });
+    } catch {
+      targets.push({
+        label: def.label,
+        path: def.path,
+        exists: false,
+        hasMarkers: false,
+        sha256Short: null,
+        matchesCanonical: null,
+      });
+    }
+  }
+
+  const present = targets.filter((t) => t.exists);
+  const drifted: string[] = [];
+  const missingMarkers: string[] = [];
+  const baselineSha = canonicalSha ?? present.find((t) => t.sha256Short !== null)?.sha256Short ?? null;
+
+  for (const entry of present) {
+    if (!entry.hasMarkers) {
+      missingMarkers.push(entry.label);
+    } else if (baselineSha !== null && entry.sha256Short !== baselineSha) {
+      drifted.push(`${entry.label}=${entry.sha256Short}`);
+    }
+  }
+
+  let status: GateStatus = "PASS";
+  if (drifted.length > 0 || missingMarkers.length > 0 || present.length === 0) {
+    status = "WARN";
+  }
+
+  const parts: string[] = [];
+  parts.push(
+    canonicalSha !== null ? `canonical=${canonicalSha}` : "canonical=absent",
+  );
+  parts.push(
+    ...targets.map((t) =>
+      !t.exists
+        ? `${t.label}=absent`
+        : !t.hasMarkers
+          ? `${t.label}=NO_MARKERS`
+          : `${t.label}=${t.sha256Short}${baselineSha && t.sha256Short !== baselineSha ? "(DRIFT)" : ""}`,
+    ),
+  );
+
+  return {
+    status,
+    canonicalPath,
+    canonicalExists,
+    canonicalSha256Short: canonicalSha,
+    targets,
+    summary: parts.join(", "),
+  };
+}
+
+async function checkAddonsAndProviderAuth(
+  repoRoot: string,
+  t3Home: string,
+  now: Date,
+): Promise<AddonsAndAuthReport> {
+  // 1. Read-only structural verification of fork/addons.json
+  const addonsPath = NodePath.join(repoRoot, "fork", "addons.json");
+  let addonsStatus: GateStatus = "PASS";
+  let addonsCount = 0;
+  let extensionPointsCount = 0;
+  let checkedPaths = 0;
+  const missingPaths: string[] = [];
+  let addonsError: string | null = null;
+
+  try {
+    const parsed: unknown = JSON.parse(await NodeFSP.readFile(addonsPath, "utf8"));
+    if (!record(parsed) || !Array.isArray(parsed.addons) || !Array.isArray(parsed.extensionPoints)) {
+      throw new Error("fork/addons.json missing addons or extensionPoints arrays.");
+    }
+    addonsCount = parsed.addons.length;
+    extensionPointsCount = parsed.extensionPoints.length;
+
+    const toVerify = new Set<string>();
+    for (const ep of parsed.extensionPoints) {
+      if (!record(ep)) continue;
+      if (typeof ep.registry === "string") toVerify.add(ep.registry);
+      if (Array.isArray(ep.hookedFrom)) {
+        for (const hooked of ep.hookedFrom) {
+          if (typeof hooked === "string") toVerify.add(hooked);
+        }
+      }
+    }
+    for (const addon of parsed.addons) {
+      if (!record(addon)) continue;
+      if (Array.isArray(addon.files)) {
+        for (const file of addon.files) {
+          if (typeof file === "string") toVerify.add(file);
+        }
+      }
+      if (Array.isArray(addon.hooks)) {
+        for (const hook of addon.hooks) {
+          if (typeof hook === "string") toVerify.add(hook);
+        }
+      }
+    }
+
+    const sortedPaths = [...toVerify].sort();
+    checkedPaths = sortedPaths.length;
+    await Promise.all(
+      sortedPaths.map(async (relPath) => {
+        try {
+          await NodeFSP.access(NodePath.join(repoRoot, relPath));
+        } catch {
+          missingPaths.push(relPath);
+        }
+      }),
+    );
+    missingPaths.sort();
+    if (missingPaths.length > 0) addonsStatus = "FAIL";
+  } catch (error) {
+    addonsStatus = "FAIL";
+    addonsError = shortError(error);
+  }
+
+  // 2. Non-secret provider session expiry scan from cached ServerProvider metadata only.
+  // Never reads credential/token files; extracts only auth.status and auth.loginExpiresAt.
+  const cacheDirs = [
+    NodePath.join(t3Home, "userdata", "caches"),
+    NodePath.join(t3Home, "caches"),
+  ];
+  let providersChecked = 0;
+  const authWarnings: ProviderAuthExpiryItem[] = [];
+  const seenInstances = new Set<string>();
+
+  for (const cacheDir of cacheDirs) {
+    let entries: string[];
+    try {
+      entries = await NodeFSP.readdir(cacheDir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      const fullPath = NodePath.join(cacheDir, entry);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(await NodeFSP.readFile(fullPath, "utf8"));
+      } catch {
+        continue;
+      }
+      if (
+        !record(parsed) ||
+        typeof parsed.driver !== "string" ||
+        typeof parsed.instanceId !== "string" ||
+        !record(parsed.auth) ||
+        typeof parsed.auth.status !== "string"
+      ) {
+        continue;
+      }
+      if (seenInstances.has(parsed.instanceId)) continue;
+      seenInstances.add(parsed.instanceId);
+      if (parsed.enabled === false) continue;
+
+      providersChecked += 1;
+      const providerLabel =
+        typeof parsed.displayName === "string" && parsed.displayName.trim() !== ""
+          ? `${parsed.driver}:${parsed.displayName}`
+          : parsed.driver;
+      const authStatus = parsed.auth.status;
+      const loginExpiresAt =
+        typeof parsed.auth.loginExpiresAt === "string" ? parsed.auth.loginExpiresAt : null;
+
+      if (authStatus === "unauthenticated") {
+        authWarnings.push({
+          provider: providerLabel,
+          instanceId: parsed.instanceId,
+          authStatus,
+          loginExpiresAt,
+          remainingDays: null,
+          state: "unauthenticated",
+        });
+        continue;
+      }
+
+      if (loginExpiresAt !== null) {
+        const expMs = Date.parse(loginExpiresAt);
+        if (Number.isFinite(expMs)) {
+          const remainingDays = (expMs - now.getTime()) / DAY_MS;
+          if (remainingDays <= 0) {
+            authWarnings.push({
+              provider: providerLabel,
+              instanceId: parsed.instanceId,
+              authStatus,
+              loginExpiresAt,
+              remainingDays: Number(remainingDays.toFixed(1)),
+              state: "expired",
+            });
+          } else if (remainingDays < PROVIDER_EXPIRY_WARN_DAYS) {
+            authWarnings.push({
+              provider: providerLabel,
+              instanceId: parsed.instanceId,
+              authStatus,
+              loginExpiresAt,
+              remainingDays: Number(remainingDays.toFixed(1)),
+              state: "near-expiry",
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const authStatus: GateStatus = authWarnings.length > 0 ? "WARN" : "PASS";
+  const overallStatus: GateStatus =
+    addonsStatus === "FAIL" ? "FAIL" : authStatus === "WARN" ? "WARN" : "PASS";
+
+  const addonPart =
+    addonsError !== null
+      ? `addons.json error (${addonsError})`
+      : `addons=${addonsCount}, extPts=${extensionPointsCount}, files=${checkedPaths}, missing=${missingPaths.length}`;
+  const authPart =
+    authWarnings.length === 0
+      ? `providers=${providersChecked} ok (0 expired/<7d)`
+      : `providers=${providersChecked}, warnings=${authWarnings
+          .map((w) =>
+            w.state === "near-expiry"
+              ? `${w.provider}(${w.remainingDays}d left)`
+              : `${w.provider}(${w.state})`,
+          )
+          .join(",")}`;
+
+  return {
+    status: overallStatus,
+    addonsStatus,
+    addonsCount,
+    extensionPointsCount,
+    checkedPaths,
+    missingPaths,
+    addonsError,
+    authStatus,
+    providersChecked,
+    authWarnings,
+    summary: `${addonPart}; ${authPart}`,
+  };
+}
+
+function formatMigrationHead(head: MigrationHead | null): string {
+  return head === null ? "none" : `${head.id}_${head.name}`;
+}
+
+function worstStatus(statuses: readonly GateStatus[]): GateStatus {
+  if (statuses.includes("FAIL")) return "FAIL";
+  if (statuses.includes("WARN")) return "WARN";
+  return "PASS";
+}
+
+function formatDurationMs(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms)) return "-";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = ms / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const mins = Math.floor(totalSec / 60);
+  const remSec = (totalSec % 60).toFixed(1);
+  return `${mins}m${remSec}s`;
+}
+
+export async function runPostMontyCheck(
+  cfg: HostConfig,
+  options: PostMontyOptions,
+): Promise<PostMontyReport> {
+  const out = options.writeOut ?? ((line: string) => console.log(line));
+  const soakSeconds = options.soakSeconds ?? 15;
+  const includeLocal = options.includeLocal ?? true;
+  const selectedHosts = options.selectedHosts ?? Object.keys(cfg.hosts);
+  const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
+  const now = new Date();
+
+  const [localProbe, remoteProbes, servicesParity, ownerCoreParity, addonsAndAuth] =
+    await Promise.all([
+      includeLocal ? probeLocalHost(t3Home) : Promise.resolve(null),
+      Promise.all(selectedHosts.map((name) => probeRemoteHost(name, cfg.hosts[name]!))),
+      checkServicesAndCliParity(options.servicesResultFile, now),
+      checkOwnerCoreParity(options.repoRoot),
+      checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
+    ]);
+
+  const initialHosts: HostLiveProbe[] = [
+    ...(localProbe !== null ? [localProbe] : []),
+    ...remoteProbes,
+  ];
+
+  // Boot soak: sleep once across all reachable hosts concurrently, then re-verify PIDs.
+  let finalHosts: HostLiveProbe[] = initialHosts;
+  if (soakSeconds > 0) {
+    if (!options.json) {
+      out(`[post-monty] Boot soak: waiting ${soakSeconds}s to verify zero crash-loop restarts...`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, soakSeconds * 1000));
+    finalHosts = await Promise.all(
+      initialHosts.map(async (host): Promise<HostLiveProbe> => {
+        if (!host.reachable) return host;
+        if (host.local) {
+          const after = readLocalRuntimeSnapshot(t3Home);
+          const stable =
+            host.pid !== null &&
+            after.pid !== null &&
+            host.pid === after.pid &&
+            after.pidAlive;
+          return {
+            ...host,
+            postSoakPid: after.pid,
+            postSoakPidAlive: after.pidAlive,
+            soakStatus: host.pid === null ? "unavailable" : stable ? "pass" : "fail",
+          };
+        }
+        const cfgHost = cfg.hosts[host.name]!;
+        const after = await probeRemotePidOnly(cfgHost);
+        if (after === null) {
+          return {
+            ...host,
+            postSoakPid: null,
+            postSoakPidAlive: false,
+            soakStatus: "fail",
+          };
+        }
+        const stable =
+          host.pid !== null &&
+          after.pid !== null &&
+          host.pid === after.pid &&
+          after.pidAlive;
+        return {
+          ...host,
+          postSoakPid: after.pid,
+          postSoakPidAlive: after.pidAlive,
+          soakStatus: host.pid === null ? "unavailable" : stable ? "pass" : "fail",
+        };
+      }),
+    );
+  }
+
+  const serveMaintenance = await checkServeMaintenance(cfg, finalHosts, now);
+
+  // Evaluate Fleet Live & Boot Soak gate status.
+  const unreachableHosts = finalHosts.filter((h) => !h.reachable).map((h) => h.name);
+  const crashedHosts = finalHosts
+    .filter((h) => h.reachable && (h.soakStatus === "fail" || (h.pid !== null && !h.pidAlive)))
+    .map((h) => `${h.name}(pid ${h.pid ?? "?"}->${h.postSoakPid ?? "?"})`);
+  const unhealthyHttpHosts = finalHosts
+    .filter((h) => h.reachable && !h.httpHealth.ok)
+    .map((h) => `${h.name}(:${h.httpHealth.port})`);
+  const dbErrorHosts = finalHosts
+    .filter((h) => h.reachable && h.database.error !== null)
+    .map((h) => h.name);
+  const bundleHosts = finalHosts
+    .filter((h) => h.crashBundleCount > 0)
+    .map((h) => `${h.name}=${h.crashBundleCount}`);
+
+  let fleetStatus: GateStatus = "PASS";
+  if (crashedHosts.length > 0 || dbErrorHosts.length > 0) {
+    fleetStatus = "FAIL";
+  } else if (
+    unreachableHosts.length > 0 ||
+    unhealthyHttpHosts.length > 0 ||
+    bundleHosts.length > 0
+  ) {
+    // If all remote hosts are unreachable or local is unhealthy, fail; partial offline warns unless soak failed.
+    const reachableCount = finalHosts.filter((h) => h.reachable).length;
+    fleetStatus = reachableCount === 0 ? "FAIL" : "WARN";
+  }
+
+  const fleetDetailParts: string[] = [
+    `${finalHosts.filter((h) => h.reachable).length}/${finalHosts.length} reachable`,
+    soakSeconds > 0 ? `soak ${soakSeconds}s` : "soak skipped",
+  ];
+  if (crashedHosts.length > 0) fleetDetailParts.push(`RESTARTED=[${crashedHosts.join(",")}]`);
+  if (unreachableHosts.length > 0) fleetDetailParts.push(`offline=[${unreachableHosts.join(",")}]`);
+  if (unhealthyHttpHosts.length > 0) fleetDetailParts.push(`http_err=[${unhealthyHttpHosts.join(",")}]`);
+  if (dbErrorHosts.length > 0) fleetDetailParts.push(`db_err=[${dbErrorHosts.join(",")}]`);
+  if (bundleHosts.length > 0) fleetDetailParts.push(`crash_bundles=[${bundleHosts.join(",")}]`);
+
+  const matrix: PostMontyGateRow[] = [
+    { gate: "fleet-live-soak", status: fleetStatus, detail: fleetDetailParts.join("; ") },
+    { gate: "hermes-cli-parity", status: servicesParity.status, detail: servicesParity.summary },
+    { gate: "owner-core-parity", status: ownerCoreParity.status, detail: ownerCoreParity.summary },
+    { gate: "serve-maintenance", status: serveMaintenance.status, detail: serveMaintenance.summary },
+    { gate: "addons-provider-auth", status: addonsAndAuth.status, detail: addonsAndAuth.summary },
+  ];
+
+  const overallStatus = worstStatus(matrix.map((row) => row.status));
+  const report: PostMontyReport = {
+    timestamp: now.toISOString(),
+    soakSeconds,
+    overallStatus,
+    hosts: finalHosts,
+    servicesParity,
+    ownerCoreParity,
+    serveMaintenance,
+    addonsAndAuth,
+    matrix,
+  };
+
+  if (options.json) {
+    out(JSON.stringify(report, null, 2));
+    return report;
+  }
+
+  out("");
+  out(`POST-MONTY HEALTH GATE (${report.timestamp}) | OVERALL: ${overallStatus}`);
+  out("--------------------------------------------------------------------------------");
+  out("HOST                   OS       VERSION / COMMIT           PID         HTTP    SOAK    DB (UPSTREAM / FORK)");
+  for (const h of finalHosts) {
+    if (!h.reachable) {
+      out(
+        `${h.name.padEnd(22)} ${h.os.padEnd(8)} OFFLINE / UNREACHABLE (${h.error ?? "error"})`,
+      );
+      continue;
+    }
+    const ver = h.activeVersion
+      ? h.activeVersion.length > 26
+        ? `${h.activeVersion.slice(0, 12)}..${h.activeVersion.slice(-12)}`
+        : h.activeVersion
+      : "unknown";
+    const pidText =
+      h.pid === null
+        ? "none"
+        : h.postSoakPid !== null && h.postSoakPid !== h.pid
+          ? `${h.pid}->${h.postSoakPid}`
+          : String(h.pid);
+    const httpText = h.httpHealth.ok
+      ? `${h.httpHealth.statusCode ?? "ok"}`
+      : `ERR`;
+    const soakText = h.soakStatus.toUpperCase();
+    const dbText = !h.database.exists
+      ? "absent"
+      : h.database.error !== null
+        ? `ERR(${h.database.error})`
+        : `${formatMigrationHead(h.database.upstream)} / ${formatMigrationHead(h.database.fork)}`;
+    out(
+      `${h.name.padEnd(22)} ${h.os.padEnd(8)} ${ver.padEnd(26)} ${pidText.padEnd(11)} ${httpText.padEnd(7)} ${soakText.padEnd(7)} ${dbText}`,
+    );
+  }
+  out("--------------------------------------------------------------------------------");
+  out("GATE                   STATUS  DETAIL");
+  for (const row of matrix) {
+    out(`${row.gate.padEnd(22)} ${row.status.padEnd(7)} ${row.detail}`);
+  }
+  if (addonsAndAuth.missingPaths.length > 0) {
+    out(`MISSING ADDON PATHS:   ${addonsAndAuth.missingPaths.join(", ")}`);
+  }
+  if (servicesParity.shadowedPaths.length > 0) {
+    for (const s of servicesParity.shadowedPaths) {
+      out(`SHADOWED PATH WARN:    ${s.host} ${s.tool}: ${s.paths.join(", ")}`);
+    }
+  }
+  out("--------------------------------------------------------------------------------");
+  return report;
+}
+
+function emptyStage(): FullMontyStageState {
+  return {
+    status: "pending",
+    startedAt: null,
+    finishedAt: null,
+    durationMs: null,
+    detail: null,
+  };
+}
+
+function freshFullMontyState(
+  headSha: string,
+  options: FullMontyCliOptions,
+  startedAt: string,
+): FullMontyState {
+  return {
+    schemaVersion: 1,
+    headSha,
+    startedAt,
+    updatedAt: startedAt,
+    finishedAt: null,
+    status: "running",
+    options: {
+      skipServices: options.skipServices,
+      soakSeconds: options.soakSeconds,
+      writeReceipt: options.writeReceipt,
+      summary: options.summary?.trim() || null,
+    },
+    stages: {
+      preflight: emptyStage(),
+      "build-fleet": emptyStage(),
+      "verify-post-monty": emptyStage(),
+      receipt: emptyStage(),
+    },
+  };
+}
+
+async function readFullMontyState(stateFile: string): Promise<FullMontyState | null> {
+  try {
+    const parsed: unknown = JSON.parse(await NodeFSP.readFile(stateFile, "utf8"));
+    if (
+      !record(parsed) ||
+      parsed.schemaVersion !== 1 ||
+      typeof parsed.headSha !== "string" ||
+      !record(parsed.stages) ||
+      !FULL_MONTY_STAGES.every((name) => record((parsed.stages as Record<string, unknown>)[name]))
+    ) {
+      return null;
+    }
+    return parsed as unknown as FullMontyState;
+  } catch {
+    return null;
+  }
+}
+
+async function writeFullMontyStateAtomically(
+  stateFile: string,
+  state: FullMontyState,
+): Promise<void> {
+  const dir = NodePath.dirname(stateFile);
+  await NodeFSP.mkdir(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${stateFile}.${process.pid}.${NodeCrypto.randomBytes(2).toString("hex")}.tmp`;
+  await NodeFSP.writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, {
+    flag: "wx",
+    mode: 0o600,
+    flush: true,
+  });
+  try {
+    await NodeFSP.rename(tmp, stateFile);
+  } catch (error) {
+    await NodeFSP.rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+function printFullMontyTimingTable(
+  state: FullMontyState,
+  totalDurationMs: number,
+  out: (line: string) => void,
+): void {
+  out("");
+  out(`FULL MONTY SUMMARY | HEAD ${state.headSha.slice(0, 12)} | STATUS: ${state.status.toUpperCase()}`);
+  out("--------------------------------------------------------------------------------");
+  out("STAGE                  STATUS    DURATION  DETAIL");
+  for (const stage of FULL_MONTY_STAGES) {
+    const s = state.stages[stage];
+    out(
+      `${stage.padEnd(22)} ${s.status.toUpperCase().padEnd(9)} ${formatDurationMs(s.durationMs).padEnd(9)} ${s.detail ?? ""}`,
+    );
+  }
+  out("--------------------------------------------------------------------------------");
+  out(`TOTAL                  ${state.status.toUpperCase().padEnd(9)} ${formatDurationMs(totalDurationMs)}`);
+}
+
+export async function runFullMontyCli(
+  cfg: HostConfig,
+  options: FullMontyCliOptions,
+): Promise<void> {
+  const out = options.writeOut ?? ((line: string) => console.log(line));
+  const stateFile = options.stateFile ?? FULL_MONTY_STATE_FILE;
+  const git = (...args: string[]) => run("git", args, { cwd: options.repoRoot });
+  const headSha = (await git("rev-parse", "HEAD")).trim();
+  const existing = options.resume ? await readFullMontyState(stateFile) : null;
+  const canResume = existing !== null && existing.headSha === headSha;
+
+  if (options.dryRun) {
+    const serveWindow = isInServeWeeklyMaintenanceWindow();
+    out(`FULL MONTY DRY-RUN | HEAD ${headSha} (${headSha.slice(0, 12)})`);
+    out(`State file: ${stateFile}`);
+    if (options.resume) {
+      out(
+        canResume
+          ? `Resume: matching state found for ${headSha.slice(0, 12)}; completed stages will be skipped.`
+          : `Resume: no matching state for ${headSha.slice(0, 12)}; all stages would run fresh.`,
+      );
+    }
+    if (serveWindow.inWindow) {
+      out(`Notice: SERVE_MAINTENANCE_ACTIVE (${serveWindow.easternTimeLabel})`);
+    }
+    out("--------------------------------------------------------------------------------");
+    out("STAGE                  ACTION    PLAN");
+    const planDetails: Record<FullMontyStageName, string> = {
+      preflight: "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
+      "build-fleet": options.skipServices
+        ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)`
+        : `build-local --expect-sha ${headSha} overlapped with services-update`,
+      "verify-post-monty": `doctor --post-monty --soak-seconds ${options.soakSeconds}`,
+      receipt: options.writeReceipt
+        ? `receipt --write${options.summary ? ` --summary ${JSON.stringify(options.summary)}` : ""}`
+        : "skip (--write-receipt not set)",
+    };
+    for (const stage of FULL_MONTY_STAGES) {
+      const alreadyDone = canResume && existing.stages[stage].status === "done";
+      const action = alreadyDone
+        ? "SKIP"
+        : stage === "receipt" && !options.writeReceipt
+          ? "SKIP"
+          : "RUN";
+      out(
+        `${stage.padEnd(22)} ${action.padEnd(9)} ${alreadyDone ? `already done (${existing.stages[stage].detail ?? ""})` : planDetails[stage]}`,
+      );
+    }
+    out("--------------------------------------------------------------------------------");
+    return;
+  }
+
+  const runStartMs = Date.now();
+  const nowIso = new Date(runStartMs).toISOString();
+  const state: FullMontyState = canResume
+    ? {
+        ...existing,
+        updatedAt: nowIso,
+        finishedAt: null,
+        status: "running",
+        options: {
+          skipServices: options.skipServices,
+          soakSeconds: options.soakSeconds,
+          writeReceipt: options.writeReceipt,
+          summary: options.summary?.trim() || null,
+        },
+      }
+    : freshFullMontyState(headSha, options, nowIso);
+
+  if (options.resume && !canResume) {
+    out(`[full-monty] --resume: no prior state for HEAD ${headSha.slice(0, 12)}; starting fresh.`);
+  }
+  await writeFullMontyStateAtomically(stateFile, state);
+
+  const runStage = async (
+    name: FullMontyStageName,
+    fn: () => Promise<{ status?: "done" | "skipped"; detail: string }>,
+  ): Promise<void> => {
+    if (canResume && state.stages[name].status === "done") {
+      out(`[full-monty] ${name}: skipped (already done for ${headSha.slice(0, 12)})`);
+      return;
+    }
+    const stageStartMs = Date.now();
+    state.stages[name] = {
+      status: "running",
+      startedAt: new Date(stageStartMs).toISOString(),
+      finishedAt: null,
+      durationMs: null,
+      detail: null,
+    };
+    state.updatedAt = new Date().toISOString();
+    await writeFullMontyStateAtomically(stateFile, state);
+
+    try {
+      const result = await fn();
+      const stageEndMs = Date.now();
+      state.stages[name] = {
+        status: result.status ?? "done",
+        startedAt: state.stages[name].startedAt,
+        finishedAt: new Date(stageEndMs).toISOString(),
+        durationMs: stageEndMs - stageStartMs,
+        detail: result.detail,
+      };
+      state.updatedAt = new Date(stageEndMs).toISOString();
+      await writeFullMontyStateAtomically(stateFile, state);
+    } catch (error) {
+      const stageEndMs = Date.now();
+      const detail = shortError(error);
+      state.stages[name] = {
+        status: "failed",
+        startedAt: state.stages[name].startedAt,
+        finishedAt: new Date(stageEndMs).toISOString(),
+        durationMs: stageEndMs - stageStartMs,
+        detail,
+      };
+      state.status = "failed";
+      state.updatedAt = new Date(stageEndMs).toISOString();
+      state.finishedAt = state.updatedAt;
+      await writeFullMontyStateAtomically(stateFile, state);
+      throw error;
+    }
+  };
+
+  try {
+    await runStage("preflight", async () => {
+      const [branch, porcelain, behindRaw, maintenance] = await Promise.all([
+        git("branch", "--show-current"),
+        git("status", "--porcelain"),
+        git("rev-list", "--count", "HEAD..upstream/main").catch(() => null),
+        checkServeMaintenance(cfg),
+      ]);
+      if (branch.trim() !== "main") {
+        throw new Refusal(`Expected branch main, found ${branch.trim() || "detached HEAD"}.`, 3);
+      }
+      if (porcelain.trim() !== "") {
+        throw new Refusal("Git working tree is dirty; commit or clean changes before full-monty.", 3);
+      }
+      const behind =
+        behindRaw !== null && /^\d+$/.test(behindRaw.trim()) ? `${behindRaw.trim()} behind upstream/main` : "upstream/main unavailable";
+      return {
+        detail: `HEAD ${headSha.slice(0, 12)}, clean main, ${behind}, ${maintenance.code}`,
+      };
+    });
+
+    await runStage("build-fleet", async () => {
+      const buildPromise = options.runBuildLocal(headSha);
+      const servicesPromise = options.skipServices
+        ? Promise.resolve<number | null>(null)
+        : options.runServicesUpdate();
+      const [buildResult, servicesResult] = await Promise.allSettled([
+        buildPromise,
+        servicesPromise,
+      ]);
+
+      const servicesNote =
+        options.skipServices
+          ? "services skipped"
+          : servicesResult.status === "fulfilled"
+            ? servicesResult.value === 0
+              ? "services ok"
+              : servicesResult.value === 3
+                ? "services held (exit 3)"
+                : `services exit ${String(servicesResult.value)}`
+            : `services error (${shortError(servicesResult.reason)})`;
+
+      if (buildResult.status === "rejected") {
+        throw new Refusal(
+          `build-local failed (${shortError(buildResult.reason)}); ${servicesNote}`,
+          buildResult.reason instanceof Refusal ? buildResult.reason.exitCode : 4,
+        );
+      }
+      if (
+        !options.skipServices &&
+        (servicesResult.status === "rejected" ||
+          (servicesResult.status === "fulfilled" &&
+            servicesResult.value !== 0 &&
+            servicesResult.value !== 3))
+      ) {
+        throw new Refusal(`build-local succeeded, but ${servicesNote}`, 1);
+      }
+      return { detail: `build-local ok; ${servicesNote}` };
+    });
+
+    await runStage("verify-post-monty", async () => {
+      const report = await runPostMontyCheck(cfg, {
+        repoRoot: options.repoRoot,
+        servicesResultFile: options.servicesResultFile,
+        soakSeconds: options.soakSeconds,
+        json: false,
+        writeOut: out,
+      });
+      const failedGates = report.matrix.filter((row) => row.status === "FAIL").map((row) => row.gate);
+      const warnGates = report.matrix.filter((row) => row.status === "WARN").map((row) => row.gate);
+      if (report.overallStatus === "FAIL") {
+        throw new Refusal(`Post-Monty health gate FAILED: ${failedGates.join(", ")}`, 1);
+      }
+      return {
+        detail:
+          warnGates.length === 0
+            ? `PASS (soak ${options.soakSeconds}s)`
+            : `WARN (${warnGates.join(", ")}; soak ${options.soakSeconds}s)`,
+      };
+    });
+
+    await runStage("receipt", async () => {
+      if (!options.writeReceipt) {
+        return {
+          status: "skipped",
+          detail: "--write-receipt not set",
+        };
+      }
+      await options.runReceipt(
+        options.summary === undefined
+          ? { write: true }
+          : { summary: options.summary, write: true },
+      );
+      return { detail: "vault receipt written" };
+    });
+
+    const endMs = Date.now();
+    state.status = "succeeded";
+    state.updatedAt = new Date(endMs).toISOString();
+    state.finishedAt = state.updatedAt;
+    await writeFullMontyStateAtomically(stateFile, state);
+    printFullMontyTimingTable(state, endMs - runStartMs, out);
+  } catch (error) {
+    printFullMontyTimingTable(state, Date.now() - runStartMs, out);
+    throw error;
+  }
+}

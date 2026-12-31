@@ -19,6 +19,7 @@ import {
   requireState,
   run,
   shellQuote,
+  sshControlMasterArgs,
   validateRepository,
   version,
   type Host,
@@ -28,18 +29,25 @@ import {
 } from "./lib/tjn-hosts/remote.ts";
 import {
   COMPACT_SQL,
+  RESOURCE_THRESHOLDS,
   compactHost,
   compactPreflight,
   formatBytes,
   formatCompactReport,
+  formatDbBreakdownTable,
   formatResourcesTable,
+  probeHostDbBreakdown,
   probeHostResources,
+  probeLocalDbBreakdown,
   probeLocalResources,
   type CompactPreflight,
+  type DbBreakdownRow,
+  type HostResourceReport,
   type ResourceRow,
 } from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
 import { nvidiaStatus } from "./lib/tjn-hosts/nvidia.ts";
+import { runFullMontyCli, runPostMontyCheck } from "./lib/tjn-hosts/postMonty.ts";
 import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
 const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
@@ -58,13 +66,15 @@ const SERVICES_RESULT_FILE = NodePath.join(
 const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
        node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
        node scripts/tjn-hosts.ts status
-       node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources]
+       node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
+       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
        node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis]
        node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run]
+       node scripts/tjn-hosts.ts receipt [--summary "<text>"] [--write]
        node scripts/tjn-hosts.ts nvidia-status [--local]
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
             4 fleet build may be partial (inspect host output before continuing).
@@ -345,6 +355,7 @@ function remoteNodeCommand(host: Host, payloadValue: unknown) {
     "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=3",
+    ...sshControlMasterArgs(),
     host.ssh,
     command,
   ];
@@ -1529,13 +1540,18 @@ async function maintenancePreflight(
   selected: string[],
   target: string | undefined,
 ): Promise<Maintenance[]> {
-  const releaseInfo =
-    command === "rollback" ? currentRelease(await releases(cfg.repository)) : undefined;
+  const [releaseInfo, snapshots] = await Promise.all([
+    command === "rollback"
+      ? releases(cfg.repository).then(currentRelease)
+      : Promise.resolve(undefined),
+    Promise.all(selected.map((name) => snapshot(cfg.hosts[name]!, cfg.repository))),
+  ]);
   const current = releaseInfo === undefined ? undefined : releaseId(releaseInfo);
   const work: Maintenance[] = [];
-  for (const name of selected) {
+  for (let index = 0; index < selected.length; index += 1) {
+    const name = selected[index]!;
     const host = cfg.hosts[name]!;
-    const before = await snapshot(host, cfg.repository);
+    const before = snapshots[index]!;
     if (command === "prune") {
       work.push({ name, host, before, target: before.state.activeVersion });
       continue;
@@ -1691,44 +1707,46 @@ async function serviceInstallPreflight(
   selected: string[],
 ): Promise<ServiceInstall[]> {
   const sha = (await git("ls-remote", "origin", "refs/heads/main")).split(/\s/)[0] ?? "";
-  const plan = await localBuildPreflight(sha, cfg.repository);
-  const launcherProtocol = await launcherProtocolAt(sha);
-  const work: ServiceInstall[] = [];
-  for (const name of selected) {
-    const host = cfg.hosts[name]!;
-    const before = await snapshot(host, cfg.repository);
-    requireState(
-      before.versions.includes(plan.targetVersion),
-      `${name} has not staged ${plan.targetVersion}; run build-local for ${sha} first.`,
-    );
-    let preflight: unknown;
-    try {
-      preflight = await remote(host, cfg.repository, {
-        action: "service-install-preflight",
-        version: plan.targetVersion,
-        sha,
-        launcherProtocol,
-        expected: before,
-      });
-    } catch (error) {
-      throw new Refusal(
-        `${name}: ${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Refusal ? error.exitCode : 1,
+  const [plan, launcherProtocol] = await Promise.all([
+    localBuildPreflight(sha, cfg.repository),
+    launcherProtocolAt(sha),
+  ]);
+  return Promise.all(
+    selected.map(async (name): Promise<ServiceInstall> => {
+      const host = cfg.hosts[name]!;
+      const before = await snapshot(host, cfg.repository);
+      requireState(
+        before.versions.includes(plan.targetVersion),
+        `${name} has not staged ${plan.targetVersion}; run build-local for ${sha} first.`,
       );
-    }
-    requireState(
-      record(preflight) &&
-        preflight.action === "service-install-preflight" &&
-        preflight.targetVersion === plan.targetVersion &&
-        preflight.protocol === launcherProtocol &&
-        preflight.status === "ready" &&
-        before.environmentId.length > 0 &&
-        preflight.environmentId === before.environmentId,
-      `${name}: host returned an unexpected service-install-preflight result.`,
-    );
-    work.push({ name, host, before, target: plan.targetVersion, sha, launcherProtocol });
-  }
-  return work;
+      let preflight: unknown;
+      try {
+        preflight = await remote(host, cfg.repository, {
+          action: "service-install-preflight",
+          version: plan.targetVersion,
+          sha,
+          launcherProtocol,
+          expected: before,
+        });
+      } catch (error) {
+        throw new Refusal(
+          `${name}: ${error instanceof Error ? error.message : String(error)}`,
+          error instanceof Refusal ? error.exitCode : 1,
+        );
+      }
+      requireState(
+        record(preflight) &&
+          preflight.action === "service-install-preflight" &&
+          preflight.targetVersion === plan.targetVersion &&
+          preflight.protocol === launcherProtocol &&
+          preflight.status === "ready" &&
+          before.environmentId.length > 0 &&
+          preflight.environmentId === before.environmentId,
+        `${name}: host returned an unexpected service-install-preflight result.`,
+      );
+      return { name, host, before, target: plan.targetVersion, sha, launcherProtocol };
+    }),
+  );
 }
 
 // Mirrors remote.ts serviceInstall(); the host rechecks everything before it stops anything.
@@ -2150,6 +2168,7 @@ async function doctor(
   selectedHosts: string[],
   includeSessions: boolean,
   includeResources: boolean,
+  includeDbBreakdown: boolean,
   includeLocal: boolean,
 ) {
   const configuredServices = services(
@@ -2162,19 +2181,21 @@ async function doctor(
       const hostServices = configuredServices
         .filter((service) => service.host === name)
         .map((service) => service.name);
-      const [snapResult, probeResult, resourceResult] = await Promise.allSettled([
+      const [snapResult, probeResult, resourceResult, breakdownResult] = await Promise.allSettled([
         snapshot(host, cfg.repository),
         doctorProbe(host, hostServices, includeSessions),
         includeResources ? probeHostResources(host) : Promise.resolve(null),
+        includeDbBreakdown ? probeHostDbBreakdown(host) : Promise.resolve(null),
       ]);
-      return { name, host, snapResult, probeResult, resourceResult };
+      return { name, host, snapResult, probeResult, resourceResult, breakdownResult };
     }),
   );
 
   let failed = false;
   const resourceRows: ResourceRow[] = [];
+  const dbBreakdownRows: DbBreakdownRow[] = [];
 
-  for (const { name, host, snapResult, probeResult, resourceResult } of results) {
+  for (const { name, host, snapResult, probeResult, resourceResult, breakdownResult } of results) {
     if (includeResources) {
       if (resourceResult.status === "fulfilled" && resourceResult.value !== null) {
         resourceRows.push({
@@ -2191,6 +2212,24 @@ async function doctor(
             : String(resourceResult.reason),
         );
         resourceRows.push({ name, osLabel: host.os, report: null, error: reason });
+      }
+    }
+    if (includeDbBreakdown) {
+      if (breakdownResult.status === "fulfilled" && breakdownResult.value !== null) {
+        dbBreakdownRows.push({
+          name,
+          osLabel: host.os,
+          report: breakdownResult.value,
+          error: null,
+        });
+      } else if (breakdownResult.status === "rejected") {
+        failed = true;
+        const reason = hostFailureReason(
+          breakdownResult.reason instanceof Error
+            ? breakdownResult.reason.message
+            : String(breakdownResult.reason),
+        );
+        dbBreakdownRows.push({ name, osLabel: host.os, report: null, error: reason });
       }
     }
     writeOut(`[${name}] (${host.os}, ssh ${host.ssh})`);
@@ -2298,9 +2337,482 @@ async function doctor(
     }
   }
 
+  if (includeDbBreakdown) {
+    if (includeLocal) {
+      try {
+        const localBreakdown = await probeLocalDbBreakdown();
+        dbBreakdownRows.push({
+          name: `${NodeOS.hostname().replace(/\.local$/i, "")} (local)`,
+          osLabel: "darwin",
+          report: localBreakdown,
+          error: null,
+        });
+      } catch (error) {
+        failed = true;
+        dbBreakdownRows.push({
+          name: `${NodeOS.hostname().replace(/\.local$/i, "")} (local)`,
+          osLabel: "darwin",
+          report: null,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (dbBreakdownRows.length > 0) {
+      writeOut(formatDbBreakdownTable(dbBreakdownRows));
+    }
+  }
+
   if (failed) {
     throw new Refusal("One or more fleet hosts reported errors during doctor.", 1);
   }
+}
+
+function healthStatusLabel(report: HostResourceReport): string {
+  const flags: string[] = [];
+  const totalDb = report.dbBytes + report.walBytes;
+  if (totalDb > RESOURCE_THRESHOLDS.dbBytes) flags.push("DB>4GB");
+  if (report.extents !== null && report.extents > RESOURCE_THRESHOLDS.extents) {
+    flags.push("EXT>200k");
+  }
+  if (report.freeRamBytes < RESOURCE_THRESHOLDS.freeRamBytes) flags.push("RAM<2GB");
+  return flags.length === 0 ? "OK" : `WARN: ${flags.join(", ")}`;
+}
+
+async function readJsonOptional(filePath: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed: unknown = JSON.parse(await NodeFSP.readFile(filePath, "utf8"));
+    return record(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function replaceAutoBlock(
+  markdown: string,
+  blockName: string,
+  replacement: string,
+): { text: string; replaced: boolean } {
+  const startTag = `<!-- t3-auto:${blockName}:start -->`;
+  const endTag = `<!-- t3-auto:${blockName}:end -->`;
+  const startIdx = markdown.indexOf(startTag);
+  if (startIdx === -1) return { text: markdown, replaced: false };
+  const endIdx = markdown.indexOf(endTag, startIdx + startTag.length);
+  if (endIdx === -1) return { text: markdown, replaced: false };
+  const updated =
+    markdown.slice(0, startIdx + startTag.length) +
+    "\n" +
+    replacement +
+    "\n" +
+    markdown.slice(endIdx);
+  return { text: updated, replaced: true };
+}
+
+async function generateReceipt(
+  cfg: ResolvedHostConfig,
+  options: { summary?: string; write: boolean },
+) {
+  const vaultDir = NodePath.resolve(ROOT, "..", "_meta.notes", "Projects", "T3Code");
+  // oxlint-disable-next-line effecttsgo/global-date -- deterministic CLI timestamp for receipt generation.
+  const now = new Date();
+  const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const probedIso = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+  const configuredServices = services(
+    (cfg as unknown as Record<string, unknown>).services,
+    cfg.hosts,
+  );
+  const hostNames = Object.keys(cfg.hosts);
+
+  const [
+    headSha,
+    headSubject,
+    upstreamSha,
+    nightlyTagsRaw,
+    fleetResult,
+    addonsManifest,
+    servicesResult,
+    vaultEntries,
+    hostProbes,
+  ] = await Promise.all([
+    git("rev-parse", "HEAD"),
+    git("log", "-1", "--format=%s", "HEAD").catch(() => ""),
+    git("rev-parse", "upstream/main").catch(() => null),
+    git("tag", "--merged", "HEAD", "--list", "v*-nightly.*").catch(() => ""),
+    readJsonOptional(FLEET_RESULT_FILE),
+    readJsonOptional(NodePath.join(ROOT, "fork", "addons.json")),
+    readJsonOptional(SERVICES_RESULT_FILE),
+    NodeFSP.readdir(vaultDir).catch(() => [] as string[]),
+    Promise.all(
+      hostNames.map(async (name) => {
+        const host = cfg.hosts[name]!;
+        const hostServices = configuredServices
+          .filter((service) => service.host === name)
+          .map((service) => service.name);
+        const [snapResult, probeResult, resourceResult] = await Promise.allSettled([
+          snapshot(host, cfg.repository),
+          doctorProbe(host, hostServices, false),
+          probeHostResources(host),
+        ]);
+        return { name, host, snapResult, probeResult, resourceResult };
+      }),
+    ),
+  ]);
+
+  const headShort = headSha.slice(0, 12);
+  const [behindRaw, launcherProto] = await Promise.all([
+    upstreamSha ? git("rev-list", "--count", "HEAD..upstream/main").catch(() => null) : null,
+    launcherProtocolAt(headSha).catch(() => null),
+  ]);
+  const behindCount =
+    behindRaw !== null && /^\d+$/.test(behindRaw.trim()) ? Number(behindRaw.trim()) : null;
+
+  const nightlyTag = nightlyTagsRaw
+    .split("\n")
+    .filter(Boolean)
+    .map((tag) => version(tag.slice(1)))
+    .sort(compareVersions)
+    .at(-1);
+  const fleetTargetVersion =
+    fleetResult && typeof fleetResult.targetVersion === "string"
+      ? fleetResult.targetVersion
+      : null;
+  const fleetCommit =
+    fleetResult && typeof fleetResult.commit === "string" ? fleetResult.commit : null;
+  const versionForTitle = fleetTargetVersion ?? nightlyTag ?? headShort;
+  const nightlyNumMatch = /nightly\.\d{8}\.(\d+)/.exec(versionForTitle);
+  const nightlyNum = nightlyNumMatch ? nightlyNumMatch[1]! : null;
+
+  const addonsCount =
+    addonsManifest && Array.isArray(addonsManifest.addons) ? addonsManifest.addons.length : null;
+  const extensionPointsCount =
+    addonsManifest && Array.isArray(addonsManifest.extensionPoints)
+      ? addonsManifest.extensionPoints.length
+      : null;
+
+  let maxReceiptNum = 0;
+  let prevReceiptFile: string | null = null;
+  for (const entry of vaultEntries) {
+    const match = /^(\d+)_.*\.md$/.exec(entry);
+    if (!match) continue;
+    const num = Number.parseInt(match[1]!, 10);
+    if (Number.isSafeInteger(num) && num >= maxReceiptNum) {
+      maxReceiptNum = num;
+      prevReceiptFile = entry;
+    }
+  }
+  const nextNumber = maxReceiptNum + 1;
+  const numStr = String(nextNumber).padStart(3, "0");
+  const fileName =
+    nightlyNum !== null
+      ? `${numStr}_FULL_MONTY_NIGHTLY_${nightlyNum}_RECEIPT_${dateStr}.md`
+      : `${numStr}_FULL_MONTY_${headShort.toUpperCase()}_RECEIPT_${dateStr}.md`;
+  const stem = fileName.replace(/\.md$/, "");
+
+  const localReport = probeLocalResources();
+  const localHealth = healthStatusLabel(localReport);
+
+  let dbMigrationLine: string | null = null;
+  let greenHosts = localHealth === "OK" ? 1 : 0;
+  const totalHosts = 1 + hostProbes.length;
+  const hostLines: string[] = [];
+
+  const localTotalDb = localReport.dbBytes + localReport.walBytes;
+  const localArchive = localReport.coldArchiveExists
+    ? `, Cold Archive \`${formatBytes(localReport.coldArchiveBytes)}\``
+    : "";
+  const localRss =
+    localReport.t3ServerRssMb !== null ? `, T3 RSS \`${Math.round(localReport.t3ServerRssMb)} MB\`` : "";
+  hostLines.push(
+    `  - \`${localReport.hostname}\` (darwin, ${localReport.cpuCores}c): local Mac${localRss}, RAM \`${(localReport.freeRamBytes / 1024 ** 3).toFixed(1)} / ${(localReport.totalRamBytes / 1024 ** 3).toFixed(1)} GB\`, DB \`${localReport.dbExists ? formatBytes(localTotalDb) : "absent"}\` (\`${localHealth}\`)${localArchive}.`,
+  );
+
+  for (const { name, host, snapResult, probeResult, resourceResult } of hostProbes) {
+    const snap = snapResult.status === "fulfilled" ? snapResult.value : null;
+    const probe = probeResult.status === "fulfilled" ? probeResult.value : null;
+    const res = resourceResult.status === "fulfilled" ? resourceResult.value : null;
+    if (
+      dbMigrationLine === null &&
+      probe !== null &&
+      probe.database.exists &&
+      probe.database.error === null
+    ) {
+      dbMigrationLine = `upstream \`${formatMigration(probe.database.upstream)}\`, fork \`${formatMigration(probe.database.fork)}\``;
+    }
+    if (snap === null && res === null) {
+      const reason =
+        snapResult.status === "rejected"
+          ? hostFailureReason(
+              snapResult.reason instanceof Error
+                ? snapResult.reason.message
+                : String(snapResult.reason),
+            )
+          : "probe failed";
+      hostLines.push(`  - \`${name}\` (${host.os}): unreachable / error (\`${reason}\`).`);
+      continue;
+    }
+    const parts: string[] = [];
+    if (snap !== null) {
+      const pidPart = snap.runtime !== null ? ` (pid \`${snap.runtime.pid}\`)` : "";
+      parts.push(`\`${snap.state.activeVersion}\`${pidPart}`);
+    } else {
+      parts.push("snapshot error");
+    }
+    if (res !== null) {
+      const health = healthStatusLabel(res);
+      if (health === "OK") greenHosts += 1;
+      if (res.t3ServerRssMb !== null) {
+        parts.push(`T3 RSS \`${Math.round(res.t3ServerRssMb)} MB\``);
+      }
+      parts.push(
+        `DB \`${res.dbExists ? formatBytes(res.dbBytes + res.walBytes) : "absent"}\` (\`${health}\`)`,
+      );
+      if (res.extents !== null) {
+        parts.push(`extents \`${res.extents.toLocaleString("en-US")}\``);
+      }
+      if (res.coldArchiveExists) {
+        parts.push(`Cold Archive \`${formatBytes(res.coldArchiveBytes)}\``);
+      }
+    } else {
+      parts.push("resource probe error");
+    }
+    const coresText = res !== null ? `, ${res.cpuCores}c` : "";
+    hostLines.push(`  - \`${name}\` (${host.os}${coresText}): ${parts.join(", ")}.`);
+  }
+
+  // Services + CLI parity summary from host-services-result.json (dated evidence).
+  const servicesFinishedAt =
+    servicesResult && typeof servicesResult.finishedAt === "string"
+      ? servicesResult.finishedAt
+      : null;
+  const serviceItems =
+    servicesResult && Array.isArray(servicesResult.services) ? servicesResult.services : [];
+  const parityItems =
+    servicesResult && Array.isArray(servicesResult.parity) ? servicesResult.parity : [];
+  const cliHostItems =
+    servicesResult && Array.isArray(servicesResult.clis) ? servicesResult.clis : [];
+
+  const serviceSummaries: string[] = [];
+  let hermesBadge: string | null = null;
+  for (const item of serviceItems) {
+    if (!record(item) || typeof item.name !== "string" || typeof item.state !== "string") continue;
+    const ver =
+      typeof item.to === "string" && item.to
+        ? typeof item.from === "string" && item.from && item.from !== item.to
+          ? ` (\`${item.from}\` -> \`${item.to}\`)`
+          : ` (\`${item.to}\`)`
+        : "";
+    const detail = typeof item.detail === "string" && item.detail ? ` — ${item.detail}` : "";
+    serviceSummaries.push(`\`${item.name}\`: ${item.state}${ver}${detail}`);
+    if (/hermes/i.test(item.name)) {
+      const hVer = typeof item.to === "string" ? item.to : typeof item.from === "string" ? item.from : null;
+      hermesBadge = hVer ? `Hermes \`${hVer}\` (${item.state})` : `Hermes (${item.state})`;
+    }
+  }
+
+  const parityBadges: string[] = [];
+  let allParityOk = parityItems.length > 0;
+  for (const item of parityItems) {
+    if (!record(item) || typeof item.tool !== "string" || typeof item.status !== "string") continue;
+    if (item.status === "ok" && typeof item.version === "string") {
+      parityBadges.push(`\`${item.tool} ${item.version}\``);
+    } else if (item.status === "DRIFT") {
+      allParityOk = false;
+      const versions = record(item.versions)
+        ? Object.entries(item.versions)
+            .map(([h, v]) => `${h}=${String(v)}`)
+            .join(", ")
+        : "";
+      parityBadges.push(`\`${item.tool}\` DRIFT (${versions})`);
+    } else {
+      allParityOk = false;
+      parityBadges.push(`\`${item.tool}\` (${item.status})`);
+    }
+  }
+
+  const shadowedLines: string[] = [];
+  for (const hostItem of cliHostItems) {
+    if (!record(hostItem) || typeof hostItem.host !== "string" || !Array.isArray(hostItem.tools)) {
+      continue;
+    }
+    for (const toolItem of hostItem.tools) {
+      if (
+        record(toolItem) &&
+        typeof toolItem.tool === "string" &&
+        Array.isArray(toolItem.shadowedPaths) &&
+        toolItem.shadowedPaths.length > 0
+      ) {
+        shadowedLines.push(
+          `\`${hostItem.host}\` \`${toolItem.tool}\`: ${toolItem.shadowedPaths.map((p) => `\`${String(p)}\``).join(", ")}`,
+        );
+      }
+    }
+  }
+
+  const summaryText = options.summary?.trim() || null;
+  const headingSuffix =
+    nightlyNum !== null
+      ? `Full Monty Nightly ${nightlyNum}${summaryText ? ` — ${summaryText}` : ""}`
+      : `Full Monty ${headShort}${summaryText ? ` — ${summaryText}` : ""}`;
+
+  const lines: string[] = [
+    "---",
+    "type: receipt",
+    "status: complete",
+    `created: ${dateStr}`,
+    `updated: ${dateStr}`,
+    "project: T3Code",
+    "sensitivity: private",
+    "canonical_location: true",
+    "related:",
+    ...(prevReceiptFile !== null ? [`  - ${prevReceiptFile}`] : []),
+    "  - T3Code Fork Add-on Roadmap.md",
+    "---",
+    "",
+    `# Receipt ${numStr} — ${headingSuffix} (${dateStr})`,
+    "",
+  ];
+  if (summaryText !== null) {
+    lines.push("## Summary", "", summaryText, "");
+  }
+  lines.push(
+    "## Source & Manifest Evidence",
+    "",
+    `- **Fork HEAD:** \`${headSha}\`${headSubject ? ` (${headSubject})` : ""}`,
+    `- **Upstream \`pingdotgg/t3code\`:** ${
+      upstreamSha !== null
+        ? `\`${upstreamSha.slice(0, 12)}\` (${behindCount !== null ? `**${behindCount} behind upstream**` : "behind count unavailable"}${nightlyTag ? `, latest merged nightly \`${nightlyTag}\`` : ""})`
+        : "unavailable"
+    }`,
+    `- **Fork Add-ons:** ${
+      addonsCount !== null && extensionPointsCount !== null
+        ? `${addonsCount} add-ons across ${extensionPointsCount} extension points (\`fork/addons.json\` manifest count; no verification script executed)`
+        : "manifest unreadable"
+    }`,
+    `- **Launcher protocol:** ${launcherProto !== null ? `\`${launcherProto}\`` : "unavailable"}`,
+    `- **Fleet build receipt (\`host-fleet-build-result.json\`):** ${
+      fleetTargetVersion !== null
+        ? `\`${fleetTargetVersion}\` (commit \`${fleetCommit ?? "unknown"}\`)`
+        : "absent"
+    }`,
+    "",
+    `## Live Fleet State (Probed ${probedIso})`,
+    "",
+    ...(dbMigrationLine !== null ? [`- **Database migrations:** ${dbMigrationLine}`] : []),
+    `- **Live Fleet Resources (${greenHosts} of ${totalHosts} hosts green \`OK\`):**`,
+    ...hostLines,
+    "",
+    "## Services & CLI Parity Receipt",
+    "",
+  );
+  if (servicesResult === null) {
+    lines.push("- `host-services-result.json` absent (no recorded services/CLI run).");
+  } else {
+    lines.push(
+      `- **Recorded at:** \`${servicesFinishedAt ?? "unknown"}\` (\`host-services-result.json\`, dated evidence)`,
+    );
+    if (serviceSummaries.length > 0) {
+      lines.push(`- **Services:** ${serviceSummaries.join("; ")}`);
+    } else {
+      lines.push("- **Services:** none recorded");
+    }
+    if (parityBadges.length > 0) {
+      lines.push(
+        `- **CLI Parity:** ${parityBadges.join(", ")} — ${allParityOk ? "**ok across reachable hosts**" : "**drift or partial coverage**"}`,
+      );
+    }
+    if (shadowedLines.length > 0) {
+      lines.push(`- **Shadowed PATH warnings:** ${shadowedLines.join("; ")}`);
+    }
+  }
+  lines.push("");
+
+  const markdown = lines.join("\n");
+  const receiptPath = NodePath.join(vaultDir, fileName);
+
+  if (!options.write) {
+    writeOut(markdown);
+    writeErr(`[receipt preview] Target: ${receiptPath} (pass --write to save).`);
+    return;
+  }
+
+  const vaultStat = await NodeFSP.lstat(vaultDir);
+  requireState(
+    vaultStat.isDirectory() && !vaultStat.isSymbolicLink(),
+    `Vault directory is missing or not a real directory: ${vaultDir}`,
+  );
+  try {
+    await NodeFSP.lstat(receiptPath);
+    throw new Refusal(`Receipt file already exists: ${receiptPath}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  const tmpReceipt = `${receiptPath}.${process.pid}.tmp`;
+  await NodeFSP.writeFile(tmpReceipt, markdown, { flag: "wx", mode: 0o644, flush: true });
+  try {
+    await NodeFSP.rename(tmpReceipt, receiptPath);
+  } catch (error) {
+    await NodeFSP.rm(tmpReceipt, { force: true });
+    throw error;
+  }
+
+  // Update delimited <!-- t3-auto:<name>:start --> ... <!-- t3-auto:<name>:end --> blocks in README.md if present.
+  const readmePath = NodePath.join(vaultDir, "README.md");
+  const updatedBlocks: string[] = [];
+  try {
+    let readme = await NodeFSP.readFile(readmePath, "utf8");
+    const stateSummaryParts: string[] = [
+      nightlyNum !== null ? `nightly ${nightlyNum}` : `HEAD ${headShort}`,
+      `\`${headShort}\``,
+      ...(behindCount !== null && upstreamSha !== null
+        ? [`${behindCount} behind upstream \`${upstreamSha.slice(0, 12)}\``]
+        : []),
+      ...(addonsCount !== null && extensionPointsCount !== null
+        ? [`${addonsCount} add-ons / ${extensionPointsCount} extension points`]
+        : []),
+      ...(parityBadges.length > 0 ? [`CLI: ${parityBadges.join(", ")}`] : []),
+      ...(hermesBadge !== null ? [hermesBadge] : []),
+      `${greenHosts} of ${totalHosts} hosts green \`OK\``,
+      ...(summaryText !== null ? [summaryText] : []),
+    ];
+    const currentStateBlock = `**Current state (${dateStr}):** ${stateSummaryParts.join("; ")}, [[_meta.notes/Projects/T3Code/${stem}|receipt ${numStr}]].`;
+    const latestReceiptBlock = `- [[_meta.notes/Projects/T3Code/${stem}|Latest receipt ${numStr} · ${dateStr} ${headingSuffix}]]`;
+
+    const stateRes = replaceAutoBlock(readme, "current-state", currentStateBlock);
+    if (stateRes.replaced) {
+      readme = stateRes.text;
+      updatedBlocks.push("current-state");
+    }
+    const latestRes = replaceAutoBlock(readme, "latest-receipt", latestReceiptBlock);
+    if (latestRes.replaced) {
+      readme = latestRes.text;
+      updatedBlocks.push("latest-receipt");
+    }
+    if (updatedBlocks.length > 0) {
+      readme = readme.replace(/^updated:\s*\d{4}-\d{2}-\d{2}$/m, `updated: ${dateStr}`);
+      const tmpReadme = `${readmePath}.${process.pid}.tmp`;
+      await NodeFSP.writeFile(tmpReadme, readme, { flag: "wx", mode: 0o644, flush: true });
+      try {
+        await NodeFSP.rename(tmpReadme, readmePath);
+      } catch (error) {
+        await NodeFSP.rm(tmpReadme, { force: true });
+        throw error;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
+  }
+
+  writeOut(
+    JSON.stringify({
+      receipt: receiptPath,
+      readmeUpdated: updatedBlocks.length > 0,
+      updatedBlocks,
+    }),
+  );
 }
 
 function compactSteps(
@@ -2354,9 +2866,18 @@ async function main() {
   let dryRun = false;
   let includeSessions = false;
   let includeResources = false;
+  let includeDbBreakdown = false;
+  let postMonty = false;
+  let soakSeconds: number | undefined;
+  let jsonOutput = false;
+  let resume = false;
+  let skipServices = false;
+  let writeReceipt = false;
   let withClis = false;
   let noClis = false;
   let localOnly = false;
+  let receiptSummary: string | undefined;
+  let receiptWrite = false;
   while (args.length > 0) {
     const arg = args.shift()!;
     const changingCommand =
@@ -2377,7 +2898,11 @@ async function main() {
       all = true;
     } else if (arg === "--confirm-idle" && changingCommand && !idle) {
       idle = true;
-    } else if (arg === "--dry-run" && (changingCommand || command === "cli-update") && !dryRun) {
+    } else if (
+      arg === "--dry-run" &&
+      (changingCommand || command === "cli-update" || command === "full-monty") &&
+      !dryRun
+    ) {
       dryRun = true;
     } else if (arg === "--with-clis" && command === "services-update" && !withClis && !noClis) {
       withClis = true;
@@ -2387,8 +2912,45 @@ async function main() {
       includeSessions = true;
     } else if (arg === "--resources" && command === "doctor" && !includeResources) {
       includeResources = true;
+    } else if (arg === "--db-breakdown" && command === "doctor" && !includeDbBreakdown) {
+      includeDbBreakdown = true;
+    } else if (arg === "--post-monty" && command === "doctor" && !postMonty) {
+      postMonty = true;
+    } else if (arg === "--json" && command === "doctor" && !jsonOutput) {
+      jsonOutput = true;
+    } else if (
+      arg === "--soak-seconds" &&
+      (command === "doctor" || command === "full-monty") &&
+      soakSeconds === undefined
+    ) {
+      const rawSoak = args.shift();
+      if (!rawSoak || !/^\d+$/.test(rawSoak)) {
+        throw new Refusal("--soak-seconds needs a non-negative integer.\n" + USAGE, 2);
+      }
+      const parsedSoak = Number.parseInt(rawSoak, 10);
+      if (!Number.isSafeInteger(parsedSoak) || parsedSoak > 600) {
+        throw new Refusal("--soak-seconds must be between 0 and 600.\n" + USAGE, 2);
+      }
+      soakSeconds = parsedSoak;
+    } else if (arg === "--resume" && command === "full-monty" && !resume) {
+      resume = true;
+    } else if (arg === "--skip-services" && command === "full-monty" && !skipServices) {
+      skipServices = true;
+    } else if (arg === "--write-receipt" && command === "full-monty" && !writeReceipt) {
+      writeReceipt = true;
     } else if (arg === "--local" && command === "nvidia-status" && !localOnly) {
       localOnly = true;
+    } else if (arg === "--write" && command === "receipt" && !receiptWrite) {
+      receiptWrite = true;
+    } else if (
+      arg === "--summary" &&
+      (command === "receipt" || command === "full-monty") &&
+      receiptSummary === undefined
+    ) {
+      receiptSummary = args.shift();
+      if (!receiptSummary || receiptSummary.trim().length === 0) {
+        throw new Refusal("--summary needs a non-empty description.\n" + USAGE, 2);
+      }
     } else if (arg === "--expect-sha" && expectsSha && !expectSha) {
       expectSha = args.shift();
       if (!expectSha || !/^[a-f0-9]{40}$/.test(expectSha)) {
@@ -2426,16 +2988,19 @@ async function main() {
       "stage-host",
       "status",
       "doctor",
+      "full-monty",
       "compact",
       "prune",
       "rollback",
       "service-install",
       "services-update",
       "cli-update",
+      "receipt",
       "nvidia-status",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
     ((command === "doctor" || command === "cli-update") && all && Boolean(hostName)) ||
+    (command === "doctor" && !postMonty && (jsonOutput || soakSeconds !== undefined)) ||
     (command === "build-local" && !expectSha) ||
     (command === "stage-host" && (!hostName || !expectSha))
   ) {
@@ -2493,9 +3058,39 @@ async function main() {
     await stageHost(cfg, hostName!, expectSha!);
     return;
   }
+  if (command === "receipt") {
+    await generateReceipt(cfg, { summary: receiptSummary, write: receiptWrite });
+    return;
+  }
+  if (command === "full-monty") {
+    const list = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
+    await runFullMontyCli(cfg, {
+      repoRoot: ROOT,
+      servicesResultFile: SERVICES_RESULT_FILE,
+      dryRun,
+      resume,
+      skipServices,
+      soakSeconds: soakSeconds ?? 15,
+      writeReceipt,
+      ...(receiptSummary === undefined ? {} : { summary: receiptSummary }),
+      writeOut,
+      runBuildLocal: (headSha) => buildLocal(cfg, headSha, FLEET_RESULT_FILE),
+      runServicesUpdate: () =>
+        servicesUpdate(list, cfg.hosts, SERVICES_RESULT_FILE, {
+          withClis: true,
+          idleGate: true,
+        }),
+      runReceipt: (opts) =>
+        generateReceipt(
+          cfg,
+          opts.summary === undefined ? { write: opts.write } : { summary: opts.summary, write: opts.write },
+        ),
+    });
+    return;
+  }
   if (command === "doctor") {
     const isLocalOnly =
-      includeResources &&
+      (includeResources || includeDbBreakdown || postMonty) &&
       hostName !== undefined &&
       !Object.hasOwn(cfg.hosts, hostName) &&
       (hostName.toLowerCase() === "local" || hostName.toLowerCase() === "mac");
@@ -2504,36 +3099,87 @@ async function main() {
       selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
       "Unknown configured host.",
     );
-    const includeLocal = isLocalOnly || (includeResources && (all || hostName === undefined));
-    await doctor(cfg, selectedHosts, includeSessions, includeResources, includeLocal);
+    if (postMonty) {
+      const includeLocal = isLocalOnly || all || hostName === undefined;
+      const report = await runPostMontyCheck(cfg, {
+        repoRoot: ROOT,
+        servicesResultFile: SERVICES_RESULT_FILE,
+        soakSeconds: soakSeconds ?? 15,
+        json: jsonOutput,
+        selectedHosts,
+        includeLocal,
+        writeOut,
+      });
+      if (report.overallStatus === "FAIL") {
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const includeLocal =
+      isLocalOnly || ((includeResources || includeDbBreakdown) && (all || hostName === undefined));
+    await doctor(
+      cfg,
+      selectedHosts,
+      includeSessions,
+      includeResources,
+      includeDbBreakdown,
+      includeLocal,
+    );
     return;
   }
   if (command === "status") {
-    // Host state stays readable when the GitHub listing is down.
+    // Host state stays readable when the GitHub listing is down; query releases, runs, and all hosts concurrently.
     let failed = false;
-    try {
-      const published = await releases(cfg.repository);
+    const hostEntries = Object.entries(cfg.hosts);
+    const [releasesResult, runsResult, hostResults] = await Promise.all([
+      releases(cfg.repository).then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      ),
+      runSummary().then(
+        (value) => ({ ok: true as const, value }),
+        (error) => ({ ok: false as const, error }),
+      ),
+      Promise.all(
+        hostEntries.map(([name, host]) =>
+          snapshot(host, cfg.repository).then(
+            (value) => ({ name, ok: true as const, value }),
+            (error) => ({ name, ok: false as const, error }),
+          ),
+        ),
+      ),
+    ]);
+    if (releasesResult.ok) {
       writeOut(
         JSON.stringify({
-          forkReleases: published.map((item) => ({ tag: item.tag_name, draft: item.draft })),
+          forkReleases: releasesResult.value.map((item) => ({
+            tag: item.tag_name,
+            draft: item.draft,
+          })),
         }),
       );
-    } catch (error) {
+    } else {
       failed = true;
-      writeErr(`fork releases: ${error instanceof Error ? error.message : String(error)}`);
+      writeErr(
+        `fork releases: ${releasesResult.error instanceof Error ? releasesResult.error.message : String(releasesResult.error)}`,
+      );
     }
-    try {
-      writeOut(JSON.stringify({ hostRuns: await runSummary() }));
-    } catch (error) {
+    if (runsResult.ok) {
+      writeOut(JSON.stringify({ hostRuns: runsResult.value }));
+    } else {
       failed = true;
-      writeErr(`host runs: ${error instanceof Error ? error.message : String(error)}`);
+      writeErr(
+        `host runs: ${runsResult.error instanceof Error ? runsResult.error.message : String(runsResult.error)}`,
+      );
     }
-    for (const [name, host] of Object.entries(cfg.hosts)) {
-      try {
-        writeOut(JSON.stringify({ host: name, ...(await snapshot(host, cfg.repository)) }));
-      } catch (error) {
+    for (const item of hostResults) {
+      if (item.ok) {
+        writeOut(JSON.stringify({ host: item.name, ...item.value }));
+      } else {
         failed = true;
-        writeErr(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+        writeErr(
+          `${item.name}: ${item.error instanceof Error ? item.error.message : String(item.error)}`,
+        );
       }
     }
     if (failed) {

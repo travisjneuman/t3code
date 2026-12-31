@@ -38,12 +38,16 @@ import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import { findCheckoutBuild } from "./CheckoutBuildLock.ts";
 import {
+  applySingleTurnPatchResponse,
   buildConflictContextPack,
+  buildSingleTurnPatchPrompt,
   computeInstallHash,
+  extractIndexedConflictHunks,
+  type IndexedConflictHunk,
   INSTALL_HASH_FILE,
   readExtensionPointRegistries,
+  tryAutoResolveAdditiveConflictsPartial,
   tryAutoResolveConflict,
-  tryAutoResolveEmptyBaseAdditiveConflicts,
 } from "./mergeAutoResolvers.ts";
 
 const COMMAND_OUTPUT_LIMIT = 16_000;
@@ -51,6 +55,8 @@ const MARKER_REPORT_OUTPUT_LIMIT = 1_048_576;
 const LOCAL_UPDATE_HELPER_PATH = "local-source-update-helper.sh";
 // Holds at most one build: cleared before each build, after a failed build, and by the install helper.
 const SOURCE_UPDATE_BUILDS_DIR = "source-updates";
+// Preserves the previous working .app bundle until the updated app boots healthy.
+export const PREVIOUS_APP_BUNDLE_DIR = "previous-app.bundle";
 // Holds the database as it was before an update migrated it, until that update starts healthy.
 const RECOVERY_DIR = "source-update-recovery";
 const RECOVERY_DATABASE = "database.sqlite";
@@ -97,15 +103,32 @@ const FORK_ADDONS_GENERATED_PATHS = [
 ] as const;
 type MergeAgentPhase = "resolving" | "repairing" | "build-repair";
 const HIGH_MERGE_EFFORTS = new Set(["high", "xhigh", "max"]);
+const SMALL_BUILD_FAILURE_CHARS = 2_500;
+const FIX_OVERLAP_PROXIMITY_LINES = 25;
+const GIT_MERGE_DRIVER_NAME = "T3 fork deterministic merge driver";
+const GIT_MERGE_DRIVER_COMMAND = "node scripts/git-merge-driver.ts %O %A %B %P";
+const SINGLE_TURN_MAX_FILES = 3;
+const SINGLE_TURN_MAX_HUNKS = 6;
+const SINGLE_TURN_TIMEOUT = "3 minutes";
+const SCOPED_TSGO_TIMEOUT = "45 seconds";
+const SCOPED_TSGO_DIAGNOSTIC_LIMIT = 80;
 
 function effectiveMergeAgentEffort(
   configuredEffort: string,
   phase: MergeAgentPhase,
-  conflictCount?: number,
+  options?: {
+    readonly conflictCount?: number;
+    readonly failureLength?: number;
+  },
 ): string {
   const shouldCapToMedium =
     phase === "repairing" ||
-    (phase === "resolving" && conflictCount !== undefined && conflictCount <= 3);
+    (phase === "resolving" &&
+      options?.conflictCount !== undefined &&
+      options.conflictCount <= 3) ||
+    (phase === "build-repair" &&
+      options?.failureLength !== undefined &&
+      options.failureLength < SMALL_BUILD_FAILURE_CHARS);
   return shouldCapToMedium && HIGH_MERGE_EFFORTS.has(configuredEffort)
     ? "medium"
     : configuredEffort;
@@ -304,7 +327,9 @@ source_app="$1"
 target_app="$2"
 parent_pid="$3"
 builds_dir="$4"
+state_dir="$5"
 backup_app="\${target_app}.previous-\${parent_pid}"
+preserved_app="\${state_dir}/${PREVIOUS_APP_BUNDLE_DIR}"
 
 while kill -0 "$parent_pid" 2>/dev/null; do
   sleep 0.25
@@ -319,8 +344,13 @@ if [ -e "$target_app" ]; then
 fi
 
 if mv "$source_app" "$target_app"; then
-  # Keep exactly one installed app and no leftover build output.
-  rm -rf "$backup_app" "$builds_dir"
+  # Preserve the prior working app bundle until the updated app boots healthy,
+  # and clean up leftover build output.
+  if [ -e "$backup_app" ]; then
+    rm -rf "$preserved_app"
+    mv "$backup_app" "$preserved_app" || true
+  fi
+  rm -rf "$builds_dir"
   /usr/bin/open "$target_app"
   exit 0
 fi
@@ -808,6 +838,102 @@ export interface FixAddOnOverlap {
   readonly files: ReadonlyArray<string>;
 }
 
+interface FixAddOnFileProximity {
+  readonly file: string;
+  readonly markerLines: ReadonlyArray<number>;
+  readonly upstreamHunks: ReadonlyArray<string>;
+  readonly minLineDistance: number | null;
+  readonly nearHunk: boolean;
+}
+
+function parseUnifiedDiffNewHunks(
+  diffOutput: string,
+): ReadonlyMap<string, ReadonlyArray<readonly [number, number]>> {
+  const hunksByFile = new Map<string, Array<readonly [number, number]>>();
+  let currentFile: string | null = null;
+  for (const line of diffOutput.split("\n")) {
+    if (line.startsWith("+++ b/")) {
+      currentFile = line.slice("+++ b/".length);
+      continue;
+    }
+    if (line.startsWith("+++ /dev/null")) {
+      currentFile = null;
+      continue;
+    }
+    if (currentFile !== null && line.startsWith("@@ ")) {
+      const match = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/u.exec(line);
+      if (!match?.[1]) continue;
+      const start = Number(match[1]);
+      const count = match[2] === undefined ? 1 : Number(match[2]);
+      const end = count === 0 ? start : start + count - 1;
+      const list = hunksByFile.get(currentFile);
+      if (list) list.push([start, end]);
+      else hunksByFile.set(currentFile, [[start, end]]);
+    }
+  }
+  return hunksByFile;
+}
+
+function parseHeadAddOnMarkerLines(
+  grepOutput: string,
+): ReadonlyMap<string, ReadonlyArray<{ readonly line: number; readonly ids: ReadonlySet<string> }>> {
+  const markersByFile = new Map<
+    string,
+    Array<{ readonly line: number; readonly ids: ReadonlySet<string> }>
+  >();
+  const idPattern = /Fork add-on\(([^)]+)\)/gu;
+  for (const raw of grepOutput.split("\n")) {
+    if (!raw.startsWith("HEAD:")) continue;
+    const rest = raw.slice("HEAD:".length);
+    const firstColon = rest.indexOf(":");
+    if (firstColon <= 0) continue;
+    const file = rest.slice(0, firstColon);
+    const afterFile = rest.slice(firstColon + 1);
+    const secondColon = afterFile.indexOf(":");
+    if (secondColon <= 0) continue;
+    const line = Number(afterFile.slice(0, secondColon));
+    if (!Number.isSafeInteger(line) || line <= 0) continue;
+    const text = afterFile.slice(secondColon + 1);
+    const ids = new Set<string>();
+    for (const match of text.matchAll(idPattern)) {
+      for (const rawId of (match[1] ?? "").split(",")) {
+        const id = rawId.trim();
+        if (id.length > 0) ids.add(id);
+      }
+    }
+    const list = markersByFile.get(file);
+    if (list) list.push({ line, ids });
+    else markersByFile.set(file, [{ line, ids }]);
+  }
+  return markersByFile;
+}
+
+function computeMinLineDistance(
+  markerLines: ReadonlyArray<number>,
+  hunks: ReadonlyArray<readonly [number, number]>,
+): number | null {
+  if (markerLines.length === 0 || hunks.length === 0) return null;
+  let best = Number.POSITIVE_INFINITY;
+  for (const marker of markerLines) {
+    for (const [start, end] of hunks) {
+      const distance =
+        marker >= start && marker <= end ? 0 : Math.min(Math.abs(marker - start), Math.abs(marker - end));
+      if (distance < best) best = distance;
+    }
+  }
+  return Number.isFinite(best) ? best : null;
+}
+
+function isLockfileOrManifestPath(filePath: string): boolean {
+  const normalized = filePath.replaceAll("\\", "/");
+  return (
+    normalized === LOCKFILE_PATH ||
+    normalized === "pnpm-workspace.yaml" ||
+    normalized === "package.json" ||
+    normalized.endsWith("/package.json")
+  );
+}
+
 /** Fix-tier add-ons in fork/addons.json whose hooked files intersect upstream changes. */
 export function findFixAddOnOverlaps(
   manifestJson: string,
@@ -879,6 +1005,100 @@ const shortBoundNames = (source: string): ReadonlyArray<string> => {
 interface DanglingNames {
   readonly path: string;
   readonly names: ReadonlyArray<string>;
+}
+
+export interface ScopedTsgoDiagnostic {
+  readonly path: string;
+  readonly line: number;
+  readonly message: string;
+}
+
+export interface ParsedScopedTsgoOutput {
+  readonly sawAnyTsDiagnostic: boolean;
+  readonly diagnostics: ReadonlyArray<ScopedTsgoDiagnostic>;
+}
+
+const TSGO_PAREN_DIAGNOSTIC_PATTERN = /^(.+?)\((\d+),\d+\):\s+error\s+(TS\d+:\s*.+)$/u;
+const TSGO_COLON_DIAGNOSTIC_PATTERN = /^(.+?):(\d+):\d+\s*-\s*error\s+(TS\d+:\s*.+)$/u;
+
+function normalizePosixSegments(input: string): string {
+  const parts: Array<string> = [];
+  for (const segment of input.replaceAll("\\", "/").split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+      else parts.push("..");
+      continue;
+    }
+    parts.push(segment);
+  }
+  return parts.join("/");
+}
+
+function resolveDiagnosticPath(
+  rawPath: string,
+  repo: string,
+  tsconfigDir: string,
+  allowedFiles: ReadonlySet<string>,
+): string | null {
+  const cleanedRaw = rawPath.trim().replaceAll("\\", "/");
+  const normalizedRepo = repo.replaceAll("\\", "/").replace(/\/+$/u, "");
+  if (cleanedRaw.startsWith(`${normalizedRepo}/`)) {
+    const relative = normalizePosixSegments(cleanedRaw.slice(normalizedRepo.length + 1));
+    if (allowedFiles.has(relative)) return relative;
+  }
+  const direct = normalizePosixSegments(cleanedRaw);
+  if (allowedFiles.has(direct)) return direct;
+  if (tsconfigDir.length > 0) {
+    const fromProject = normalizePosixSegments(`${tsconfigDir}/${cleanedRaw}`);
+    if (allowedFiles.has(fromProject)) return fromProject;
+  }
+  return null;
+}
+
+/**
+ * Parses `--pretty false` TypeScript / `@effect/tsgo` error diagnostics and filters them
+ * strictly to repo-relative files in `allowedFiles`, ignoring unrelated upstream errors.
+ */
+export function parseScopedTsgoDiagnostics(
+  output: string,
+  repo: string,
+  tsconfigDir: string,
+  allowedFiles: ReadonlySet<string>,
+): ParsedScopedTsgoOutput {
+  const lines = output.replace(ANSI_PATTERN, "").replace(/\r\n/gu, "\n").split("\n");
+  const diagnostics: Array<ScopedTsgoDiagnostic> = [];
+  const seen = new Set<string>();
+  let sawAnyTsDiagnostic = false;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const match =
+      TSGO_PAREN_DIAGNOSTIC_PATTERN.exec(line) ?? TSGO_COLON_DIAGNOSTIC_PATTERN.exec(line);
+    if (!match?.[1] || !match[2] || !match[3]) continue;
+    sawAnyTsDiagnostic = true;
+
+    const resolvedPath = resolveDiagnosticPath(match[1], repo, tsconfigDir, allowedFiles);
+    if (resolvedPath === null) continue;
+    const lineNumber = Number(match[2]);
+    if (!Number.isSafeInteger(lineNumber) || lineNumber <= 0) continue;
+
+    let message = match[3].trim();
+    for (let extra = 1; extra <= 2 && index + extra < lines.length; extra += 1) {
+      const continuation = lines[index + extra]!;
+      if (!continuation.startsWith("  ") || continuation.trim().length === 0) break;
+      const candidate = `${message} ${continuation.trim()}`;
+      if (candidate.length > 320) break;
+      message = candidate;
+    }
+
+    const key = `${resolvedPath}:${lineNumber}:${message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    diagnostics.push({ path: resolvedPath, line: lineNumber, message });
+  }
+
+  return { sawAnyTsDiagnostic, diagnostics };
 }
 
 /** Names an upstream change (`before` → `after`) deleted from a file. */
@@ -1013,13 +1233,15 @@ const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const builtUpdateRef = yield* Ref.make<LocalSourceUpdateBuild | null>(null);
-  // Per run: files that appeared while a repair agent ran, and agents skipped for the next one.
+  // Per run: files that appeared while a repair agent ran, agents skipped, and readiness cache.
   const agentCreatedRef = yield* Ref.make<ReadonlySet<string>>(new Set());
   const skippedAgentsRef = yield* Ref.make<ReadonlyArray<string>>([]);
   const rejectedTokensRef = yield* Ref.make<ReadonlyArray<string>>([]);
+  const agentUnreadyCacheRef = yield* Ref.make<ReadonlyMap<string, string | null>>(new Map());
   const startRun = Ref.set(agentCreatedRef, new Set()).pipe(
     Effect.andThen(Ref.set(skippedAgentsRef, [])),
     Effect.andThen(Ref.set(rejectedTokensRef, [])),
+    Effect.andThen(Ref.set(agentUnreadyCacheRef, new Map())),
   );
   const buildCommits = yield* PubSub.unbounded<string>();
 
@@ -1268,27 +1490,32 @@ const make = Effect.gen(function* () {
     // Quitting mid-build skips the build's own restore and leaves the version
     // stamp behind; that alone must not block the next update. A build that is
     // still running owns its stamp.
-    const stampedOnly = yield* git("inspect", [
-      "diff",
-      "--numstat",
-      "--",
-      ...RELEASE_PACKAGE_FILES,
-    ]);
-    const dirtyPaths = status.stdout
-      .split("\n")
-      .filter((line) => line.length > 0)
-      .map((line) => line.slice(3));
-    if (
-      dirtyPaths.length > 0 &&
-      findCheckoutBuild(repo) === undefined &&
-      dirtyPaths.every((path) => (RELEASE_PACKAGE_FILES as ReadonlyArray<string>).includes(path)) &&
-      stampedOnly.stdout
-        .trim()
+    if (status.stdout.trim().length > 0) {
+      const dirtyPaths = status.stdout
         .split("\n")
-        .every((line) => line.startsWith("1\t1\t"))
-    ) {
-      yield* restoreReleaseVersion(repo);
-      status = yield* readStatus;
+        .filter((line) => line.length > 0)
+        .map((line) => line.slice(3));
+      if (
+        dirtyPaths.length > 0 &&
+        findCheckoutBuild(repo) === undefined &&
+        dirtyPaths.every((path) => (RELEASE_PACKAGE_FILES as ReadonlyArray<string>).includes(path))
+      ) {
+        const stampedOnly = yield* git("inspect", [
+          "diff",
+          "--numstat",
+          "--",
+          ...RELEASE_PACKAGE_FILES,
+        ]);
+        if (
+          stampedOnly.stdout
+            .trim()
+            .split("\n")
+            .every((line) => line.startsWith("1\t1\t"))
+        ) {
+          yield* restoreReleaseVersion(repo);
+          status = yield* readStatus;
+        }
+      }
     }
     if (status.stdout.trim().length > 0) {
       return yield* makeError(
@@ -1467,25 +1694,37 @@ const make = Effect.gen(function* () {
 
   // A lapsed sign-in makes an agent exit at once; asking first names the reason it was skipped.
   // Claude Code is asked about its own sign-in, so a token in the app's environment is hidden.
+  // Cached per sync run (reset in startRun) to avoid repeated CLI auth probes across passes.
   const repairAgentUnready = (agent: RepairAgent, repo: string) =>
-    runCommand({
-      operation: "merge",
-      ...(agent.agent === "pi"
-        ? { command: "pi", args: ["auth", "check", "--model", agent.model, "--json"] }
-        : {
-            command: "claude",
-            args: ["auth", "status", "--json"],
-            unsetEnv: [CLAUDE_TOKEN_ENV],
-          }),
-      cwd: repo,
-    }).pipe(
-      Effect.map((result) => repairAgentUnreadyReason(agent, result.stdout)),
-      Effect.timeoutOrElse({
-        duration: AGENT_READINESS_TIMEOUT,
-        orElse: () => Effect.succeed(null),
-      }),
-      Effect.orElseSucceed(() => null),
-    );
+    Effect.gen(function* () {
+      const cacheKey = `${repo}:${agent.agent === "claude" ? "claude" : `pi:${agent.model}`}`;
+      const cached = yield* Ref.get(agentUnreadyCacheRef);
+      if (cached.has(cacheKey)) return cached.get(cacheKey) ?? null;
+      const reason = yield* runCommand({
+        operation: "merge",
+        ...(agent.agent === "pi"
+          ? { command: "pi", args: ["auth", "check", "--model", agent.model, "--json"] }
+          : {
+              command: "claude",
+              args: ["auth", "status", "--json"],
+              unsetEnv: [CLAUDE_TOKEN_ENV],
+            }),
+        cwd: repo,
+      }).pipe(
+        Effect.map((result) => repairAgentUnreadyReason(agent, result.stdout)),
+        Effect.timeoutOrElse({
+          duration: AGENT_READINESS_TIMEOUT,
+          orElse: () => Effect.succeed(null),
+        }),
+        Effect.orElseSucceed(() => null),
+      );
+      yield* Ref.update(agentUnreadyCacheRef, (current) => {
+        const next = new Map(current);
+        next.set(cacheKey, reason);
+        return next;
+      });
+      return reason;
+    });
 
   // Read at each run so a saved or replaced token is used at once. It goes only to the agent's
   // environment, never to logs, spans or results.
@@ -1568,10 +1807,13 @@ const make = Effect.gen(function* () {
     prompt: string,
     startedAt: DateTime.Utc,
     phase: MergeAgentPhase,
-    conflictCount?: number,
+    effortOptions?: {
+      readonly conflictCount?: number;
+      readonly failureLength?: number;
+    },
   ) => {
     if (agent.agent === "pi") {
-      const effort = effectiveMergeAgentEffort(agent.effort, phase, conflictCount);
+      const effort = effectiveMergeAgentEffort(agent.effort, phase, effortOptions);
       return {
         command: "pi",
         args: [
@@ -1597,7 +1839,7 @@ const make = Effect.gen(function* () {
     // The environment overrides predate the setting and still win for Claude Code.
     const model = process.env.T3CODE_MERGE_AGENT_MODEL?.trim() || agent.model;
     const baseEffort = process.env.T3CODE_MERGE_AGENT_EFFORT?.trim() || agent.effort;
-    const effort = effectiveMergeAgentEffort(baseEffort, phase, conflictCount);
+    const effort = effectiveMergeAgentEffort(baseEffort, phase, effortOptions);
     return {
       command: "claude",
       args: [
@@ -1634,6 +1876,7 @@ const make = Effect.gen(function* () {
     phase: MergeAgentPhase,
     task: string,
     progress?: DesktopSourceSyncProgress,
+    failureLength?: number,
   ) {
     const startedAt = yield* Clock.currentTimeMillis;
     yield* Effect.annotateCurrentSpan({ phase, exitCode: null });
@@ -1688,13 +1931,12 @@ const make = Effect.gen(function* () {
           if (progress) yield* reportProgress({ ...progress, agent: label });
           const result = yield* runCommand({
             operation: "merge",
-            ...mergeAgentCommand(
-              agent,
-              prompt,
-              yield* DateTime.now,
-              phase,
-              progress?.conflictCount,
-            ),
+            ...mergeAgentCommand(agent, prompt, yield* DateTime.now, phase, {
+              ...(progress?.conflictCount !== undefined
+                ? { conflictCount: progress.conflictCount }
+                : {}),
+              ...(failureLength !== undefined ? { failureLength } : {}),
+            }),
             cwd: repo,
             env,
             unsetEnv,
@@ -1770,6 +2012,151 @@ const make = Effect.gen(function* () {
     readonly dispositions: ReadonlyArray<ForkMarkerDisposition>;
   }
 
+  /**
+   * Attempts a fast single-turn zero-tool structured JSON patch via Pi when unresolved
+   * conflicts are small (≤ 3 files, ≤ 6 hunks) and the leading repair agent is Pi.
+   * Returns null to seamlessly fall back to the full interactive tool loop on any miss.
+   */
+  const trySingleTurnPiPatch = Effect.fn("desktop.localSourceUpdates.trySingleTurnPiPatch")(
+    function* (
+      repo: string,
+      paths: ReadonlyArray<string>,
+      contextPack: string,
+      progress: DesktopSourceSyncProgress,
+    ): Effect.fn.Return<ConflictResolutionResult | null, LocalSourceUpdateError> {
+      if (
+        paths.length === 0 ||
+        paths.length > SINGLE_TURN_MAX_FILES ||
+        contextPack.length === 0 ||
+        contextPack.includes("more conflict hunk") ||
+        contextPack.includes("context pack truncated")
+      ) {
+        return null;
+      }
+
+      const agents = yield* repairAgents;
+      if (agents[0]?.agent !== "pi") return null;
+
+      let chosenAgent: RepairAgent | null = null;
+      for (const candidate of agents) {
+        if (candidate.agent !== "pi") break;
+        const unready = yield* repairAgentUnready(candidate, repo);
+        if (unready === null) {
+          chosenAgent = candidate;
+          break;
+        }
+      }
+      if (chosenAgent === null) return null;
+
+      const expectedHunks: Array<IndexedConflictHunk> = [];
+      for (const path of paths) {
+        const text = yield* fileSystem
+          .readFileString(environment.path.join(repo, path))
+          .pipe(Effect.option);
+        if (text._tag === "None") return null;
+        const fileHunks = extractIndexedConflictHunks(text.value, path);
+        if (fileHunks.length === 0) return null;
+        expectedHunks.push(...fileHunks);
+      }
+      if (expectedHunks.length === 0 || expectedHunks.length > SINGLE_TURN_MAX_HUNKS) {
+        return null;
+      }
+
+      const label = repairAgentLabel(chosenAgent);
+      const effort = effectiveMergeAgentEffort(chosenAgent.effort, "resolving", {
+        conflictCount: paths.length,
+      });
+      const patchPrompt = buildSingleTurnPatchPrompt(repo, paths, contextPack);
+      yield* reportProgress({ ...progress, agent: label });
+
+      const result = yield* runCommand({
+        operation: "merge",
+        command: "pi",
+        args: [
+          "-p",
+          patchPrompt,
+          "--tools",
+          "",
+          "--no-mcp",
+          "--no-extensions",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-context-files",
+          "--no-approve",
+          "--model",
+          chosenAgent.model,
+          "--thinking",
+          effort,
+          "--name",
+          repairSessionTitle(DateTime.toDateUtc(yield* DateTime.now)),
+        ],
+        cwd: repo,
+        outputLimit: MARKER_REPORT_OUTPUT_LIMIT,
+      }).pipe(
+        Effect.option,
+        Effect.timeoutOption(SINGLE_TURN_TIMEOUT),
+      );
+      if (result._tag === "None" || result.value._tag === "None") {
+        yield* logSourceWarning("single-turn zero-tool patch timed out or failed to start; falling back", {
+          agent: label,
+        });
+        return null;
+      }
+      const commandResult = result.value.value;
+      if (commandResult.exitCode !== 0 || commandResult.stdoutTruncated) {
+        yield* logSourceWarning("single-turn zero-tool patch exited non-zero; falling back", {
+          agent: label,
+          exitCode: commandResult.exitCode,
+          output: lastOutputLine(commandResult),
+        });
+        return null;
+      }
+
+      const applied = yield* Effect.tryPromise({
+        try: () => applySingleTurnPatchResponse(repo, commandResult.stdout, expectedHunks),
+        catch: (cause) => makeError("merge", "single-turn patch apply threw", cause, repo),
+      }).pipe(
+        Effect.orElseSucceed(
+          () => ({ ok: false, reason: "unexpected error applying single-turn patch" }) as const,
+        ),
+      );
+      if (!applied.ok) {
+        yield* logSourceWarning("single-turn zero-tool patch rejected; falling back to tool loop", {
+          agent: label,
+          reason: applied.reason,
+        });
+        return null;
+      }
+
+      for (const path of paths) {
+        const text = yield* fileSystem
+          .readFileString(environment.path.join(repo, path))
+          .pipe(Effect.option);
+        if (text._tag === "None" || CONFLICT_MARKER_PATTERN.test(text.value)) {
+          yield* logSourceWarning(
+            "single-turn zero-tool patch left unresolved conflict markers; falling back",
+            { agent: label, path },
+          );
+          return null;
+        }
+      }
+
+      for (const path of paths) {
+        yield* gitMerge(repo, ["add", "--", path]);
+      }
+      yield* gitMerge(repo, ["add", "-u"]);
+      yield* logSourceInfo("resolved merge conflicts via single-turn zero-tool patch", {
+        agent: label,
+        files: paths.length,
+        hunks: expectedHunks.length,
+      });
+      return {
+        unresolved: [],
+        dispositions: applied.dispositions,
+      };
+    },
+  );
+
   /** Hands conflicts to the agent and returns unresolved paths plus any pass-1 dispositions. */
   const resolveWithAgent = Effect.fn("desktop.localSourceUpdates.resolveWithAgent")(function* (
     repo: string,
@@ -1781,12 +2168,13 @@ const make = Effect.gen(function* () {
       try: () => buildConflictContextPack(repo, paths),
       catch: (cause) => makeError("merge", "could not build conflict context pack", cause, repo),
     }).pipe(Effect.orElseSucceed(() => ""));
-    const directEditInstruction =
-      "Exact verbatim `<<<<<<< ... >>>>>>>` conflict blocks are included below. Call `edit` directly in Turn 1 using those verbatim blocks; do NOT `grep` for conflict markers before or after editing; the harness verifies deterministically.";
+    const singleTurnResult = yield* trySingleTurnPiPatch(repo, paths, contextPack, progress);
+    if (singleTurnResult !== null) {
+      return singleTurnResult;
+    }
     const dispositionFormat = `If resolving these conflicts moves or makes obsolete any line marked ${FORK_MARKER}, end your final response with one fenced json block: {"dispositions":[{"path":"<HEAD path>","line":<HEAD line number>,"status":"moved"|"obsolete","destination":"<current path, moved only>","reason":"<one sentence>"}]}. Include only lines not restored in place. A moved line needs a real destination with a new marker; obsolete lines need a reason. If all ${FORK_MARKER} lines stay in place, omit the json block.`;
     const task = [
       `These files still have merge conflicts: ${paths.join(", ")}. Resolve every conflict so no file contains conflict markers.`,
-      ...(contextPack ? [directEditInstruction] : []),
       dispositionFormat,
       ...(contextPack ? [contextPack] : []),
     ].join("\n\n");
@@ -1839,15 +2227,25 @@ const make = Effect.gen(function* () {
         yield* gitMerge(repo, ["add", "--", path]);
         continue;
       }
-      const additiveAutoResolved = yield* Effect.tryPromise({
-        try: () => tryAutoResolveEmptyBaseAdditiveConflicts(repo, path),
+      const additiveResolution = yield* Effect.tryPromise({
+        try: () => tryAutoResolveAdditiveConflictsPartial(repo, path),
         catch: (cause) =>
-          makeError("merge", `empty-base additive auto-resolve failed for ${path}`, cause, repo),
-      }).pipe(Effect.orElseSucceed(() => false));
-      if (additiveAutoResolved) {
-        yield* logSourceInfo("auto-resolved empty-base additive merge conflict", { path });
+          makeError("merge", `additive auto-resolve failed for ${path}`, cause, repo),
+      }).pipe(Effect.orElseSucceed(() => ({ resolvedCount: 0, remainingCount: 0 })));
+      if (additiveResolution.resolvedCount > 0 && additiveResolution.remainingCount === 0) {
+        yield* logSourceInfo("auto-resolved additive merge conflict", {
+          path,
+          resolvedCount: additiveResolution.resolvedCount,
+        });
         yield* gitMerge(repo, ["add", "--", path]);
         continue;
+      }
+      if (additiveResolution.resolvedCount > 0) {
+        yield* logSourceInfo("partially auto-resolved additive merge conflicts", {
+          path,
+          resolvedCount: additiveResolution.resolvedCount,
+          remainingCount: additiveResolution.remainingCount,
+        });
       }
       conflicted.push(path);
     }
@@ -2103,9 +2501,171 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Fork code that still uses a name upstream deleted since the installed build: one the same
-   * file lost, or one gone from every upstream file. Vite builds such code and it fails at
-   * runtime, so Update hands it to the build-repair agent. An unknown installed build skips it.
+   * Lists TS/TSX source files modified or added by the fork relative to upstream/main,
+   * matching `SCANNED_SOURCE_PATHSPECS`.
+   */
+  const listForkTouchedSourceFiles = Effect.fn("desktop.localSourceUpdates.listForkTouchedSourceFiles")(
+    function* (repo: string) {
+      const read = (args: ReadonlyArray<string>) =>
+        runCommand({
+          operation: "build",
+          command: "git",
+          args,
+          cwd: repo,
+          outputLimit: Number.POSITIVE_INFINITY,
+        }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
+      const newBase = (yield* read(["merge-base", "HEAD", "upstream/main"]))?.trim();
+      if (!newBase) return [] as ReadonlyArray<string>;
+      const stdout = yield* read([
+        "diff",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMR",
+        newBase,
+        "HEAD",
+        "--",
+        ...SCANNED_SOURCE_PATHSPECS,
+      ]);
+      return (stdout ?? "").split("\0").filter((path) => path.length > 0);
+    },
+  );
+
+  /**
+   * Runs native `@effect/tsgo` (`./node_modules/.bin/tsgo` or `./node_modules/.bin/effect-tsgo tsc`)
+   * with `--noEmit --pretty false` under a 45s timeout and filters diagnostics strictly to
+   * `changedAndForkFiles`. Returns `null` when the binary is unavailable or fails to execute so
+   * callers can fall back to `findDanglingNames`.
+   */
+  const runScopedTsgoCheck = Effect.fn("desktop.localSourceUpdates.runScopedTsgoCheck")(function* (
+    repo: string,
+    changedAndForkFiles: ReadonlyArray<string>,
+  ): Effect.fn.Return<ReadonlyArray<ScopedTsgoDiagnostic> | null, LocalSourceUpdateError> {
+    const directTsgoBin = environment.path.join(repo, "node_modules", ".bin", "tsgo");
+    const effectTsgoBin = environment.path.join(repo, "node_modules", ".bin", "effect-tsgo");
+    const [hasDirectTsgo, hasEffectTsgo] = yield* Effect.all([
+      fileSystem.exists(directTsgoBin).pipe(Effect.orElseSucceed(() => false)),
+      fileSystem.exists(effectTsgoBin).pipe(Effect.orElseSucceed(() => false)),
+    ]);
+    const binary = hasDirectTsgo
+      ? ({ command: directTsgoBin, prefixArgs: [] as ReadonlyArray<string> } as const)
+      : hasEffectTsgo
+        ? ({ command: effectTsgoBin, prefixArgs: ["tsc"] as ReadonlyArray<string> } as const)
+        : null;
+    if (binary === null) return null;
+
+    const allowedFiles = new Set(
+      changedAndForkFiles
+        .map((path) => normalizePosixSegments(path))
+        .filter((path) => path.length > 0 && (path.endsWith(".ts") || path.endsWith(".tsx"))),
+    );
+    if (allowedFiles.size === 0) return [];
+
+    // Locate owning tsconfig.json project(s) for the fork-touched files (monorepo workspaces
+    // often lack a root tsconfig.json and instead keep per-package tsconfigs).
+    const dirConfigCache = new Map<string, string | null>();
+    const findOwningTsconfig = Effect.fn("desktop.localSourceUpdates.findOwningTsconfig")(
+      function* (filePath: string) {
+        const segments = filePath.split("/");
+        segments.pop();
+        const visited: Array<string> = [];
+        let found: string | null = null;
+        while (true) {
+          const dir = segments.join("/");
+          const cached = dirConfigCache.get(dir);
+          if (cached !== undefined) {
+            found = cached;
+            break;
+          }
+          visited.push(dir);
+          const candidate = dir.length > 0 ? `${dir}/tsconfig.json` : "tsconfig.json";
+          if (
+            yield* fileSystem
+              .exists(environment.path.join(repo, candidate))
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            found = candidate;
+            break;
+          }
+          if (segments.length === 0) break;
+          segments.pop();
+        }
+        for (const dir of visited) dirConfigCache.set(dir, found);
+        return found;
+      },
+    );
+
+    const projectSet = new Set<string>();
+    for (const filePath of allowedFiles) {
+      const tsconfig = yield* findOwningTsconfig(filePath);
+      if (tsconfig !== null) projectSet.add(tsconfig);
+    }
+    const projects = Array.from(projectSet).sort();
+    if (projects.length === 0) return null;
+
+    const projectResults = yield* Effect.forEach(
+      projects,
+      (tsconfigPath) => {
+        const tsconfigDir = tsconfigPath.includes("/")
+          ? tsconfigPath.slice(0, tsconfigPath.lastIndexOf("/"))
+          : "";
+        const args =
+          tsconfigPath === "tsconfig.json"
+            ? [...binary.prefixArgs, "--noEmit", "--pretty", "false"]
+            : [...binary.prefixArgs, "-p", tsconfigPath, "--noEmit", "--pretty", "false"];
+        return runCommand({
+          operation: "build",
+          command: binary.command,
+          args,
+          cwd: repo,
+          outputLimit: MARKER_REPORT_OUTPUT_LIMIT,
+        }).pipe(
+          Effect.map((result) => ({ tsconfigPath, tsconfigDir, result })),
+        );
+      },
+      { concurrency: 4 },
+    ).pipe(Effect.timeoutOption(SCOPED_TSGO_TIMEOUT));
+
+    if (projectResults._tag === "None") {
+      yield* logSourceWarning("scoped tsgo check timed out; falling back to dangling-name scan", {
+        projects,
+      });
+      return null;
+    }
+
+    const collected: Array<ScopedTsgoDiagnostic> = [];
+    const seen = new Set<string>();
+    let validProjectCount = 0;
+
+    for (const { tsconfigPath, tsconfigDir, result } of projectResults.value) {
+      const combinedOutput = `${result.stdout}\n${result.stderr}`;
+      const parsed = parseScopedTsgoDiagnostics(combinedOutput, repo, tsconfigDir, allowedFiles);
+      if (result.exitCode === 0 || parsed.sawAnyTsDiagnostic) {
+        validProjectCount += 1;
+      } else {
+        yield* logSourceWarning("scoped tsgo project exited without TS diagnostics", {
+          tsconfigPath,
+          exitCode: result.exitCode,
+          output: lastOutputLine(result),
+        });
+      }
+      for (const diag of parsed.diagnostics) {
+        const key = `${diag.path}:${diag.line}:${diag.message}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push(diag);
+      }
+    }
+
+    if (validProjectCount === 0) return null;
+    collected.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+    return collected;
+  });
+
+  /**
+   * Fallback scan used only when `@effect/tsgo` is unavailable: finds fork code that still uses a
+   * name upstream deleted since the installed build. Reads HEAD files directly from disk instead of
+   * spawning `git show HEAD:path`, and skips `git show newBase:path` for fork-owned files absent
+   * from `newBase`.
    */
   const findDanglingNames = Effect.fn("desktop.localSourceUpdates.findDanglingNames")(function* (
     repo: string,
@@ -2127,19 +2687,28 @@ const make = Effect.gen(function* () {
     const newBase = (yield* read(["merge-base", "HEAD", "upstream/main"]))?.trim();
     const oldBase = newBase && (yield* read(["merge-base", installedCommit, newBase]))?.trim();
     if (!newBase || !oldBase || oldBase === newBase) return [];
-    const forked = paths(
-      yield* read([
+    const [forked, forkedInNewBase, changed] = yield* Effect.all([
+      read([
         "diff",
         "--name-only",
         "-z",
+        "--diff-filter=ACMR",
         newBase,
         "HEAD",
         "--",
         ...SCANNED_SOURCE_PATHSPECS,
-      ]),
-    );
-    const changed = paths(
-      yield* read([
+      ]).pipe(Effect.map(paths)),
+      read([
+        "diff",
+        "--name-only",
+        "-z",
+        "--diff-filter=M",
+        newBase,
+        "HEAD",
+        "--",
+        ...SCANNED_SOURCE_PATHSPECS,
+      ]).pipe(Effect.map(paths)),
+      read([
         "diff",
         "--name-only",
         "-z",
@@ -2148,8 +2717,8 @@ const make = Effect.gen(function* () {
         newBase,
         "--",
         ...SCANNED_SOURCE_PATHSPECS,
-      ]),
-    );
+      ]).pipe(Effect.map(paths)),
+    ]);
     const removedByPath = new Map<string, ReadonlyArray<string>>();
     yield* Effect.forEach(
       changed,
@@ -2172,12 +2741,13 @@ const make = Effect.gen(function* () {
     yield* Effect.forEach(
       forked,
       (path) =>
-        read(["show", `HEAD:${path}`]).pipe(
+        fileSystem.readFileString(environment.path.join(repo, path)).pipe(
+          Effect.orElseSucceed(() => null),
           Effect.map((merged) => {
             if (merged !== null) forkedUses.set(path, allSourceIdentifiers(merged)); // Fork add-on: short bindings.
           }),
         ),
-      { concurrency: 8, discard: true },
+      { concurrency: 16, discard: true },
     );
     // Only a name some fork file still uses can dangle; keep those no upstream file uses.
     const gone = new Set<string>();
@@ -2189,9 +2759,10 @@ const make = Effect.gen(function* () {
       if (source === null) return;
       for (const name of allSourceIdentifiers(source)) gone.delete(name); // Fork add-on: short bindings.
     };
-    // First check upstream versions of forked files (small set) before scanning unforked files.
+    // Check upstream versions only for modified upstream files (skipping fork-owned files absent
+    // from `newBase`) before scanning unforked files.
     yield* Effect.forEach(
-      forked,
+      forkedInNewBase,
       (path) =>
         gone.size === 0
           ? Effect.void
@@ -2448,6 +3019,56 @@ const make = Effect.gen(function* () {
   };
 
   /**
+   * Lazily registers the repo-local `merge.t3fork` Git merge driver pointing at
+   * `scripts/git-merge-driver.ts` before running `git merge`.
+   */
+  const ensureGitMergeDriver = Effect.fn("desktop.localSourceUpdates.ensureGitMergeDriver")(
+    function* (repo: string) {
+      const driverScript = environment.path.join(repo, "scripts", "git-merge-driver.ts");
+      if (!(yield* fileSystem.exists(driverScript).pipe(Effect.orElseSucceed(() => false)))) {
+        return;
+      }
+      const [currentName, currentDriver] = yield* Effect.all([
+        runCommand({
+          operation: "merge",
+          command: "git",
+          args: ["config", "--local", "--get", "merge.t3fork.name"],
+          cwd: repo,
+        }),
+        runCommand({
+          operation: "merge",
+          command: "git",
+          args: ["config", "--local", "--get", "merge.t3fork.driver"],
+          cwd: repo,
+        }),
+      ]);
+      if (currentName.exitCode !== 0 || currentName.stdout.trim() !== GIT_MERGE_DRIVER_NAME) {
+        yield* runCommand({
+          operation: "merge",
+          command: "git",
+          args: ["config", "--local", "merge.t3fork.name", GIT_MERGE_DRIVER_NAME],
+          cwd: repo,
+        });
+      }
+      if (currentDriver.exitCode !== 0 || currentDriver.stdout.trim() !== GIT_MERGE_DRIVER_COMMAND) {
+        yield* runCommand({
+          operation: "merge",
+          command: "git",
+          args: ["config", "--local", "merge.t3fork.driver", GIT_MERGE_DRIVER_COMMAND],
+          cwd: repo,
+        });
+      }
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.void,
+        ),
+      ),
+  );
+
+  /**
    * Merges `target` without committing, settles conflicts (the agent unless
    * `agent` is false), and checks for unexplained fork marker loss. Fails
    * with the merge still open; callers abort it.
@@ -2460,6 +3081,7 @@ const make = Effect.gen(function* () {
     agent = true,
   ): Effect.fn.Return<ReadonlyArray<ForkMarkerDisposition>, LocalSourceUpdateError> {
     yield* reportProgress({ phase: "merging" });
+    yield* ensureGitMergeDriver(repo);
     const markersBefore = yield* countForkMarkers(repo, "HEAD");
     // --no-commit leaves the merge open so a failed resolution or build can
     // still be undone with `git merge --abort`. diff3 gives the resolver the base hunk too.
@@ -2507,7 +3129,35 @@ const make = Effect.gen(function* () {
       initialDispositions = resolved.dispositions;
     }
     yield* syncForkAddOnRegistries(repo);
-    yield* rebuildLockfile(repo, target);
+    const [upstreamDiff, mergedDiff] = yield* Effect.all([
+      runCommand({
+        operation: "merge",
+        command: "git",
+        args: ["diff", "--name-only", "-z", `HEAD...${target}`],
+        cwd: repo,
+        outputLimit: Number.POSITIVE_INFINITY,
+      }),
+      runCommand({
+        operation: "merge",
+        command: "git",
+        args: ["diff", "--name-only", "-z", "HEAD"],
+        cwd: repo,
+        outputLimit: Number.POSITIVE_INFINITY,
+      }),
+    ]);
+    const diffCheckFailed = upstreamDiff.exitCode !== 0 || mergedDiff.exitCode !== 0;
+    const lockfileOrManifestChanged =
+      diffCheckFailed ||
+      [...upstreamDiff.stdout.split("\0"), ...mergedDiff.stdout.split("\0")].some(
+        (path) => path.length > 0 && isLockfileOrManifestPath(path),
+      );
+    if (lockfileOrManifestChanged) {
+      yield* rebuildLockfile(repo, target);
+    } else {
+      yield* logSourceInfo("skipped lockfile rebuild; no manifest or lockfile changes", {
+        repositoryPath: repo,
+      });
+    }
     return yield* checkForkMarkers(repo, label, markersBefore, agent, initialDispositions);
   });
 
@@ -2651,13 +3301,52 @@ const make = Effect.gen(function* () {
       if (manifestJson === null) return;
       const overlaps = findFixAddOnOverlaps(manifestJson, changedFiles);
       if (overlaps.length === 0) return;
+      const overlapFiles = [...new Set(overlaps.flatMap((entry) => entry.files))];
+      const [hunkDiffStdout, headMarkersStdout] = yield* Effect.all([
+        readGit([
+          "diff",
+          "-U0",
+          "--no-renames",
+          `${oldBase}..${mergedUpstream}`,
+          "--",
+          ...overlapFiles,
+        ]),
+        readGit(["grep", "-n", "-F", "-e", "Fork add-on(", "HEAD", "--", ...overlapFiles]),
+      ]);
+      const hunksByFile: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>> =
+        hunkDiffStdout === null ? new Map() : parseUnifiedDiffNewHunks(hunkDiffStdout);
+      const markersByFile: ReadonlyMap<
+        string,
+        ReadonlyArray<{ readonly line: number; readonly ids: ReadonlySet<string> }>
+      > = headMarkersStdout === null ? new Map() : parseHeadAddOnMarkerLines(headMarkersStdout);
+      const enrichedOverlaps = overlaps.map((entry) => {
+        const hunkProximity: Array<FixAddOnFileProximity> = entry.files.map((file) => {
+          const hunks = hunksByFile.get(file) ?? [];
+          const fileMarkers = markersByFile.get(file) ?? [];
+          const matchingMarkers = fileMarkers.filter((marker) => marker.ids.has(entry.id));
+          const markerLines = (matchingMarkers.length > 0 ? matchingMarkers : fileMarkers).map(
+            (marker) => marker.line,
+          );
+          const minLineDistance = computeMinLineDistance(markerLines, hunks);
+          return {
+            file,
+            markerLines,
+            upstreamHunks: hunks.map(([start, end]) =>
+              start === end ? `${start}` : `${start}-${end}`,
+            ),
+            minLineDistance,
+            nearHunk: minLineDistance !== null && minLineDistance <= FIX_OVERLAP_PROXIMITY_LINES,
+          };
+        });
+        return { ...entry, hunkProximity };
+      });
       yield* logSourceWarning(
         `upstream merge touched ${overlaps.length} fork fix add-on${overlaps.length === 1 ? "" : "s"} (${overlaps.map((entry) => entry.id).join(", ")}); check whether any can be retired`,
         {
           repositoryPath: repo,
           label,
           range: `${oldBase.slice(0, 10)}..${mergedUpstream.slice(0, 10)}`,
-          fixes: overlaps,
+          fixes: enrichedOverlaps,
         },
       );
     },
@@ -2875,7 +3564,7 @@ const make = Effect.gen(function* () {
 
     const runBuildRepairLoop = Effect.fn("desktop.localSourceUpdates.runBuildRepairLoop")(
       function* (
-        command: Effect.Effect<CommandResult, LocalSourceUpdateError>,
+        command: (attempt: number) => Effect.Effect<CommandResult, LocalSourceUpdateError>,
         reports: Array<string>,
       ) {
         const earlierEdits = Effect.gen(function* () {
@@ -2883,7 +3572,7 @@ const make = Effect.gen(function* () {
             ? "The checkout starts at HEAD, so a line's number before your edits is its HEAD line."
             : `Earlier repair passes already edited this checkout, so current line numbers can differ from HEAD; report HEAD line numbers, and list only lines this pass removes or moves. HEAD's ${FORK_MARKER} lines in the files edited so far:\n${yield* editedHeadMarkerListing(repo)}\n`;
         });
-        let result = yield* command;
+        let result = yield* command(0);
         // Upstream reshaped code the fork builds on. Fixing one error often exposes
         // the next, so repair repeats while each pass changes the failure.
         for (let pass = 1; result.exitCode !== 0; pass++) {
@@ -2893,9 +3582,11 @@ const make = Effect.gen(function* () {
               repo,
               "build-repair",
               `The merged checkout no longer builds. Fix the code so it builds again. ${yield* earlierEdits} ${reportFormat} Build output (tail):\n${failure}`,
+              undefined,
+              failure.length,
             ),
           );
-          result = yield* command;
+          result = yield* command(pass);
           if (result.exitCode === 0) break;
           const output = trimOutput(result);
           if (pass === MAX_BUILD_REPAIR_PASSES || output === failure) {
@@ -2978,54 +3669,105 @@ const make = Effect.gen(function* () {
     // Pre-push fast compile gate: install deps (hash-gated), check dangling upstream names, and
     // verify `vp run build:desktop` (committing any repair) BEFORE pushing once so fleet hosts
     // never build a broken commit and can build in parallel with Mac's final artifact packaging.
-    yield* Effect.gen(function* () {
+    const prePushFixed = yield* Effect.gen(function* () {
       yield* acquireHold;
       const markersBeforeCompile = yield* countForkMarkers(repo, "HEAD");
+      const prePushForkBuild = (yield* runChecked({
+        operation: "build",
+        command: "git",
+        args: ["rev-parse", "HEAD"],
+        cwd: repo,
+      })).stdout
+        .trim()
+        .slice(0, 12);
       yield* ensureDependencies(repo, scratchEnv);
       const reports: Array<string> = [];
       yield* Effect.gen(function* () {
-        // Fork add-on: the build passes these, so they would otherwise first fail at runtime.
-        const dangling = yield* findDanglingNames(repo, inspection.installedCommit).pipe(
+        // Fork add-on: Vite does not typecheck, so catch renamed exports, JSX props, and signature
+        // mismatches in fork-touched files in one scoped `@effect/tsgo` pass before bundling.
+        const forkedFiles = yield* listForkTouchedSourceFiles(repo).pipe(
           Effect.catchTags({
             LocalSourceUpdateError: (error) =>
-              logSourceWarning("skipped the dangling-name scan", { detail: error.detail }).pipe(
-                Effect.as([]),
+              logSourceWarning("could not list fork-touched source files", {
+                detail: error.detail,
+              }).pipe(Effect.as([] as ReadonlyArray<string>)),
+          }),
+        );
+        const tsgoDiagnostics = yield* runScopedTsgoCheck(repo, forkedFiles).pipe(
+          Effect.catchTags({
+            LocalSourceUpdateError: (error) =>
+              logSourceWarning("skipped the scoped tsgo check", { detail: error.detail }).pipe(
+                Effect.as(null),
               ),
           }),
         );
-        if (dangling.length > 0) {
-          yield* logSourceInfo("fork code still uses names upstream deleted", {
-            files: dangling.map((entry) => entry.path),
-          });
-          const listing = dangling
-            .slice(0, DANGLING_NAME_FILE_LIMIT)
-            .map((entry) => `${entry.path}: ${entry.names.join(", ")}`)
-            .join("\n");
-          reports.push(
-            yield* runMergeAgent(
-              repo,
-              "build-repair",
-              `Upstream deleted these names since the installed build, from the file listed or from every upstream file, yet the merged checkout still uses them there. The build does not typecheck, so a stale use fails only at runtime. Check each use: point stale ones at upstream's replacement, and leave a name the fork itself still defines. The checkout starts at HEAD, so a line's number before your edits is its HEAD line. ${reportFormat} Names by file:\n${listing}`,
-            ),
+        if (tsgoDiagnostics !== null) {
+          if (tsgoDiagnostics.length > 0) {
+            const files = [...new Set(tsgoDiagnostics.map((entry) => entry.path))];
+            yield* logSourceInfo("scoped tsgo check found type errors in fork-touched files", {
+              count: tsgoDiagnostics.length,
+              files,
+            });
+            const listing = tsgoDiagnostics
+              .slice(0, SCOPED_TSGO_DIAGNOSTIC_LIMIT)
+              .map((entry) => `${entry.path}:${entry.line}: ${entry.message}`)
+              .join("\n");
+            reports.push(
+              yield* runMergeAgent(
+                repo,
+                "build-repair",
+                `Scoped TypeScript typechecking (@effect/tsgo) found errors in fork-touched files after merging upstream. The desktop Vite bundle does not typecheck, so renamed exports, JSX props, or signature mismatches would fail at runtime. Fix every diagnostic below in one pass without modifying unrelated upstream files. The checkout starts at HEAD, so a line's number before your edits is its HEAD line. ${reportFormat} Diagnostics:\n${listing}`,
+                undefined,
+                listing.length,
+              ),
+            );
+          }
+        } else {
+          // Fallback only when `@effect/tsgo` is absent or unavailable.
+          const dangling = yield* findDanglingNames(repo, inspection.installedCommit).pipe(
+            Effect.catchTags({
+              LocalSourceUpdateError: (error) =>
+                logSourceWarning("skipped the dangling-name scan", { detail: error.detail }).pipe(
+                  Effect.as([]),
+                ),
+            }),
           );
+          if (dangling.length > 0) {
+            yield* logSourceInfo("fork code still uses names upstream deleted", {
+              files: dangling.map((entry) => entry.path),
+            });
+            const listing = dangling
+              .slice(0, DANGLING_NAME_FILE_LIMIT)
+              .map((entry) => `${entry.path}: ${entry.names.join(", ")}`)
+              .join("\n");
+            reports.push(
+              yield* runMergeAgent(
+                repo,
+                "build-repair",
+                `Upstream deleted these names since the installed build, from the file listed or from every upstream file, yet the merged checkout still uses them there. The build does not typecheck, so a stale use fails only at runtime. Check each use: point stale ones at upstream's replacement, and leave a name the fork itself still defines. The checkout starts at HEAD, so a line's number before your edits is its HEAD line. ${reportFormat} Names by file:\n${listing}`,
+              ),
+            );
+          }
         }
         yield* stampReleaseVersion(repo, inspection.upstreamVersion);
         yield* runBuildRepairLoop(
-          runCommand({
-            operation: "build",
-            command: "vp",
-            args: ["run", "build:desktop"],
-            cwd: repo,
-            env: {
-              ...scratchEnv,
-              APP_VERSION: inspection.upstreamVersion,
-              T3CODE_WEB_SOURCEMAP: "0",
-            },
-          }),
+          () =>
+            runCommand({
+              operation: "build",
+              command: "vp",
+              args: ["run", "build:desktop"],
+              cwd: repo,
+              env: {
+                ...scratchEnv,
+                APP_VERSION: inspection.upstreamVersion,
+                T3CODE_FORK_BUILD: prePushForkBuild,
+                T3CODE_WEB_SOURCEMAP: "0",
+              },
+            }),
           reports,
         );
       }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
-      yield* commitBuildRepairs(markersBeforeCompile, reports);
+      return yield* commitBuildRepairs(markersBeforeCompile, reports);
     }).pipe(
       Effect.catchCause((cause) =>
         restoreCheckout.pipe(
@@ -3066,30 +3808,70 @@ const make = Effect.gen(function* () {
       })).stdout
         .trim()
         .slice(0, 12);
-      const buildEnv = {
-        ...scratchEnv,
-        T3CODE_FORK_BUILD: forkBuild,
-        // scripts/build-desktop-artifact.ts only stamps t3codeDatabaseMigrations on macOS when
-        // !options.skipBuild, and prepareDatabaseRecovery requires that manifest before install.
-        T3CODE_DESKTOP_SKIP_BUILD: "false",
-        T3CODE_WEB_SOURCEMAP: "0",
-      };
       const reports: Array<string> = [];
       yield* Effect.gen(function* () {
         yield* stampReleaseVersion(repo, inspection.upstreamVersion);
         yield* runBuildRepairLoop(
-          runCommand({
+          (attempt) =>
+            runCommand({
+              operation: "build",
+              command: "vp",
+              args: buildArgs,
+              cwd: repo,
+              env: {
+                ...scratchEnv,
+                T3CODE_FORK_BUILD: forkBuild,
+                // Pre-push `vp run build:desktop` just compiled HEAD with APP_VERSION and
+                // T3CODE_FORK_BUILD, so skip the duplicate compile unless HEAD changed or a
+                // packaging repair pass edited sources.
+                T3CODE_DESKTOP_SKIP_BUILD: !prePushFixed && attempt === 0 ? "true" : "false",
+                T3CODE_STAMP_MIGRATIONS: "1",
+                T3CODE_WEB_SOURCEMAP: "0",
+              },
+            }),
+          reports,
+        );
+      }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
+      const fixed = yield* commitBuildRepairs(markersBeforePackage, reports);
+      if (fixed) {
+        // Packaging committed a repair, moving HEAD. Rebuild and re-stamp cleanly against the
+        // new HEAD so the bundle's commit hash, fork build stamp, and migrations all match.
+        const repairedForkBuild = (yield* runChecked({
+          operation: "build",
+          command: "git",
+          args: ["rev-parse", "HEAD"],
+          cwd: repo,
+        })).stdout
+          .trim()
+          .slice(0, 12);
+        yield* fileSystem
+          .remove(outputDir, { recursive: true, force: true })
+          .pipe(Effect.ignore);
+        yield* fileSystem
+          .makeDirectory(scratchDir, { recursive: true })
+          .pipe(
+            Effect.mapError((cause) =>
+              makeError("build", `could not recreate build scratch ${scratchDir}`, cause, repo),
+            ),
+          );
+        yield* Effect.gen(function* () {
+          yield* stampReleaseVersion(repo, inspection.upstreamVersion);
+          yield* runChecked({
             operation: "build",
             command: "vp",
             args: buildArgs,
             cwd: repo,
-            env: buildEnv,
-          }),
-          reports,
-        );
-      }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
+            env: {
+              ...scratchEnv,
+              T3CODE_FORK_BUILD: repairedForkBuild,
+              T3CODE_DESKTOP_SKIP_BUILD: "false",
+              T3CODE_STAMP_MIGRATIONS: "1",
+              T3CODE_WEB_SOURCEMAP: "0",
+            },
+          });
+        }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
+      }
       const applicationBundlePath = yield* findAppBundle(outputDir);
-      const fixed = yield* commitBuildRepairs(markersBeforePackage, reports);
       return { applicationBundlePath, fixed };
     }).pipe(
       // Preserve the original failure, adding any checkout leftovers after cleanup.
@@ -3239,6 +4021,7 @@ const make = Effect.gen(function* () {
               targetApp,
               String(process.pid),
               environment.path.join(environment.stateDir, SOURCE_UPDATE_BUILDS_DIR),
+              environment.stateDir,
             ],
             {
               cwd: environment.stateDir,

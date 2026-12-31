@@ -9,7 +9,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { powershellArgs, psQuote, record, requireState, shellQuote, type Host } from "./remote.ts";
+import {
+  powershellArgs,
+  psQuote,
+  record,
+  requireState,
+  shellQuote,
+  sshControlMasterArgs,
+  type Host,
+} from "./remote.ts";
 
 type State = "updated" | "current" | "held" | "failed";
 export type CliToolName = "agy" | "codex" | "pi" | "claude";
@@ -35,6 +43,7 @@ export interface CliToolOutcome {
   from: string | null;
   to: string | null;
   detail: string | null;
+  shadowedPaths?: string[];
 }
 
 export interface CliHostOutcome {
@@ -130,13 +139,30 @@ export function services(raw: unknown, hosts: Record<string, Host>): Service[] {
 function argv(service: Service, hosts: Record<string, Host>): [string, string[]] {
   if (service.host === null) return [service.command[0]!, service.command.slice(1)];
   const host = hosts[service.host]!;
-  const remote =
-    host.os === "win32"
-      ? [
-          "powershell.exe",
-          ...powershellArgs(`& ${service.command.map(psQuote).join(" ")}\nexit $LASTEXITCODE`),
-        ].join(" ")
-      : service.command.map(shellQuote).join(" ");
+  let remote: string;
+  if (host.os === "win32") {
+    const cmd0 = NodePath.win32.basename(service.command[0]!).toLowerCase();
+    const isPowerShell =
+      cmd0 === "powershell" ||
+      cmd0 === "powershell.exe" ||
+      cmd0 === "pwsh" ||
+      cmd0 === "pwsh.exe";
+    const directSafe =
+      isPowerShell && service.command.every((arg) => !/[$`"'&|<>^%()]/.test(arg));
+    if (directSafe) {
+      // Avoid PowerShell-in-PowerShell: invoke the configured PowerShell executable directly.
+      remote = service.command
+        .map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))
+        .join(" ");
+    } else {
+      remote = [
+        "powershell.exe",
+        ...powershellArgs(`& ${service.command.map(psQuote).join(" ")}\nexit $LASTEXITCODE`),
+      ].join(" ");
+    }
+  } else {
+    remote = service.command.map(shellQuote).join(" ");
+  }
   return [
     "ssh",
     [
@@ -149,6 +175,7 @@ function argv(service: Service, hosts: Record<string, Host>): [string, string[]]
       "ServerAliveInterval=15",
       "-o",
       "ServerAliveCountMax=3",
+      ...sshControlMasterArgs(),
       host.ssh,
       remote,
     ],
@@ -182,6 +209,7 @@ function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
     "ServerAliveInterval=15",
     "-o",
     "ServerAliveCountMax=3",
+    ...sshControlMasterArgs(),
     host.ssh,
     command,
   ];
@@ -297,23 +325,42 @@ function psQuoteLocal(value) {
   return "'" + String(value).replace(/['\\u2018\\u2019\\u201a\\u201b]/g, "$&$&") + "'";
 }
 
-function findExecutable(name) {
+function findExecutableInfo(name) {
   const dirs = (toolEnv.PATH || "").split(path.delimiter).filter(Boolean);
   const exts = isWin ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
+  const matches = [];
+  const seenCandidates = new Set();
   for (const dir of dirs) {
+    // At most one winner per PATH directory so Windows companion .cmd/.ps1 shims do not look shadowed.
+    let matchedInDir = false;
     for (const ext of exts) {
       const candidate = path.join(dir, name + ext);
+      const key = isWin ? candidate.toLowerCase() : candidate;
+      if (seenCandidates.has(key)) {
+        matchedInDir = true;
+        break;
+      }
       try {
         const stat = fs.statSync(candidate);
         if (!stat.isFile()) continue;
         if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
+        seenCandidates.add(key);
+        let real;
+        try {
+          real = fs.realpathSync(candidate);
+        } catch {
+          real = path.resolve(candidate);
+        }
+        matches.push({ candidate, realKey: isWin ? real.toLowerCase() : real });
+        matchedInDir = true;
+        break;
       } catch {
         // Continue searching PATH.
       }
     }
+    if (matchedInDir) continue;
   }
-  if (isWin) {
+  if (isWin && matches.length === 0) {
     const res = cp.spawnSync("where.exe", [name], {
       env: toolEnv,
       encoding: "utf8",
@@ -321,30 +368,65 @@ function findExecutable(name) {
       windowsHide: true,
     });
     if (res.status === 0 && res.stdout) {
+      const seenDirs = new Set();
       for (const rawLine of res.stdout.split(/\\r?\\n/)) {
         const candidate = rawLine.trim();
         if (!candidate) continue;
         const lower = candidate.toLowerCase();
-        if (exts.some((ext) => lower.endsWith(ext))) {
+        if (!exts.some((ext) => lower.endsWith(ext))) continue;
+        const dirKey = path.dirname(lower);
+        if (seenDirs.has(dirKey)) continue;
+        try {
+          if (!fs.statSync(candidate).isFile()) continue;
+          seenDirs.add(dirKey);
+          let real;
           try {
-            if (fs.statSync(candidate).isFile()) return candidate;
+            real = fs.realpathSync(candidate);
           } catch {
-            // Skip invalid candidate.
+            real = path.resolve(candidate);
           }
+          matches.push({ candidate, realKey: real.toLowerCase() });
+        } catch {
+          // Skip invalid candidate.
         }
       }
     }
   }
-  return null;
+  if (matches.length === 0) return { primary: null, shadowedPaths: [] };
+  const primary = matches[0];
+  const shadowedPaths = [];
+  for (const item of matches.slice(1)) {
+    if (item.realKey !== primary.realKey) {
+      shadowedPaths.push(item.candidate);
+    }
+  }
+  return { primary: primary.candidate, shadowedPaths };
+}
+
+function findExecutable(name) {
+  return findExecutableInfo(name).primary;
+}
+
+function isCmdSafeArg(value) {
+  return !/[\\r\\n\\0"&|<>^%!]/.test(String(value));
 }
 
 function execTool(binPath, args, timeoutMs) {
   return new Promise((resolve) => {
     let command = binPath;
     let spawnArgs = args;
+    let windowsVerbatimArguments = false;
     if (isWin) {
       const ext = path.extname(binPath).toLowerCase();
-      if (ext !== ".exe" && ext !== ".com") {
+      if ((ext === ".cmd" || ext === ".bat") && isCmdSafeArg(binPath) && args.every(isCmdSafeArg)) {
+        // Fast cmd.exe dispatch for npm .cmd/.bat shims without booting a PowerShell CLR host.
+        const cmdLine =
+          '"' + [binPath, ...args].map((entry) => '"' + String(entry) + '"').join(" ") + '"';
+        command = process.env.ComSpec || "cmd.exe";
+        spawnArgs = ["/d", "/s", "/c", cmdLine];
+        windowsVerbatimArguments = true;
+      } else if (ext !== ".exe" && ext !== ".com") {
+        // PowerShell only for .ps1 scripts or paths containing cmd metacharacters.
         const invoked = [psQuoteLocal(binPath), ...args.map(psQuoteLocal)].join(" ");
         const script =
           "$ErrorActionPreference='Continue'\\n" +
@@ -365,6 +447,7 @@ function execTool(binPath, args, timeoutMs) {
       env: toolEnv,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      ...(windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     let stdout = "";
     let stderr = "";
@@ -494,21 +577,67 @@ async function readVersion(binPath) {
 function detectActiveTools() {
   const active = new Set();
   if (!idleGate) return active;
+  const ignore = /tjn-hosts|cli-update|\\baiup\\b|--input-type=module-typescript/i;
   if (isWin) {
-    const res = cp.spawnSync("tasklist", ["/FO", "CSV", "/NH"], {
-      encoding: "utf8",
-      timeout: 5000,
-      windowsHide: true,
-    });
-    if (res.status === 0 && res.stdout) {
-      for (const rawLine of res.stdout.split(/\\r?\\n/)) {
-        const match = /^"([^"]+)"/.exec(rawLine.trim());
-        if (!match) continue;
-        const name = match[1].toLowerCase();
-        if (name === "agy.exe") active.add("agy");
-        if (name === "codex.exe") active.add("codex");
-        if (name === "pi.exe") active.add("pi");
-        if (name === "claude.exe") active.add("claude");
+    const psScript = [
+      "$ErrorActionPreference='Stop'",
+      "$ProgressPreference='SilentlyContinue'",
+      "@(Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine,ExecutablePath) | ConvertTo-Json -Compress -Depth 3",
+    ].join("\\n");
+    const res = cp.spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+        Buffer.from(psScript, "utf16le").toString("base64"),
+      ],
+      {
+        encoding: "utf8",
+        timeout: 5000,
+        maxBuffer: 8 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+    if (res.error || res.status !== 0 || !res.stdout || !res.stdout.trim()) {
+      // Fail closed on probe error/timeout so we never overwrite an active CLI session.
+      return new Set(requestedTools);
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(res.stdout.trim());
+    } catch {
+      return new Set(requestedTools);
+    }
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    for (const item of list) {
+      if (!item || item.ProcessId === process.pid || item.ProcessId === process.ppid) continue;
+      const name = String(item.Name || "").toLowerCase();
+      const cmd = String(item.CommandLine || "");
+      const exe = String(item.ExecutablePath || "");
+      if (cmd && ignore.test(cmd)) continue;
+      if (name === "agy.exe") active.add("agy");
+      if (
+        name === "codex.exe" ||
+        ((name === "node.exe" || name === "bun.exe") &&
+          /(?:^|[\\s/\\\\])(?:@openai[/\\\\]codex|codex)(?:[\\s/\\\\."']|$)/i.test(cmd))
+      ) {
+        active.add("codex");
+      }
+      if (
+        name === "pi.exe" ||
+        ((name === "node.exe" || name === "bun.exe") && /pi-coding-agent/i.test(cmd))
+      ) {
+        active.add("pi");
+      }
+      const isClaudeDesktop = /AnthropicClaude/i.test(exe) || /AnthropicClaude/i.test(cmd);
+      if (
+        !isClaudeDesktop &&
+        (name === "claude.exe" ||
+          ((name === "node.exe" || name === "bun.exe") &&
+            /(?:^|[\\s/\\\\])(?:@anthropic-ai[/\\\\]claude-code|claude-code)(?:[\\s/\\\\."']|$)/i.test(cmd)))
+      ) {
+        active.add("claude");
       }
     }
     return active;
@@ -517,39 +646,40 @@ function detectActiveTools() {
     encoding: "utf8",
     timeout: 5000,
   });
-  if (res.status === 0 && res.stdout) {
-    const ignore = /tjn-hosts|cli-update|\\baiup\\b|--input-type=module-typescript/i;
-    for (const rawLine of res.stdout.split(/\\r?\\n/)) {
-      const trimmed = rawLine.trim();
-      if (!trimmed || ignore.test(trimmed)) continue;
-      const space = trimmed.search(/\\s/);
-      const comm = (space === -1 ? trimmed : trimmed.slice(0, space)).replace(/^-/, "");
-      const args = space === -1 ? "" : trimmed.slice(space + 1);
-      const base = path.basename(comm).toLowerCase();
-      if (base === "agy") active.add("agy");
-      if (
-        base === "codex" ||
-        ((base === "node" || base === "bun") && /(?:^|[\\s/])(?:@openai\\/codex|codex)(?:[\\s/]|$)/i.test(args))
-      ) {
-        active.add("codex");
-      }
-      if (
-        base === "pi" ||
-        ((base === "node" || base === "bun") && /pi-coding-agent/i.test(args))
-      ) {
-        active.add("pi");
-      }
-      const isClaudeDesktop = /Claude\\.app/i.test(comm) || /Claude\\.app/i.test(args);
-      if (
-        !isClaudeDesktop &&
-        (base === "claude" ||
-          /\\.local\\/share\\/claude\\/versions\\//i.test(comm) ||
-          /\\.local\\/share\\/claude\\/versions\\//i.test(args) ||
-          ((base === "node" || base === "bun") &&
-            /(?:^|[\\s/])(?:@anthropic-ai\\/claude-code|claude-code|claude)(?:[\\s/]|$)/i.test(args)))
-      ) {
-        active.add("claude");
-      }
+  if (res.error || res.status !== 0 || !res.stdout) {
+    // Fail closed on probe error/timeout so we never overwrite an active CLI session.
+    return new Set(requestedTools);
+  }
+  for (const rawLine of res.stdout.split(/\\r?\\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || ignore.test(trimmed)) continue;
+    const space = trimmed.search(/\\s/);
+    const comm = (space === -1 ? trimmed : trimmed.slice(0, space)).replace(/^-/, "");
+    const args = space === -1 ? "" : trimmed.slice(space + 1);
+    const base = path.basename(comm).toLowerCase();
+    if (base === "agy") active.add("agy");
+    if (
+      base === "codex" ||
+      ((base === "node" || base === "bun") && /(?:^|[\\s/])(?:@openai\\/codex|codex)(?:[\\s/]|$)/i.test(args))
+    ) {
+      active.add("codex");
+    }
+    if (
+      base === "pi" ||
+      ((base === "node" || base === "bun") && /pi-coding-agent/i.test(args))
+    ) {
+      active.add("pi");
+    }
+    const isClaudeDesktop = /Claude\\.app/i.test(comm) || /Claude\\.app/i.test(args);
+    if (
+      !isClaudeDesktop &&
+      (base === "claude" ||
+        /\\.local\\/share\\/claude\\/versions\\//i.test(comm) ||
+        /\\.local\\/share\\/claude\\/versions\\//i.test(args) ||
+        ((base === "node" || base === "bun") &&
+          /(?:^|[\\s/])(?:@anthropic-ai\\/claude-code|claude-code|claude)(?:[\\s/]|$)/i.test(args)))
+    ) {
+      active.add("claude");
     }
   }
   return active;
@@ -567,119 +697,158 @@ async function readAiupInventory(aiupPath) {
   return null;
 }
 
+function withShadowed(outcome, shadowedPaths) {
+  return shadowedPaths && shadowedPaths.length > 0 ? { ...outcome, shadowedPaths } : outcome;
+}
+
 async function updateAgy(active) {
-  const agyPath = findExecutable("agy");
+  const found = findExecutableInfo("agy");
+  const agyPath = found.primary;
   if (!agyPath) {
     return { tool: "agy", state: "skipped", from: null, to: null, detail: "not installed on PATH" };
   }
   const before = await readVersion(agyPath);
   if (dryRun) {
-    return {
-      tool: "agy",
-      state: "skipped",
-      from: before,
-      to: before,
-      detail: "dry-run (would run agy update)",
-    };
+    return withShadowed(
+      {
+        tool: "agy",
+        state: "skipped",
+        from: before,
+        to: before,
+        detail: "dry-run (would run agy update)",
+      },
+      found.shadowedPaths,
+    );
   }
   if (active.has("agy")) {
-    return {
-      tool: "agy",
-      state: "held",
-      from: before,
-      to: before,
-      detail: "agy process is active",
-    };
+    return withShadowed(
+      {
+        tool: "agy",
+        state: "held",
+        from: before,
+        to: before,
+        detail: "agy process is active",
+      },
+      found.shadowedPaths,
+    );
   }
   const res = await execTool(agyPath, ["update"], 300_000);
-  const after = await readVersion(findExecutable("agy") || agyPath);
+  const afterInfo = findExecutableInfo("agy");
+  const after = await readVersion(afterInfo.primary || agyPath);
+  const shadowed = afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : found.shadowedPaths;
   if (res.timedOut) {
-    return {
-      tool: "agy",
-      state: "failed",
-      from: before,
-      to: after ?? before,
-      detail: "agy update timed out after 300s",
-    };
+    return withShadowed(
+      {
+        tool: "agy",
+        state: "failed",
+        from: before,
+        to: after ?? before,
+        detail: "agy update timed out after 300s",
+      },
+      shadowed,
+    );
   }
   if (res.code !== 0) {
-    return {
-      tool: "agy",
-      state: "failed",
-      from: before,
-      to: after ?? before,
-      detail: sanitizeDetail(res.stderr || res.stdout, "agy update exited " + String(res.code)),
-    };
+    return withShadowed(
+      {
+        tool: "agy",
+        state: "failed",
+        from: before,
+        to: after ?? before,
+        detail: sanitizeDetail(res.stderr || res.stdout, "agy update exited " + String(res.code)),
+      },
+      shadowed,
+    );
   }
   if (before && after && before !== after) {
-    return { tool: "agy", state: "updated", from: before, to: after, detail: null };
+    return withShadowed({ tool: "agy", state: "updated", from: before, to: after, detail: null }, shadowed);
   }
-  return { tool: "agy", state: "current", from: before, to: after ?? before, detail: null };
+  return withShadowed({ tool: "agy", state: "current", from: before, to: after ?? before, detail: null }, shadowed);
 }
 
 async function updateNativeClaude(info, active) {
   const claudePath = info.bin;
   const before = info.version;
   if (!claudePath) {
-    return {
-      tool: "claude",
-      state: "skipped",
-      from: before,
-      to: before,
-      detail: "not installed on PATH",
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "skipped",
+        from: before,
+        to: before,
+        detail: "not installed on PATH",
+      },
+      info.shadowedPaths,
+    );
   }
   if (dryRun) {
-    return {
-      tool: "claude",
-      state: "skipped",
-      from: before,
-      to: before,
-      detail: "dry-run (would run claude update)",
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "skipped",
+        from: before,
+        to: before,
+        detail: "dry-run (would run claude update)",
+      },
+      info.shadowedPaths,
+    );
   }
   if (active.has("claude")) {
-    return {
-      tool: "claude",
-      state: "held",
-      from: before,
-      to: before,
-      detail: "claude process is active",
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "held",
+        from: before,
+        to: before,
+        detail: "claude process is active",
+      },
+      info.shadowedPaths,
+    );
   }
   const res = await execTool(claudePath, ["update"], 300_000);
-  const after = await readVersion(findExecutable("claude") || claudePath);
+  const afterInfo = findExecutableInfo("claude");
+  const after = await readVersion(afterInfo.primary || claudePath);
+  const shadowed = afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : info.shadowedPaths;
   if (before && after && before !== after) {
-    return {
-      tool: "claude",
-      state: "updated",
-      from: before,
-      to: after,
-      detail:
-        res.code !== 0
-          ? "updated before claude update exited " + String(res.code ?? "error")
-          : null,
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "updated",
+        from: before,
+        to: after,
+        detail:
+          res.code !== 0
+            ? "updated before claude update exited " + String(res.code ?? "error")
+            : null,
+      },
+      shadowed,
+    );
   }
   if (res.timedOut) {
-    return {
-      tool: "claude",
-      state: "failed",
-      from: before,
-      to: after ?? before,
-      detail: "claude update timed out after 300s",
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "failed",
+        from: before,
+        to: after ?? before,
+        detail: "claude update timed out after 300s",
+      },
+      shadowed,
+    );
   }
   if (res.code !== 0) {
-    return {
-      tool: "claude",
-      state: "failed",
-      from: before,
-      to: after ?? before,
-      detail: sanitizeDetail(res.stderr || res.stdout, "claude update exited " + String(res.code)),
-    };
+    return withShadowed(
+      {
+        tool: "claude",
+        state: "failed",
+        from: before,
+        to: after ?? before,
+        detail: sanitizeDetail(res.stderr || res.stdout, "claude update exited " + String(res.code)),
+      },
+      shadowed,
+    );
   }
-  return { tool: "claude", state: "current", from: before, to: after ?? before, detail: null };
+  return withShadowed({ tool: "claude", state: "current", from: before, to: after ?? before, detail: null }, shadowed);
 }
 
 async function updateManagedAndNativeTools(names, active) {
@@ -687,40 +856,68 @@ async function updateManagedAndNativeTools(names, active) {
   const aiupPath = findExecutable("aiup");
   const initial = new Map();
   for (const name of names) {
-    const bin = findExecutable(name);
-    initial.set(name, { bin, version: await readVersion(bin) });
+    const found = findExecutableInfo(name);
+    initial.set(name, { bin: found.primary, shadowedPaths: found.shadowedPaths, version: null });
   }
-  const results = new Map();
   const inventory = aiupPath ? await readAiupInventory(aiupPath) : null;
+  // Seed pre-update versions from aiup inventory to skip redundant --version spawns;
+  // probe --version in parallel only for tools missing a version from inventory.
+  const versionMissing = [];
+  for (const name of names) {
+    const info = initial.get(name);
+    if (inventory !== null) {
+      const matches = inventory.filter(
+        (item) => item && (item.id === name || item.catalog_id === name),
+      );
+      const versioned = matches.find(
+        (item) => typeof item.version === "string" && item.version.trim().length > 0,
+      );
+      if (versioned) {
+        info.version = parseVersion(versioned.version) || versioned.version.trim();
+      }
+    }
+    if (!info.version && info.bin) {
+      versionMissing.push(name);
+    }
+  }
+  if (versionMissing.length > 0) {
+    await Promise.all(
+      versionMissing.map(async (name) => {
+        const info = initial.get(name);
+        info.version = await readVersion(info.bin);
+      }),
+    );
+  }
+
+  const results = new Map();
   const toUpdateAiup = [];
   let nativeClaudeInfo = null;
   for (const name of names) {
     const info = initial.get(name);
-    let before = info.version;
+    const before = info.version;
     if (aiupPath && inventory !== null) {
       const matches = inventory.filter(
         (item) => item && (item.id === name || item.catalog_id === name),
       );
       const managed = matches.some((item) => item.managed === true);
-      if (!before) {
-        const versioned = matches.find(
-          (item) => typeof item.version === "string" && item.version.trim().length > 0,
-        );
-        if (versioned) before = parseVersion(versioned.version) || versioned.version.trim();
-      }
-      info.version = before;
       if (!managed) {
         if (name === "claude" && info.bin) {
           nativeClaudeInfo = info;
           continue;
         }
-        results.set(name, {
-          tool: name,
-          state: "skipped",
-          from: before,
-          to: before,
-          detail: info.bin || matches.length > 0 ? "not managed by aiup" : "not installed",
-        });
+        results.set(
+          name,
+          withShadowed(
+            {
+              tool: name,
+              state: "skipped",
+              from: before,
+              to: before,
+              detail: info.bin || matches.length > 0 ? "not managed by aiup" : "not installed",
+            },
+            info.shadowedPaths,
+          ),
+        );
         continue;
       }
     } else if (!aiupPath) {
@@ -728,13 +925,19 @@ async function updateManagedAndNativeTools(names, active) {
         nativeClaudeInfo = info;
         continue;
       }
-      results.set(name, {
-        tool: name,
-        state: "skipped",
-        from: before,
-        to: before,
-        detail: info.bin ? "aiup not installed" : "not installed on PATH",
-      });
+      results.set(
+        name,
+        withShadowed(
+          {
+            tool: name,
+            state: "skipped",
+            from: before,
+            to: before,
+            detail: info.bin ? "aiup not installed" : "not installed on PATH",
+          },
+          info.shadowedPaths,
+        ),
+      );
       continue;
     } else {
       // aiup exists, but inventory --json was unavailable; fall back to PATH detection.
@@ -754,99 +957,161 @@ async function updateManagedAndNativeTools(names, active) {
       }
     }
     if (dryRun) {
-      results.set(name, {
-        tool: name,
-        state: "skipped",
-        from: before,
-        to: before,
-        detail: "dry-run (would run aiup only " + name + ")",
-      });
+      results.set(
+        name,
+        withShadowed(
+          {
+            tool: name,
+            state: "skipped",
+            from: before,
+            to: before,
+            detail: "dry-run (would run aiup only " + name + ")",
+          },
+          info.shadowedPaths,
+        ),
+      );
       continue;
     }
     if (active.has(name)) {
-      results.set(name, {
-        tool: name,
-        state: "held",
-        from: before,
-        to: before,
-        detail: name + " process is active",
-      });
+      results.set(
+        name,
+        withShadowed(
+          {
+            tool: name,
+            state: "held",
+            from: before,
+            to: before,
+            detail: name + " process is active",
+          },
+          info.shadowedPaths,
+        ),
+      );
       continue;
     }
     toUpdateAiup.push(name);
   }
-  if (toUpdateAiup.length > 0 && aiupPath) {
+
+  const runAiupBatch = async () => {
+    if (toUpdateAiup.length === 0 || !aiupPath) return;
     const res = await execTool(
       aiupPath,
       ["only", "--no-install", "--no-sudo", "--plain", ...toUpdateAiup],
       300_000,
     );
+    const probed = await Promise.all(
+      toUpdateAiup.map(async (name) => {
+        const info = initial.get(name);
+        const afterInfo = findExecutableInfo(name);
+        const after = await readVersion(afterInfo.primary || info.bin);
+        const shadowed =
+          afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : info.shadowedPaths;
+        return { name, after, shadowed };
+      }),
+    );
     let afterInventory;
-    for (const name of toUpdateAiup) {
-      const info = initial.get(name);
+    if (probed.some((entry) => !entry.after)) {
+      afterInventory = await readAiupInventory(aiupPath);
+    }
+    for (const entry of probed) {
+      const info = initial.get(entry.name);
       const before = info.version;
-      let after = await readVersion(findExecutable(name) || info.bin);
-      if (!after) {
-        if (afterInventory === undefined) afterInventory = await readAiupInventory(aiupPath);
-        const versioned = afterInventory?.find(
+      let after = entry.after;
+      if (!after && afterInventory) {
+        const versioned = afterInventory.find(
           (item) =>
             item &&
-            (item.id === name || item.catalog_id === name) &&
+            (item.id === entry.name || item.catalog_id === entry.name) &&
             typeof item.version === "string" &&
             item.version.trim().length > 0,
         );
         if (versioned) after = parseVersion(versioned.version) || versioned.version.trim();
       }
       if (before && after && before !== after) {
-        results.set(name, {
-          tool: name,
-          state: "updated",
-          from: before,
-          to: after,
-          detail:
-            res.code !== 0 ? "updated before aiup exited " + String(res.code ?? "error") : null,
-        });
+        results.set(
+          entry.name,
+          withShadowed(
+            {
+              tool: entry.name,
+              state: "updated",
+              from: before,
+              to: after,
+              detail:
+                res.code !== 0 ? "updated before aiup exited " + String(res.code ?? "error") : null,
+            },
+            entry.shadowed,
+          ),
+        );
       } else if (res.timedOut) {
-        results.set(name, {
-          tool: name,
-          state: "failed",
-          from: before,
-          to: after ?? before,
-          detail: "aiup only timed out after 300s",
-        });
+        results.set(
+          entry.name,
+          withShadowed(
+            {
+              tool: entry.name,
+              state: "failed",
+              from: before,
+              to: after ?? before,
+              detail: "aiup only timed out after 300s",
+            },
+            entry.shadowed,
+          ),
+        );
       } else if (res.code !== 0) {
-        results.set(name, {
-          tool: name,
-          state: "failed",
-          from: before,
-          to: after ?? before,
-          detail: sanitizeDetail(res.stderr || res.stdout, "aiup only exited " + String(res.code)),
-        });
+        results.set(
+          entry.name,
+          withShadowed(
+            {
+              tool: entry.name,
+              state: "failed",
+              from: before,
+              to: after ?? before,
+              detail: sanitizeDetail(
+                res.stderr || res.stdout,
+                "aiup only exited " + String(res.code),
+              ),
+            },
+            entry.shadowed,
+          ),
+        );
       } else {
-        results.set(name, {
-          tool: name,
-          state: "current",
-          from: before,
-          to: after ?? before,
-          detail: null,
-        });
+        results.set(
+          entry.name,
+          withShadowed(
+            {
+              tool: entry.name,
+              state: "current",
+              from: before,
+              to: after ?? before,
+              detail: null,
+            },
+            entry.shadowed,
+          ),
+        );
       }
     }
-  }
-  if (nativeClaudeInfo !== null) {
-    results.set("claude", await updateNativeClaude(nativeClaudeInfo, active));
-  }
+  };
+
+  await Promise.all([
+    runAiupBatch(),
+    nativeClaudeInfo !== null
+      ? updateNativeClaude(nativeClaudeInfo, active).then((res) => {
+          results.set("claude", res);
+        })
+      : Promise.resolve(),
+  ]);
   return results;
 }
 
 try {
   const active = detectActiveTools();
   const byTool = new Map();
-  if (requestedTools.includes("agy")) {
-    byTool.set("agy", await updateAgy(active));
-  }
   const otherNames = requestedTools.filter((name) => name !== "agy");
-  const otherResults = await updateManagedAndNativeTools(otherNames, active);
+  const [agyOutcome, otherResults] = await Promise.all([
+    requestedTools.includes("agy") ? updateAgy(active) : Promise.resolve(null),
+    updateManagedAndNativeTools(otherNames, active),
+  ]);
+  if (agyOutcome !== null) {
+    byTool.set("agy", agyOutcome);
+  }
   for (const [name, outcome] of otherResults) {
     byTool.set(name, outcome);
   }
@@ -878,12 +1143,18 @@ function parseCliHostOutcome(
             typeof item.state === "string" &&
             CLI_STATES.includes(item.state)
           ) {
+            const shadowedPaths = Array.isArray(item.shadowedPaths)
+              ? item.shadowedPaths.filter(
+                  (entry): entry is string => typeof entry === "string" && entry.length > 0,
+                )
+              : [];
             tools.push({
               tool: item.tool as CliToolOutcome["tool"],
               state: item.state as CliToolState,
               from: typeof item.from === "string" ? item.from : null,
               to: typeof item.to === "string" ? item.to : null,
               detail: typeof item.detail === "string" ? item.detail : null,
+              ...(shadowedPaths.length > 0 ? { shadowedPaths } : {}),
             });
           } else {
             valid = false;
@@ -985,6 +1256,7 @@ function formatToolOutcome(item: CliToolOutcome): string {
 }
 
 export function printCliOutcomes(outcomes: readonly CliHostOutcome[]): void {
+  const shadowedWarnings: Array<{ host: string; tool: CliToolName; paths: string[] }> = [];
   for (const hostOutcome of outcomes) {
     if (hostOutcome.error !== null) {
       console.log(`${hostOutcome.host}: failed - ${hostOutcome.error}`);
@@ -993,6 +1265,19 @@ export function printCliOutcomes(outcomes: readonly CliHostOutcome[]): void {
     console.log(`${hostOutcome.host}:`);
     for (const tool of hostOutcome.tools) {
       console.log(`  ${formatToolOutcome(tool)}`);
+      if (tool.shadowedPaths && tool.shadowedPaths.length > 0) {
+        shadowedWarnings.push({
+          host: hostOutcome.host,
+          tool: tool.tool,
+          paths: tool.shadowedPaths,
+        });
+      }
+    }
+  }
+  if (shadowedWarnings.length > 0) {
+    console.log("Shadowed PATH binaries:");
+    for (const warning of shadowedWarnings) {
+      console.log(`  WARNING ${warning.host} ${warning.tool}: ${warning.paths.join(", ")}`);
     }
   }
 }
@@ -1140,10 +1425,11 @@ export async function servicesUpdate(
 ) {
   const withClis = options.withClis !== false;
   const idleGate = options.idleGate !== false;
-  let serviceOutcomes: Outcome[] = [];
-  if (list.length === 0) {
-    console.log("No services are configured in hosts.json.");
-  } else {
+
+  const runServicesWork = async (): Promise<Outcome[]> => {
+    if (list.length === 0) {
+      return [];
+    }
     const started = new Map<string, Promise<Outcome>>();
     for (const service of list) {
       const before = service.after === undefined ? undefined : started.get(service.after)!;
@@ -1166,22 +1452,20 @@ export async function servicesUpdate(
         })(),
       );
     }
-    serviceOutcomes = await Promise.all(started.values());
-    for (const item of serviceOutcomes) {
-      const versions = item.from || item.to ? ` (${item.from ?? "?"} -> ${item.to ?? "?"})` : "";
-      console.log(
-        `${item.name}: ${item.state}${versions}${item.detail ? ` - ${item.detail}` : ""}`,
-      );
-    }
-  }
+    return Promise.all(started.values());
+  };
 
-  let cliOutcomes: CliHostOutcome[] = [];
-  let parity: CliToolParity[] = [];
-  if (withClis) {
+  const runClisWork = async (): Promise<{
+    cliOutcomes: CliHostOutcome[];
+    parity: CliToolParity[];
+  }> => {
+    if (!withClis) {
+      return { cliOutcomes: [], parity: [] };
+    }
     const defaultTools = await resolveDefaultCliTools(options.cliTools);
     const hostNames = Object.keys(hosts);
     console.log("Updating coding-agent CLIs across fleet...");
-    cliOutcomes = await runCliUpdateTargets(hosts, hostNames, {
+    const cliOutcomes = await runCliUpdateTargets(hosts, hostNames, {
       dryRun: false,
       idleGate,
       includeLocal: true,
@@ -1193,7 +1477,27 @@ export async function servicesUpdate(
         ...hostNames.flatMap((name) => normalizeCliTools(hosts[name]?.cliTools) ?? []),
       ]),
     ];
-    parity = computeCliParity(cliOutcomes, parityTools);
+    const parity = computeCliParity(cliOutcomes, parityTools);
+    return { cliOutcomes, parity };
+  };
+
+  // Run configured services (e.g. Hermes on SERVE) and 5-host CLI updates concurrently.
+  const [serviceOutcomes, { cliOutcomes, parity }] = await Promise.all([
+    runServicesWork(),
+    runClisWork(),
+  ]);
+
+  if (list.length === 0) {
+    console.log("No services are configured in hosts.json.");
+  } else {
+    for (const item of serviceOutcomes) {
+      const versions = item.from || item.to ? ` (${item.from ?? "?"} -> ${item.to ?? "?"})` : "";
+      console.log(
+        `${item.name}: ${item.state}${versions}${item.detail ? ` - ${item.detail}` : ""}`,
+      );
+    }
+  }
+  if (withClis) {
     printCliOutcomes(cliOutcomes);
     printCliParity(parity);
   }

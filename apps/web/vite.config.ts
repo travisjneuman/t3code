@@ -401,6 +401,29 @@ function bootstrapTitlePlugin(): Plugin {
   };
 }
 
+// Fork add-on(core): inject forkStyles.css into index.css without editing the upstream file.
+function forkStylesPlugin(): Plugin {
+  return {
+    name: "t3code:fork-styles",
+    enforce: "pre",
+    transform(code, id) {
+      const [filePath, query = ""] = id.split("?", 2);
+      if (
+        !/[/\\]apps[/\\]web[/\\]src[/\\]index\.css$/.test(filePath ?? "") ||
+        /(?:^|&)(?:worker|sharedworker|raw|url)(?:=|&|$)/.test(query)
+      ) {
+        return;
+      }
+      const injected = code.replace(
+        /@import\s+"tailwindcss";/,
+        '$&\n@import "./fork-ux/forkStyles.css";',
+      );
+      if (injected === code) return;
+      return { code: injected, map: null };
+    },
+  };
+}
+
 // Allow Tailnet hosts for sharing; Tailscale-controlled DNS prevents attacker rebinding.
 const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
   .split(",")
@@ -459,6 +482,7 @@ export default defineConfig(({ command, mode }) => {
         ? import("@generaltranslation/compiler").then(({ vite }) => vite())
         : undefined,
       react({ compiler: true }),
+      forkStylesPlugin(), // Fork add-on(core)
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
       bundledDev ? bundledDevStableNamesPlugin() : undefined,

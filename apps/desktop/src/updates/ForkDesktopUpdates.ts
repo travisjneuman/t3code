@@ -353,6 +353,23 @@ export const makeLocalSource = Effect.gen(function* () {
   // An install must not find a copy that is being removed.
   const recoveryLock = yield* Semaphore.make(1);
 
+  const previousAppBundlePath = environment.path.join(
+    environment.stateDir,
+    LocalSourceUpdates.PREVIOUS_APP_BUNDLE_DIR,
+  );
+
+  const settlePreviousAppBundle = fileSystem
+    .remove(previousAppBundlePath, { recursive: true, force: true })
+    .pipe(
+      recoveryLock.withPermits(1),
+      Effect.catch((error) =>
+        logUpdaterWarning("could not remove preserved previous app bundle", {
+          errorTag: error._tag,
+          previousAppBundlePath,
+        }),
+      ),
+    );
+
   const settleRecoveryOnReady = SubscriptionRef.changes(desktopState.primaryBackendStartup).pipe(
     Stream.filter((startup) => startup._tag === "Ready"),
     Stream.runForEach(() =>
@@ -365,6 +382,7 @@ export const makeLocalSource = Effect.gen(function* () {
             : logUpdaterInfo("checked the update's database recovery copy", { recovery }),
         ),
         Effect.catch((error) => logUpdaterWarning(error.message, { errorTag: error._tag })),
+        Effect.andThen(settlePreviousAppBundle),
       ),
     ),
   );

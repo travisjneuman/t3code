@@ -55,6 +55,55 @@ function readQueued(): Record<string, string> {
     : {};
 }
 
+// Clear queued records for a retried target or commit so a subsequent Retry can re-queue cleanly.
+function clearQueuedForRetry(status: DesktopHostReleaseStatus): void {
+  const queued = readQueued();
+  const commitSuffix = status.commit.length >= 12 ? `+${status.commit.slice(0, 12)}` : null;
+  const target =
+    typeof status.targetVersion === "string" && status.targetVersion.trim() !== ""
+      ? status.targetVersion.trim()
+      : null;
+  let changed = false;
+  for (const [envId, version] of Object.entries(queued)) {
+    if ((target !== null && version === target) || (commitSuffix !== null && version.endsWith(commitSuffix))) {
+      delete queued[envId];
+      changed = true;
+    }
+  }
+  if (changed) writeJson(QUEUED_KEY, queued);
+}
+
+// Read forward-compatible staged target version metadata if a connected server advertises one.
+function reportedStagedVersion(serverConfig: unknown): string | null {
+  if (typeof serverConfig !== "object" || serverConfig === null) return null;
+  const cfg = serverConfig as Record<string, unknown>;
+  const env =
+    typeof cfg.environment === "object" && cfg.environment !== null
+      ? (cfg.environment as Record<string, unknown>)
+      : null;
+  const candidates: unknown[] = [
+    env?.stagedVersion,
+    env?.stagedTargetVersion,
+    env?.pendingUpdateVersion,
+    cfg.stagedVersion,
+    cfg.stagedTargetVersion,
+    typeof cfg.stagedUpdate === "object" && cfg.stagedUpdate !== null
+      ? (cfg.stagedUpdate as Record<string, unknown>).targetVersion
+      : undefined,
+  ];
+  for (const value of candidates) {
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return null;
+}
+
+// Conservative check for whether a partial-build failure message explicitly names this host.
+function hostNamedInFailureDetail(detail: string | null, label: string): boolean {
+  if (detail === null || label.trim() === "") return false;
+  const escaped = label.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[\\s,;\\[\\(])${escaped}(?:[:\\s,;\\]\\)]|$)`, "i").test(detail);
+}
+
 const runKeyOf = (status: DesktopHostReleaseStatus) => `${status.commit}:${status.startedAt}`;
 
 function reportFailure(
@@ -75,6 +124,7 @@ function reportFailure(
       children: mSource(msg("Retry")),
       onClick: () => {
         toastManager.close(id);
+        clearQueuedForRetry(status);
         void bridge.retry();
       },
     },
@@ -95,6 +145,10 @@ function usePublisherStatus(bridge: DesktopHostReleaseBridge | undefined) {
     const apply = (next: DesktopHostReleaseStatus | null) => {
       setStatus(next);
       refreshTarget();
+      // A new Retry run re-stages hosts; clear sticky QUEUED_KEY entries for that commit/target.
+      if (next?.state === "running") {
+        clearQueuedForRetry(next);
+      }
       // Update can rebuild a repaired commit seconds after a failed run; that run supersedes the toast.
       const shown = failureToastRef.current;
       if (shown !== null && (next === null || runKeyOf(next) !== shown.runKey)) {
@@ -112,12 +166,26 @@ function usePublisherStatus(bridge: DesktopHostReleaseBridge | undefined) {
   return status;
 }
 
-function useAutoUpdateHosts(target: string | null) {
+function useAutoUpdateHosts(status: DesktopHostReleaseStatus | null) {
   const { environments } = useEnvironments();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const sessionStates = useAtomValue(environmentSessionStatesAtom(environmentIds));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
   const desktopUpdate = useDesktopUpdateState();
+  // Prevent immediate same-run re-queuing after a host's update fails and its QUEUED_KEY entry is cleared.
+  const failedInRunRef = useRef<Map<string, { readonly targetVersion: string; readonly runKey: string }>>(
+    new Map(),
+  );
+  const runKey = status === null ? "" : runKeyOf(status);
+  const explicitTarget =
+    status !== null &&
+    (status.state === "succeeded" || status.state === "failed") &&
+    typeof status.targetVersion === "string" &&
+    status.targetVersion.trim() !== ""
+      ? status.targetVersion.trim()
+      : null;
+  const partialFleetFailure = status?.state === "failed";
+
   const machines = environments.map((environment, index) => ({
     environmentId: environment.environmentId,
     label: environment.label,
@@ -130,6 +198,53 @@ function useAutoUpdateHosts(target: string | null) {
     canMaintain: canUpdateServer(sessionStates[index]!),
     updateState: updateStates[index]!,
   }));
+  const machineById = new Map(machines.map((machine) => [machine.environmentId, machine] as const));
+  const localEnv = machines.find(({ hostedByThisApp, connected, serverConfig }) =>
+    hostedByThisApp && connected && serverConfig !== null,
+  )?.serverConfig?.environment;
+  const derivedPartialTarget =
+    explicitTarget === null &&
+    partialFleetFailure &&
+    status !== null &&
+    /^[a-f0-9]{40}$/i.test(status.commit) &&
+    localEnv !== undefined &&
+    localEnv.forkBuild === status.commit.slice(0, 12)
+      ? `${localEnv.serverVersion}+${status.commit.slice(0, 12)}`
+      : null;
+  const target = explicitTarget ?? derivedPartialTarget;
+
+  // Clear sticky QUEUED_KEY entries whenever a previously queued host update transitions to failed,
+  // so a subsequent Retry can re-queue it without manual localStorage clearing.
+  const failedUpdateKey = machines
+    .filter((machine) => machine.updateState.status === "failed")
+    .map((machine) =>
+      machine.updateState.status === "failed"
+        ? `${machine.environmentId}=${machine.updateState.targetVersion}`
+        : "",
+    )
+    .join(",");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears sticky localStorage queued markers when a host update transitions to error
+  useEffect(() => {
+    if (failedUpdateKey === "") return;
+    const queued = readQueued();
+    let changed = false;
+    for (const machine of machines) {
+      if (machine.updateState.status !== "failed") continue;
+      const failedTarget = machine.updateState.targetVersion;
+      failedInRunRef.current.set(machine.environmentId, {
+        targetVersion: failedTarget,
+        runKey,
+      });
+      if (queued[machine.environmentId] === failedTarget) {
+        delete queued[machine.environmentId];
+        changed = true;
+      }
+    }
+    if (changed) writeJson(QUEUED_KEY, queued);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- `machines` is rebuilt each render; `failedUpdateKey` and `runKey` capture all failed transitions.
+  }, [failedUpdateKey, runKey]);
+
   const [targetNightly, targetBuild] = target?.split("+", 2) ?? [];
   // A build that Update repaired is stamped with the fix commit's parent, so the updater's
   // up-to-date (this app runs the checked-out commit) stands in for the stamp.
@@ -142,13 +257,41 @@ function useAutoUpdateHosts(target: string | null) {
     );
   });
   // A desktop-managed host would relaunch someone's app, and respawn hosts install from npm.
+  // On partial fleet failure (e.g. 1 offline host), still allow queuing healthy connected hosts
+  // that report a matching staged update (or staging capability without being named as failed).
   const due =
     target === null || !runsTargetHere
       ? []
-      : collectHostUpdateTargets(machines, target).targets.filter(
-          (server) => server.selfUpdate === "boot-service",
-        );
-  const dueKey = due.map((server) => `${server.environmentId}=${server.targetVersion}`).join(",");
+      : collectHostUpdateTargets(machines, target).targets.filter((server) => {
+          if (server.selfUpdate !== "boot-service") return false;
+          const machine = machineById.get(server.environmentId);
+          if (machine === undefined || !machine.connected || machine.serverConfig === null) {
+            return false;
+          }
+          if (
+            machine.updateState.status === "failed" &&
+            machine.updateState.targetVersion === server.targetVersion
+          ) {
+            return false;
+          }
+          const prevFailed = failedInRunRef.current.get(server.environmentId);
+          if (
+            prevFailed !== undefined &&
+            prevFailed.runKey === runKey &&
+            prevFailed.targetVersion === server.targetVersion
+          ) {
+            return false;
+          }
+          if (!partialFleetFailure) return true;
+          const staged = reportedStagedVersion(machine.serverConfig);
+          if (staged !== null) return staged === server.targetVersion;
+          if (explicitTarget === null) return false;
+          return (
+            machine.serverConfig.environment.capabilities.serverUpdateStaging === true &&
+            !hostNamedInFailureDetail(status?.detail ?? null, machine.label)
+          );
+        });
+  const dueKey = `${runKey}|${due.map((server) => `${server.environmentId}=${server.targetVersion}`).join(",")}`;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- queues due hosts in the persisted maintenance queue, which runs the updates outside React
   useEffect(() => {
@@ -181,13 +324,7 @@ function useAutoUpdateHosts(target: string | null) {
 export function HostReleaseAutoUpdate() {
   const bridge = typeof window === "undefined" ? undefined : window.desktopBridge?.hostRelease;
   const status = usePublisherStatus(bridge);
-  // Only a successful local build supplies a target; generic web clients cannot queue archives.
-  useAutoUpdateHosts(
-    status?.state === "succeeded" &&
-      typeof status.targetVersion === "string" &&
-      status.targetVersion.trim() !== ""
-      ? status.targetVersion
-      : null,
-  );
+  // Generic web clients have no local build bridge and cannot queue host updates.
+  useAutoUpdateHosts(status);
   return null;
 }

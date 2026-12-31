@@ -22,7 +22,6 @@ import {
   McpAppToolInfoInput,
   McpAppUpdateModelContextInput,
 } from "./mcpApps.ts";
-import { SessionInsights, SessionInsightsError, SessionInsightsInput } from "./sessionInsights.ts"; // Fork add-on(session-details)
 import {
   PeerLink,
   PeerLinkClientPairingInput,
@@ -545,7 +544,7 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
-import { FORK_WS_RPCS } from "./forkRpcs.ts"; // Fork add-on(core)
+import { FORK_WS_METHODS, FORK_WS_RPCS } from "./forkRpcs.ts"; // Fork add-on(core)
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -581,8 +580,6 @@ export const WS_METHODS = {
   mcpAppsToolInfo: "mcpApps.toolInfo",
   mcpAppsReadResource: "mcpApps.readResource",
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
-
-  sessionInsightsGet: "sessionInsights.get", // Fork add-on(session-details)
 
   providerUploadFeedback: "provider.uploadFeedback",
   providerMcpSignInStart: "provider.mcpSignIn.start",
@@ -831,6 +828,7 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
+  ...FORK_WS_METHODS, // Fork add-on(core)
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2037,12 +2035,6 @@ const WsMcpAppsUpdateModelContextRpc = Rpc.make(WS_METHODS.mcpAppsUpdateModelCon
   error: Schema.Union([McpAppRequestError, EnvironmentAuthorizationError]),
 });
 
-const WsSessionInsightsGetRpc /* Fork add-on(session-details) */ = Rpc.make(WS_METHODS.sessionInsightsGet, {
-  payload: SessionInsightsInput, // Fork add-on(session-details)
-  success: SessionInsights, // Fork add-on(session-details)
-  error: Schema.Union([SessionInsightsError, EnvironmentAuthorizationError]), // Fork add-on(session-details)
-}); // Fork add-on(session-details)
-
 const WsMcpAppsReadResourceRpc = Rpc.make(WS_METHODS.mcpAppsReadResource, {
   payload: McpAppReadResourceInput,
   success: McpAppReadResourceResult,
@@ -3023,7 +3015,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsToolInfoRpc,
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
-  WsSessionInsightsGetRpc, // Fork add-on(session-details)
   WsProviderUploadFeedbackRpc,
   WsProviderMcpSignInStartRpc,
   WsProviderMcpSignInCompleteRpc,

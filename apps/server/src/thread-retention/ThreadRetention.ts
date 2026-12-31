@@ -54,9 +54,11 @@ const MAX_THREADS_PER_STEP = 100;
 const PAGE_SIZE = 200;
 const WORKER_OUTPUT_PRUNE_BATCH_SIZE = 50;
 const COLD_ARCHIVE_CONCURRENCY = 4;
+const SUBAGENT_COLD_ARCHIVE_MAX_DAYS = 7;
 const MAIN_THREAD_COLD_ARCHIVE_MIN_OUTPUT_BYTES = 4 * 1024;
 const LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE = 50;
-const LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES = 4;
+const LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES = 40;
+const LEGACY_TOOL_IMAGE_CURSOR_METADATA_KEY = "fork.legacyToolImageCursor";
 const UnknownJson = Schema.fromJsonString(Schema.Unknown);
 const decodeUnknownJson = Schema.decodeUnknownOption(UnknownJson);
 const encodeUnknownJson = Schema.encodeSync(UnknownJson);
@@ -759,17 +761,71 @@ const make = Effect.gen(function* () {
     return { threads, items };
   });
 
+  const readLegacyToolImageCursor = sql<{ readonly last_sequence: number }>`
+    SELECT last_sequence FROM orchestration_v2_projection_metadata
+    WHERE projection_name = ${LEGACY_TOOL_IMAGE_CURSOR_METADATA_KEY}
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => {
+      const value = rows[0]?.last_sequence;
+      return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+    }),
+  );
+
+  const writeLegacyToolImageCursor = (cursor: number) =>
+    Effect.flatMap(DateTime.now, (now) =>
+      sql`
+        INSERT INTO orchestration_v2_projection_metadata (
+          projection_name, schema_version, last_sequence, updated_at
+        )
+        VALUES (
+          ${LEGACY_TOOL_IMAGE_CURSOR_METADATA_KEY},
+          ${ProjectionStore.ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION},
+          ${cursor},
+          ${DateTime.formatIso(now)}
+        )
+        ON CONFLICT(projection_name) DO UPDATE SET
+          last_sequence = excluded.last_sequence,
+          updated_at = excluded.updated_at
+      `,
+    );
+
+  // At EOF, advance past already-scanned non-matching rows while staying below any active item
+  // that has not settled yet so only newly inserted or newly settled rows are scanned later.
+  const readLegacyToolImageEofCursor = (currentCursor: number) =>
+    sql<{
+      readonly max_rowid: number;
+      readonly min_active_rowid: number | null;
+    }>`
+      SELECT
+        COALESCE((SELECT MAX(rowid) FROM orchestration_v2_projection_turn_items), 0) AS max_rowid,
+        (
+          SELECT MIN(rowid)
+          FROM orchestration_v2_projection_turn_items
+          WHERE rowid > ${currentCursor}
+            AND type = 'dynamic_tool'
+            AND status IN ('pending', 'running', 'waiting')
+        ) AS min_active_rowid
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) => {
+        const row = rows[0];
+        if (row === undefined) return currentCursor;
+        const bound =
+          row.min_active_rowid !== null
+            ? Math.max(0, row.min_active_rowid - 1)
+            : row.max_rowid;
+        return Math.max(currentCursor, bound);
+      }),
+    );
+
   const migrateLegacyToolImagesStep = Effect.fn("ThreadRetention.migrateLegacyToolImagesStep")(
     function* (betweenPages: Effect.Effect<void>) {
       let migrated = 0;
-      let cursor = 0;
-      for (
-        let page = 0;
-        page < LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES &&
-        migrated < LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE;
-        page += 1
-      ) {
-        const remaining = LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE - migrated;
+      const savedCursor = yield* readLegacyToolImageCursor;
+      let cursor = savedCursor;
+      let persistedCursor = savedCursor;
+      for (let page = 0; page < LEGACY_TOOL_IMAGE_MIGRATION_MAX_SCAN_PAGES; page += 1) {
         const rows = yield* sql<{
           readonly rowid: number;
           readonly thread_id: string;
@@ -785,10 +841,15 @@ const make = Effect.gen(function* () {
             AND instr(item.payload_json, '"image"') > 0
             AND instr(item.payload_json, '"data"') > 0
           ORDER BY item.rowid ASC
-          LIMIT ${remaining}
+          LIMIT ${LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE}
         `.pipe(NodeSqliteClient.readOnly);
-        if (rows.length === 0) break;
-        cursor = rows.at(-1)!.rowid;
+        if (rows.length === 0) {
+          const eofCursor = yield* readLegacyToolImageEofCursor(cursor);
+          if (eofCursor > persistedCursor) {
+            yield* writeLegacyToolImageCursor(eofCursor);
+          }
+          break;
+        }
 
         const updates: Array<{
           readonly rowid: number;
@@ -835,7 +896,16 @@ const make = Effect.gen(function* () {
           );
           for (const updatedRows of results) migrated += updatedRows.length;
         }
-        if (rows.length < remaining) break;
+        cursor = rows.at(-1)!.rowid;
+        const reachedEof = rows.length < LEGACY_TOOL_IMAGE_MIGRATION_BATCH_SIZE;
+        if (reachedEof) {
+          cursor = yield* readLegacyToolImageEofCursor(cursor);
+        }
+        if (cursor > persistedCursor) {
+          yield* writeLegacyToolImageCursor(cursor);
+          persistedCursor = cursor;
+        }
+        if (reachedEof) break;
         yield* betweenPages;
       }
       return migrated;
@@ -848,6 +918,10 @@ const make = Effect.gen(function* () {
     const archiveDays = settings.threadRetentionArchiveSettledAfterDays;
     const deleteDays = settings.threadRetentionDeleteArchivedAfterDays;
     const workerToolOutputDays = settings.workerToolOutputRetentionDays;
+    const subagentColdArchiveDays =
+      workerToolOutputDays === null || workerToolOutputDays <= 0
+        ? null
+        : Math.min(workerToolOutputDays, SUBAGENT_COLD_ARCHIVE_MAX_DAYS);
     const family = yield* familyStep(betweenPages);
     const archived =
       archiveDays === null ? 0 : yield* runStep("archive", archiveDays, betweenPages);
@@ -855,9 +929,9 @@ const make = Effect.gen(function* () {
     const purged = yield* purgeStep(betweenPages);
     const migratedLegacyToolImages = yield* migrateLegacyToolImagesStep(betweenPages);
     const prunedWorkerOutputs =
-      workerToolOutputDays === null || workerToolOutputDays <= 0
+      subagentColdArchiveDays === null
         ? { threads: 0, items: 0 }
-        : yield* pruneWorkerToolOutputsStep(workerToolOutputDays, betweenPages);
+        : yield* pruneWorkerToolOutputsStep(subagentColdArchiveDays, betweenPages);
     const archivedMainOutputs =
       workerToolOutputDays === null || workerToolOutputDays <= 0
         ? { threads: 0, items: 0 }

@@ -1,0 +1,16 @@
+/*
+ * Fork global styles injected into apps/web/src/index.css by the Vite plugin in vite.config.ts.
+ * Fork add-on(core).
+ */
+@import "./zeroGpuIdle.css"; /* Fork add-on(serve-efficiency) */
+
+/* Fork add-on(limit-bar-contrast): lightness bounds that keep accent-colored limit bars visible. */
+:root {
+  --limit-bar-min-lightness: 0;
+  --limit-bar-max-lightness: 0.75;
+}
+
+:root:is(.dark, .dark *) {
+  --limit-bar-min-lightness: 0.55;
+  --limit-bar-max-lightness: 1;
+}

@@ -263,6 +263,24 @@ export const sftpPath = (os: Host["os"], file: string) => {
 };
 const sftpQuote = (value: string) => `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 /**
+ * Returns OpenSSH ControlMaster multiplexing flags on POSIX clients only.
+ * Windows OpenSSH lacks Unix domain sockets, so returns [] on win32.
+ */
+export function sshControlMasterArgs(): string[] {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone host orchestration helper.
+  if (process.platform === "win32") {
+    return [];
+  }
+  return [
+    "-o",
+    "ControlMaster=auto",
+    "-o",
+    "ControlPath=~/.ssh/cm-%C",
+    "-o",
+    "ControlPersist=120",
+  ];
+}
+/**
  * Runs one SFTP batch; SFTP preserves archive bytes, native stdout piped through PowerShell does not.
  * Its output goes to a log in `workDir`: Windows sftp with stdout and stderr on Node pipes stops
  * after the first batch command and then waits forever.
@@ -283,6 +301,7 @@ export async function sftp(ssh: string, commands: Array<[string, ...string[]]>, 
         "ServerAliveInterval=15",
         "-o",
         "ServerAliveCountMax=3",
+        ...sshControlMasterArgs(),
         ssh,
       ],
       {
@@ -588,23 +607,22 @@ async function unchangedAfterStop(host: Host, before: Snapshot) {
 }
 async function stop(host: Host, before: Snapshot & { runtime: Runtime }) {
   if (host.service.kind === "systemd") {
-    const mainPid = Number(
-      await run("systemctl", [
-        "--user",
-        "show",
-        host.service.unit,
-        "--property=MainPID",
-        "--value",
-      ]),
-    );
-    requireState(Number.isSafeInteger(mainPid) && mainPid > 0, "systemd has no launcher PID.");
-    const fragment = await run("systemctl", [
+    const shown = await run("systemctl", [
       "--user",
       "show",
       host.service.unit,
-      "--property=FragmentPath",
-      "--value",
+      "--property=MainPID,FragmentPath,ActiveState",
     ]);
+    const props: Record<string, string> = {};
+    for (const line of shown.split(/\r?\n/)) {
+      const eq = line.indexOf("=");
+      if (eq !== -1) {
+        props[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+    }
+    const mainPid = Number(props.MainPID);
+    requireState(Number.isSafeInteger(mainPid) && mainPid > 0, "systemd has no launcher PID.");
+    const fragment = props.FragmentPath ?? "";
     requireState(fragment === host.service.file, "systemd loaded a different service file.");
     const launcherExe = (await fs.readlink(`/proc/${mainPid}/exe`)).replace(/ \(deleted\)$/, "");
     const current = currentRuntime(host);
@@ -783,7 +801,9 @@ async function validateBackup(
   name: string,
   before: Pick<Snapshot, "state" | "environmentId">,
   dir = path.join(backupRoot(host), name),
+  options: { verifyHashes?: boolean } = {},
 ) {
+  const verifyHashes = options.verifyHashes === true;
   await realDirectory(dir);
   const cold = /^cold-(.+?)(?:-\d{8}T\d{9}Z)?$/.exec(name);
   const preFork = /^pre-fork-(?:\d{8}|\d{4}-\d{2}-\d{2})$/.test(name);
@@ -810,8 +830,15 @@ async function validateBackup(
     entries.every((entry) => allowed.has(entry)),
     "Cold backup contains unrecognized files; refusing retention.",
   );
+  const entrySizes = new Map<string, number>();
   for (const entry of new Set([...required, ...entries])) {
-    await plainFile(path.join(dir, entry));
+    const entryPath = path.join(dir, entry);
+    const stat = await fs.lstat(entryPath);
+    requireState(
+      stat.isFile() && !stat.isSymbolicLink(),
+      "Expected a regular file, not a link or other file.",
+    );
+    entrySizes.set(entry, stat.size);
   }
   if (cold) {
     requireState(
@@ -826,6 +853,10 @@ async function validateBackup(
         manifest.environmentId === before.environmentId,
       "Cold backup is incomplete or belongs to another environment.",
     );
+    if (manifest.fileSizes !== undefined) {
+      requireState(record(manifest.fileSizes), "Cold backup file size receipt is malformed.");
+    }
+    const recordedSizes = record(manifest.fileSizes) ? manifest.fileSizes : undefined;
     if (manifest.files !== undefined) {
       requireState(record(manifest.files), "Cold backup file receipt is malformed.");
       const files = manifest.files;
@@ -843,10 +874,40 @@ async function validateBackup(
             /^[a-f0-9]{64}$/.test(hash),
           "Cold backup file receipt is invalid.",
         );
+        const entryPath = path.join(dir, entry);
+        let size = entrySizes.get(entry);
+        if (size === undefined) {
+          const stat = await fs.lstat(entryPath);
+          requireState(
+            stat.isFile() && !stat.isSymbolicLink(),
+            "Expected a regular file, not a link or other file.",
+          );
+          size = stat.size;
+        }
+        const expectedSize =
+          recordedSizes !== undefined && Object.hasOwn(recordedSizes, entry)
+            ? recordedSizes[entry]
+            : undefined;
+        if (expectedSize !== undefined) {
+          requireState(
+            typeof expectedSize === "number" && Number.isSafeInteger(expectedSize) && expectedSize >= 0,
+            "Cold backup file size receipt is invalid.",
+          );
+          requireState(
+            size === expectedSize,
+            "Cold backup file size mismatch; refusing retention.",
+          );
+        }
         requireState(
-          (await hashFile(path.join(dir, entry))) === hash,
-          "Cold backup file checksum mismatch; refusing retention.",
+          size > 0 || entry === "statev2.sqlite-wal" || entry === "statev2.sqlite-shm",
+          "Cold backup file is empty; refusing retention.",
         );
+        if (verifyHashes) {
+          requireState(
+            (await hashFile(entryPath)) === hash,
+            "Cold backup file checksum mismatch; refusing retention.",
+          );
+        }
       }
     }
   }
@@ -867,6 +928,7 @@ async function backup(host: Host, before: Snapshot) {
   // Incomplete copies stay separate from recovery points and are never pruned automatically.
   const dir = await fs.mkdtemp(path.join(root, ".cold-staging-"));
   const files: Record<string, string> = {};
+  const fileSizes: Record<string, number> = {};
   const copy = async (source: string, name: string) => {
     await plainFile(source);
     const destination = path.join(dir, name);
@@ -877,6 +939,7 @@ async function backup(host: Host, before: Snapshot) {
     } finally {
       await handle.close();
     }
+    fileSizes[name] = (await fs.lstat(destination)).size;
     files[name] = await hashFile(destination);
     requireState(
       files[name] === (await hashFile(source)),
@@ -898,6 +961,7 @@ async function backup(host: Host, before: Snapshot) {
     complete: true,
     createdAt,
     files,
+    fileSizes,
   };
   await fs.writeFile(path.join(dir, "backup.json"), JSON.stringify(manifest) + "\n", {
     flag: "wx",
@@ -914,7 +978,7 @@ async function backup(host: Host, before: Snapshot) {
       }
     }
   }
-  await validateBackup(host, name, before, dir);
+  await validateBackup(host, name, before, dir, { verifyHashes: true });
   await fs.rename(dir, destination);
   if (host.os !== "win32") {
     const handle = await fs.open(root, "r");
@@ -1034,7 +1098,27 @@ async function installArchive(
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   requireState(host.os !== "win32" || systemRoot, "Windows system tar location is unavailable.");
   const tar = host.os === "win32" ? path.join(systemRoot!, "System32", "tar.exe") : "tar";
-  const entries = (await run(tar, ["-tf", archive])).split(/\r?\n/);
+  // Single verbose listing pass validates both entry types (no symlinks/special files) and paths.
+  const listing = (await run(tar, ["-tvf", archive])).split(/\r?\n/);
+  requireState(
+    listing.length > 0 && listing.every((entry) => /^[d-]/.test(entry)),
+    "Archive contains links or special files; refusing extraction.",
+  );
+  const parseTarVerboseEntry = (line: string): string | undefined => {
+    // GNU tar: "-rwxr-xr-x user/group 12345 2026-12-30 12:34 path/to/file"
+    const gnu =
+      /^[d-]\S+\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
+    if (gnu) return gnu[1];
+    // BSD/libarchive tar (Windows System32\tar.exe):
+    // "-rw-rw-rw-  0 0      0       12345 Dec 30 12:34 path/to/file"
+    const bsd =
+      /^[d-]\S+\s+\d+\s+\S+\s+\S+\s+\d+\s+(?:[^\s\d]+\s+\d{1,2}|\d{1,2}\s+[^\s\d]+)\s+(?:\d{2}:\d{2}|\d{4})\s+(.+)$/.exec(
+        line,
+      );
+    if (bsd) return bsd[1];
+    return undefined;
+  };
+  const entries = listing.map(parseTarVerboseEntry);
   // Linux archives root at a version-free folder; earlier releases, which a rollback can still
   // download, root at the archive's own name.
   const roots = [path.basename(archive).replace(/\.(zip|tar\.gz)$/, "")];
@@ -1045,18 +1129,14 @@ async function installArchive(
   requireState(
     root !== undefined &&
       entries.every(
-        (entry) =>
+        (entry): entry is string =>
+          entry !== undefined &&
           entry.startsWith(`${root}/`) &&
           !entry.split(/[\\/]/).includes("..") &&
           !entry.includes("\\") &&
           !entry.includes(":"),
       ),
     "Unexpected release archive layout.",
-  );
-  const listing = (await run(tar, ["-tvf", archive])).split(/\r?\n/);
-  requireState(
-    listing.every((entry) => /^[d-]/.test(entry)),
-    "Archive contains links or special files; refusing extraction.",
   );
   // Extract in the named cache first; no incomplete runtime is made active.
   const extracted = path.join(cache, "extracted");
@@ -1226,6 +1306,10 @@ async function maintain(request: Request) {
   );
   running(before, host);
   unchanged(expected, before);
+  // Pre-mutation rollback/prune explicitly verifies full SHA-256 checksums on retained backups.
+  for (const name of before.backups) {
+    await validateBackup(host, name, before, undefined, { verifyHashes: true });
+  }
   await realDirectory(host.t3Home);
   await realDirectory(path.join(host.t3Home, "runtime"));
   await realDirectory(versionsPath(host));
@@ -1329,7 +1413,9 @@ async function maintain(request: Request) {
         JSON.stringify(after.backups) === JSON.stringify(expectedBackups),
         "Backup inventory changed during maintenance; no retention was performed.",
       );
-      await validateBackup(host, path.basename(keptBackup), before);
+      await validateBackup(host, path.basename(keptBackup), before, undefined, {
+        verifyHashes: true,
+      });
       for (const v of before.versions) {
         if (v === target) {
           continue;
@@ -1348,8 +1434,10 @@ async function maintain(request: Request) {
         // A rollback's own recovery backup is newer than the live version and stays valid in
         // status; only retention refuses it.
         requireState(
-          compareVersions(await validateBackup(host, name, before), before.state.activeVersion) <=
-            0,
+          compareVersions(
+            await validateBackup(host, name, before, undefined, { verifyHashes: true }),
+            before.state.activeVersion,
+          ) <= 0,
           "A backup is newer than activeVersion; refusing retention.",
         );
         await fs.rm(path.join(backupRoot(host), name), { recursive: true });
@@ -1865,11 +1953,22 @@ async function stageBuild(request: Request) {
   }
   try {
     const result = await buildArchive(request);
-    await installArchive(host, target, cache, result.archive, sha);
+    // Overlap local extraction/install with SFTP delivery to sibling receivers; wait for both to
+    // settle before `finally` removes the intermediate cache directory.
+    const [installOutcome, deliveryOutcome] = await Promise.allSettled([
+      installArchive(host, target, cache, result.archive, sha),
+      deliverArchive(request, target, cache, result),
+    ]);
+    if (installOutcome.status === "rejected") {
+      throw installOutcome.reason;
+    }
+    if (deliveryOutcome.status === "rejected") {
+      throw deliveryOutcome.reason;
+    }
     return {
       targetVersion: target,
       status: "staged",
-      deliveries: await deliverArchive(request, target, cache, result),
+      deliveries: deliveryOutcome.value,
     };
   } finally {
     await fs.rm(cache, { recursive: true, force: true });

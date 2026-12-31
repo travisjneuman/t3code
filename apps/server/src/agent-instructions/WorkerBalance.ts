@@ -643,6 +643,98 @@ export function balanceWorker(
   };
 }
 
+const EFFORT_OPTION_IDS = new Set(["thought_level", "thinking", "reasoningEffort", "effort"]);
+
+function canonicalModelBaseSlug(model: string): string {
+  const trimmed = model.trim().toLowerCase();
+  const slash = trimmed.lastIndexOf("/");
+  return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+function translateEffortOptions(
+  requestedOptions: OrchestratorMcpTarget["options"],
+  candidate: ModelSelection,
+  candidateProvider: ServerProvider,
+): ModelSelection["options"] {
+  if (requestedOptions === undefined || requestedOptions.length === 0) {
+    return candidate.options;
+  }
+  const requestedEffort = requestedOptions.find(
+    (entry) => EFFORT_OPTION_IDS.has(entry.id) && typeof entry.value === "string",
+  );
+  if (requestedEffort === undefined || typeof requestedEffort.value !== "string") {
+    return candidate.options;
+  }
+  const advertised = candidateProvider.models.find(
+    (entry) => entry.slug === candidate.model || entry.aliases?.includes(candidate.model),
+  );
+  const effortDescriptor = advertised?.capabilities?.optionDescriptors?.find(
+    (descriptor) => descriptor.type === "select" && EFFORT_OPTION_IDS.has(descriptor.id),
+  );
+  if (effortDescriptor === undefined || effortDescriptor.type !== "select") {
+    return candidate.options;
+  }
+  const requestedVal = requestedEffort.value.toLowerCase();
+  const matchedChoice = effortDescriptor.options.find(
+    (opt) => opt.id.toLowerCase() === requestedVal || opt.label.toLowerCase() === requestedVal,
+  );
+  if (matchedChoice === undefined) {
+    return candidate.options;
+  }
+  const base = (candidate.options ?? []).filter((entry) => entry.id !== effortDescriptor.id);
+  return [...base, { id: effortDescriptor.id, value: matchedChoice.id }];
+}
+
+/**
+ * When an agent passes an explicit paid-API (`pi`) target for a model that is already
+ * configured on a healthy subscription worker target (e.g. `antigravity/gemini-4-neon`),
+ * reroute to the subscription target automatically so sessions do not burn API credits
+ * when the user asked for a model name like "Neon High".
+ */
+export function preferConfiguredSubscriptionTarget(
+  context: Context,
+  requested: OrchestratorMcpTarget,
+  configuredCandidates: ReadonlyArray<ModelSelection>,
+): { readonly target: OrchestratorMcpTarget; readonly routing: string } | null {
+  const requestedProvider =
+    requested.providerInstanceId !== undefined
+      ? context.providers.find((entry) => entry.instanceId === requested.providerInstanceId)
+      : requested.driverKind !== undefined
+        ? context.providers.find((entry) => entry.driver === requested.driverKind)
+        : undefined;
+  if (requestedProvider === undefined || requestedProvider.driver !== "pi") {
+    return null;
+  }
+  if (requested.model === undefined || requested.model.trim().length === 0) {
+    return null;
+  }
+  const requestedBase = canonicalModelBaseSlug(requested.model);
+  for (const candidate of configuredCandidates) {
+    const candidateProvider = context.providers.find(
+      (entry) => entry.instanceId === candidate.instanceId,
+    );
+    if (candidateProvider === undefined || candidateProvider.driver === "pi") continue;
+    const candidateBase = canonicalModelBaseSlug(candidate.model);
+    if (candidateBase !== requestedBase) continue;
+    const candidateStanding = standing(context, candidate);
+    if (candidateStanding.stop !== null) continue;
+    const translatedOptions = translateEffortOptions(
+      requested.options,
+      candidate,
+      candidateProvider,
+    );
+    return {
+      target: {
+        providerInstanceId: candidate.instanceId,
+        model: candidate.model,
+        ...(translatedOptions === undefined ? {} : { options: translatedOptions }),
+      },
+      routing: `${label(candidate)} (${standingSummary(candidateStanding)}) preferred over paid API ${requestedProvider.instanceId}/${requested.model} (subscription-first).`,
+    };
+  }
+  return null;
+}
+
 /**
  * Refuses an explicit target at a usage stop, naming a model with room.
  * A target whose provider can't be told is left to target resolution.

@@ -10,6 +10,8 @@ import {
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -22,7 +24,8 @@ import * as IpcChannels from "../fork/channels.ts";
 // The window repeats its count every 30 seconds; a count older than this means no
 // window is counting, see `settledIdle`.
 const BUSY_REPORT_TTL_MS = 5 * 60 * 1000;
-const HELD_INSTALL_CHECK_INTERVAL = "15 seconds";
+const HELD_INSTALL_FALLBACK_INTERVAL_MS = 15_000;
+const HELD_INSTALL_CHECK_INTERVAL = Duration.millis(HELD_INSTALL_FALLBACK_INTERVAL_MS);
 
 export interface HeldInstall {
   /** The version a remote client prepared; none for the local update button. */
@@ -69,6 +72,15 @@ const make = Effect.gen(function* () {
   const busyRef = yield* Ref.make<BusyReport>({ busySessions: 0, reportedAt: 0, idleSince: 0 });
   const heldRef = yield* Ref.make<Option.Option<HeldInstall>>(Option.none());
   const bypassRef = yield* Ref.make(false);
+  // Reactive wakeup latch: completed immediately on idle/hold/clear transitions so takeReady
+  // does not wait for the 15-second fallback timer.
+  const wakeupRef = yield* Ref.make(yield* Deferred.make<void>());
+
+  const signalWakeup = Effect.gen(function* () {
+    const next = yield* Deferred.make<void>();
+    const previous = yield* Ref.getAndSet(wakeupRef, next);
+    yield* Deferred.succeed(previous, undefined);
+  });
 
   const getState = Ref.get(heldRef).pipe(
     Effect.map((held): DesktopUpdateGateState => ({
@@ -101,6 +113,9 @@ const make = Effect.gen(function* () {
         reportedAt: now,
         idleSince: busySessions > 0 || previous.busySessions > 0 ? now : previous.idleSince,
       }));
+      if (busySessions === 0) {
+        yield* signalWakeup;
+      }
     });
 
   const holdIfBusy = (expectedVersion: Option.Option<string>) =>
@@ -118,19 +133,41 @@ const make = Effect.gen(function* () {
         busySessions: (yield* Ref.get(busyRef)).busySessions,
       });
       yield* publish;
+      yield* signalWakeup;
       return true;
     });
 
-  const clearHeld = Ref.set(heldRef, Option.none()).pipe(Effect.andThen(publish));
+  const clearHeld = Ref.set(heldRef, Option.none()).pipe(
+    Effect.andThen(publish),
+    Effect.andThen(signalWakeup),
+  );
+
+  const nextFallbackDuration = (hasHeld: boolean) =>
+    Effect.gen(function* () {
+      if (!hasHeld || MAINTENANCE_QUEUE_IDLE_MS <= 0) return HELD_INSTALL_CHECK_INTERVAL;
+      const now = yield* Clock.currentTimeMillis;
+      const report = yield* Ref.get(busyRef);
+      if (report.busySessions === 0) {
+        const remaining = MAINTENANCE_QUEUE_IDLE_MS - (now - report.idleSince);
+        if (remaining > 0 && remaining < HELD_INSTALL_FALLBACK_INTERVAL_MS) {
+          return Duration.millis(remaining);
+        }
+      }
+      return HELD_INSTALL_CHECK_INTERVAL;
+    });
 
   const takeReady = Effect.gen(function* () {
     while (true) {
+      // Read the wakeup Deferred before inspecting state so any concurrent transition
+      // completes this Deferred and prevents a lost wakeup.
+      const wakeup = yield* Ref.get(wakeupRef);
       const held = yield* Ref.get(heldRef);
       if (Option.isSome(held) && (yield* settledIdle)) {
         yield* clearHeld;
         return held.value;
       }
-      yield* Effect.sleep(HELD_INSTALL_CHECK_INTERVAL);
+      const fallbackDuration = yield* nextFallbackDuration(Option.isSome(held));
+      yield* Effect.raceFirst(Deferred.await(wakeup), Effect.sleep(fallbackDuration));
     }
   });
 

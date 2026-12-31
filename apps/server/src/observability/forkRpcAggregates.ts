@@ -12,6 +12,7 @@ import {
   SESSION_SEARCH_WS_METHODS, // Fork add-on(session-search)
   THREAD_EXPORT_WS_METHODS, // Fork add-on(thread-export)
 } from "@t3tools/contracts/forkExports";
+import { WS_METHODS } from "@t3tools/contracts/rpc"; // Fork add-on(session-details)
 
 const label = <const M extends Record<string, string>, const A extends string>(
   methods: M,
@@ -23,6 +24,7 @@ const label = <const M extends Record<string, string>, const A extends string>(
   >;
 
 export const FORK_RPC_AGGREGATES = {
+  [WS_METHODS.sessionInsightsGet]: "provider", // Fork add-on(session-details)
   ...label(EXTERNAL_SESSIONS_WS_METHODS, "externalSessions"), // Fork add-on(other-agents)
   ...label(SESSION_SEARCH_WS_METHODS, "sessionSearch"), // Fork add-on(session-search)
   ...label(THREAD_EXPORT_WS_METHODS, "threadExport"), // Fork add-on(thread-export)

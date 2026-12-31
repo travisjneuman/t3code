@@ -23,7 +23,9 @@ const PACKAGE_VERSION_PATTERN = /("version":\s*")[^"]*(")/u;
 const VERSION_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-nightly\.\d{8}\.(0|[1-9]\d*))?$/u;
 const USAGE =
-  "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir>";
+  "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir> [--reuse-dist <dir>]";
+const REUSE_DIST_CONCURRENCY = 32;
+const REUSE_HASHED_ASSET_PATTERN = /^(?:client\/)?assets\/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)+$/u;
 const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 
 function requireState(condition: unknown, message: string): asserts condition {
@@ -65,6 +67,132 @@ async function exists(target: string): Promise<boolean> {
     }
     throw error;
   }
+}
+
+async function isDirectory(target: string): Promise<boolean> {
+  try {
+    return (await NodeFSP.lstat(target)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function copyOrLinkDistFile(
+  sourcePath: string,
+  targetPath: string,
+  sourceStat: NodeFS.Stats,
+): Promise<void> {
+  try {
+    await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
+    await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
+    return;
+  } catch {
+    // Reflink/CoW unavailable (ext4, NTFS, cross-device); fall through to hardlink.
+  }
+  try {
+    await NodeFSP.link(sourcePath, targetPath);
+    return;
+  } catch {
+    // Cross-device or unsupported hardlink; fall through to standard copy.
+  }
+  await NodeFSP.copyFile(sourcePath, targetPath);
+  await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
+}
+
+async function syncDistDirectory(
+  sourceRoot: string,
+  targetRoot: string,
+  options?: { readonly preserveTopLevelEntries?: ReadonlySet<string> },
+): Promise<void> {
+  const fileTasks: Array<() => Promise<void>> = [];
+
+  async function walk(sourceDir: string, targetDir: string, relPrefix: string): Promise<void> {
+    try {
+      const existingStat = await NodeFSP.lstat(targetDir);
+      if (!existingStat.isDirectory()) {
+        await NodeFSP.rm(targetDir, { recursive: true, force: true });
+      }
+    } catch {
+      // Target directory does not exist yet.
+    }
+    await NodeFSP.mkdir(targetDir, { recursive: true });
+
+    const sourceEntries = await NodeFSP.readdir(sourceDir, { withFileTypes: true });
+    const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
+
+    const targetEntries = await NodeFSP.readdir(targetDir, { withFileTypes: true });
+    for (const targetEntry of targetEntries) {
+      if (
+        !sourceNames.has(targetEntry.name) &&
+        !(relPrefix === "" && options?.preserveTopLevelEntries?.has(targetEntry.name))
+      ) {
+        await NodeFSP.rm(NodePath.join(targetDir, targetEntry.name), {
+          recursive: true,
+          force: true,
+        });
+      }
+    }
+
+    for (const entry of sourceEntries) {
+      const sourcePath = NodePath.join(sourceDir, entry.name);
+      const targetPath = NodePath.join(targetDir, entry.name);
+      const relPosix = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
+      const sourceStat = await NodeFSP.lstat(sourcePath);
+
+      if (sourceStat.isDirectory()) {
+        await walk(sourcePath, targetPath, relPosix);
+      } else if (sourceStat.isSymbolicLink()) {
+        fileTasks.push(async () => {
+          await NodeFSP.rm(targetPath, { recursive: true, force: true });
+          const linkTarget = await NodeFSP.readlink(sourcePath);
+          await NodeFSP.symlink(linkTarget, targetPath);
+        });
+      } else if (sourceStat.isFile()) {
+        fileTasks.push(async () => {
+          let targetStat: NodeFS.Stats | undefined;
+          try {
+            targetStat = await NodeFSP.lstat(targetPath);
+          } catch {
+            targetStat = undefined;
+          }
+          if (targetStat !== undefined && targetStat.isFile()) {
+            const sameInode =
+              sourceStat.ino !== 0 &&
+              targetStat.ino === sourceStat.ino &&
+              targetStat.dev === sourceStat.dev;
+            const sameHashedAsset =
+              REUSE_HASHED_ASSET_PATTERN.test(relPosix) &&
+              targetStat.size === sourceStat.size &&
+              Math.trunc(targetStat.mtimeMs) === Math.trunc(sourceStat.mtimeMs);
+            if (sameInode || sameHashedAsset) {
+              return;
+            }
+          }
+          if (targetStat !== undefined) {
+            await NodeFSP.rm(targetPath, { recursive: true, force: true });
+          }
+          await copyOrLinkDistFile(sourcePath, targetPath, sourceStat);
+        });
+      }
+    }
+  }
+
+  await walk(sourceRoot, targetRoot, "");
+
+  let index = 0;
+  const workerCount = Math.min(REUSE_DIST_CONCURRENCY, fileTasks.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (index < fileTasks.length) {
+        const task = fileTasks[index]!;
+        index += 1;
+        await task();
+      }
+    }),
+  );
 }
 
 // A host may take another host's archive only if nothing here asks a compiler for more than
@@ -204,12 +332,14 @@ async function main() {
       version: { type: "string" },
       "expect-sha": { type: "string" },
       out: { type: "string" },
+      "reuse-dist": { type: "string" },
     },
     strict: true,
     allowPositionals: false,
   });
   const version = values.version;
   const expectedSha = values["expect-sha"];
+  const reuseDistInput = values["reuse-dist"];
   requireState(
     version && VERSION_PATTERN.test(version),
     `${USAGE}\nExpected an exact stable or nightly version.`,
@@ -222,6 +352,12 @@ async function main() {
     values.out && NodePath.isAbsolute(values.out),
     `${USAGE}\n--out must be an absolute cache directory.`,
   );
+  if (reuseDistInput !== undefined) {
+    requireState(
+      reuseDistInput.length > 0 && NodePath.isAbsolute(reuseDistInput),
+      `${USAGE}\n--reuse-dist must be an absolute directory.`,
+    );
+  }
   // oxlint-disable-next-line t3code/no-global-process-runtime -- runs before `vp i`, so HostProcess is not installed yet.
   const { platform: hostPlatform, arch: hostArch } = process;
   requireState(
@@ -240,6 +376,14 @@ async function main() {
     !contains(realRepoRoot, realOutputDir) && !contains(realOutputDir, realRepoRoot),
     "Output must be outside the checkout, not an ancestor of it or a link into it.",
   );
+  const reuseDistDir = reuseDistInput !== undefined ? NodePath.resolve(reuseDistInput) : undefined;
+  if (reuseDistDir !== undefined) {
+    const realReuseDistDir = await physicalPath(reuseDistDir);
+    requireState(
+      !contains(realRepoRoot, realReuseDistDir) && !contains(realReuseDistDir, realRepoRoot),
+      "--reuse-dist must be outside the checkout, not an ancestor of it or a link into it.",
+    );
+  }
   // Match cliArchiveFileName in scripts/build-cli-archive.ts without loading its
   // workspace dependencies before vp i has installed them.
   const archive = NodePath.join(
@@ -410,10 +554,57 @@ async function main() {
       }
     }
 
-    await vp(["i"]);
-    // Install may legitimately update a lockfile. Preserve it, but do not label
-    // the resulting archive as a build of the requested clean commit.
-    await requireCleanCheckout();
+    async function computeInstallHash(): Promise<string> {
+      const output = await git([
+        "ls-files",
+        "--",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        "package.json",
+        "*/package.json",
+        ":(exclude).repos",
+      ]);
+      const files = output
+        .split(/\r?\n/u)
+        .filter((entry) => entry.length > 0)
+        .sort();
+      const hash = NodeCrypto.createHash("sha256");
+      for (const relativePath of files) {
+        hash.update(relativePath);
+        hash.update("\0");
+        try {
+          hash.update(await NodeFSP.readFile(NodePath.join(repoRoot, relativePath)));
+        } catch {
+          hash.update("<missing>");
+        }
+        hash.update("\0");
+      }
+      return hash.digest("hex");
+    }
+
+    const modulesYamlFile = NodePath.join(repoRoot, "node_modules", ".modules.yaml");
+    const installHashFile = NodePath.join(repoRoot, "node_modules", ".t3-install-hash");
+    const installHash = await computeInstallHash();
+    let cachedInstallHash: string | undefined;
+    if (await exists(modulesYamlFile)) {
+      try {
+        cachedInstallHash = (await NodeFSP.readFile(installHashFile, "utf8")).trim();
+      } catch {
+        cachedInstallHash = undefined;
+      }
+    }
+    if (cachedInstallHash === installHash) {
+      // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+      console.error(
+        `Skipping vp i (node_modules/.t3-install-hash matches ${installHash.slice(0, 12)}).`,
+      );
+    } else {
+      await vp(["i"]);
+      // Install may legitimately update a lockfile. Preserve it, but do not label
+      // the resulting archive as a build of the requested clean commit.
+      await requireCleanCheckout();
+      await NodeFSP.writeFile(installHashFile, `${installHash}\n`, "utf8");
+    }
     for (const file of RELEASE_PACKAGE_FILES) {
       const target = NodePath.join(repoRoot, file);
       const bytes = await NodeFSP.readFile(target);
@@ -431,8 +622,73 @@ async function main() {
     const lockfile = NodePath.join(repoRoot, "pnpm-lock.yaml");
     originals.set(lockfile, await NodeFSP.readFile(lockfile));
 
-    await vp(["run", "--filter", "t3", "build"]);
-    await vp(["run", "build:resource-monitor"]);
+    let reusedPrecompiledDist = false;
+    if (reuseDistDir !== undefined) {
+      const precompiledWebDist = NodePath.join(reuseDistDir, "web-dist");
+      const precompiledServerDist = NodePath.join(reuseDistDir, "server-dist");
+      const distShaFile = NodePath.join(reuseDistDir, ".t3-dist-sha");
+      let distSha: string | undefined;
+      try {
+        distSha = (await NodeFSP.readFile(distShaFile, "utf8")).trim();
+      } catch {
+        distSha = undefined;
+      }
+      if (
+        distSha === expectedSha &&
+        (await isDirectory(precompiledWebDist)) &&
+        (await isDirectory(precompiledServerDist))
+      ) {
+        // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+        console.error(
+          `Skipping vp run --filter t3 build (reusing precompiled dist from ${reuseDistDir} matching ${expectedSha.slice(0, 12)}).`,
+        );
+        const repoWebDist = NodePath.join(repoRoot, "apps/web/dist");
+        const repoServerDist = NodePath.join(repoRoot, "apps/server/dist");
+        await syncDistDirectory(precompiledWebDist, repoWebDist);
+        const serverDistHasClient = await exists(
+          NodePath.join(precompiledServerDist, "client/index.html"),
+        );
+        await syncDistDirectory(precompiledServerDist, repoServerDist, {
+          ...(serverDistHasClient ? {} : { preserveTopLevelEntries: new Set(["client"]) }),
+        });
+        if (!serverDistHasClient) {
+          await syncDistDirectory(precompiledWebDist, NodePath.join(repoServerDist, "client"));
+        }
+        reusedPrecompiledDist = true;
+      } else {
+        // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+        console.error(
+          `Precompiled dist at ${reuseDistDir} missing or .t3-dist-sha mismatch; falling back to vp run --filter t3 build.`,
+        );
+      }
+    }
+    if (!reusedPrecompiledDist) {
+      await vp(["run", "--filter", "t3", "build"]);
+    }
+    const monitorName = `t3-resource-monitor${extension}`;
+    const monitorBinary = NodePath.join(cargoTargetDir, rustTarget, "release", monitorName);
+    const monitorHashFile = NodePath.join(cargoTargetDir, ".t3-monitor-hash");
+    const monitorTreeHash = await git(["rev-parse", "HEAD:native/resource-monitor"]);
+    let cachedMonitorValid = false;
+    try {
+      const binStat = await NodeFSP.lstat(monitorBinary);
+      if (binStat.isFile() && binStat.size > 0) {
+        const cachedMonitorHash = (await NodeFSP.readFile(monitorHashFile, "utf8")).trim();
+        cachedMonitorValid = cachedMonitorHash === monitorTreeHash;
+      }
+    } catch {
+      cachedMonitorValid = false;
+    }
+    if (cachedMonitorValid) {
+      // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+      console.error(
+        `Skipping build:resource-monitor (tree hash matches ${monitorTreeHash.slice(0, 12)}).`,
+      );
+    } else {
+      await vp(["run", "build:resource-monitor"]);
+      await NodeFSP.mkdir(cargoTargetDir, { recursive: true });
+      await NodeFSP.writeFile(monitorHashFile, `${monitorTreeHash}\n`, "utf8");
+    }
     // cli.ts invokes vp pack, which selects the managed Node version from this
     // environment variable. Never pass --target: Windows cross-downloads use tar.
     await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
@@ -440,12 +696,8 @@ async function main() {
     });
     const monitorDir = NodePath.join(scratch, "resource-monitor");
     const monitorStage = NodePath.join(monitorDir, platformKey);
-    const monitorName = `t3-resource-monitor${extension}`;
     await NodeFSP.mkdir(monitorStage, { recursive: true });
-    await NodeFSP.copyFile(
-      NodePath.join(cargoTargetDir, rustTarget, "release", monitorName),
-      NodePath.join(monitorStage, monitorName),
-    );
+    await NodeFSP.copyFile(monitorBinary, NodePath.join(monitorStage, monitorName));
     await run(
       process.execPath,
       [

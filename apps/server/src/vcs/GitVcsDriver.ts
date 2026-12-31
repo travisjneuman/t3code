@@ -79,6 +79,7 @@ import { indexRefreshCreatedAt } from "./gitIndexRefreshCopy.ts";
 import { EXCLUDE_NUL_FILES, isNulFileFailure } from "./gitNulFiles.ts";
 import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import * as GitVcsDriverHooks from "./GitVcsDriverHooks.ts"; // Fork add-on(serve-efficiency)
 import type { PreparedCheckout } from "./worktreeCheckoutCache.ts";
 
 export interface ExecuteGitInput {
@@ -1695,8 +1696,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   // checksum Git writes at the end of the index over its whole content. A stat can match a
   // rewritten index (recycled inode, coarse mtime); the checksum cannot.
   const indexMetadataCache = new Map<string, IndexMetadata & { readonly checksum: string }>();
-  // Fork add-on(serve-efficiency): cache staged-only `git diff --cached` answers for >1 MB indexes.
-  const stagedAdditionsCache = new Map<string, boolean>(); // Fork add-on(serve-efficiency)
   // Trees of recent exact captures, so a restore right after one can diff against it.
   const capturedRefTrees = new Map<string, string>();
   const refTreeKey = (cwd: string, checkpointRef: string) => `${cwd}\0${checkpointRef}`;
@@ -1724,6 +1723,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     );
     return target === undefined ? null : path.join(path.resolve(cwd, target), "index");
   });
+  const forkHooks = GitVcsDriverHooks.make({ execute, checksum: captureIndexes.checksum, resolveDirectIndexPath, setBounded }); // Fork add-on(serve-efficiency)
 
   // Null when the index is too large or in a format only Git reads.
   const readIndexMetadata = Effect.fnUntraced(
@@ -2498,8 +2498,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
         const ignoreCase =
           ignoreCaseValue !== undefined && CheckpointCaptureIndex.gitBool(ignoreCaseValue);
-        const stagedDiffArgs = (filter: string, commit?: string) => [
-          // Fork add-on(serve-efficiency)
+        const stagedDiffArgs = (filter: string) => [
           "-c",
           "core.quotePath=true",
           // Not --no-relative, which Git before 2.28 rejects.
@@ -2516,7 +2515,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           "--no-textconv",
           "--ita-visible-in-index",
           `--diff-filter=${filter}`,
-          ...(commit === undefined ? [] : [commit]), // Fork add-on(serve-efficiency)
           "--",
           ".",
           ...excludedPathspecs(input.excludePaths),
@@ -2527,7 +2525,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           ? true
           : yield* Effect.gen(function* () {
               const userIndex = indexPath ?? (yield* resolveDirectIndexPath(input.cwd));
-              if (userIndex === null) return { needed: null, userIndex: null }; // Fork add-on(serve-efficiency)
+              if (userIndex === null) return null;
               const userSize = yield* fileSystem.stat(userIndex).pipe(
                 Effect.map((info): bigint | null => info.size),
                 Effect.catchIf(
@@ -2535,76 +2533,32 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                   () => Effect.succeed(null),
                 ),
               );
-              if (userSize === null) return { needed: false, userIndex }; // Fork add-on(serve-efficiency)
-              if (userSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return { needed: null, userIndex }; // Fork add-on(serve-efficiency)
+              if (userSize === null) return false;
+              if (userSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return null;
               const userBytes = yield* fileSystem.readFile(userIndex);
               if (!headExists && previousTree === undefined) {
-                return {
-                  // Fork add-on(serve-efficiency)
-                  needed: indexHasAdditionalEntries(userBytes, null, { prefix, ignoreCase }), // Fork add-on(serve-efficiency)
-                  userIndex, // Fork add-on(serve-efficiency)
-                }; // Fork add-on(serve-efficiency)
+                return indexHasAdditionalEntries(userBytes, null, { prefix, ignoreCase });
               }
               const baseSize = (yield* fileSystem.stat(tempIndexPath)).size;
-              if (baseSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return { needed: null, userIndex }; // Fork add-on(serve-efficiency)
+              if (baseSize > IN_PROCESS_INDEX_DIFF_MAX_BYTES) return null;
               const baseBytes = yield* fileSystem.readFile(tempIndexPath);
-              return {
-                // Fork add-on(serve-efficiency)
-                needed: indexHasAdditionalEntries(userBytes, baseBytes, { prefix, ignoreCase }), // Fork add-on(serve-efficiency)
-                userIndex, // Fork add-on(serve-efficiency)
-              }; // Fork add-on(serve-efficiency)
+              return indexHasAdditionalEntries(userBytes, baseBytes, { prefix, ignoreCase });
             }).pipe(
-              Effect.orElseSucceed(() => ({
-                // Fork add-on(serve-efficiency)
-                needed: null as boolean | null, // Fork add-on(serve-efficiency)
-                userIndex: null as string | null, // Fork add-on(serve-efficiency)
-              })), // Fork add-on(serve-efficiency)
+              Effect.orElseSucceed(() => null),
               // Git answers for an index this process cannot compare. Usually nothing is staged that
               // HEAD lacks, and listing a large repository's ignored paths costs ten times as much.
-              // Fork add-on(serve-efficiency): cache the Git fallback by (cwd, headCommit, indexChecksum, excludedPathsKey) when head is explicit and index checksum is unchanged across the command.
-              Effect.flatMap(({ needed, userIndex }) => {
-                // Fork add-on(serve-efficiency)
-                if (needed !== null) return Effect.succeed(needed); // Fork add-on(serve-efficiency)
-                return Effect.gen(function* () {
-                  // Fork add-on(serve-efficiency)
-                  const checksumBefore = // Fork add-on(serve-efficiency)
-                    head !== undefined && userIndex !== null // Fork add-on(serve-efficiency)
-                      ? yield* captureIndexes.checksum(userIndex) // Fork add-on(serve-efficiency)
-                      : null; // Fork add-on(serve-efficiency)
-                  const cacheKey = // Fork add-on(serve-efficiency)
-                    head !== undefined && checksumBefore !== null // Fork add-on(serve-efficiency)
-                      ? `${input.cwd}\0${head}\0${checksumBefore}\0${(input.excludePaths ?? []).join("\0")}` // Fork add-on(serve-efficiency)
-                      : null; // Fork add-on(serve-efficiency)
-                  if (cacheKey !== null) {
-                    // Fork add-on(serve-efficiency)
-                    const cached = stagedAdditionsCache.get(cacheKey); // Fork add-on(serve-efficiency)
-                    if (cached !== undefined) {
-                      // Fork add-on(serve-efficiency)
-                      setBounded(stagedAdditionsCache, cacheKey, cached); // Fork add-on(serve-efficiency)
-                      return cached; // Fork add-on(serve-efficiency)
-                    } // Fork add-on(serve-efficiency)
-                  } // Fork add-on(serve-efficiency)
-                  const staged = yield* execute({
-                    // Fork add-on(serve-efficiency)
-                    operation, // Fork add-on(serve-efficiency)
-                    cwd: input.cwd, // Fork add-on(serve-efficiency)
-                    args: stagedDiffArgs("A", head), // Fork add-on(serve-efficiency)
-                    env: { GIT_OPTIONAL_LOCKS: "0" }, // Fork add-on(serve-efficiency)
-                    maxOutputBytes: 1, // Fork add-on(serve-efficiency)
-                    outputMode: "truncate", // Fork add-on(serve-efficiency)
-                  }); // Fork add-on(serve-efficiency)
-                  const hasStaged = staged.stdout.length > 0; // Fork add-on(serve-efficiency)
-                  if (cacheKey !== null && userIndex !== null) {
-                    // Fork add-on(serve-efficiency)
-                    const checksumAfter = yield* captureIndexes.checksum(userIndex); // Fork add-on(serve-efficiency)
-                    if (checksumAfter === checksumBefore) {
-                      // Fork add-on(serve-efficiency)
-                      setBounded(stagedAdditionsCache, cacheKey, hasStaged); // Fork add-on(serve-efficiency)
-                    } // Fork add-on(serve-efficiency)
-                  } // Fork add-on(serve-efficiency)
-                  return hasStaged; // Fork add-on(serve-efficiency)
-                }); // Fork add-on(serve-efficiency)
-              }), // Fork add-on(serve-efficiency)
+              Effect.flatMap((needed) =>
+                needed !== null
+                  ? Effect.succeed(needed)
+                  : forkHooks.hasStagedAdditions({ // Fork add-on(serve-efficiency)
+                      operation,
+                      cwd: input.cwd,
+                      indexPath,
+                      head,
+                      excludePaths: input.excludePaths,
+                      excludedPathspecs: excludedPathspecs(input.excludePaths),
+                    }),
+              ),
               Effect.orElseSucceed(() => true),
             );
 

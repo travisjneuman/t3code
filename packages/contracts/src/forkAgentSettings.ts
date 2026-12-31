@@ -557,7 +557,7 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
     settings.agentWorkerModelSelectionFixed
       ? "- Fixed targets apply to T3 delegate_task only. Set a role on every delegation and leave target out; T3 uses its role-specific selection or the general worker selection, enforces the configured provider, model, and options, and refuses conflicting or unconfigured targets. Provider-native subagents are separate."
       : anyTarget
-        ? "- Set role on every delegate_task. Leave out target and T3 uses the target for that role."
+        ? "- Set role on every delegate_task. Leave out target and T3 uses the target for that role. When the user asks for a model already covered by a configured subscription worker target (such as Antigravity, Codex, or Claude), always use that subscription providerInstanceId (or omit target) rather than routing through paid API (pi) unless the user explicitly asks for Pi/API."
         : null,
     balancing ? balanceLine(settings) : null,
     `- At most ${settings.agentMaxParallelWorkers} ${settings.agentMaxParallelWorkers === 1 ? "worker runs" : "workers run"} at once under the thread's agent, counting workers that workers start; T3 refuses more.`,

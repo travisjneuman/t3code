@@ -7,7 +7,9 @@ import type { DesktopHostReleaseStatus } from "@t3tools/contracts/forkExports";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -34,6 +36,9 @@ const SERVICES_EXIT_FILE = "host-services.exit";
 const SERVICES_RESULT_FILE = "host-services-result.json";
 const RESULT_FILE = "host-fleet-build-result.json";
 const WATCH_INTERVAL = "15 seconds";
+const WATCH_READY_TIMEOUT = "200 millis";
+const WATCH_BUILD_FILES: ReadonlySet<string> = new Set([EXIT_FILE, RECORD_FILE]);
+const WATCH_SERVICES_FILES: ReadonlySet<string> = new Set([SERVICES_EXIT_FILE, RECORD_FILE]);
 // A recorded process this old without an exit code is a reused pid, not the build.
 const BUILD_MAX_MS = 6 * 60 * 60 * 1000;
 // Exit codes go through renames so a half-written file never reads as a result.
@@ -164,19 +169,37 @@ function summarizeServicesOutcome(
   }
   const hasIssues = exitCode !== "0" || failed.length > 0 || held.length > 0 || drift.length > 0;
   let summaryLine: string;
+  let warningDetail: string | null = null;
   if (hasIssues) {
     const parts: string[] = [];
-    if (failed.length > 0) parts.push(`failed=[${failed.join("; ")}]`);
-    if (held.length > 0) parts.push(`held=[${held.join("; ")}]`);
-    if (drift.length > 0) parts.push(`drift=[${drift.join("; ")}]`);
-    if (parts.length === 0 && fallbackDetail) parts.push(fallbackDetail);
+    const conciseParts: string[] = [];
+    if (failed.length > 0) {
+      parts.push(`failed=[${failed.join("; ")}]`);
+      conciseParts.push(`failed: ${failed.join(", ")}`);
+    }
+    if (held.length > 0) {
+      parts.push(`held=[${held.join("; ")}]`);
+      conciseParts.push(`held: ${held.join(", ")}`);
+    }
+    if (drift.length > 0) {
+      parts.push(`drift=[${drift.join("; ")}]`);
+      conciseParts.push(`CLI drift: ${drift.join(", ")}`);
+    }
+    if (parts.length === 0 && fallbackDetail) {
+      parts.push(fallbackDetail);
+      conciseParts.push(fallbackDetail);
+    }
+    if (conciseParts.length === 0) {
+      conciseParts.push(`services-update exited with code ${exitCode}`);
+    }
     summaryLine = `${SERVICES_SUMMARY_MARKER} exit=${exitCode}${parts.length > 0 ? ` ${parts.join(" ")}` : ""}`;
+    warningDetail = `Services update issues — ${conciseParts.join("; ")}`;
   } else {
     const serviceCount = freshResult?.services.length ?? 0;
     const cliHostCount = freshResult?.clis?.length ?? 0;
     summaryLine = `${SERVICES_SUMMARY_MARKER} exit=0 ok (services=${serviceCount}, clis=${cliHostCount} hosts, parity=ok)`;
   }
-  return { hasIssues, failed, held, drift, summaryLine };
+  return { hasIssues, failed, held, drift, summaryLine, warningDetail };
 }
 
 // scripts/build-desktop-artifact.ts records the commit it built from.
@@ -244,6 +267,11 @@ const make = Effect.gen(function* () {
   const queuedCommitRef = yield* Ref.make<string | null>(null);
   // Tracks the last run's startedAt whose services-update outcome has been reported in this session.
   const reportedServicesRunRef = yield* Ref.make<number | null>(null);
+  // Concise services warning (failed/held/CLI drift) for the current run, surfaced in status.detail.
+  const servicesWarningRef = yield* Ref.make<{
+    readonly startedAt: number;
+    readonly detail: string;
+  } | null>(null);
 
   const repo = Option.getOrUndefined(localSourceUpdates.repositoryPath);
   const inventoryPath = environment.path.join(
@@ -345,7 +373,12 @@ const make = Effect.gen(function* () {
           result.value.targetVersion.trim() !== "" &&
           result.value.targetVersion.endsWith(targetSuffix)
         ) {
-          return status("succeeded", null, result.value.targetVersion);
+          const servicesWarning = yield* Ref.get(servicesWarningRef);
+          const warningDetail =
+            servicesWarning !== null && servicesWarning.startedAt === record.startedAt
+              ? servicesWarning.detail
+              : null;
+          return status("succeeded", warningDetail, result.value.targetVersion);
         }
         return status("failed", "The staged target did not match the requested commit.");
       }
@@ -431,10 +464,17 @@ const make = Effect.gen(function* () {
         failed: summary.failed,
         held: summary.held,
         drift: summary.drift,
+        ...(summary.warningDetail ? { warningDetail: summary.warningDetail } : {}),
         ...(fallbackDetail ? { detail: fallbackDetail } : {}),
         servicesLogPath,
         servicesResultPath,
       });
+      if (summary.warningDetail !== null) {
+        yield* Ref.set(servicesWarningRef, {
+          startedAt: record.startedAt,
+          detail: summary.warningDetail,
+        });
+      }
     } else {
       yield* logInfo("host services update finished", {
         commit: record.commit,
@@ -454,33 +494,87 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore);
       }
     }
+    if (summary.hasIssues && summary.warningDetail !== null) {
+      yield* refresh;
+    }
     return true;
   });
+
+  // Watches environment.stateDir for atomic exit/record file updates, racing with WATCH_INTERVAL
+  // as a safety fallback so completion surfaces in <50ms instead of polling every 15 seconds.
+  const withStateDirWatcher = <A, E, R>(
+    watchedFiles: ReadonlySet<string>,
+    run: (captureChange: Effect.Effect<Effect.Effect<void>>) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const wakeupRef = yield* Ref.make(yield* Deferred.make<void>());
+        const signal = Effect.gen(function* () {
+          const next = yield* Deferred.make<void>();
+          const previous = yield* Ref.getAndSet(wakeupRef, next);
+          yield* Deferred.succeed(previous, undefined);
+        });
+        const ready = yield* Deferred.make<void>();
+        const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
+        yield* fileSystem
+          .watch(environment.stateDir, { onReady: markReady })
+          .pipe(
+            Stream.filter((event) => {
+              const name = environment.path.basename(event.path);
+              return name === "" || watchedFiles.has(name);
+            }),
+            Stream.runForEach(() => signal),
+            Effect.ensuring(Effect.sync(markReady)),
+            Effect.ignoreCause,
+            Effect.forkScoped,
+          );
+        yield* Effect.raceFirst(Deferred.await(ready), Effect.sleep(WATCH_READY_TIMEOUT));
+        const captureChange = Ref.get(wakeupRef).pipe(
+          Effect.map((wakeup) =>
+            Effect.raceFirst(Deferred.await(wakeup), Effect.sleep(WATCH_INTERVAL)).pipe(
+              Effect.asVoid,
+            ),
+          ),
+        );
+        return yield* run(captureChange);
+      }),
+    );
 
   const watchServices = Effect.fn("HostReleasePublisher.watchServices")(function* (
     record: BuildRecord,
     buildSucceeded: boolean,
   ) {
-    while (true) {
+    const checkOnce = Effect.gen(function* () {
       const current = yield* readRecord;
-      if (current === undefined || current.startedAt !== record.startedAt) return;
-      if (yield* reportServicesOutcome(record, buildSucceeded)) return;
+      if (current === undefined || current.startedAt !== record.startedAt) return true;
+      if (yield* reportServicesOutcome(record, buildSucceeded)) return true;
       const now = yield* Clock.currentTimeMillis;
       if (
         now - record.startedAt >= BUILD_MAX_MS ||
         (record.pid !== null && !isAlive(record.pid, record.startedAt, now))
       ) {
         yield* reportServicesOutcome(record, buildSucceeded);
-        return;
+        return true;
       }
-      yield* Effect.sleep(WATCH_INTERVAL);
-    }
+      return false;
+    });
+    if (yield* checkOnce) return;
+    yield* withStateDirWatcher(WATCH_SERVICES_FILES, (captureChange) =>
+      Effect.gen(function* () {
+        while (true) {
+          const waitForChange = yield* captureChange;
+          if (yield* checkOnce) return;
+          yield* waitForChange;
+        }
+      }),
+    );
   });
 
   const launch = Effect.fn("HostReleasePublisher.launch")(
     function* (commit: string) {
       if (!enabled || build === undefined || repo === undefined) return;
       const startedAt = yield* Clock.currentTimeMillis;
+      yield* Ref.set(servicesWarningRef, null);
       yield* fileSystem.remove(resultPath, { force: true });
       yield* fileSystem.remove(exitPath, { force: true });
       yield* fileSystem.remove(servicesExitPath, { force: true });
@@ -539,7 +633,17 @@ const make = Effect.gen(function* () {
 
   // Runs while a host build is running, then stages a newer commit only if Update requested it.
   const watch: Effect.Effect<void> = Effect.gen(function* () {
-    while ((yield* announce(true))?.state === "running") yield* Effect.sleep(WATCH_INTERVAL);
+    if ((yield* announce(true))?.state === "running") {
+      yield* withStateDirWatcher(WATCH_BUILD_FILES, (captureChange) =>
+        Effect.gen(function* () {
+          while (true) {
+            const waitForChange = yield* captureChange;
+            if ((yield* announce(true))?.state !== "running") return;
+            yield* waitForChange;
+          }
+        }),
+      );
+    }
     const record = yield* readRecord;
     const queued = (yield* Ref.getAndSet(queuedCommitRef, null)) ?? record?.queuedCommit ?? null;
     if (queued === null || queued === record?.commit) {

@@ -2,6 +2,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Node's typed junction API avoids Windows symlink privileges while keeping the probe isolated.
 
 import type { Rolldown } from "vite-plus/pack";
+import * as NodeFS from "node:fs"; // Fork add-on(upstream-sync)
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
@@ -2404,6 +2405,176 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
   },
 );
 
+// Fork add-on(upstream-sync): fast local Mac builds skip unpacking 150+ MB of static web client
+// assets and desktop resources during the bundle self-check while still validating the asar header
+// and running `node --no-global-search-paths apps/server/dist/bin.mjs --version` in isolation.
+const FAST_SELF_CHECK_SKIPPED_DIRS = new Set([
+  "apps/server/dist/client",
+  "apps/desktop/resources",
+]);
+
+function isAsarDirectoryEntry(entry: unknown): entry is DirectoryRecord {
+  return typeof entry === "object" && entry !== null && "files" in entry;
+}
+
+function isAsarLinkEntry(
+  entry: unknown,
+): entry is { readonly link: string; readonly unpacked?: boolean } {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "link" in entry &&
+    typeof (entry as { link: unknown }).link === "string"
+  );
+}
+
+function isAsarFileEntry(
+  entry: unknown,
+): entry is {
+  readonly offset?: string;
+  readonly size: number;
+  readonly unpacked?: boolean;
+  readonly executable?: boolean;
+} {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "size" in entry &&
+    typeof (entry as { size: unknown }).size === "number" &&
+    !("files" in entry) &&
+    !("link" in entry)
+  );
+}
+
+function lookupAsarEntry(root: DirectoryRecord, segments: readonly string[]): unknown {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (!isAsarDirectoryEntry(current)) return undefined;
+    current = current.files[segment];
+  }
+  return current;
+}
+
+async function extractAsarForSelfCheck(
+  asarPath: string,
+  destDir: string,
+  path: Path.Path,
+  hostPlatform: string,
+): Promise<void> {
+  const { header, headerSize } = getRawHeader(asarPath);
+  const dataStart = 8 + headerSize;
+  const unpackedRoot = `${asarPath}.unpacked`;
+
+  // Verify the packaged web client entry exists in the asar header without unpacking its 150+ MB assets.
+  const clientDir = lookupAsarEntry(header, ["apps", "server", "dist", "client"]);
+  if (clientDir !== undefined) {
+    const clientIndex = lookupAsarEntry(header, ["apps", "server", "dist", "client", "index.html"]);
+    if (!isAsarFileEntry(clientIndex) || clientIndex.size <= 0) {
+      throw new Error("Expected a non-empty apps/server/dist/client/index.html in app.asar.");
+    }
+  }
+
+  const dirsToCreate: string[] = [destDir];
+  const filesToExtract: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly offset: number;
+    readonly size: number;
+    readonly unpacked: boolean;
+    readonly executable: boolean;
+  }> = [];
+  const symlinksToCreate: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly link: string;
+  }> = [];
+
+  const ensureWithinDest = (targetPath: string, label: string): void => {
+    const rel = path.relative(destDir, targetPath);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error(`Refusing to extract ${label}: target ${targetPath} escapes ${destDir}.`);
+    }
+  };
+
+  const walk = (directory: DirectoryRecord, parentRel: string): void => {
+    for (const [name, entry] of Object.entries(directory.files)) {
+      const relPath = parentRel.length === 0 ? name : `${parentRel}/${name}`;
+      if (FAST_SELF_CHECK_SKIPPED_DIRS.has(relPath)) continue;
+      const targetPath = path.resolve(destDir, relPath);
+      ensureWithinDest(targetPath, relPath);
+
+      if (isAsarDirectoryEntry(entry)) {
+        dirsToCreate.push(targetPath);
+        walk(entry, relPath);
+      } else if (isAsarLinkEntry(entry)) {
+        symlinksToCreate.push({ relPath, targetPath, link: entry.link });
+      } else if (isAsarFileEntry(entry)) {
+        filesToExtract.push({
+          relPath,
+          targetPath,
+          offset: Number.parseInt(entry.offset ?? "0", 10),
+          size: entry.size,
+          unpacked: entry.unpacked === true,
+          executable: entry.executable === true,
+        });
+      }
+    }
+  };
+
+  walk(header, "");
+
+  for (const dirPath of dirsToCreate) {
+    await NodeFSP.mkdir(dirPath, { recursive: true });
+  }
+
+  const fh = await NodeFSP.open(asarPath, "r");
+  try {
+    for (const file of filesToExtract) {
+      if (file.unpacked) {
+        const unpackedSrc = path.join(unpackedRoot, file.relPath);
+        await NodeFSP.copyFile(unpackedSrc, file.targetPath, NodeFS.constants.COPYFILE_FICLONE);
+      } else if (file.size <= 0) {
+        await NodeFSP.writeFile(file.targetPath, Buffer.alloc(0));
+      } else {
+        const buffer = Buffer.allocUnsafe(file.size);
+        let bytesRead = 0;
+        while (bytesRead < file.size) {
+          const chunk = await fh.read(
+            buffer,
+            bytesRead,
+            file.size - bytesRead,
+            dataStart + file.offset + bytesRead,
+          );
+          if (chunk.bytesRead === 0) {
+            throw new Error(`Unexpected EOF while reading ${file.relPath} from ${asarPath}.`);
+          }
+          bytesRead += chunk.bytesRead;
+        }
+        await NodeFSP.writeFile(file.targetPath, buffer);
+      }
+      if (file.executable) {
+        await NodeFSP.chmod(file.targetPath, 0o755);
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+
+  for (const link of symlinksToCreate) {
+    const normalizedLink = link.link.replace(/^[/\\]+/u, "");
+    const resolvedLinkTarget = path.resolve(destDir, normalizedLink);
+    ensureWithinDest(resolvedLinkTarget, `${link.relPath} -> ${link.link}`);
+    await NodeFSP.mkdir(path.dirname(link.targetPath), { recursive: true });
+    await NodeFSP.rm(link.targetPath, { recursive: true, force: true });
+    if (hostPlatform === "win32") {
+      await NodeFSP.symlink(resolvedLinkTarget, link.targetPath, "junction");
+    } else {
+      const relativeTarget = path.relative(path.dirname(link.targetPath), resolvedLinkTarget);
+      await NodeFSP.symlink(relativeTarget, link.targetPath);
+    }
+  }
+}
+
 export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBundleIsSelfContained")(
   function* (input: { readonly asarPath: string; readonly verbose: boolean }) {
     // A PR preview's bundle is untrusted and this job may hold signing secrets, so never run it.
@@ -2419,17 +2590,34 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     const probeRoot = yield* fs.makeTempDirectoryScoped({
       prefix: "t3code-bundle-selfcheck-",
     });
-    const extractedApp = path.join(probeRoot, "extracted");
     const probeApp = path.join(probeRoot, "app");
-    yield* Effect.try({
-      try: () => extractAll(input.asarPath, extractedApp),
-      catch: (cause) =>
-        new BundleNotSelfContainedError({
-          exitCode: -1,
-          output: `Could not extract ${input.asarPath} for the bundle self-containment check: ${String(cause)}`,
-        }),
-    });
-    yield* copyDirectoryPreservingSymlinks(extractedApp, probeApp);
+    // Fork add-on(upstream-sync): fast selective extraction on local Mac builds or when explicitly requested.
+    const fastLocalPackage =
+      process.env.T3CODE_FAST_LOCAL_PACKAGE === "1" ||
+      (process.env.T3CODE_FAST_LOCAL_PACKAGE !== "0" &&
+        process.env.T3CODE_STAMP_MIGRATIONS === "1");
+    if (fastLocalPackage) {
+      const hostPlatform = yield* HostProcess.Platform;
+      yield* Effect.tryPromise({
+        try: () => extractAsarForSelfCheck(input.asarPath, probeApp, path, hostPlatform),
+        catch: (cause) =>
+          new BundleNotSelfContainedError({
+            exitCode: -1,
+            output: `Could not selectively extract ${input.asarPath} for the bundle self-containment check: ${String(cause)}`,
+          }),
+      });
+    } else {
+      const extractedApp = path.join(probeRoot, "extracted");
+      yield* Effect.try({
+        try: () => extractAll(input.asarPath, extractedApp),
+        catch: (cause) =>
+          new BundleNotSelfContainedError({
+            exitCode: -1,
+            output: `Could not extract ${input.asarPath} for the bundle self-containment check: ${String(cause)}`,
+          }),
+      });
+      yield* copyDirectoryPreservingSymlinks(extractedApp, probeApp);
+    }
 
     // Ancestor node_modules could satisfy missing packaged dependencies and hide a broken stage.
     for (const candidate of ancestorNodeModulesPaths(probeApp, path.sep)) {
@@ -4243,9 +4431,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
-  // A reused server bundle may have different migrations. Only stamp fresh Mac builds.
+  // A reused server bundle may have different migrations. Only stamp fresh Mac builds or caller-verified builds.
   const databaseMigrations = // Fork add-on(upstream-sync)
-    options.platform === "mac" && !options.skipBuild // Fork add-on(upstream-sync)
+    options.platform === "mac" && (!options.skipBuild || process.env.T3CODE_STAMP_MIGRATIONS === "1") // Fork add-on(upstream-sync)
       ? yield* Effect.promise(() => import("../apps/server/src/persistence/ForkMigrations.ts")) // Fork add-on(upstream-sync)
       : undefined; // Fork add-on(upstream-sync)
 

@@ -39,7 +39,12 @@ import {
   type FleetWorkerRecommendation,
 } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
 import { readWorkspaceStarterContext } from "./StarterContext.ts";
-import { balanceWorker, checkExplicitTarget, failoverWorker } from "./WorkerBalance.ts";
+import {
+  balanceWorker,
+  checkExplicitTarget,
+  failoverWorker,
+  preferConfiguredSubscriptionTarget,
+} from "./WorkerBalance.ts";
 
 const ACTIVE_WORKER_STATUSES = new Set(["pending", "running", "waiting"]);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
@@ -253,11 +258,29 @@ function applyDelegationPolicy(input: {
             model: roleModel.model,
             ...(options === undefined ? {} : { options }),
           };
+    if (explicit && requested !== undefined && !input.isRetry) {
+      const configuredSubscriptionCandidates = [
+        agentWorkerModelForRole(settings, request.role),
+        settings.agentWorkerModelSelection,
+        settings.agentReviewWorkerModelSelection,
+        settings.agentResearchWorkerModelSelection,
+        ...settings.agentWorkerBalanceModels,
+      ].filter((candidate): candidate is ModelSelection => candidate !== null);
+      const preferredSubscription = preferConfiguredSubscriptionTarget(
+        balanceContext,
+        requested,
+        configuredSubscriptionCandidates,
+      );
+      if (preferredSubscription !== null) {
+        target = preferredSubscription.target;
+        routing = preferredSubscription.routing;
+      }
+    }
     if (agentBalancesWorkers(settings) && !input.isRetry) {
-      if (explicit && requested !== undefined) {
+      if (explicit && target !== undefined) {
         const refused = checkExplicitTarget(
           balanceContext,
-          requested,
+          target,
           parent.thread.modelSelection.instanceId,
         );
         if (refused !== undefined) return Effect.fail(refused);

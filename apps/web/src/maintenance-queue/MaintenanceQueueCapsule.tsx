@@ -70,7 +70,7 @@ function WaitingCapsule({
           }
         />
         <TooltipPopup side="top">
-          {title} runs once these sessions finish and stay idle for 2 minutes.
+          {title} runs automatically as soon as active sessions finish and go idle.
         </TooltipPopup>
       </Tooltip>
       <div className="ml-auto flex shrink-0 items-center gap-1">
