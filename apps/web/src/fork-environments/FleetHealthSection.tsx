@@ -33,6 +33,8 @@ import { useEnvironmentQuery } from "../state/query";
 
 const COMPACT_DB_THRESHOLD_BYTES = 4 * 1024 ** 3;
 const COMPACT_WAL_THRESHOLD_BYTES = 50 * 1024 ** 2;
+const COMPACT_FREELIST_THRESHOLD_BYTES = 256 * 1024 ** 2;
+const COMPACT_NON_INCREMENTAL_DB_BYTES = 256 * 1024 ** 2;
 
 // Idle TTL 0: reads once when Settings → Environments mounts and clears on unmount (zero polling).
 const hostResourcesQuery = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
@@ -60,7 +62,19 @@ function formatPlatform(platform: string): string {
 }
 
 function needsCompaction(data: ForkHostResourcesResult): boolean {
-  return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES || data.walBytes > COMPACT_WAL_THRESHOLD_BYTES;
+  if (data.walBytes >= COMPACT_WAL_THRESHOLD_BYTES) return true;
+  if (data.freelistBytes !== undefined || data.autoVacuum !== undefined) {
+    if ((data.freelistBytes ?? 0) >= COMPACT_FREELIST_THRESHOLD_BYTES) return true;
+    if (
+      data.autoVacuum !== undefined &&
+      data.autoVacuum !== 2 &&
+      data.dbBytes >= COMPACT_NON_INCREMENTAL_DB_BYTES
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
 }
 
 function formatColdArchive(data: ForkHostResourcesResult): string {

@@ -29,18 +29,18 @@ files. That is why the fork is shaped like a plug-in rather than a patch set.
 
 ## Footprint
 
-Measured against `67c442a17e`, the upstream commit merged as nightly
-`v0.1.12-nightly.20261123.5165`. Line counts move with every fork commit; recompute them rather
+Measured against `f6439ff02896`, the upstream commit merged as nightly
+`v0.1.19-nightly.20261231.7085`. Line counts move with every fork commit; recompute them rather
 than trust them.
 
-| What                                      | Count                                                       |
-| ----------------------------------------- | ----------------------------------------------------------- |
-| Add-ons in the manifest                   | 55 (1 core, 35 feature, 12 fix, 5 distribution, 2 personal) |
-| Fork-owned files                          | 423 files, about 74,700 lines                               |
-| Upstream files the fork changes           | 227 files, +3,177 / −716 lines                              |
-| Of those, carrying `Fork add-on(` markers | 205 files, 1,792 marker lines                               |
-| Of those, without a marker                | 22: the [exceptions](#marker-exceptions)                    |
-| Upstream files the fork deletes           | 0                                                           |
+| What                                      | Count                                                                                                     |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Add-ons in the manifest                   | 68 (1 core, 42 feature, 15 fix, 5 distribution, 5 personal)                                               |
+| Fork-owned files                          | 407 files, about 98,500 lines                                                                             |
+| Upstream files the fork changes           | 311 files                                                                                                 |
+| Of those, carrying `Fork add-on(` markers | 276 files, 2,010 marker lines (after extracting `−1,906` inline markers into sibling `*Hooks.ts` modules) |
+| Of those, without a marker                | 35: the [exceptions](#marker-exceptions)                                                                  |
+| Upstream files the fork deletes           | 0                                                                                                         |
 
 Recompute against the current merge-base (the `upstream` remote must exist):
 
@@ -89,11 +89,12 @@ name. Each add-on's `upstream` says what upstream has for the same need today an
 table's last column: re-read it for the add-ons whose hooked files an upstream merge touched, and
 retire an add-on once upstream covers it.
 
-The manifest is maintained by hand. A new add-on gets an entry and an id before its first marker,
-and the entry changes in the same commit as the code: a new fork-owned file goes into one add-on's
-`files` or `tests`, and a new hooked upstream file into its `hooks`. Nothing in the repository
-checks this today (see [build-out status](#build-out-status)), so a file missing from the manifest
-is found only by review or by the exporter's warnings.
+A new add-on gets an entry and an id before its first marker, and the entry changes in the same
+commit as the code: a new fork-owned file goes into one add-on's `files` or `tests`, and a new
+hooked upstream file into its `hooks`. Run
+`node scripts/fork-addons.ts --verify [--base <ref>] [--overlap <range>]` to check the manifest
+against the checkout automatically: it verifies unlisted fork-owned files, duplicate owners,
+missing manifest paths, unknown marker ids, unmarked upstream edits, and upstream fix overlap.
 
 A registry importing an add-on registers it, so those imports are not counted in `dependsOn`. What
 is left is one-way: `core` depends on nothing, and no two add-ons depend on each other. Keeping an
@@ -215,13 +216,14 @@ what it established and whether it holds today.
   described above. Not done: an in-tree build of a subset is impossible while every add-on has a
   hook outside a generated region, and no exported subset has been applied to a clean upstream
   and built, so the exporter's ownership guesses are unproven.
-- **Phase 5, governance.** Not started. Nothing generates the manifest or checks it against the
-  tree. The only automatic checks are `scripts/fork-addons.ts` refusing to write when a registry
-  marker names an unknown id, and the exporter's warnings. The upstream sync's
-  [marker check](#marker-check-during-upstream-sync) counts markers per file without reading the
-  manifest. The phase 0 to 3 guarantees (every hunk attributed, every fork-owned file in exactly
-  one add-on, an acyclic graph) were checked by a one-off script that was not kept, so they hold
-  only as far as later changes kept the manifest up to date by hand.
+- **Phase 5, governance.** Done.
+  `node scripts/fork-addons.ts --verify [--base <ref>] [--overlap <range>]` checks manifest
+  ownership (unlisted fork-owned files, duplicate owners, missing files), unknown marker ids,
+  unmarked modified upstream files, and upstream fix overlap for retirement review. Large inline
+  fork blocks in upstream files have also been extracted into sibling `*Hooks.ts` modules
+  (`serviceLauncherHooks.ts`, `fork-desktop-artifact.ts`, `bootServiceHooks.ts`,
+  `forkSidebarHooks.ts`, `usageServiceHooks.ts`, and others), trimming `−1,906` inline marker lines
+  from upstream files.
 
 ## Hook modules for large fork blocks
 

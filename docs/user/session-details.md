@@ -2,8 +2,9 @@
 
 The thread details card can show what the agent's session is doing: its model and status, where it
 runs, how full the context window is and what fills it, the MCP servers it loaded, and the files it
-changed. Threads of every provider, [Hermes](hermes.md) and [OpenBot](openbot.md) threads, and
-sessions under [Other Agents](other-agents.md) show the same card.
+changed. Threads of every provider, [Hermes](hermes.md) threads, and sessions under
+[Other Agents](other-agents.md) (including read-only archived [OpenBot](openbot.md) sessions) show
+the same card.
 
 ## Open them
 
@@ -28,9 +29,11 @@ doesn't list these sections; collapse one to keep it out of the way.
   last active, the agent's version, turns, messages, steps, tool uses and failures, API calls,
   duration, tokens, cache, reasoning, cost, speed, and how much of each usage limit is used with
   when it resets. A cost marked `~` is an estimate, the agent's own or priced by T3 from the token
-  counts. OpenBot threads show no permission mode, since OpenBot sets each agent's access itself.
-- **Environment**: the machine the session runs on, its folder, and its git branch. Hermes and
-  OpenBot work in their own workspaces, so their threads show no folder or branch.
+  counts. Archived OpenBot sessions under Other Agents show no permission mode, since OpenBot set
+  each agent's access itself.
+- **Environment**: the machine the session runs on, its folder, and its git branch. Hermes works in
+  its own workspace, so its threads show no folder or branch; archived OpenBot sessions under Other
+  Agents likewise show no folder or branch.
 - **Context**: how much of the context window is used. Claude threads break it down by category
   (system prompt, tools, MCP tools, memory files, skills, custom agents, messages and free space),
   with dimmed rows for tools that are deferred until needed, tokens left until auto-compact
@@ -61,11 +64,11 @@ doesn't list these sections; collapse one to keep it out of the way.
 | OpenCode                                        | Token totals      | Yes        |
 | Grok, Antigravity, Kiro, fx, ACP agents, Cursor | Token totals      | Configured |
 | Pi, Muse                                        | Token totals      | No         |
-| OpenBot                                         | No                | No         |
 | Other Agents: Claude                            | Estimated         | Yes        |
 | Other Agents: Grok                              | Token totals      | Yes        |
 | Other Agents: Codex                             | Token totals      | Configured |
 | Other Agents: Pi, Antigravity                   | Token totals      | No         |
+| Other Agents: OpenBot (archive)                 | No                | No         |
 
 The breakdown and connectors come from the running session. When the session has stopped, the card
 shows the last report it read, marked **As of** with its time, and keeps it after T3 restarts;

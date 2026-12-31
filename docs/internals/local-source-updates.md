@@ -11,12 +11,13 @@ upstream's `DesktopUpdates.layer`, routes check, download, and install to it whe
 `enabled`; otherwise the release feed is the repository named at build time
 (`T3CODE_DESKTOP_UPDATE_REPOSITORY` or `GITHUB_REPOSITORY`), and a build without one has no feed.
 
-## Target: the nightly tag, not upstream/main
+## Target: upstream/main stamped with the newest nightly tag
 
-The merge target is the newest `v*-nightly.*` tag contained in `upstream/main`, not
-the branch tip. A nightly tag is a commit upstream already built and released, so
-the fork never lands on an arbitrary in-between commit, and the tag doubles as the
-version label and `--build-version` (tag without the leading `v`).
+Interactive **Sync & Build** (`syncAndBuild`) merges all of `upstream/main` (just like
+`syncSource`), while stamping the newest `v*-nightly.*` tag contained in `upstream/main` as the
+version label and `--build-version` (tag without the leading `v`). Background `autoSyncSource`
+tracks only the newest `v*-nightly.*` tag without merging commits past it, because automatic
+background merges run without a repair agent and update checks are keyed to nightly versions.
 
 - Fetch takes only `main` and `refs/tags/v*`, with `--no-tags`. Upstream force-moves
   rolling tags (`android-nightly`, `desktop-preview`), and `--tags` fails the whole
@@ -42,39 +43,57 @@ version label and `--build-version` (tag without the leading `v`).
 
 ## Merge, push, then build
 
-Update commits the merge before it builds and pushes it right away, so configured
-[fork hosts](../operations/fork-host-releases.md) build that commit while the Mac
-builds it. A failed build therefore leaves the merge commit in place; the next
-Update builds it again without merging.
+Update commits the merge, verifies compilation on the Mac first, pushes the verified commit once so
+configured [fork hosts](../operations/fork-host-releases.md) build that exact commit alongside the
+Mac's final packaging, and avoids compiling the Mac bundle twice. A failed build leaves the merge
+commit in place; the next Update builds it again without merging.
 
-1. **Merge.** `git merge --no-ff --no-commit` of the nightly's commit, then conflict
-   repair, the lockfile rebuild and the marker check (below), then
-   `git commit --no-verify` as `chore(sync): merge upstream nightly <tag>`, with any
-   accepted marker dispositions in the body. Hooks are skipped so the formatter cannot
-   rewrite upstream files. A failure here attempts `git merge --abort` without
-   staging edits during cleanup: that could discard unrelated work created while the
-   agent ran. Cleanup checks Git's exit status; failure reports manual recovery with
-   Git's output. After a successful abort, untracked files that appeared while a repair
-   agent ran are removed, since the abort already undid that agent's edits and a leftover
-   would make the next inspect refuse the checkout. Any other remaining modified or
-   untracked paths are reported as "left in the checkout" rather than removed or claimed
-   clean.
-2. **Push.** The merge is pushed (see below). A successful push hands the commit to the
-   host builds; a skipped push builds the Mac alone.
-3. **Build.** While it builds, Update writes `<git-dir>/checkout-hold` holding its pid,
-   which the owner's checkpoint hook and repository sync honour by skipping the
-   checkout, so neither commits the version stamp mid-build. It clears any earlier
-   unused build, runs `vp i` (nightlies change dependencies), runs the dangling-name
-   scan below, stamps the version, and runs
-   `vp run dist:desktop:artifact --platform mac --target dir` for the app's own
-   architecture (`arm64` or `x64`). Build scratch (`TMPDIR`, `TMP`, `TEMP`) stays under
-   the build's output directory, not system temporary storage. `T3CODE_FORK_BUILD` is set
-   to the 12-character `HEAD`, which is compiled into the server as its fork build, so
-   hosts and the Mac can be matched to one commit.
-4. **Fix commit.** If the build changed anything (the regenerated route tree, the
-   install's lockfile, agent fixes), it is staged with `git add -u`, checked for marker
-   loss, committed as `fix(desktop): build upstream nightly <tag>`, and pushed. That push hands the fix
-   commit to the host builds too, queued behind the merge commit's run.
+1. **Merge.** `git merge --no-ff --no-commit` of `upstream/main` (with the custom `.gitattributes`
+   merge driver active and `diff3` conflict markers), followed by deterministic pre-LLM conflict
+   resolution, repair-agent fallback if needed, conditional lockfile rebuild (only when upstream
+   actually changed `pnpm-lock.yaml`, `pnpm-workspace.yaml`, or a `package.json` manifest) and the
+   marker check (below), then `git commit --no-verify` as
+   `chore(sync): merge upstream main <sha>`, with any accepted marker dispositions in the body.
+   Hooks are skipped so the formatter cannot rewrite upstream files. A failure here attempts
+   `git merge --abort` without staging edits during cleanup: that could discard unrelated work
+   created while the agent ran. Cleanup checks Git's exit status; failure reports manual recovery
+   with Git's output. After a successful abort, untracked files that appeared while a repair agent
+   ran are removed, since the abort already undid that agent's edits and a leftover would make the
+   next inspect refuse the checkout. Any other remaining modified or untracked paths are reported as
+   "left in the checkout" rather than removed or claimed clean.
+2. **Pre-push verify & single compile.** While holding `<git-dir>/checkout-hold` (which the owner's
+   checkpoint hook and repository sync honour by skipping the checkout so neither commits the
+   version stamp mid-build), Update clears any earlier unused build, runs `vp i` only when
+   `node_modules/.t3-install-hash` does not match the current lockfile and workspace manifests, runs
+   the scoped `@effect/tsgo` compiler gate below, stamps the nightly version, and runs
+   `vp run build:desktop` (with `T3CODE_FORK_BUILD` set to the 12-character `HEAD` and
+   `T3CODE_WEB_SOURCEMAP=0`). If repair edits are needed, they are staged with `git add -u`, checked
+   for marker loss, and committed as `fix(desktop): build upstream nightly <tag>`. After compiling,
+   Update stamps the compiled `HEAD` SHA into `apps/web/dist/.t3-dist-sha` and
+   `apps/server/dist/.t3-dist-sha` so both Mac packaging and fleet delta shipping can reuse it.
+3. **Push.** Outside `checkout-hold`, the verified-compiling commit is pushed once (see below). A
+   successful push emits `buildCommits` to `HostReleasePublisher`, which runs the detached fleet
+   coordinator in parallel with Mac packaging and watches `environment.stateDir` via
+   `FileSystem.watch` (`withStateDirWatcher`, racing a 15-second safety fallback) so build and
+   service completions surface immediately rather than waiting on 15-second polling. A skipped push
+   builds the Mac alone.
+4. **Package (single-compile + APFS CoW overlay).** Re-acquiring `checkout-hold`, Update stamps the
+   version and runs `vp run dist:desktop:artifact --platform mac --target dir` for the app's own
+   architecture (`arm64` or `x64`), keeping build scratch (`TMPDIR`, `TMP`, `TEMP`) under the
+   build's output directory rather than system temporary storage. When no pre-push repair moved
+   `HEAD` (and on attempt 0), Update passes `T3CODE_DESKTOP_SKIP_BUILD=true` together with
+   `T3CODE_STAMP_MIGRATIONS=1` and `T3CODE_FAST_LOCAL_PACKAGE=1`, skipping the duplicate compile
+   while still stamping `t3codeDatabaseMigrations` and using selective fast ASAR self-check
+   extraction (`extractAsarForSelfCheck`). When Electron, native binaries, `pnpm-lock.yaml`, and
+   workspace manifests match the installed `/Applications/ndev.t3code.app`'s
+   `t3codeOverlayBaseHash`, `tryMacApfsOverlayFastPath` (`scripts/lib/fork-desktop-artifact.ts`)
+   clones the installed `.app` with APFS copy-on-write (`cp -cR`), repacks `app.asar` with the
+   fresh dist and base `node_modules`, updates `Info.plist`, and ad-hoc re-signs instead of running
+   full `electron-builder`.
+5. **Rare packaging-only fix commit.** Only if packaging itself needed a repair pass does Update
+   commit `fix(desktop): build upstream nightly <tag>`, rebuild cleanly with
+   `T3CODE_DESKTOP_SKIP_BUILD=false`, re-stamp `.t3-dist-sha`, and push a second time (queuing one
+   follow-up fleet run behind the first).
 
 On a build failure, tracked edits and the files repair agents created are stashed as
 "local source update: unbuilt fixes" and the build output is deleted; other untracked
@@ -113,19 +132,16 @@ environment, so the variable is read from the login shell with `PATH`. The runne
 exits 0 when it refuses, so only a last output line starting with `pushed` counts as
 pushed; a push whose fan-out was blocked is logged as a warning.
 
-The desktop build bundles without typechecking, so fork code that still uses a name upstream
-deleted builds and fails only at runtime. Before the build, Update lists such names: names a file
-lost between the installed build's upstream base and HEAD's that the fork's copy still uses, and
-names gone from every upstream file that a fork-changed file uses. A non-empty list gets one
-build-repair agent pass first, reporting dispositions like the build repair. Names of three or
-more characters count everywhere; one- and two-letter names count only where a file imports or
-exports them, so a renamed short import is caught (upstream's `m` → `mSource` slipped through on
-2026-12-15 and crashed the app with `ReferenceError: m is not defined`) without listing loop
-variables. The scan ignores comments and quoted strings, may list a name the fork defines itself, and is skipped when the
-installed build's commit is unknown; a scan that fails is logged and skipped rather than failing
-the build. Files outside the fork's diff are read from the held checkout and tokenized in process:
-`git grep` with one `-e` per name tests every line once per name, and it ran for 25 minutes with a
-few hundred names.
+The desktop build bundles without typechecking, so fork code that still uses a renamed export,
+changed JSX prop, or deleted symbol builds and fails only at runtime. Before bundling, Update runs
+a scoped `@effect/tsgo` compiler gate (`runScopedTsgoCheck`): it locates the owning `tsconfig.json`
+project(s) for all fork-touched `.ts`/`.tsx` files, executes `tsgo` / `effect-tsgo tsc --noEmit
+--pretty false` concurrently (45-second timeout), and filters diagnostics strictly to fork-touched
+files so unrelated upstream errors are ignored. Any resulting diagnostics (up to 80) go to one
+build-repair agent pass before bundling, reporting dispositions like build repair. Only when
+`@effect/tsgo` is absent or fails to execute does Update fall back to the legacy `findDanglingNames`
+identifier scan (which compares identifiers removed since the installed build's commit, catching
+short bound imports like `m` → `mSource` while ignoring comments and strings).
 
 ## Sync without building
 
@@ -170,54 +186,76 @@ caught.
 
 ## Conflicts
 
-`pnpm-lock.yaml` is never merged as text. Every merge, conflicted or not, replaces
-it with upstream's file and runs `vp i --lockfile-only` before committing, so the
-fork's lockfile is always upstream's plus the entries fork manifests add. A clean
-text merge is not safe: upstream rewrites peer suffixes (`@volar/typescript@2.4.28`
-becoming `@volar/typescript@2.4.28(typescript@7.0.2)`) across every importer it
-owns, git keeps the fork-only importers' old references, and pnpm rejects the
-result with `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY`. Fork hosts install the pushed
-merge commit from a clean checkout before the Mac build could fix it, so the
-lockfile has to be right in the merge commit itself. When the Mac's build needs a fix
-commit, its push queues another host run, so the hosts end on the same commit as the
-Mac even if their run for the merge commit failed.
+Routine structural conflicts are resolved deterministically before any LLM is invoked:
 
-The route tree is the opposite case. The web build regenerates `routeTree.gen.ts`, and
-a merged copy can differ from it in route order alone, so host builds restore it after
-building, as they do the version stamps, and the Mac's build-fix commit records the
-regenerated file. Without that, every host failed its post-build clean check.
+- **Custom `.gitattributes` merge driver (`scripts/git-merge-driver.ts`).** Registered as
+  `merge=t3fork` (`node scripts/git-merge-driver.ts %O %A %B %P`), it runs during `git merge` itself
+  and deterministically merges `apps/(web|mobile|desktop)/src/i18n/translations/*.json` (3-way
+  key-level merge where upstream wins on upstream keys and fork-only keys stay), `package.json`
+  (3-way recursive object merge, deferring only true same-leaf or array collisions), `knip.jsonc`
+  (taking upstream and reinserting unambiguous `Fork add-on` lines), and
+  `apps/web/src/routeTree.gen.ts` (taking upstream's copy, which the web build regenerates).
+- **Additive `diff3` `Fork add-on` resolver (`apps/desktop/src/updates/mergeAutoResolvers.ts`).**
+  After `git merge`, `tryAutoResolveConflict` and `tryAutoResolveAdditiveConflictsPartial` resolve
+  remaining empty-base `diff3` hunks where the fork side adds balanced `Fork add-on(...)` /
+  `Fork add-on:` lines alongside upstream additions, preserving both in milliseconds with zero LLM
+  calls.
+- **Lockfile rebuild gated on actual changes.** `pnpm-lock.yaml` is never merged as text. Whenever
+  upstream actually changed `pnpm-lock.yaml`, `pnpm-workspace.yaml`, or any `package.json`
+  manifest, Update replaces `pnpm-lock.yaml` with upstream's copy and runs `vp i --lockfile-only`
+  before committing, so the fork's lockfile is always upstream's plus the entries fork manifests add
+  (avoiding `ERR_PNPM_LOCKFILE_MISSING_DEPENDENCY` peer-suffix drift). When upstream touched none of
+  those files, the lockfile rebuild is skipped entirely.
+- **Route tree.** The web build regenerates `routeTree.gen.ts`, and a merged copy can differ from it
+  in route order alone, so host builds restore it after building, as they do the version stamps, and
+  the Mac's build-fix commit records the regenerated file.
 
 ## Agent fallback
 
-Conflicts outside the lockfile, and a merge that no longer builds (upstream
-reshaped something the fork imports), go to a headless agent run in the checkout: `pi -p` or
-`claude -p`, in the order of the `sourceUpdateRepairAgents` setting
-([`repairAgents.ts`](../../packages/contracts/src/repairAgents.ts)). The desktop reads that
-setting from its own environment's `settings.json` in the state directory at each repair, so
-the main process needs no connection to its server. Before each agent runs, its sign-in is
-checked (`claude auth status --json`, or `pi auth check --model <model> --json`, 20-second
-limit); one that reports no usable credentials is skipped rather than started, and a check
-that fails or times out lets the agent run. Claude Code runs get `CLAUDE_CODE_OAUTH_TOKEN` when
-the app has one in its environment or, on macOS, in the Keychain item
-`t3code-repair-claude-token` (read at each run, passed only to that child, never logged); with
-a token the sign-in check is skipped, since it reports only the CLI's own login. A token run
-that fails (a revoked or expired token exits at once) retries Claude Code on its own sign-in,
-with the variable removed from the child's environment, before the next agent. A rejected token
-whose retry succeeds is reported as a note, not a skip. An agent that is skipped, cannot start, or exits
-non-zero hands over to the next, and the reason (with the last line of its output) is logged
-and listed in the sync result, so a fallback is never silent. A timeout stops the repair,
-since that agent was working.
-Each run is limited to file tools (no Bash, git, or network; Pi also runs without extensions,
-skills, MCP or context files), told to keep
-both upstream changes and fork additions, and capped at 20 minutes. A path that
-still has conflict markers afterwards aborts the update. A build that still fails
-after an agent pass gets another one, up to three, because the build reports only
-its first error and fixing that one often exposes the next. Repair stops early when
-a pass leaves the failure output unchanged. Later passes receive HEAD's marked lines
-for the files edited so far, so their dispositions still cite HEAD line numbers;
-a later report for the same line replaces an earlier one. A timeout, or a non-zero exit from the last agent in the order,
-stops the operation immediately, without another repair pass. Agent spans record the phase, elapsed milliseconds,
-and exit code (null when no exit code was obtained), not prompts or subprocess output.
+Conflicts that remain after deterministic resolution get a hunk-first Conflict Context Pack
+(`buildConflictContextPack` in `mergeAutoResolvers.ts`) carrying verbatim `diff3` conflict blocks
+with surrounding context, recent upstream commit subjects, nearby `HEAD` `Fork add-on` markers, and
+matching add-on metadata.
+
+- **Single-turn zero-tool JSON patch mode (`trySingleTurnPiPatch`).** When unresolved conflicts are
+  small (at most 3 files and 6 hunks, with no truncated context pack) and Pi is the leading repair
+  agent, Update first runs `pi -p` with `--tools ""` (no tools, extensions, skills, MCP, or context
+  files; 3-minute timeout) asking for a structured JSON replacement per hunk plus any marker
+  dispositions, validates that every hunk applies cleanly with zero remaining conflict markers, and
+  stages the result directly. Any miss, rejection, or timeout falls back seamlessly to the full
+  interactive tool loop.
+- **Full interactive tool-loop fallback.** Larger conflicts, single-turn misses, marker deficits,
+  and build breaks go to a headless agent run in the checkout: `pi -p` or `claude -p`, in the order
+  of the `sourceUpdateRepairAgents` setting
+  ([`repairAgents.ts`](../../packages/contracts/src/repairAgents.ts)). The desktop reads that
+  setting from its own environment's `settings.json` in the state directory at each repair, so
+  the main process needs no connection to its server. Before each agent runs, its sign-in is
+  checked (`claude auth status --json`, or `pi auth check --model <model> --json`, 20-second
+  limit), with unready results cached per run (`agentUnreadyCacheRef`) so an unready agent is not
+  re-probed across later passes. One that reports no usable credentials is skipped rather than
+  started, and a check that fails or times out lets the agent run. Claude Code runs get
+  `CLAUDE_CODE_OAUTH_TOKEN` when the app has one in its environment or, on macOS, in the Keychain
+  item `t3code-repair-claude-token` (read at each run, passed only to that child, never logged);
+  with a token the sign-in check is skipped, since it reports only the CLI's own login. A token run
+  that fails (a revoked or expired token exits at once) retries Claude Code on its own sign-in, with
+  the variable removed from the child's environment, before the next agent. A rejected token whose
+  retry succeeds is reported as a note, not a skip. If an agent fails with a project-level billing
+  or spending-cap error (`billingCapProviderKey`), subsequent models on that same provider are
+  short-circuited immediately for the rest of that repair. An agent that is skipped, cannot start,
+  or exits non-zero hands over to the next, and the reason (with the last line of its output) is
+  logged and listed in the sync result, so a fallback is never silent. A timeout stops the repair,
+  since that agent was working.
+  Each run is limited to file tools (no Bash, git, or network; Pi also runs without extensions,
+  skills, MCP or context files), told to keep
+  both upstream changes and fork additions, and capped at 20 minutes. A path that
+  still has conflict markers afterwards aborts the update. A build that still fails
+  after an agent pass gets another one, up to three, because the build reports only
+  its first error and fixing that one often exposes the next. Repair stops early when
+  a pass leaves the failure output unchanged. Later passes receive HEAD's marked lines
+  for the files edited so far, so their dispositions still cite HEAD line numbers;
+  a later report for the same line replaces an earlier one. A timeout, or a non-zero exit from the last agent in the order,
+  stops the operation immediately, without another repair pass. Agent spans record the phase, elapsed milliseconds,
+  and exit code (null when no exit code was obtained), not prompts or subprocess output.
 
 Files that lost `Fork add-on` lines in the merge also get one agent pass
 ([fork add-ons](./fork-add-ons.md#marker-check-during-upstream-sync)). Preserve fork
@@ -264,8 +302,10 @@ have stopped and before the replacement helper starts.
   `statev2.sqlite` and copies only when the built app has a newer migration. It makes no copy when
   there is none, when there is no database, or when the local environment is off. A build without
   the stamp, or one that doesn't know the database's newest migration, is refused. A build that
-  reuses existing server output isn't stamped, so Update sets `T3CODE_DESKTOP_SKIP_BUILD=false` for
-  its build rather than inheriting the variable.
+  reuses unverified server output isn't stamped by default; on the single-compile path Update passes
+  `T3CODE_STAMP_MIGRATIONS=1` alongside `T3CODE_DESKTOP_SKIP_BUILD=true` (and
+  `T3CODE_DESKTOP_SKIP_BUILD=false` if a repair moved `HEAD`), so migrations are always stamped for
+  the freshly compiled checkout.
 - **Copy.** SQLite's backup API copies from a read-only connection inside one read transaction, so
   the copy includes the write-ahead log and matches the ledgers just checked. Opening and reading
   wait up to two seconds for a lock. The copy and `receipt.json` (database path, versions, commits
@@ -288,8 +328,10 @@ have stopped and before the replacement helper starts.
   finished build, so install can be retried once the folder is moved.
 
 A failed swap puts the previous app back but doesn't reopen it. Nothing rolls back automatically:
-once the swap succeeds the previous app is deleted, and a new version that migrates but never
-reaches `Ready` leaves the copy for manual recovery. The database is never overwritten.
+on a successful swap the previous app is preserved at `<stateDir>/previous-app.bundle` until the
+new build boots cleanly to `Ready`, and a new version that migrates but never reaches `Ready`
+leaves both that bundle and the database recovery copy for manual recovery. The database is never
+overwritten.
 
 The running app does all of this, so the update that first brings the feature in is installed by an
 older updater and gets no copy.
@@ -308,8 +350,13 @@ restores them and continues. Builds use a directory target with
 `--publish never` and are stored outside the checkout until installation. Unsigned
 packages are ad-hoc sealed so local bundle validation can run, but stay unnotarized.
 The installed bundle is replaced only by a detached helper after the parent process
-exits; it keeps the prior app at a `.previous-<pid>` path and restores it if the
-replacement move fails. On success it deletes that backup and the build output, so
-an update leaves exactly one installed app. At most one build is kept on disk: each
-new build and each failed build clears the `source-updates` directory. A build older than HEAD
-is not installed: the update check offers a new build instead, and install refuses it.
+exits; it moves the prior app to a `.previous-<pid>` path and restores it if the
+replacement move fails. On a successful swap it deletes the temporary build output and
+moves the prior app into `<stateDir>/previous-app.bundle` instead of deleting it right
+away. `ForkDesktopUpdates` removes `previous-app.bundle` (`settlePreviousAppBundle`)
+alongside `settleDatabaseRecovery` once the primary backend reaches `Ready` (having
+loaded the updated app and verified migrations), or immediately during `configure` when
+`localEnvironmentEnabled` is `false` (detached `launchd` server mode, where no embedded
+primary backend starts). At most one pending build is kept on disk: each new build and
+each failed build clears the `source-updates` directory. A build older than HEAD is not
+installed: the update check offers a new build instead, and install refuses it.

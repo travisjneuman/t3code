@@ -34,8 +34,7 @@ provider-specific text.
   Worker, Review and Research worker model rows also say which model the default preset gives
   workers, since in a thread without its own preset that, not the row, is what a delegated worker
   gets. When the shown values differ from the default preset and it isn't the one selected,
-  **Save to** _default name_ saves them into it without picking it first. OpenBot
-  chats don't use presets or these settings: OpenBot's own rules decide how its agents delegate.
+  **Save to** _default name_ saves them into it without picking it first.
 
 - **Delegation**: **When useful**, the default, has the thread's agent hand independent pieces of
   work to workers and do small or sequential work itself. It uses its own native subagents or the
@@ -71,6 +70,31 @@ These rows show while Delegation is on:
 - **Main agent reserve** (shown once Balance workers lists two or more models): once the thread's agent's own subscription has
   this much of its week left or less (25% by default), T3 sends no workers to it, explicit targets
   included, so the main thread keeps room to finish. **Off** turns the reserve off.
+- **Quota-window failover** (`workerQuotaFailoverEnabled`, on by default): when a balanced
+  provider hits a hard quota ceiling (such as 90% of a 5-hour session or 95% of a weekly/monthly
+  window), T3 automatically fails delegated workers over to a healthy independent quota bucket
+  across provider labs (keeping Antigravity's Gemini and third-party 3P buckets strictly separate).
+  For `nvidia/*` models, T3 also passively tracks `429`/`503`/`504` availability errors with
+  exponential cooldowns (`90s → 180s → 300s`) and fails over across Pi's live NVIDIA NIM catalog.
+- **Fleet worker routing** (`fleetWorkerRoutingEnabled`, off by default): opt-in load-aware
+  auto-dispatch for read-only delegated workers (`research`, `review`, `readonly`, `audit`, `docs`,
+  `explore`, `advisory`) to idle linked fleet hosts holding the same project checkout. Configure
+  **Preferred hosts** and **Avoid hosts** to steer placement (manual handoff is also available via
+  **Send to best host** in the thread menu). Pure read-only delegations also use an in-memory
+  git-fingerprinted **delegation cache** (keyed by SHA-256 of repo root, `HEAD`, dirty status,
+  role, and prompt; 10-minute TTL, bounded LRU) so repeated read-only tasks return immediately when
+  the workspace hasn't changed.
+- **Tool-loop guard** (`toolLoopGuardMode`: `off`, `advisory`, or `interrupt`; default `advisory`):
+  watches T3-managed delegated workers for verbatim period 1–8 repeating tool-call cycles without
+  progress (ignoring explicit wait, sleep, or monitor calls, and resetting on successful file
+  edits). In `advisory` mode T3 warns; in `interrupt` mode T3 stops the stuck delegated turn
+  automatically without affecting other sessions.
+- **Starter workspace snapshot & smart log folding**: delegated workers automatically receive a
+  cached, bounded (`<= 10` lines, 15-second TTL, 250 ms timeout) `[Workspace snapshot]` with
+  branch, dirty file summary, and recent commits so they skip repeated orienting `git status` and
+  `git log` calls. Oversized tool and worker results (`> 24,000` characters) are automatically
+  folded to head and tail slices (`6,000` characters each) while archiving the full verbatim output
+  losslessly into the zstd Cold Archive.
 - **Parallel workers**: the most workers running at once under one thread's agent, counting
   workers that workers start. The default is 12; pick another count, or **Custom…** to type one
   from 1 to 30. Each worker is a full agent process, so every worker adds memory use (the row
@@ -141,7 +165,7 @@ thread runs; see below for when each provider picks it up. A thread you haven't 
 follows the thread it was started from, if any, and otherwise the default preset. **Project
 settings** keeps the thread on the project's values even when a default is set. The control shows
 the preset's name while one applies. In a narrow composer it's under **Agents preset** in the
-**…** menu. OpenBot chats don't show it.
+**…** menu.
 
 ## When agents pick up changes
 

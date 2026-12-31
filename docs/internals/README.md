@@ -11,7 +11,6 @@ a feature ([user guides](../user/README.md)), maintainer procedures
 
 ## Upstream internals
 
-- [00 · Glossary](00_glossary.md)
 - [01 · Architecture](01_architecture.md)
 - [02 · Effect services](02_effect-services.md)
 - [03 · Providers](03_providers.md)
@@ -23,12 +22,11 @@ a feature ([user guides](../user/README.md)), maintainer procedures
 - [09 · Connection runtime](09_connection-runtime.md)
 - [10 · Web UI](10_web-ui.md)
 - [11 · Mobile layout](11_mobile-layout.md)
-- [12 · Mobile navigation](12_mobile-navigation.md)
-- [13 · Mobile development lifecycle](13_mobile-development.md)
 - [14 · Translating the UI (i18n)](14_i18n.md)
 - [15 · Testing](15_testing.md)
 - [16 · Performance regression checks](16_performance-regressions.md)
 - [17 · Scripts](17_scripts.md)
+- [18 · Client parity](18_client-parity.md)
 
 ## Fork internals
 

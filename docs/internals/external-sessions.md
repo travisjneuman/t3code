@@ -1,27 +1,43 @@
 # External sessions (fork add-on)
 
-The sidebar's "Other Agents" section lists sessions from agents running outside T3, such as Claude
-Code, Codex, Grok, Pi and Antigravity, in a CLI, desktop app or IDE extension. Opening one shows the
-session live, laid out like a T3 thread. An idle Claude, Codex, Grok or Pi session can be continued
-in T3, which binds an ordinary thread to that same session.
+The sidebar's "Other Agents" section lists sessions from agents running outside T3 — **Claude
+Code**, **Codex**, **Grok**, **Pi**, **Antigravity** (App, IDE, CLI, and Backup), **OpenCode**,
+**GitHub Copilot CLI**, and archived **OpenBot** — in a CLI, desktop app, or IDE extension.
+Opening one shows the session live, laid out like a T3 thread. An idle Claude, Codex, Grok or Pi
+session can be continued in T3, which binds an ordinary thread to that same session.
 
 ## Decisions
 
-- **The list reads each agent's default home only.** Every source builds its path from the
-  server user's home directory. Continue already matches a transcript to a provider instance by
-  that instance's configured home, its `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or `GROK_HOME`, or the
-  host's, so a machine with a custom home can continue sessions the list never shows. Listing
-  another home needs session and registry keys that carry the home, since they are per driver.
-- **Read the providers' own session stores; write them only to delete.** Each agent already persists its
-  sessions on disk (`~/.claude/projects`, `~/.codex/sessions`, `~/.grok/sessions`,
-  `~/.pi/agent/sessions`, `~/.gemini/antigravity-cli`). One adapter per store lives in
-  [`apps/server/src/external-sessions/`](../../apps/server/src/external-sessions). Watching a
-  session writes nothing to T3's database; only an explicit continue, and the sync of a continued
-  thread, do. Delete is the one write to a store, and it refuses a running session and one a T3
-  thread continues. Codex deletes its own through `thread/delete`; the Claude, Grok and Pi sources
-  name their files (`sessionFiles`), which are removed only when strictly under a source root, and
-  a Claude session's Claude desktop records go too, or that app would list a session with nothing
-  behind it. Antigravity has no `sessionFiles`, since its store is one shared database.
+- **Each source reads its agent's default home (plus documented env overrides where supported).**
+  One adapter per store lives in
+  [`apps/server/src/external-sessions/`](../../apps/server/src/external-sessions):
+  - `claudeSource.ts` (`~/.claude/projects`)
+  - `codexSource.ts` (`~/.codex/sessions`)
+  - `grokSource.ts` (`~/.grok/sessions`)
+  - `piSource.ts` (`~/.pi/agent/sessions`)
+  - `antigravitySource.ts` (`~/.gemini/antigravity`, `antigravity-ide`, `antigravity-cli`,
+    `antigravity-backup`, plus `ANTIGRAVITY_HOME`, reading `conversation_summaries.db` and live
+    JSONL transcripts under `brain/<id>/.system_generated/logs/transcript.jsonl`)
+  - `opencodeSource.ts` (`~/.local/share/opencode`, `XDG_DATA_HOME/opencode`, `OPENCODE_DATA_DIR`,
+    read-only SQLite + legacy JSON with optional JSONL mirrors under
+    `<stateDir>/opencode-transcripts/`)
+  - `copilotSource.ts` (`~/.copilot/session-state` and legacy `~/.copilot/sessions`,
+    `COPILOT_HOME`, read-only `events.jsonl`)
+  - `openbotSource.ts` (read-only historical `openbot.db` with cached index and JSONL mirrors under
+    `<stateDir>/openbot-archive-transcripts/`, DB fingerprint guard, 30-minute directory TTL, zero
+    live polling; see [OpenBot archive](./openbot.md))
+    Continue already matches a transcript to a provider instance by that instance's configured home
+    (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, or `GROK_HOME`), or the host's, so a machine with a custom
+    home can continue sessions the list never shows.
+- **Read the providers' own session stores; write them only to delete.** Watching a session writes
+  nothing to T3's database (OpenCode and OpenBot mirrors live in T3's own state directory and never
+  touch the source app's files); only an explicit continue, and the sync of a continued thread,
+  write to T3's SQLite store. Delete is the one write to a source store, and it refuses a running
+  session and one a T3 thread continues. Codex deletes its own through `thread/delete`; the Claude,
+  Grok and Pi sources name their files (`sessionFiles`), which are removed only when strictly under
+  a source root, and a Claude session's Claude desktop records go too, or that app would list a
+  session with nothing behind it. Antigravity, OpenCode, Copilot CLI, and OpenBot archive have no
+  `sessionFiles` and are read-only.
 - **Render with the thread timeline, not a second transcript.** The view feeds the messages to
   the standard `MessagesTimeline` as runless timeline entries: user and assistant text become
   message entries, and each tool line becomes a work entry. The header and the docked
@@ -64,10 +80,17 @@ in T3, which binds an ordinary thread to that same session.
   while the session is running. Logic lives in
   [`continueExternalSession.ts`](../../apps/server/src/external-sessions/continueExternalSession.ts),
   which imports only exported pieces of upstream code.
-- **Antigravity stays watch-only.** T3 runs Antigravity with a private per-instance `GEMINI_HOME`,
-  which cannot see a CLI conversation in `~/.gemini`, and the CLI keeps no transcript for a context
-  handoff. The view shows the `separate-store` reason. Continuing it needs an Antigravity option
-  upstream to use the user's own store.
+- **Antigravity reads live transcripts and nests subagents, but stays watch-only.**
+  [`antigravitySource.ts`](../../apps/server/src/external-sessions/antigravitySource.ts) reads
+  `conversation_summaries.db` across App, IDE, CLI, Backup, and `ANTIGRAVITY_HOME`, streams live
+  JSONL transcripts from `brain/<id>/.system_generated/logs/transcript.jsonl`, populates
+  `parentId` from `parent_conversation_id` / `nesting_depth` so subagents nest collapsibly beneath
+  their parent in the sidebar (`groupExternalSessions`), and filters out empty 0-step draft tabs.
+  To keep reloads O(1), `reloadRoot` checks a stat fingerprint of `conversation_summaries.db` plus
+  its `-wal` (`statDatabaseFingerprint`), ignores `-shm` writes (which SQLite readers can touch and
+  trigger self-reloads on), and diffs per-entry fingerprints so only added, changed, or removed
+  sessions re-summarize. T3 still runs Antigravity with a private per-instance `GEMINI_HOME`, so
+  Antigravity sessions show the `separate-store` reason and remain watch-only.
 - **Continued threads sync both ways.** T3's turns land in the native transcript because the
   provider resumes the session in place, so the other app sees them when it reloads or resumes.
   For the other direction,
@@ -106,12 +129,29 @@ in T3, which binds an ordinary thread to that same session.
     subscribe and again only when it changes. The web composer shows a warning banner on those
     threads through `RunningElsewhereBanner.tsx`. Sending stays allowed. Only `import:` threads
     open the stream.
-- **Watch the list only while someone looks.** The registry is an `RcRef`. The first list or session
-  subscriber starts the file watchers and the initial discovery, which covers the last 14 days, or
-  every Codex thread still in `~/.codex/sessions` (Codex moves archived rollouts out of it, so the
-  list matches Codex's own). A watcher the OS drops is started again after a short wait and its
-  store re-read. The watchers stop a short while after the last subscriber leaves. Bursts of
-  writes, such as a streamed reply, are batched into one re-read.
+- **Zero-wake-storm watchers and untraced hot loops.** The registry is an `RcRef`. The first list
+  or session subscriber starts the file watchers and initial discovery, which covers the last 14
+  days (or every Codex thread still in `~/.codex/sessions`). To eliminate idle wake storms and
+  trace-log bloat:
+  - Periodic `livenessLoop` and `writesHeldOpen` polling park on sliding wake queues when zero UI
+    subscribers are attached and zero sessions are running, waking immediately on file events or
+    new subscribers.
+  - `watchRoot` checks whether an optional store root exists before watching and skips rediscovery
+    churn on missing roots until they appear.
+  - Long-lived `watchRoot` loops and hot per-session `summarize` / `summarizePath` helpers use
+    `Effect.fnUntraced` so idle watchers hold no perpetual open spans and batch scans never flood
+    `server.trace.ndjson`.
+  - Bursts of writes, such as a streamed reply, are batched into one re-read, and a watcher the OS
+    drops restarts after a 30-second pause.
+- **Sidebar grouping and completion alerts.**
+  - [`ExternalSessionsSidebarSection.tsx`](../../apps/web/src/external-sessions/ExternalSessionsSidebarSection.tsx)
+    nests child sessions under their listed parent (`groupExternalSessions`) and collapses settled
+    automated `t3 MMDDYY HHMMSS` Pi merge-repair runs into a single **Sync repairs** group while
+    keeping active or open repair runs visible at the top.
+  - [`ExternalSessionAlertsHost.tsx`](../../apps/web/src/external-sessions/ExternalSessionAlertsHost.tsx)
+    (`other-agents-alerts`) subscribes directly to the atom registry without re-rendering and emits
+    a toast + OS notification when a running session settles, honoring T3's notification settings
+    and suppressing alerts for subagent sessions.
 - **Codex rollouts are also polled.** Codex Desktop keeps every loaded thread's rollout open while
   it appends, and macOS FSEvents report a write to an open file only when it closes. The watcher
   alone left a running Codex thread idle for as long as the app stayed open. Sources flagged
@@ -172,17 +212,17 @@ in T3, which binds an ordinary thread to that same session.
   because those Codex rollouts left `sessions/`, where the list no longer finds them.
 - **Claude desktop's archive is mirrored read-only.**
   [`claudeDesktopArchive.ts`](../../apps/server/src/external-sessions/claudeDesktopArchive.ts)
-  keeps only `cliSessionId` and `isArchived` from the Claude app's
-  `claude-code-sessions/*/*/local_*.json` records; the rest holds account and bridge ids. Those
-  sessions leave the list and reach Settings › Archive with `archivedIn: "claudeDesktop"` and no
-  Unarchive, because T3 never edits Claude's records; it only removes them when the session is
-  deleted. The scan rides the list's republish (rate
-  limited, only while the list is watched, re-reading only files whose mtime changed) and
-  covers only sessions the registry knows, since their titles come from the transcripts.
-  A session whose transcript says `entrypoint: "claude-desktop"` but has no record there is left
-  out: it was deleted in Claude, or it is a background `claude` run (a `/doctor` check, a probe)
-  that inherited the desktop app's environment. Search still finds it. Without any records,
-  nothing is filtered.
+  keeps only `cliSessionId`, `isArchived`, and allowlisted metadata from the Claude app's
+  `claude-code-sessions/*/*/local_*.json` records; account and bridge ids are dropped on parse.
+  Those sessions leave the list and reach Settings › Archive with `archivedIn: "claudeDesktop"` and
+  no Unarchive, because T3 never edits Claude's records; it only removes them when the session is
+  deleted. The scan rides the list's republish (rate limited, only while the list is watched,
+  re-reading only files whose mtime/size changed, with its in-memory file cache bounded to
+  `MAX_CACHED_FILES = 4_000` entries) and covers only sessions the registry knows, since their
+  titles come from the transcripts. A session whose transcript says `entrypoint: "claude-desktop"`
+  but has no record there is left out: it was deleted in Claude, or it is a background `claude`
+  run (a `/doctor` check, a probe) that inherited the desktop app's environment. Search still finds
+  it. Without any records, nothing is filtered.
 - **"Open in <app>" uses each app's own link, on the server's machine.**
   [`openInOrigin.ts`](../../apps/server/src/external-sessions/openInOrigin.ts) opens
   `claude://code/continue?session=local_<id>` for Claude desktop and `codex://threads/<id>` for the
@@ -200,11 +240,6 @@ in T3, which binds an ordinary thread to that same session.
   stop call; signalling a process found by matching its arguments would be killing by pattern and
   could leave that app's session state broken. Stopping happens in the app, one click away through
   "Open in".
-- **The session view's right panel holds web apps only.** The browser, terminal, files and diff
-  need a T3 thread, which Continue makes. One panel serves every session, so its web app tabs and
-  the details card stay put while the user moves between sessions. It reuses the
-  [web apps](./remote-apps.md) panel, which is why this add-on depends on that one, and it shows
-  only in the desktop app with web apps on.
 - **Stay mergeable with upstream.** All logic lives in the add-on folders: server
   `external-sessions/`, web `apps/web/src/external-sessions/` plus one route, and contracts
   `externalSessions.ts`. The contract exports the RPC tuple (`ExternalSessionsRpcs`), the scope
@@ -223,7 +258,8 @@ in T3, which binds an ordinary thread to that same session.
 
 - Store formats are private to each agent and can change. An adapter skips any line it can't parse
   instead of failing the stream.
-- The Antigravity CLI keeps no readable transcript, so its sessions are listed without messages.
+- Antigravity sessions without a `brain/<id>/.system_generated/logs/transcript.jsonl` file are
+  listed with metadata/title only.
 - Secrets never cross the wire:
   - Adapters send only titles, cwd, model, user and assistant text, and a one-line summary of
     each tool call.

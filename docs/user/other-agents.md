@@ -1,28 +1,31 @@
 # Sessions from other agents
 
 **Other Agents**, below your threads in the sidebar, lists sessions you started outside T3 and
-used in the last 14 days, such as Claude Code or Codex in a terminal, a desktop app, or an IDE.
-Codex threads stay listed until you archive them in Codex. Open one to follow it live. Older
-sessions are still found by search. Sessions running right now
-come first and stay in view even when you collapse the list; the header counts them as active,
-beside the number of sessions the list holds in all, including those Load more has not shown yet.
-Each session takes one line; hover it for its folder, model and machine. Below the running ones
-are the sessions active in the last 3 days from every machine, newest first; **Load more** adds
-the next 10. A session you opened but never typed into drops out after an hour. The Claude runs
-that [**Sync & Build**](fork-updating.md) starts to finish an upstream merge are named by when they
-started, such as **t3 100626 143205** for October 6, 2026 at 14:32:05. Sessions T3 started itself,
-including subagents of T3 threads and anything run inside T3's own data, worktree or No project
-folders, are not listed here; they show as T3 threads instead. While you type in the sidebar's
-**Search** box, the list gives way to the search results.
+used in the last 14 days across **Claude Code**, **Codex**, **Grok**, **Pi**, **Antigravity**
+(App, IDE, CLI, and Backup), **OpenCode**, **GitHub Copilot CLI**, and archived **OpenBot**
+conversations—whether started in a terminal, a desktop app, or an IDE. Codex threads stay listed
+until you archive them in Codex. Open one to follow it live. Older sessions are still found by
+search. Sessions running right now come first and stay in view even when you collapse the list;
+the header counts them as active, beside the number of sessions the list holds in all, including
+those Load more has not shown yet. Each session takes one line; hover it for its folder, model
+and machine. Antigravity subagents nest collapsibly beneath their parent conversation. Below the
+running ones are the sessions active in the last 3 days from every machine, newest first; **Load
+more** adds the next 10. A session you opened but never typed into (including empty 0-step
+Antigravity drafts) drops out. Automated merge-repair sessions that [**Sync &
+Build**](fork-updating.md) runs under `t3 MMDDYY HHMMSS` group into a collapsible **Sync repairs**
+row once settled, while active or open repair runs stay visible at the top. Sessions T3 started
+itself, including subagents of T3 threads and anything run inside T3's own data, worktree or No
+project folders, are not listed here; they show as T3 threads instead. While you type in the
+sidebar's **Search** box, the list gives way to the search results.
+
+When a running external session finishes, T3 shows a non-intrusive toast and OS notification
+(following T3's notification settings and skipping subagent sessions).
 
 A session's view opens with its latest 200 messages, up to about 4 MB. **Load more** at the top adds
 the 200 before those, as often as you press it. In a very long session it stops before the
-oldest messages. **Continue in T3**
-copies the first prompt and the latest 200 messages into the thread; the agent itself still
-resumes the whole session.
-In the desktop app, the view has the right panel for [web apps](./desktop-remote-apps.md), one
-panel shared by every session; the browser, terminal, files and diff need a thread, so continue the
-session in T3 for those.
+oldest messages. **Continue in T3** copies the first prompt and the latest 200 messages into the
+thread; the agent itself still resumes the whole session. The browser, terminal, files and diff
+panels need a T3 thread, so continue the session in T3 for those.
 
 **Toggle thread details** (`mod+shift+b`, or the button in the session's header) opens the same
 details card a thread has: the session's model and settings, the machine and folder it runs in,
@@ -33,17 +36,31 @@ card notes that earlier changes were not read.
 ## Where T3 looks
 
 Each machine's T3 server reads the default session folders of the account it runs as, on that
-machine: `~/.claude/projects` (Claude Code), `~/.codex/sessions` (Codex), `~/.grok/sessions`
-(Grok), `~/.pi/agent/sessions` (Pi) and `~/.gemini/antigravity-cli` (Antigravity).
+machine:
+
+- **Claude Code:** `~/.claude/projects`
+- **Codex:** `~/.codex/sessions`
+- **Grok:** `~/.grok/sessions`
+- **Pi:** `~/.pi/agent/sessions`
+- **Antigravity:** `~/.gemini/antigravity` (App), `~/.gemini/antigravity-ide` (IDE),
+  `~/.gemini/antigravity-cli` (CLI), `~/.gemini/antigravity-backup` (Backup), plus
+  `ANTIGRAVITY_HOME` when set, including live JSONL transcripts under
+  `brain/<id>/.system_generated/logs/transcript.jsonl`
+- **OpenCode:** `~/.local/share/opencode` (or `XDG_DATA_HOME/opencode` / `OPENCODE_DATA_DIR`),
+  read-only from SQLite and legacy JSON storage
+- **GitHub Copilot CLI:** `~/.copilot/session-state` and legacy `~/.copilot/sessions` (or
+  `COPILOT_HOME`), read-only
+- **OpenBot archive:** read-only historical conversations from `openbot.db` (locally or over SSH;
+  see [OpenBot archive](openbot.md))
 
 Sessions kept anywhere else are not listed:
 
-- a home moved with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` or Pi's directory variables,
-  or a provider instance in T3 with its own home folder;
+- a Claude, Codex, Grok, or Pi home moved with `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `GROK_HOME` or
+  Pi's directory variables, or a provider instance in T3 with its own home folder;
 - another user account on the machine, or a Linux home inside WSL on a Windows machine;
 - sessions Codex has archived, which it moves out of `sessions`;
-- agents without an adapter, such as OpenCode, Cursor, Gemini CLI, Kiro, Muse Code and Copilot
-  CLI. [Usage](usage.md) counts several of them; this list does not show them.
+- agents without an adapter, such as Cursor, Gemini CLI, Kiro, and Muse Code. [Usage](usage.md)
+  counts several of them; this list does not show them.
 
 ## Continue a session in T3
 
@@ -52,8 +69,9 @@ choose **Continue in T3**. The session becomes a regular thread in its folder's 
 history, and leaves the Other Agents list. It stays where it is: T3 resumes the same session, so
 you can go back to the other app later and pick it up there. What you send from the other app
 afterwards shows up in the T3 thread too. Send from one app at a time: while the other app is
-working in the session, the thread warns you above the composer. Antigravity sessions can be
-followed but not continued, because T3 runs Antigravity with its own session store.
+working in the session, the thread warns you above the composer. Antigravity, OpenCode, Copilot
+CLI, and archived OpenBot sessions are watch-only: they can be followed, searched, and inspected,
+but not continued in T3.
 
 A continued thread shows a small import icon in the sidebar, and its hover card says which agent
 it came from. You can switch it to another agent with the model picker; the new agent gets the
@@ -113,8 +131,8 @@ session; T3 can't stop a session another app is running. Sessions from a termina
 
 On web and desktop, the sidebar's **Search** box searches threads across connected environments,
 like the command palette (`Cmd/Ctrl+K`). Both also list matching sessions under **Other
-Agents**: Claude Code, Codex, Grok, and Pi sessions from the last 90 days whose
-messages contain the text, and Antigravity sessions by title. Sessions that continue in T3 show
-up as threads instead. With very large session histories, the newest sessions are searched
-first; **Partial** means older ones weren't reached, and the palette labels the group **Other
-Agents (partial)**.
+Agents**: Claude Code, Codex, Grok, Pi, Antigravity (transcripts and titles), OpenCode, Copilot
+CLI, and archived OpenBot sessions whose messages or titles match the query (covering the last 90
+days for file-based stores). Sessions that continue in T3 show up as threads instead. With very
+large session histories, the newest sessions are searched first; **Partial** means older ones
+weren't reached, and the palette labels the group **Other Agents (partial)**.

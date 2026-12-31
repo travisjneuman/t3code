@@ -125,6 +125,28 @@ const ServicesResult = Schema.fromJsonString(
 type ServicesResult = typeof ServicesResult.Type;
 const decodeServicesResult = Schema.decodeUnknownEffect(ServicesResult);
 
+function pickFallbackServicesWarning(logText: string): string | undefined {
+  const lines = logText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    if (line === undefined) continue;
+    const lower = line.toLowerCase();
+    if (
+      lower.includes("failed") ||
+      lower.includes("held") ||
+      lower.includes("drift") ||
+      lower.includes("error") ||
+      lower.startsWith("warning")
+    ) {
+      return line;
+    }
+  }
+  return undefined;
+}
+
 const SERVICES_SUMMARY_MARKER = "[services-update]";
 
 function summarizeServicesOutcome(
@@ -193,7 +215,7 @@ function summarizeServicesOutcome(
       conciseParts.push(`services-update exited with code ${exitCode}`);
     }
     summaryLine = `${SERVICES_SUMMARY_MARKER} exit=${exitCode}${parts.length > 0 ? ` ${parts.join(" ")}` : ""}`;
-    warningDetail = `Services update issues — ${conciseParts.join("; ")}`;
+    warningDetail = `Services update issues: ${conciseParts.join("; ")}`;
   } else {
     const serviceCount = freshResult?.services.length ?? 0;
     const cliHostCount = freshResult?.clis?.length ?? 0;
@@ -425,6 +447,13 @@ const make = Effect.gen(function* () {
     record: BuildRecord,
     appendToReleaseLog: boolean,
   ) {
+    const svcExitStat = yield* fileSystem.stat(servicesExitPath).pipe(Effect.option);
+    if (Option.isNone(svcExitStat) || svcExitStat.value.type !== "File") return false;
+    const exitMtimeMs = Option.map(svcExitStat.value.mtime, (date) => date.getTime()).pipe(
+      Option.getOrElse(() => Number.NaN),
+    );
+    // Ignore stale host-services.exit left by an earlier run before this build started.
+    if (Number.isFinite(exitMtimeMs) && exitMtimeMs < record.startedAt - 5_000) return false;
     const svcCode = yield* fileSystem.readFileString(servicesExitPath).pipe(
       Effect.map((text) => text.trim()),
       Effect.option,
@@ -447,7 +476,7 @@ const make = Effect.gen(function* () {
         : undefined;
     const fallbackDetail =
       freshResult === undefined && svcCode.value !== "0"
-        ? lastLine(
+        ? pickFallbackServicesWarning(
             yield* fileSystem.readFileString(servicesLogPath).pipe(Effect.orElseSucceed(() => "")),
           )
         : undefined;
@@ -516,22 +545,29 @@ const make = Effect.gen(function* () {
         });
         const ready = yield* Deferred.make<void>();
         const markReady = () => Deferred.doneUnsafe(ready, Exit.void);
-        yield* fileSystem
-          .watch(environment.stateDir, { onReady: markReady })
-          .pipe(
-            Stream.filter((event) => {
-              const name = environment.path.basename(event.path);
-              return name === "" || watchedFiles.has(name);
-            }),
-            Stream.runForEach(() => signal),
-            Effect.ensuring(Effect.sync(markReady)),
-            Effect.ignoreCause,
-            Effect.forkScoped,
-          );
-        yield* Effect.raceFirst(Deferred.await(ready), Effect.sleep(WATCH_READY_TIMEOUT));
+        yield* fileSystem.watch(environment.stateDir, { onReady: markReady }).pipe(
+          Stream.filter((event) => {
+            const name = environment.path.basename(event.path);
+            return name === "" || watchedFiles.has(name);
+          }),
+          Stream.runForEach(() => signal),
+          Effect.ensuring(Effect.sync(markReady)),
+          Effect.ignoreCause,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(ready).pipe(
+          Effect.timeoutOrElse({
+            duration: WATCH_READY_TIMEOUT,
+            orElse: () => Effect.void,
+          }),
+        );
         const captureChange = Ref.get(wakeupRef).pipe(
           Effect.map((wakeup) =>
-            Effect.raceFirst(Deferred.await(wakeup), Effect.sleep(WATCH_INTERVAL)).pipe(
+            Deferred.await(wakeup).pipe(
+              Effect.timeoutOrElse({
+                duration: WATCH_INTERVAL,
+                orElse: () => Effect.void,
+              }),
               Effect.asVoid,
             ),
           ),

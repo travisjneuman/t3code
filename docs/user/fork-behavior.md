@@ -54,10 +54,14 @@ starting without a project.
 Fork hosts update only to the version the source-built desktop app's last successful host build
 staged. **Sync & Build** pushes the fork, then starts the Mac app build and host staging for every
 host in your private host inventory in parallel, from the same commit. By default, each host builds
-and stages its own server locally; a Windows host can optionally opt in via `archiveFrom` to stage
-a verified build archive from another configured Windows host instead
-([fork host builds](../operations/fork-host-releases.md)). Host builds run only when that push
-succeeds. Without that inventory, host builds are off and **Sync & Build** only builds the app.
+and stages its own server locally; when the Mac's compiled `dist` matches the pushed commit, the
+coordinator ships a content-addressed delta `dist-bundle` (reusing unchanged hashed assets already
+present on each build host) so hosts skip redundant web/server compilation, and primary build hosts
+stage their runtime directly via zero-unzip staging (`--staged-dir-out`). A Windows or Linux host
+can also opt in via `archiveFrom` to stage a verified build archive from another configured host of
+the same OS instead ([fork host builds](../operations/fork-host-releases.md)). Host builds run only
+when that push succeeds. Without that inventory, host builds are off and **Sync & Build** only
+builds the app.
 
 Hosts wait for the Mac. Once every configured host has staged the build and this Mac app runs it
 (after **Restart & Install**), the app updates each connected fork host that runs as a background
@@ -236,8 +240,8 @@ menu offers what a single thread's menu does, each over the selected threads it 
 unpin, settle and un-settle, snooze and wake, auto-settle, title regeneration, mark unread, archive
 and delete, copying their paths, branches or thread IDs (one per line), export and save to notes,
 and hand back or move back for continued threads. Threads in one project add its filter and project
-settings; threads on one branch and worktree add a new thread there; the two sides of one comparison
-add **Open comparison**. Rename stays one thread at a time.
+settings; threads on one branch and worktree add a new thread there. Rename stays one thread at a
+time.
 
 ## Settled and archived threads clean themselves up
 
@@ -259,6 +263,14 @@ there too, with **Unsettle**, **Archive** and **Delete**, including older ones t
 shelf hasn't loaded. Archived threads follow under their own heading, grouped by project; a subagent
 thread is listed only when it was archived without its parent. "No archived threads" is left out
 when archived Other Agents or Hermes sessions are listed below it.
+
+Alongside retention and lossless `zstd` Cold Archive (which drains idle backlogs adaptively in
+bounded batches and yields immediately when active work starts), each server runs zero-touch dynamic
+SQLite auto-compaction in the background: eligible databases automatically upgrade to
+`auto_vacuum = INCREMENTAL` via an idle full `VACUUM` (with FTS5 search index rebuild, disk headroom
+guard, and 24-hour cooldown), reclaim freed pages with bounded `PRAGMA incremental_vacuum` passes
+after retention sweeps and on a 6-hour schedule, and switch to passive WAL checkpoints whenever
+active work is running.
 
 ## Other Agents across machines
 
@@ -567,8 +579,8 @@ records the answer.
   single pass with missing-only marker diffs and phase-tiered effort, skips redundant `vp i` via a
   lockfile hash stamp, scans dangling names via batched `git grep`, and runs the fast desktop
   compile gate before pushing once. `tjn-hosts` adds a bounded 15s Windows process drain loop + 10s
-  Task Scheduler stop wait (eliminating `Service process remains alive` races on `DESK`), adds
-  `claude` alongside `agy`/`codex`/`pi` in `cli-update`/`services-update`, emits a 5-host CLI
+  Task Scheduler stop wait (eliminating `Service process remains alive` races on Windows hosts), adds
+  `claude` alongside `agy`/`codex`/`pi` in `cli-update`/`services-update`, emits a fleet CLI
   parity matrix flagging version drift, and surfaces service outcomes in `HostReleasePublisher`.
   **Usage** and the **`Cmd+Shift+A` Command Center** add a zero-polling **API Credit Budgets** card
   tracking fleet-scanned API spend vs credit pool and monthly spend cap (pre-seeded for Google
@@ -580,3 +592,39 @@ records the answer.
   short-circuits same-provider fallback agents after a project-level spending-cap or billing `429`.
   Other Agents groups settled automated `t3 MMDDYY HHMMSS` merge-repair sessions into a clean
   collapsible **Sync repairs** row while keeping active or open repair runs visible at the top.
+- **Waves 10–28 Deterministic Sync, Fast Mac/Fleet Builds, Auto-Compaction & Runtime Efficiency.**
+  - _Deterministic merge engine & compiler gate:_ A custom `.gitattributes` merge driver
+    (`scripts/git-merge-driver.ts`) resolves i18n translation catalogs, `package.json`,
+    `knip.jsonc`, and `routeTree.gen.ts` during `git merge`; `mergeAutoResolvers.ts` handles
+    empty-base `diff3` additive `Fork add-on` conflicts with zero LLM calls and builds a hunk-first
+    Conflict Context Pack; small remaining conflicts (up to 3 files / 6 hunks) try a fast
+    single-turn zero-tool JSON patch via Pi before escalating to full tool-loop repair agents; and a
+    scoped `@effect/tsgo` compiler gate typechecks fork-touched TypeScript files before bundling.
+  - _Single-compile Mac packaging, APFS CoW overlay & detached `launchd` server:_ Source updates
+    compile once before pushing (`T3CODE_DESKTOP_SKIP_BUILD=true` + `T3CODE_STAMP_MIGRATIONS=1` via
+    `.t3-dist-sha`), clone the installed `.app` via APFS copy-on-write (`cp -cR`) when Electron and
+    native dependencies are unchanged, preserve the previous working `.app` bundle
+    (`previous-app.bundle`) across swaps until the updated app reaches `Ready`, and support an
+    opt-in detached macOS `launchd` server (`scripts/tjn-mac-server-launchd.ts`) so Mac UI updates
+    restart in seconds without interrupting local runs.
+  - _Zero-touch dynamic fleet SQLite auto-compaction & Command Center telemetry:_
+    `HostResourcesService.autoCompactBackgroundLayer` runs automatic idle full `VACUUM` +
+    `auto_vacuum = INCREMENTAL` upgrades (with FTS5 rebuild and disk headroom guard), bounded
+    background `PRAGMA incremental_vacuum` passes, and passive WAL checkpoints when busy, alongside
+    adaptive idle Cold Archive backlog draining. The Command Center (`Mod+Shift+A`) adds a
+    zero-polling **Fleet & Full Monty** telemetry strip (`FullMontyTelemetryStrip`) with per-host
+    version parity, DB/WAL/Cold Archive/RSS metrics, and 1-click safe **Compact** showing
+    `[auto_vacuum=...]` Before → After savings.
+  - _Remote host update hardening & 4x→1x delta shipping:_ `serviceLauncherHooks.ts` skips
+    pre-update trial database backups when the target build adds zero migrations, waits cleanly
+    through update handoffs on `HOME_OWNED_EXIT_CODE` (`78`) with lock verification (unblocking
+    automatic launcher self-upgrades and old-runtime pruning), and captures redacted crash-loop
+    bundles. Fleet builds ship Mac-compiled delta `dist-bundle` archives (reusing unchanged
+    content-hashed assets on each build host) and stage primary build hosts directly without
+    decompressing their own archive (`--staged-dir-out`).
+  - _Runtime efficiency & zero idle wake storms:_ Eliminated `ExternalSessions` 30-second
+    missing-root idle wake loops and 27 hot inner-loop trace spans (`Effect.fnUntraced`), stopped
+    `MaintenanceQueueCoordinator` from polling on idle visible windows when no updates are queued or
+    held, moved Antigravity session discovery to O(1) DB diffing, bounded the Claude Desktop archive
+    cache to 4,000 files, added a zero-churn cache guard for retired OpenBot archives, and capped
+    `usage-scan-cache` `.changes` deltas at 4 MiB before compacting back into the base snapshot.

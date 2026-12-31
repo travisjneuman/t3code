@@ -64,6 +64,8 @@ import { hostAccentColor } from "./hostColors";
 
 const COMPACT_DB_THRESHOLD_BYTES = 4 * 1024 ** 3;
 const COMPACT_WAL_THRESHOLD_BYTES = 50 * 1024 ** 2;
+const COMPACT_FREELIST_THRESHOLD_BYTES = 256 * 1024 ** 2;
+const COMPACT_NON_INCREMENTAL_DB_BYTES = 256 * 1024 ** 2;
 
 // Event-driven subscription to the local desktop bridge (zero polling, zero RPC).
 const desktopHostReleaseStatusAtom = Atom.make(
@@ -306,7 +308,7 @@ function parseServicesDetail(detail: string | null): ParsedServicesDetail | null
   if (hasHeld) tags.push({ kind: "held", label: "Held" });
 
   const summaryText = trimmed
-    .replace(/^Services update issues\s*[—-]\s*/i, "")
+    .replace(/^Services update issues\s*[:—-]\s*/i, "")
     .replace(/^\[services-update\]\s*/i, "");
 
   return {
@@ -315,8 +317,27 @@ function parseServicesDetail(detail: string | null): ParsedServicesDetail | null
   };
 }
 
-function isHeavyDatabase(data: ForkHostResourcesResult): boolean {
-  return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES || data.walBytes > COMPACT_WAL_THRESHOLD_BYTES;
+function needsCompactionAttention(data: ForkHostResourcesResult): boolean {
+  if (data.walBytes >= COMPACT_WAL_THRESHOLD_BYTES) return true;
+  if (data.freelistBytes !== undefined || data.autoVacuum !== undefined) {
+    if ((data.freelistBytes ?? 0) >= COMPACT_FREELIST_THRESHOLD_BYTES) return true;
+    if (
+      data.autoVacuum !== undefined &&
+      data.autoVacuum !== 2 &&
+      data.dbBytes >= COMPACT_NON_INCREMENTAL_DB_BYTES
+    ) {
+      return true;
+    }
+    return false;
+  }
+  return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
+}
+
+function formatAutoVacuumLabel(autoVacuum: number | undefined): string {
+  if (autoVacuum === 2) return "INCREMENTAL";
+  if (autoVacuum === 1) return "FULL";
+  if (autoVacuum === 0) return "NONE";
+  return "unknown";
 }
 
 function formatCompactColdArchive(data: ForkHostResourcesResult): string {
@@ -371,8 +392,14 @@ function TelemetryHostRow({
   };
 
   const data = query.data;
-  const heavyDb = data !== null && isHeavyDatabase(data);
-  const overFourGb = data !== null && data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
+  const heavyDb = data !== null && needsCompactionAttention(data);
+  const reclaimableFreelist =
+    data !== null && (data.freelistBytes ?? 0) >= COMPACT_FREELIST_THRESHOLD_BYTES;
+  const legacyLargeDb =
+    data !== null &&
+    data.freelistBytes === undefined &&
+    data.autoVacuum === undefined &&
+    data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
   const runtimeVersion =
     environment.serverConfig !== null
       ? environmentRuntimeVersion(environment.serverConfig.environment)
@@ -451,7 +478,11 @@ function TelemetryHostRow({
                           +{formatBytes(data.walBytes)} WAL
                         </span>
                       ) : null}
-                      {overFourGb ? (
+                      {reclaimableFreelist && data.freelistBytes !== undefined ? (
+                        <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
+                          {formatBytes(data.freelistBytes)} freeable
+                        </span>
+                      ) : legacyLargeDb ? (
                         <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
                           &gt;4 GB
                         </span>
@@ -460,8 +491,14 @@ function TelemetryHostRow({
                   }
                 />
                 <TooltipPopup>
-                  DB: {formatBytes(data.dbBytes)} · WAL: {formatBytes(data.walBytes)} ·
-                  Auto-compacts &amp; cold-archives when idle
+                  DB: {formatBytes(data.dbBytes)} · WAL: {formatBytes(data.walBytes)}
+                  {data.freelistBytes !== undefined
+                    ? ` · Freelist: ${formatBytes(data.freelistBytes)}`
+                    : ""}
+                  {data.autoVacuum !== undefined
+                    ? ` · auto_vacuum=${formatAutoVacuumLabel(data.autoVacuum)}`
+                    : ""}{" "}
+                  · Auto-compacts &amp; cold-archives when idle
                 </TooltipPopup>
               </Tooltip>
               <Tooltip>
@@ -526,7 +563,7 @@ function TelemetryHostRow({
         </div>
       </div>
 
-      {overFourGb && canCompact ? (
+      {heavyDb && canCompact ? (
         <p className="text-3xs leading-snug text-muted-foreground">
           Safe while agents work: runs full VACUUM + INCREMENTAL when idle, or online incremental
           reclaim if busy.

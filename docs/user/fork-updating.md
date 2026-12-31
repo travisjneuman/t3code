@@ -46,8 +46,17 @@ The checkout needs two remotes:
 When a new upstream T3 Code nightly is out, the update button and **Settings → About** offer
 **Sync & Build** and name that nightly's version. **Sync & Build** merges everything on upstream's
 `main` into the checkout's `main`, including changes that aren't in a nightly yet, keeps the fork's
-additions, and builds the app on this Mac. Then **Restart & Install** replaces the installed app
-with the new build and removes the old copy and the build files.
+additions, verifies and compiles the build once on this Mac before pushing, and packages the app
+reusing that compiled output. When Electron and native dependencies are unchanged since the
+installed build, packaging takes an APFS copy-on-write `.app` overlay fast-path (`cp -cR`) instead
+of a full Electron rebuild. Then **Restart & Install** swaps the new build into place, keeping the
+prior app bundle in the state folder until the updated app boots cleanly to `Ready`, and removes
+temporary build files.
+
+If you prefer Mac UI updates to restart in ~2 seconds without waiting on or interrupting local
+agent runs, you can optionally run the local server as a detached macOS `launchd` LaunchAgent via
+`scripts/tjn-mac-server-launchd.ts` and turn off **Local environment** in Desktop Settings
+([detached macOS server](../operations/fork-host-releases.md#detached-macos-launchd-server-opt-in)).
 
 On a source build, pressing the update button runs the whole release without a confirmation
 dialog: it rechecks provider updates, then merges and builds the app, builds and updates the
@@ -69,13 +78,22 @@ in the middle of another merge.
 
 ### Checks before installing
 
-Upstream sometimes removes a name that fork code still uses. That passes the build but fails when
-the app runs. Before building, **Sync & Build** looks for names upstream deleted since the
-installed build that the merged checkout still uses, and hands them to the repair agent to fix.
+Upstream sometimes renames an export, changes a JSX prop, or removes a symbol that fork code still
+uses. Because Vite bundles without typechecking, that can pass bundling and fail only at runtime.
+Before building, **Sync & Build** runs a scoped `@effect/tsgo` compiler gate across fork and
+modified upstream TypeScript files (falling back to a dangling-name scan only if `tsgo` is
+unavailable) and hands any diagnostics to the repair agent to fix before bundling. Packaging also
+verifies emitted server CLI bundles for forbidden external ESM imports so single-executable fleet
+host builds do not break.
 
 A finished build is installed only while the checkout is still at the commit it was built from. If
 a commit lands after the build, such as a fix or another sync, the update check offers a new build
 instead, and **Restart & Install** refuses the old one and asks you to update again.
+
+**Restart & Install** performs a non-destructive swap: if replacing the bundle fails, the install
+helper restores the prior app immediately, and on a successful swap it preserves the previous `.app`
+at `previous-app.bundle` inside the state folder until the new build boots cleanly past startup and
+reaches `Ready` (or clears on startup in detached local-server mode).
 
 Connected fork hosts are updated only after this Mac app runs the new build, so a build that breaks
 the Mac never reaches them. See
@@ -106,7 +124,17 @@ is still installed by the older app, so that one update makes no copy.
 
 ### Repair agents
 
-Conflicts and build breaks that the merge can't settle on its own go to a repair agent.
+Most routine merge conflicts never need an LLM at all. A custom `.gitattributes` merge driver
+(`scripts/git-merge-driver.ts`) deterministically resolves i18n translation catalogs,
+`package.json`, `knip.jsonc`, and `routeTree.gen.ts` during `git merge`, and an empty-base `diff3`
+additive `Fork add-on` resolver keeps both upstream and fork additions in place whenever the merge
+base is empty and delimiters are balanced.
+
+When small conflicts still remain (up to 3 files and 6 hunks) and Pi is the leading repair agent,
+the updater first attempts a fast single-turn, zero-tool structured JSON patch before escalating to
+the full interactive tool-loop repair agent.
+
+Conflicts and build breaks that still need interactive repair go to a repair agent.
 **Settings → Maintenance → Source update repairs → Repair agents** lists the agents to try, in
 order. Each row picks Pi or Claude Code, a model from that provider's current list, and an effort,
 the same way the Agents model settings do; the arrows change the order. The default is Pi on an
@@ -121,9 +149,11 @@ pi openai/gpt-6.2-sol medium
 The desktop app reads the list saved on its own machine. Pi uses the API keys it has stored
 (`pi auth login <provider> --api-key`), so its runs spend API credit; Claude Code uses its own
 sign-in. An agent that isn't installed, isn't signed in, or has run out of credit is skipped for
-the next line, so keep at least one that is ready where the app can find it. The sync button
-names the agent that is working, and the sync result lists each agent that was skipped and why;
-"not signed in; run `claude auth login`" means Claude Code's sign-in has expired.
+the next line, so keep at least one that is ready where the app can find it. If an agent hits a
+project-level billing or spending-cap `429`, remaining models on that same provider are
+short-circuited immediately instead of retrying it. The sync button names the agent that is
+working, and the sync result lists each agent that was skipped and why; "not signed in; run
+`claude auth login`" means Claude Code's sign-in has expired.
 
 Claude Code's own sign-in expires now and then. On a Mac, a one-year token keeps repairs working
 in the meantime: run `claude setup-token`, then save the token in your login Keychain (the

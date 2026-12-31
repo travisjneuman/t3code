@@ -27,6 +27,8 @@ export const ForkHostResourcesResult = Schema.Struct({
   totalMemBytes: NonNegativeInt,
   dbBytes: NonNegativeInt,
   walBytes: NonNegativeInt,
+  freelistBytes: Schema.optionalKey(NonNegativeInt),
+  autoVacuum: Schema.optionalKey(NonNegativeInt),
   coldArchiveBytes: NonNegativeInt,
   coldArchiveFiles: NonNegativeInt,
   activeWorkers: NonNegativeInt,

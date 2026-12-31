@@ -467,12 +467,12 @@ const make = Effect.gen(function* () {
       // Ensure the next hostResources read reports fresh sizes immediately.
       hostResourcesCache.delete(config.dbPath);
 
-      const after = yield* readDatabaseFileSizes;
-      const afterBytes = after.dbBytes + after.walBytes;
+      const after = yield* readDatabaseVacuumMetrics;
+      const afterBytes = after.totalBytes;
       const freedBytes = Math.max(0, options.beforeBytes - afterBytes);
       const beforeLabel = formatByteSummary(options.beforeBytes);
       const afterLabel = formatByteSummary(afterBytes);
-      const modeTag = `[auto_vacuum=${formatAutoVacuumMode(options.autoVacuum)}]`;
+      const modeTag = `[auto_vacuum=${formatAutoVacuumMode(after.autoVacuum)}]`;
 
       const parts: Array<string> = [];
       if (freedBytes > 0) {
@@ -498,11 +498,19 @@ const make = Effect.gen(function* () {
         parts.push("Paused incremental reclaim because active work started.");
       }
       if (after.dbBytes > FOUR_GIB_BYTES && options.fullVacuumSkipReason === undefined) {
-        parts.push(
-          options.autoVacuum !== 2
-            ? "Database is still over 4 GB without incremental auto_vacuum; it will upgrade automatically once idle with sufficient disk space."
-            : "Database is still over 4 GB; a full VACUUM will run automatically once idle with sufficient disk space.",
-        );
+        if (after.autoVacuum !== 2) {
+          parts.push(
+            "Database is over 4 GB without incremental auto_vacuum; it will upgrade automatically once idle with sufficient disk space.",
+          );
+        } else if (after.freelistBytes >= MANUAL_FULL_VACUUM_MIN_FREELIST_BYTES) {
+          parts.push(
+            `Database still has ${formatByteSummary(after.freelistBytes)} reclaimable freelist; a full VACUUM will run automatically once idle with sufficient disk space.`,
+          );
+        } else {
+          parts.push(
+            "Database is already compacted (no reclaimable bloat); historical data auto-cold-archives when idle.",
+          );
+        }
       }
 
       return {
@@ -592,9 +600,9 @@ const make = Effect.gen(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const platform = yield* HostProcess.Platform;
-    const [{ dbBytes, walBytes }, activeWorkers, coldArchive] = yield* Effect.all(
+    const [dbMetrics, activeWorkers, coldArchive] = yield* Effect.all(
       [
-        readDatabaseFileSizes,
+        readDatabaseVacuumMetrics,
         readActiveWorkers,
         Effect.sync(() => coldArchiveStats(config.stateDir)),
       ],
@@ -617,8 +625,10 @@ const make = Effect.gen(function* () {
       rssBytes: toNonNegativeInt(process.memoryUsage().rss),
       freeMemBytes: toNonNegativeInt(NodeOS.freemem()),
       totalMemBytes: toNonNegativeInt(NodeOS.totalmem()),
-      dbBytes,
-      walBytes,
+      dbBytes: dbMetrics.dbBytes,
+      walBytes: dbMetrics.walBytes,
+      freelistBytes: dbMetrics.freelistBytes,
+      autoVacuum: dbMetrics.autoVacuum,
       coldArchiveBytes: toNonNegativeInt(coldArchive.compressedBytes),
       coldArchiveFiles: toNonNegativeInt(coldArchive.files),
       activeWorkers,

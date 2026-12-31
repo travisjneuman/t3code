@@ -4,12 +4,14 @@ Fleet builds are optional and stay off when `~/.config/t3code-fork/hosts.json` i
 source updates still work without a fleet. With that private inventory present and local source
 updates enabled, **Sync & Build** starts the Mac app build and the configured Windows and Linux
 hosts' server staging in parallel for the same commit, before the new Mac app is installed. By
-default every configured host builds its own native server in its own checkout; a Windows host may
-optionally opt in with `archiveFrom` to receive a verified build archive from another configured
-Windows host over host-to-host SFTP. Ordinary repository pushes, pulls, commits, startup and
-reconnects do not start a build. No hosted build, GitHub release, or tag is part of this workflow,
-and no archive transfer occurs unless `archiveFrom` is explicitly configured. Every push goes to the
-fork's `origin`; nothing here pushes to or opens pull requests against upstream `pingdotgg/t3code`.
+default every configured host builds its own native server in its own checkout (optionally reusing
+the Mac's compiled `dist-bundle` delta so hosts skip redundant web/server builds); a Windows or
+Linux host may optionally opt in with `archiveFrom` to receive a verified build archive from
+another configured host of the same OS over host-to-host SFTP. Ordinary repository pushes, pulls,
+commits, startup and reconnects do not start a build. No hosted build, GitHub release, or tag is
+part of this workflow, and no host-to-host archive transfer occurs unless `archiveFrom` is explicitly
+configured. Every push goes to the fork's `origin`; nothing here pushes to or opens pull requests
+against upstream `pingdotgg/t3code`.
 
 Two add-ons share this flow. `host-releases` (distribution) is the part in the app: the desktop
 publisher that starts and watches host builds, the web auto-update that activates them, the fork's
@@ -41,13 +43,13 @@ by default every configured host builds its own native server in its own checkou
 legacy fields from the private inventory when convenient; the command does not require a config
 migration.
 
-A Windows host entry may optionally opt in to reusing another configured Windows host's build of
-the exact same commit by adding `archiveFrom` (and optionally `requireArchive: true` on the host
-entry itself):
+A Windows or Linux host entry may optionally opt in to reusing another configured host's build of
+the exact same OS and exact same commit by adding `archiveFrom` (and optionally
+`requireArchive: true` on the host entry itself):
 
-- `archiveFrom.host`: name of another configured Windows host in `hosts.json` that builds its own
-  archive (cannot be self, and the source host cannot itself set `archiveFrom` or
-  `requireArchive: true`).
+- `archiveFrom.host`: name of another configured host of the same OS (`win32` or `linux`) in
+  `hosts.json` that builds its own archive (cannot be self, and the source host cannot itself set
+  `archiveFrom` or `requireArchive: true`).
 - `archiveFrom.sshFromSource`: plain SSH host alias that the source host uses to reach the receiving
   host over SFTP (no shell syntax or options).
 - `archiveFrom.nativeManifests`: array of audited lowercase 64-hex SHA-256 digests of the bundled
@@ -78,12 +80,88 @@ node scripts/tjn-hosts.ts status
 command or I/O failure, 2 usage, 3 preflight refusal or a locked host, 4 the fleet build may be
 partial (read each host's output before continuing).
 
+### CLI commands (`scripts/tjn-hosts.ts`)
+
+```sh
+node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <path>]
+node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
+node scripts/tjn-hosts.ts status
+node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
+node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
+node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
+node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
+node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
+node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
+node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis] [--full-aiup]
+node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run] [--full-aiup]
+node scripts/tjn-hosts.ts receipt [--summary "<text>"] [--write]
+node scripts/tjn-hosts.ts nvidia-status [--local]
+```
+
+- `full-monty`: orchestrates an end-to-end fleet rollout and post-rollout verification (supports
+  `--dry-run`, `--resume`, `--skip-services`, `--soak-seconds <n>`, `--write-receipt`, and
+  `--summary`).
+- `doctor`: inspects host health across selected hosts (plus the local Mac when `--all` or no host
+  is given); `--resources` reports CPU cores, load/CPU%, T3 RSS, host RAM, `statev2.sqlite` + WAL
+  size, Linux btrfs extents, cold-archive size, and active agent processes; `--db-breakdown`
+  inspects table sizes; `--post-monty` (with optional `--soak-seconds <n>` and `--json`) runs
+  post-rollout health, parity, and soak checks.
+- `compact <host> --confirm-idle [--dry-run]`: checks free disk >= 2x DB size, stops the host's T3
+  service cleanly, runs offline SQLite `VACUUM` + WAL truncate + `PRAGMA optimize`, restarts the
+  service, and prints exact Before → After DB sizes and extent counts.
+- `services-update` / `cli-update`: updates configured `hosts.json` services (such as Hermes)
+  concurrently with PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`, `claude`) across every
+  configured host and the local Mac; pass `--full-aiup` to also converge `agent-browser`,
+  `agent-desktop`, `opencode`, and `aiup`. Uses a CIM/WMI (`Win32_Process`) idle gate on Windows
+  and a wrapper-aware shadowed-PATH conflict detector across all hosts.
+- `nvidia-status [--local]`: compares the free public NVIDIA NIM model catalog against local and
+  configured fleet `~/.pi/agent/models-store.json` catalogs, flagging additions, retirements, and
+  Tier 1/2 rankings.
+- `receipt [--summary "<text>"] [--write]`: generates or writes a fleet rollout receipt.
+
 The old `release` command fails closed with instructions to update the desktop and retry the host
 build. During the one-time bootstrap, an older desktop's explicit **Update** installs the new desktop,
 while its legacy host-build fallback fails closed. After that update, use **Retry** on the failed host
 build to build the same already-pushed commit. The old startup fallback must never build the fleet.
 `stage` and `--build-host` are retired. Do not run `build-local` as a response to an ordinary
 repository sync or push.
+
+### Mac-compiled `dist-bundle` delta shipping & direct zero-unzip staging
+
+To avoid compiling the same platform-independent web and server JavaScript bundles separately on
+every host (4x → 1x), `build-local` reuses the Mac's compiled `apps/web/dist` and `apps/server/dist`
+whenever both exist and `.t3-dist-sha` matches `--expect-sha` (disable with `T3CODE_SHIP_DIST=0`):
+
+1. **Content-addressed delta manifest (`dist-manifest`).** The coordinator queries each primary
+   build host with the `dist-manifest` remote action to collect the content-hashed files already in
+   that host's `apps/web/dist/assets/`. It computes the intersection of unchanged hashed assets
+   present at matching sizes across all primary build hosts, writes `.t3-delta-assets.json`, and
+   packs only the delta tarball (with `GZIP=-1`) to ship over SSH/SFTP.
+2. **Fail-closed rehydration (`verifyDeltaAssets`).** On each primary build host,
+   `scripts/tjn-build-host-archive.ts --reuse-dist <dir>` verifies `.t3-dist-sha` and runs
+   `verifyDeltaAssets` to confirm every omitted hashed asset exists locally as a regular file at
+   its exact expected byte size before syncing `web-dist` and `server-dist` (preserving verified
+   assets and using reflink/hardlink/copy). Any mismatch or missing asset fails closed to a normal
+   local `vp run --filter t3 build`.
+3. **Direct zero-unzip local staging (`--staged-dir-out` + `installStagedDir`).** Primary build
+   hosts pass `--staged-dir-out` into `scripts/tjn-build-host-archive.ts` and
+   `scripts/build-cli-archive.ts`, producing the assembled runtime directory directly under the
+   version cache alongside the archive. `remote.ts`'s `installStagedDir` verifies and atomically
+   publishes that directory into `runtime/versions/<target>` without decompressing the archive back
+   onto the build host.
+4. **Fast compression, timing telemetry, and build caches.** Archives use level-1 compression by
+   default (`pigz -1 -n` or `gzip -1 -n` on Linux, `zip:compression-level=1` on Windows,
+   `gzip:compression-level=1` on macOS; set `T3CODE_MAX_COMPRESSION=1` for default compression).
+   Each host build emits a `[build-timing]` breakdown (`install`, `dist`, `monitor`, `build-exe`,
+   `archive`, `hash`, `total`) and reuses three caches: `node_modules/.t3-install-hash` (skipping
+   redundant `vp i`), `native/resource-monitor/target/.t3-monitor-hash` (Cargo git tree-hash cache
+   skipping unchanged Rust rebuilds), and `stageRuntimeExternals`'s content-hash cache under
+   `~/.cache/t3code-build/cli-externals/<platform>-<arch>-<hash16>/` (disable with
+   `T3CODE_CLI_EXTERNALS_CACHE=0`).
+5. **SSH transport.** Coordinator payloads stream directly over SSH stdin
+   (`node --input-type=module-typescript - <base64-payload>`) over multiplexed SSH ControlMaster
+   connections, and Windows service updaters whose command is already PowerShell invoke PowerShell
+   directly without an outer PowerShell wrapper.
 
 Before a remote build, the coordinator checks that the expected SHA is the current pushed
 `origin/main`, the Mac checkout is on `main`, and the host build tools it sends match that commit.
@@ -93,11 +171,12 @@ exact SHA, and builds its own server at lower priority. A host stages the result
 (`.fork-source-sha`). The archive and per-run build cache are removed after each attempt. Compiler
 caches inside the checkout may remain ignored so a later build can reuse them.
 
-### Opt-in Windows archive reuse (`archiveFrom` / `requireArchive`)
+### Opt-in Windows and Linux archive reuse (`archiveFrom` / `requireArchive`)
 
-When a Windows host configures `archiveFrom`, the source Windows host builds and stages the exact
-commit first; before removing its build cache, it checks portability and transfers the archive to
-the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce safeguards:
+When a Windows or Linux host configures `archiveFrom`, the source host of the same OS builds and
+stages the exact commit first; before removing its build cache, it checks portability and transfers
+the archive to the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce
+safeguards:
 
 - **Source CPU portability scan:** `scripts/tjn-build-host-archive.ts` scans compiler and Cargo flag
   environment variables (`RUSTFLAGS` family, `CL`, `_CL_`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`) and
@@ -117,9 +196,10 @@ the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce sa
   exact SHA), requires `deliver-<target>` to be a real directory holding only the single expected
   archive file, verifies the archive SHA-256 against the source build receipt, rejects unsafe tar
   paths or links, and extracts inside cache before publishing to `runtime/versions/<target>`.
-- **Approved native binary manifest:** before publishing, the receiver hashes every bundled `.node`,
-  `.dll`, and `.exe` other than `t3.exe` and `resource-monitor/<platform>/t3-resource-monitor.exe`
-  and computes the sorted manifest's SHA-256 digest. Nothing is trusted automatically: unless that
+- **Approved native binary manifest:** before publishing, the receiver hashes every bundled native
+  binary other than `t3`/`t3.exe` and `t3-resource-monitor`/`t3-resource-monitor.exe` (`.node`,
+  `.dll`, and `.exe` on Windows; `.node`, `.so`/`.so.<ver>`, and `spawn-helper` on Linux) and
+  computes the sorted manifest's SHA-256 digest. Nothing is trusted automatically: unless that
   digest is listed in `archiveFrom.nativeManifests`, installation is refused and the error prints
   the digest and file list for manual CPU audit. Bounded cleanup removes `deliver-<target>` only
   when it contains nothing outside that commit's expected archive (and `extracted/` once extraction
@@ -149,8 +229,8 @@ the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce sa
   fails or is refused, the receiver fails closed without building locally and without changing the
   source's installed runtime or discarding leftovers.
 
-- **Targeted receiver staging (`stage-host`):** to stage one Windows `archiveFrom` receiver that
-  has `requireArchive: true` without running a fleet-wide `build-local`, touching other hosts,
+- **Targeted receiver staging (`stage-host`):** to stage one Windows or Linux `archiveFrom` receiver
+  that has `requireArchive: true` without running a fleet-wide `build-local`, touching other hosts,
   restarting or activating any service, or modifying desktop receipts
   (`host-fleet-build-result.json` / `host-services-result.json`), run:
 
@@ -158,7 +238,7 @@ the receiver over SFTP into `<cacheDir>/deliver-<target>`. Both sides enforce sa
   node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
   ```
 
-  - **Scope & locks:** refuses any host that is not a Windows `archiveFrom` receiver with
+  - **Scope & locks:** refuses any host that is not a Windows or Linux `archiveFrom` receiver with
     `requireArchive: true`. Locks only the receiver and its `archiveFrom.host` source via the
     Mac-side `host-runs` lock/journal (`beginRun`); no other configured host is locked or contacted.
   - **Preflight & provenance:** runs `localBuildPreflight` (requiring `<full-sha>` to be the current
@@ -231,40 +311,91 @@ source commit that was pushed.
 
 The private inventory may also list other services the fleet runs, under a top-level `services`
 array. Each entry has a unique `name`, a configured `host` (or `null` for the Mac itself), an optional
-`after` naming an earlier entry, and a `command` argv that runs on that host. After every host
-build attempt, the same detached run calls:
+`after` naming an earlier entry, and a `command` argv that runs on that host. Alongside every host
+build run, the same detached shell calls:
 
 ```sh
-node scripts/tjn-hosts.ts services-update
+node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis] [--full-aiup]
 ```
 
-Entries run in parallel; one with `after` runs only once that entry is updated or current, and is
-held otherwise. Each updater owns its idle check, lock and restart, and prints one JSON line last,
-`{state, from, to, detail}` with state `updated`, `current`, `held` or `failed`. The summary is
-written to `host-services-result.json` next to the fleet build result and the output to
-`host-services.log` in the app's state directory. It never changes the host build's status. Exit 0
-means every service is updated or current, 3 that one held, 1 that one failed. Keep the updaters
-themselves and their host details out of this repository.
+Configured service entries (such as Hermes) run in parallel with fleet-wide CLI updates across all
+configured hosts and the local Mac; an entry with `after` runs only once that entry is updated or
+current, and is held otherwise. Each updater owns its idle check, lock and restart, and prints one
+JSON line last, `{state, from, to, detail}` with state `updated`, `current`, `held` or `failed`.
+CLI updates use a CIM/WMI (`Win32_Process`) idle gate on Windows, check for wrapper-aware
+shadowed-PATH conflicts, emit a fleet CLI parity matrix, and accept `--full-aiup` to include
+`agent-browser`, `agent-desktop`, `opencode`, and `aiup`. The summary is written to
+`host-services-result.json` next to the fleet build result and the output to `host-services.log` in
+the app's state directory. It never changes the host build's status. Exit 0 means every service and
+CLI is updated or current, 3 that one held, 1 that one failed. Keep the updaters themselves and
+their host details out of this repository.
 
 ## Builder details
 
 The remote builder is invoked by the coordinator, not as a separate release process:
 
 ```sh
-node scripts/tjn-build-host-archive.ts --version <nightly> --expect-sha <full-sha> --out <host-cache>
+node scripts/tjn-build-host-archive.ts --version <nightly> --expect-sha <full-sha> --out <host-cache> [--reuse-dist <dir>] [--staged-dir-out <dir>]
 ```
 
-It requires a clean checkout at the requested SHA, installs dependencies, stamps package versions,
-builds the server, client and native resource monitor, scans compiler and Cargo configuration for
-CPU flags past `x86-64-v2` plus `AVX`, and packages a temporary local archive. It does not run the
-archive smoke script. Output must stay outside the checkout; temporary builder scratch is kept under
-the supplied output directory rather than the system temp directory. The archive exists only long
-enough for the same host to install it into its local runtime directory and, when another Windows
-host opted in via `archiveFrom` and portability checks pass, to deliver it over SFTP before the
-build cache is removed (or, during a `requireArchive: true` Retry redelivery or targeted
-`stage-host` `build-for-delivery`, inside an ephemeral `redeliver-<target>-<uuid>` or
-`build-for-delivery-<target>-<uuid>` scratch directory solely for SFTP delivery
-without reinstalling the source, removed right after).
+It requires a clean checkout at the requested SHA, installs dependencies (skipping `vp i` when
+`node_modules/.t3-install-hash` matches), stamps package versions, builds or reuses precompiled
+web/server `dist` (`--reuse-dist` with `verifyDeltaAssets`), builds the native resource monitor
+(skipping Cargo when `.t3-monitor-hash` matches `HEAD:native/resource-monitor`), builds the server
+executable, scans compiler and Cargo configuration for CPU flags past `x86-64-v2` plus `AVX`,
+emits `[build-timing]` telemetry, and packages a temporary local archive (plus a direct staged
+runtime directory when `--staged-dir-out` is passed). It does not run the archive smoke script.
+Output must stay outside the checkout; temporary builder scratch is kept under the supplied output
+directory rather than the system temp directory. The archive exists only long enough for the same
+host to stage it (or for `installStagedDir` to publish `--staged-dir-out` directly) and, when
+another same-OS host opted in via `archiveFrom` and portability checks pass, to deliver it over
+SFTP before the build cache is removed (or, during a `requireArchive: true` Retry redelivery or
+targeted `stage-host` `build-for-delivery`, inside an ephemeral `redeliver-<target>-<uuid>` or
+`build-for-delivery-<target>-<uuid>` scratch directory solely for SFTP delivery without
+reinstalling the source, removed right after).
+
+## Service launcher hooks (`apps/server/src/serviceLauncherHooks.ts`)
+
+Fork host launchers wire three safeguards through `apps/server/src/serviceLauncherHooks.ts`:
+
+- **Zero-migration trial DB backup skip:** before starting a queued trial update,
+  `probeTargetSkipsDatabaseBackup` runs the staged target's `__service-preflight --database-path
+  <db> --launcher-protocol <protocol> --reject-pending-migrations` (15-second timeout). When both
+  migration ledgers already match the target build, the launcher skips the pre-update database copy;
+  any error, timeout, or pending migration fails safe and takes the normal backup.
+- **Lock-verified handoff wait (`HOME_OWNED_EXIT_CODE = 78`):** when a server exits with code `78`
+  (home owned) or starts while `server-owner.sqlite` holds an active exclusive lock and a fresh
+  `runtime/desktop-update-in-progress` marker (60-second TTL) is present, the launcher polls gently
+  until the lock clears or the TTL expires instead of exiting or racing. This keeps update handoffs
+  clean and unblocks automatic launcher self-upgrades and old-runtime pruning.
+- **Crash-loop diagnostic bundles:** after 2 or more unexpected active exits within 60 seconds, the
+  launcher writes a redacted diagnostic bundle (last 120 log lines with tokens/keys/cookies
+  stripped) under `<t3Home>/userdata/crash-bundles`, keeping the 10 most recent bundles.
+
+## Detached macOS `launchd` server (opt-in)
+
+On macOS, `scripts/tjn-mac-server-launchd.ts` manages an optional detached `launchd` LaunchAgent
+(`dev.neuman.t3code.server`) so the Mac's local T3 server runs independently of the Electron UI:
+
+```sh
+node scripts/tjn-mac-server-launchd.ts status
+node scripts/tjn-mac-server-launchd.ts install [--dry-run]
+node scripts/tjn-mac-server-launchd.ts upgrade-if-idle [--force]
+node scripts/tjn-mac-server-launchd.ts pair
+node scripts/tjn-mac-server-launchd.ts uninstall [--dry-run]
+```
+
+- `install` clones `/Applications/ndev.t3code.app` via APFS copy-on-write (`cp -cR`) into
+  `~/.t3/runtime/mac-server-snapshot/ndev.t3code.app` (falling back to `~/.t3/runtime/current/t3`
+  if the app bundle is absent), writes `~/Library/LaunchAgents/dev.neuman.t3code.server.plist`
+  respecting `serverExposureMode` (`127.0.0.1` vs `0.0.0.0` on port `3773`), and bootstraps the
+  agent via `launchctl`.
+- Turning off **Local environment** (`localEnvironmentEnabled: false`) in Desktop Settings and
+  pairing Desktop via `pair` lets Mac UI updates swap and restart in ~2 seconds with zero local
+  session loss.
+- `upgrade-if-idle` refreshes the APFS snapshot from `/Applications/ndev.t3code.app` and kickstarts
+  the LaunchAgent once no local runs are active (or immediately with `--force`).
+- `uninstall` boots out the LaunchAgent and removes its plist cleanly.
 
 ## Release source and mirrors
 
