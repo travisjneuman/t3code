@@ -360,7 +360,7 @@ export function EnvironmentProviderSettings({
   const session = useEnvironmentSessionState(environmentId);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   const canRefreshProviders = useEnvironmentScope(environmentId, AuthOrchestrationReadScope);
-  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const rawUpdateSettings = useUpdateEnvironmentSettings(environmentId);
   const saveModelPreferences = useUpdateEnvironmentModelPreferences(environmentId);
   const [storedModelWrites, setModelWrites] = useState<ReadonlyArray<ModelPreferenceWrite>>([]);
   const modelWrites = outstandingModelWrites(storedModelWrites, settings);
@@ -371,18 +371,32 @@ export function EnvironmentProviderSettings({
       (applied, { patch }) => applyServerSettingsPatch(applied, patch),
       settings,
     );
-  const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
+  const rawPersistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
-  const fork = useForkProviderSettings(environmentId, settings, serverProviders); // Fork add-on(core)
   // Hide overrides on older servers that silently ignore providerInstances patches.
   const supportsProjectProviderOverrides = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
     (config) => config?.environment.capabilities.projectProviderInstanceOverrides === true,
   );
-  const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+  const rawRefreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
-  const updateProvider = fork.updateProvider; // Fork add-on(maintenance-queue)
+  const {
+    updateSettings,
+    persistProviderInstance,
+    refreshServerProviders,
+    updateProvider,
+    confirmRemoval,
+    wrapActions,
+    renderMirrorSummary,
+  } = useForkProviderSettings({
+    environmentId,
+    settings,
+    serverProviders,
+    updateSettings: rawUpdateSettings,
+    persistProviderInstance: rawPersistProviderInstance,
+    refreshServerProviders: rawRefreshServerProviders,
+  }); // Fork add-on(core, all-environments-providers, maintenance-queue)
   const uninstallAcpRegistryManagedBinary = useAtomCommand(
     serverEnvironment.uninstallAcpRegistryManagedBinary,
     { reportFailure: false },
@@ -441,7 +455,6 @@ export function EnvironmentProviderSettings({
   const refreshProviders = () => {
     if (refreshingRef.current || !readEnvironmentScope(environmentId, AuthOrchestrationReadScope))
       return;
-    fork.onRefresh(); // Fork add-on(all-environments-providers)
     refreshingRef.current = true;
     setIsRefreshingProviders(true);
     const refreshedEnvironmentId = environmentId;
@@ -555,7 +568,7 @@ export function EnvironmentProviderSettings({
   );
 
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
-    if (!(await fork.confirmRemoval(row))) return; // Fork add-on(all-environments-providers)
+    if (!(await confirmRemoval(row))) return;
     const { instanceId } = row;
     const result = await persistProviderInstance({ operation: "remove", instanceId });
     if (result._tag === "Failure") {
@@ -568,7 +581,6 @@ export function EnvironmentProviderSettings({
       });
       return;
     }
-    fork.onRemove(instanceId, row.driver); // Fork add-on(all-environments-providers)
     const name = providerInstanceName(row.explicitInstance ?? { driver: row.driver });
     toastManager.add({
       type: "success",
@@ -628,8 +640,7 @@ export function EnvironmentProviderSettings({
     setModelWrites((current) => settleModelWrite(current, patch, saved ? latest : null));
     return saved;
   });
-  const actions: ProviderInstanceRowActions = fork.wrapActions({
-    // Fork add-on(all-environments-providers)
+  const actions: ProviderInstanceRowActions = wrapActions({
     acceptUrlAuthentication,
     runProviderUpdate,
     updateInstance,
@@ -784,8 +795,7 @@ export function EnvironmentProviderSettings({
                 className="@min-[48rem]/providers:h-full"
               >
                 <div className="space-y-6 py-4">
-                  {fork.renderMirrorSummary(openRow, readOnly, actions.runProviderUpdate)}{" "}
-                  {/* Fork add-on(all-environments-providers) */}
+                  {renderMirrorSummary(openRow, readOnly, actions.runProviderUpdate)}
                   {renderOpenProvider(openRow)}
                 </div>
               </ScrollArea>
@@ -857,7 +867,6 @@ export function EnvironmentProviderSettings({
                 <SettingResetButton
                   ariaLabel={gt`Reset provider health check interval to default`}
                   onClick={() => {
-                    fork.onHealthInterval(undefined); // Fork add-on(all-environments-providers)
                     updateSettings(
                       backgroundActivityOverrideSettings(
                         settings.backgroundActivity,
@@ -889,7 +898,6 @@ export function EnvironmentProviderSettings({
                 min={0}
                 step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
                 onCommit={(seconds, options) => {
-                  fork.onHealthInterval(Duration.seconds(seconds)); // Fork add-on(all-environments-providers)
                   updateSettings(
                     backgroundActivityOverrideSettings(
                       settings.backgroundActivity,

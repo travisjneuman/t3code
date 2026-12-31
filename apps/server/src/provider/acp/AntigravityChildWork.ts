@@ -28,12 +28,7 @@ import {
   isCutAntigravityToolText,
   sanitizeAntigravityToolPayload,
 } from "./AntigravityProtocol.ts";
-import {
-  checkChildTranscriptStat,
-  makeChildTranscriptPollCache,
-  type ChildTranscriptRawResult,
-  type ChildTranscriptStat,
-} from "./AntigravityChildWorkHooks.ts"; // Fork add-on(serve-efficiency)
+import * as ChildWorkHooks from "./AntigravityChildWorkHooks.ts"; // Fork add-on(serve-efficiency)
 
 // Field numbers from the runtime's trajectory protos (exa.cortex_pb).
 const STEP_METADATA = 5;
@@ -1007,9 +1002,7 @@ async function readChildTranscriptRaw(
   profileRoot: string,
   child: InvokeRecord["children"][number],
   byteCap: number,
-  skipIfStat?: ChildTranscriptStat | undefined, // Fork add-on(serve-efficiency)
-): Promise<ChildTranscriptRawResult | undefined> {
-  // Fork add-on(serve-efficiency)
+): Promise<{ readonly contents: string; readonly truncated: boolean } | undefined> {
   const expected = (
     await antigravityManagedPath(
       profileRoot,
@@ -1041,8 +1034,6 @@ async function readChildTranscriptRaw(
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return undefined;
-    const statCheck = checkChildTranscriptStat(stat, skipIfStat); // Fork add-on(serve-efficiency)
-    if (statCheck.unchanged) return statCheck; // Fork add-on(serve-efficiency)
     const tailStart = Math.max(0, stat.size - byteCap);
     // One extra byte tells whether the retained tail starts on a line boundary.
     const readStart = Math.max(0, tailStart - 1);
@@ -1052,12 +1043,11 @@ async function readChildTranscriptRaw(
     let lineStart = 0;
     if (tailStart > 0) {
       const newline = bytes.indexOf(0x0a);
-      if (newline === -1)
-        return { unchanged: false, contents: "", truncated: true, stat: statCheck.stat }; // Fork add-on(serve-efficiency)
+      if (newline === -1) return { contents: "", truncated: true };
       lineStart = newline + 1;
     }
     const contents = bytes.toString("utf8", lineStart);
-    return { unchanged: false, contents, truncated: tailStart > 0, stat: statCheck.stat }; // Fork add-on(serve-efficiency)
+    return { contents, truncated: tailStart > 0 };
   } finally {
     await handle.close();
   }
@@ -1070,7 +1060,7 @@ async function readChildTranscript(
   byteCap: number,
 ) {
   const raw = await readChildTranscriptRaw(profileRoot, child, byteCap);
-  if (raw === undefined || raw.unchanged) return undefined; // Fork add-on(serve-efficiency)
+  if (raw === undefined) return undefined;
   return {
     steps: raw.contents.length === 0 ? [] : transcriptSteps(raw.contents, prompt),
     truncated: raw.truncated,
@@ -1224,48 +1214,20 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
         profileRoot,
         input.rootSessionId,
       );
-      const pollCache = makeChildTranscriptPollCache({
+      const perChild = await ChildWorkHooks.readChildrenWithPollCache({
         profileRoot,
         rootSessionId: input.rootSessionId,
         nativeTaskId: input.nativeTaskId,
+        launches,
         children,
-        finalize: input.finalize === true,
+        defaultPrompt: input.launch.prompt,
+        byteCap,
+        multiChild,
+        finalize: input.finalize,
+        swarmMembers,
+        parseEntries: transcriptToSubagentEntries,
+        latestPlannerModel,
       }); // Fork add-on(serve-efficiency)
-      const perChild = await Promise.all(
-        children.map(async (child, index) => {
-          const rosterModel = swarmMembers.get(child.conversationId)?.model;
-          const lookup = pollCache.prepare(child.conversationId); // Fork add-on(serve-efficiency)
-          const raw = await readChildTranscriptRaw(
-            profileRoot,
-            child,
-            byteCap,
-            lookup.skipIfStat,
-          ).catch(
-            // Fork add-on(serve-efficiency)
-            () => undefined,
-          );
-          if (raw === undefined || raw.unchanged || raw.contents.length === 0)
-            return lookup.handleSkippedOrEmpty(raw, rosterModel); // Fork add-on(serve-efficiency)
-          const launch = launches[index];
-          // Prefix even a lone child, so its item ids hold when a sibling appears later.
-          const entries = transcriptToSubagentEntries(raw.contents, {
-            prompt: launch?.prompt ?? input.launch.prompt,
-            childPrefix: `${child.conversationId}:`,
-            childLabel: multiChild ? launch?.role || child.conversationId : undefined,
-            finalize: input.finalize,
-            truncated: raw.truncated,
-          }).map((entry) => ({ ...entry, childKey: child.conversationId }));
-          return {
-            entries,
-            model: lookup.recordAndResolveModel(
-              raw.stat,
-              entries.length,
-              rosterModel,
-              latestPlannerModel(raw.contents),
-            ),
-          }; // Fork add-on(serve-efficiency)
-        }),
-      );
       // A batch's children share one subagent record, so it names a model only when they agree.
       const models = new Set(perChild.flatMap((child) => child.model ?? []));
       const model = models.size === 1 ? [...models][0] : undefined;

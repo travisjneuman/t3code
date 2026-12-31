@@ -32,6 +32,23 @@ export type CleanupStrayWorktrees = (input: {
   readonly isWorktreeInUse: (worktreePath: string) => Effect.Effect<boolean>;
 }) => Effect.Effect<void>;
 
+export type WithHandoffGitHooks<Base> = Base extends {
+  readonly apply: (
+    input: infer ApplyInput,
+  ) => Effect.Effect<infer ApplyResult, infer ApplyError, infer ApplyEnv>;
+}
+  ? Omit<Base, "apply"> & {
+      readonly apply: (
+        input: ApplyInput,
+      ) => Effect.Effect<
+        ApplyResult & { readonly commit?: Effect.Effect<void> },
+        ApplyError,
+        ApplyEnv
+      >;
+      readonly cleanupStrayWorktrees: CleanupStrayWorktrees;
+    }
+  : never;
+
 export interface HandoffGitHooksDeps<E> {
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
@@ -131,12 +148,41 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
     return pausedOperation;
   });
 
+  const pendingAdminDirs = new Map<string, string>();
+
+  /**
+   * Enforce paused Git operation rules during snapshot creation while preserving exact
+   * precedence: extra checkouts always fail with their left-behind reason; main checkouts
+   * fail immediately on non-merge paused operations, allow merge-conflict errors to win for
+   * conflicted merges, and fail on clean/resolved paused merges.
+   */
+  const checkPausedOperation = Effect.fnUntraced(function* (
+    indexPath: string,
+    extra: boolean | undefined,
+    hasUnmerged: boolean,
+  ) {
+    const gitDir = path.dirname(indexPath);
+    const pausedOperation = yield* detectPausedGitOperation(gitDir);
+    if (pausedOperation === null) return;
+    if (extra === true) {
+      return yield* Effect.fail(
+        makeStepError({
+          step: "status",
+          detail: `It has an in-progress ${pausedOperation}.`,
+        }),
+      );
+    }
+    if (pausedOperation === "merge" && hasUnmerged) return;
+    return yield* pausedOperationError(pausedOperation);
+  });
+
   /** Mark a newly added worktree's Git admin dir with handoffId until the imported thread is saved. */
   const markHandoffWorktree = Effect.fnUntraced(function* (
     worktreePath: string,
     handoffId: string,
   ) {
     if (handoffId === "") return null;
+    pendingAdminDirs.delete(handoffId);
     const adminDir = Option.getOrNull(
       yield* linkedAdminDir(worktreePath).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -147,6 +193,7 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
     yield* fileSystem
       .writeFileString(path.join(adminDir, HANDOFF_ID_MARK), handoffId)
       .pipe(Effect.mapError((cause) => makeStepError({ step: "worktree", cause })));
+    pendingAdminDirs.set(handoffId, adminDir);
     return adminDir;
   });
 
@@ -157,6 +204,42 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
       : fileSystem
           .remove(path.join(createdAdminDir, HANDOFF_ID_MARK), { force: true })
           .pipe(Effect.ignore);
+
+  const takeHandoffCommit = (handoffId: string): Effect.Effect<void> => {
+    const adminDir = pendingAdminDirs.get(handoffId) ?? null;
+    pendingAdminDirs.delete(handoffId);
+    return clearHandoffMark(adminDir);
+  };
+
+  /** Attach fork `commit` lifecycle on `apply` and expose `cleanupStrayWorktrees`. */
+  const wrapService = <
+    CanPack,
+    Pack,
+    ApplyInput extends { readonly handoffId: string },
+    ApplyResult extends object,
+    ApplyError,
+    ApplyEnv,
+  >(service: {
+    readonly canPack: CanPack;
+    readonly pack: Pack;
+    readonly apply: (input: ApplyInput) => Effect.Effect<ApplyResult, ApplyError, ApplyEnv>;
+  }) => ({
+    canPack: service.canPack,
+    pack: service.pack,
+    apply: (input: ApplyInput) =>
+      service.apply(input).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            pendingAdminDirs.delete(input.handoffId);
+          }),
+        ),
+        Effect.map((result) => ({
+          ...result,
+          commit: takeHandoffCommit(input.handoffId),
+        })),
+      ),
+    cleanupStrayWorktrees,
+  });
 
   /** Remove any half-imported worktree tagged with this exact handoffId when no saved thread uses it. */
   const cleanupStrayWorktrees: CleanupStrayWorktrees = Effect.fn(
@@ -219,9 +302,9 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
               .exists(wtPath)
               .pipe(Effect.orElseSucceed(() => true));
             if (!existsOnDisk) {
-              yield* fileSystem.remove(adminDir, { recursive: true, force: true }).pipe(
-                Effect.ignore,
-              );
+              yield* fileSystem
+                .remove(adminDir, { recursive: true, force: true })
+                .pipe(Effect.ignore);
               continue;
             }
             const backlink = Option.getOrNull(
@@ -232,8 +315,12 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
             );
             if (backlink === null) continue;
             const [backlinkReal, adminReal] = yield* Effect.all([
-              fileSystem.realPath(backlink).pipe(Effect.orElseSucceed(() => path.resolve(backlink))),
-              fileSystem.realPath(adminDir).pipe(Effect.orElseSucceed(() => path.resolve(adminDir))),
+              fileSystem
+                .realPath(backlink)
+                .pipe(Effect.orElseSucceed(() => path.resolve(backlink))),
+              fileSystem
+                .realPath(adminDir)
+                .pipe(Effect.orElseSucceed(() => path.resolve(adminDir))),
             ]);
             if (backlinkReal !== adminReal) continue;
             const env = yield* getNoHooksEnv;
@@ -251,8 +338,10 @@ export const make = <E>(deps: HandoffGitHooksDeps<E>) => {
     pausedOperationError,
     detectPausedExtraLeft,
     checkMainPausedOperation,
+    checkPausedOperation,
     markHandoffWorktree,
     clearHandoffMark,
     cleanupStrayWorktrees,
+    wrapService,
   };
 };

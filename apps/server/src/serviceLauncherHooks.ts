@@ -9,12 +9,19 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
+import { syncCurrentRuntime } from "./cloud/currentRuntime.ts";
 import { LAUNCHER_VERSION_ENV, SERVICE_RUNTIME_VERSION } from "./cloud/runtimeVersion.ts";
-import type { PendingServiceUpdate, ServiceState } from "./cloud/serviceProtocol.ts";
+import type {
+  PendingServiceUpdate,
+  ServiceLauncherContext,
+  ServiceState,
+} from "./cloud/serviceProtocol.ts";
 import {
+  decodeServiceUnit,
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
   serviceStateHasPendingUpdate,
+  serviceUnitLogPathOf,
 } from "./cloud/serviceProtocol.ts";
 
 export { syncCurrentRuntime } from "./cloud/currentRuntime.ts";
@@ -42,6 +49,13 @@ export function reportRecoveryCleanupFailure(error: unknown): void {
     `[service-launcher] Temporary database recovery cleanup failed: ${String(error)}\n`,
   );
 }
+
+export function logAndRethrowRecoveryCleanupFailure(error: unknown): never {
+  reportRecoveryCleanupFailure(error);
+  throw error;
+}
+
+const mainLogFileByBaseDir = new Map<string, string>();
 
 // Probe server-owner.sqlite for an active exclusive lock (SQLITE_BUSY = 5).
 function isHomeOwnershipLockedSync(baseDir: string): boolean {
@@ -138,8 +152,11 @@ export async function waitBeforeMainRecovery(input: {
   readonly baseDir: string;
   readonly statePath: string;
   readonly output: number | undefined;
+  readonly logFile?: string | undefined;
   readonly readStateContents: (statePath: string) => Promise<string | undefined>;
 }): Promise<boolean> {
+  if (input.logFile !== undefined) mainLogFileByBaseDir.set(input.baseDir, input.logFile);
+  else mainLogFileByBaseDir.delete(input.baseDir);
   const initialContents = await input.readStateContents(input.statePath);
   if (initialContents !== undefined && serviceStateHasPendingUpdate(initialContents)) {
     return false;
@@ -316,6 +333,7 @@ export interface LauncherForkHooksDeps {
   readonly baseDir: string;
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly logPath?: string | undefined;
+  readonly serviceUnit?: { readonly path: string } | undefined;
   readonly log: (line: string) => void;
   readonly runtimeEntryPath: (version: string) => string;
   readonly getState: () => ServiceState;
@@ -337,6 +355,31 @@ export interface LauncherForkHooks {
     pending: PendingServiceUpdate,
     signal: AbortSignal,
   ) => Promise<boolean>;
+  readonly backupDatabaseIfNeeded: (
+    pending: PendingServiceUpdate,
+    signal: AbortSignal,
+    backup: () => Promise<void>,
+  ) => Promise<void>;
+  readonly checkBackupBlocker: (
+    targetVersion: string,
+    dbPath: string,
+    budgetMs: number,
+    check: () => Promise<string | undefined>,
+  ) => Promise<string | undefined>;
+  readonly startOnlineBackupIfNeeded: (
+    pending: PendingServiceUpdate,
+    start: () => Promise<(() => Promise<void>) | undefined>,
+  ) => Promise<(() => Promise<void>) | undefined>;
+  readonly spawnChild: (
+    version: string,
+    spawnArguments: { readonly command: string; readonly args: ReadonlyArray<string> },
+    context: ServiceLauncherContext,
+    io: {
+      readonly output: number | undefined;
+      readonly appendStdout: boolean;
+      readonly appendStderr: boolean;
+    },
+  ) => Promise<NodeChildProcess.ChildProcess>;
   readonly markZeroMigrationUpdate: (pending: PendingServiceUpdate) => void;
   readonly isZeroMigrationUpdate: (updateId: string) => boolean;
   readonly clearZeroMigrationUpdate: (updateId: string) => void;
@@ -348,11 +391,28 @@ export interface LauncherForkHooks {
   ) => Promise<boolean>;
 }
 
+const hooksByLauncher = new WeakMap<object, LauncherForkHooks>();
+
+export function attach(launcher: object, deps: LauncherForkHooksDeps): LauncherForkHooks {
+  const hooks = createLauncherHooks(deps);
+  hooksByLauncher.set(launcher, hooks);
+  return hooks;
+}
+
+export function forLauncher(launcher: object): LauncherForkHooks {
+  const hooks = hooksByLauncher.get(launcher);
+  if (hooks === undefined) {
+    throw new Error("Launcher fork hooks were not attached.");
+  }
+  return hooks;
+}
+
 export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHooks {
   const {
     baseDir,
     environment,
     logPath,
+    serviceUnit,
     log,
     runtimeEntryPath,
     getState,
@@ -363,14 +423,42 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
     onResumeAfterUpdate,
   } = deps;
   const zeroMigrationUpdateIds = new Set<string>();
+  let preflightedZeroMigration:
+    | { readonly targetVersion: string; readonly dbPath: string }
+    | undefined;
   let recentUnexpectedExits: number[] = [];
   let recentUnexpectedExitsVersion: string | undefined;
 
   const markZeroMigrationUpdate = (pending: PendingServiceUpdate): void => {
+    zeroMigrationUpdateIds.clear();
     zeroMigrationUpdateIds.add(pending.id);
     log(
       `[service-launcher] Target t3@${pending.targetVersion} adds no database migrations; skipping pre-update database backup.\n`,
     );
+  };
+
+  const matchesPreflightedZeroMigration = (pending: PendingServiceUpdate): boolean => {
+    if (
+      preflightedZeroMigration === undefined ||
+      preflightedZeroMigration.targetVersion !== pending.targetVersion ||
+      preflightedZeroMigration.dbPath !== pending.dbPath
+    ) {
+      return false;
+    }
+    preflightedZeroMigration = undefined;
+    markZeroMigrationUpdate(pending);
+    return true;
+  };
+
+  const resolvePreferredLogPath = async (): Promise<string | undefined> => {
+    if (logPath !== undefined) return logPath;
+    const fromMain = mainLogFileByBaseDir.get(baseDir);
+    if (fromMain !== undefined) return fromMain;
+    if (serviceUnit === undefined) return undefined;
+    const contents = await NodeFSP.readFile(serviceUnit.path)
+      .then(decodeServiceUnit)
+      .catch(() => undefined);
+    return contents === undefined ? undefined : serviceUnitLogPathOf(contents);
   };
 
   // Track unexpected active exits within 60s and capture a crash bundle at >= 2.
@@ -423,6 +511,7 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
       );
       if (recentUnexpectedExits.length < CRASH_LOOP_THRESHOLD) return;
       const dbPath = NodePath.join(baseDir, "userdata", "statev2.sqlite");
+      const preferredLogPath = await resolvePreferredLogPath();
       const bundlePath = await writeCrashLoopBundle({
         baseDir,
         version,
@@ -431,7 +520,7 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
         restartCountIn60s: recentUnexpectedExits.length,
         dbPath,
         now,
-        ...(logPath === undefined ? {} : { logPath }),
+        ...(preferredLogPath === undefined ? {} : { logPath: preferredLogPath }),
       });
       log(
         `[service-launcher] Captured crash-loop bundle (${recentUnexpectedExits.length} exits in 60s): ${bundlePath}\n`,
@@ -465,7 +554,9 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
     },
 
     async shouldSkipTrialDatabaseBackup(pending, signal) {
-      if (zeroMigrationUpdateIds.has(pending.id)) return true;
+      if (zeroMigrationUpdateIds.has(pending.id) || matchesPreflightedZeroMigration(pending)) {
+        return true;
+      }
       const skip = await probeTargetSkipsDatabaseBackup(
         runtimeEntryPath(pending.targetVersion),
         pending.targetVersion,
@@ -475,6 +566,57 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
       );
       if (skip) markZeroMigrationUpdate(pending);
       return skip;
+    },
+
+    async backupDatabaseIfNeeded(pending, signal, backup) {
+      if (await this.shouldSkipTrialDatabaseBackup(pending, signal)) return;
+      await backup();
+    },
+
+    async checkBackupBlocker(targetVersion, dbPath, budgetMs, check) {
+      const skip = await probeTargetSkipsDatabaseBackup(
+        runtimeEntryPath(targetVersion),
+        targetVersion,
+        dbPath,
+        environment,
+        AbortSignal.timeout(Math.max(0, Math.ceil(budgetMs))),
+      );
+      if (skip) {
+        preflightedZeroMigration = { targetVersion, dbPath };
+        return undefined;
+      }
+      preflightedZeroMigration = undefined;
+      return check().catch(
+        (error: unknown) =>
+          `Could not check that the database backup fits before updating: ${error instanceof Error ? error.message : String(error)}. The server was not stopped.`,
+      );
+    },
+
+    async startOnlineBackupIfNeeded(pending, start) {
+      if (zeroMigrationUpdateIds.has(pending.id) || matchesPreflightedZeroMigration(pending)) {
+        return undefined;
+      }
+      return start();
+    },
+
+    async spawnChild(version, spawnArguments, context, io) {
+      const entryPath = await syncCurrentRuntime(baseDir, version);
+      return NodeChildProcess.spawn(entryPath, spawnArguments.args, {
+        env: {
+          ...environment,
+          [SERVICE_LAUNCHER_CONTEXT_ENV]: JSON.stringify(context),
+          ...childLauncherEnv(),
+        },
+        stdio:
+          io.output === undefined
+            ? [
+                "inherit",
+                io.appendStdout ? "pipe" : "inherit",
+                io.appendStderr ? "pipe" : "inherit",
+                "ipc",
+              ]
+            : ["ignore", io.output, io.output, "ipc"],
+      });
     },
 
     markZeroMigrationUpdate,

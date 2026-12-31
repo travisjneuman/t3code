@@ -4,12 +4,53 @@
  * @module ForkUsagePageHooks
  */
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
+import { chartSinceDay, parseUsageWindowDays } from "@t3tools/shared/forkUsageAllTime";
+import { enumerateDays, formatDayShort, makeWindow } from "@t3tools/shared/usageFormat";
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
-import { T } from "gt-react";
+import { T, type useGT } from "gt-react";
 
+import type { UsagePagePreferences } from "../components/usage/usagePagePreferences";
+import { WINDOW_OPTIONS } from "../components/usage/usageShortcuts";
 import { forkSlots } from "../forkSlots";
 import { ApiCreditBudgetsSection } from "./ApiCreditBudgetsSection";
 import { UsageEfficiencySection } from "./UsageEfficiencySection";
+
+function isUsageWindowDays(value: number | "all"): value is UsagePagePreferences["windowDays"] {
+  return WINDOW_OPTIONS.some((option) => option.days === value);
+}
+
+/** Creates a window selector supporting numeric day counts, "all", and string control values. */
+export function createForkUsageWindowSelector(
+  updatePreferences: (patch: Partial<UsagePagePreferences>) => void,
+  setWindowSelection: (selection: {
+    readonly days: UsagePagePreferences["windowDays"];
+    readonly window: ReturnType<typeof makeWindow>;
+  }) => void,
+) {
+  return (raw: number | "all" | string | null | undefined): void => {
+    const days = typeof raw === "string" || raw == null ? parseUsageWindowDays(raw ?? null) : raw;
+    if (!isUsageWindowDays(days)) return;
+    updatePreferences({ windowDays: days });
+    setWindowSelection({
+      days,
+      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+    });
+  };
+}
+
+/** Resolves chart days and day-range label with all-time window clamping. */
+export function resolveForkUsageWindowDisplay(
+  shownWindow: ReturnType<typeof makeWindow>,
+  firstDailyDay: string | undefined,
+  locale: string,
+  gt: ReturnType<typeof useGT>,
+) {
+  const shownSinceDay = chartSinceDay(shownWindow, firstDailyDay);
+  return {
+    days: enumerateDays(shownSinceDay, shownWindow.untilDay),
+    dayWindowLabel: gt`${{ start: formatDayShort(shownSinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`,
+  };
+}
 
 export function findForkUsageModel(
   models: readonly ModelTotals[],

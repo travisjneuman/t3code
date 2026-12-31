@@ -15,7 +15,7 @@ import { SessionPermissions } from "./SessionPermissions";
 import { Navigate, useLocation, useNavigate } from "@tanstack/react-router";
 import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { Fragment, type ReactNode, useEffect, useState } from "react"; // Fork add-on(host-releases)
+import { Fragment, type ReactNode, useState } from "react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AuthAccessReadScope,
@@ -95,12 +95,10 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button } from "../ui/button";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
-/* Fork add-on(host-releases) */ import {
-  resolveHostVersionMismatch, // Fork add-on(host-releases)
-  useHostUpdateTarget, // Fork add-on(host-releases)
-  useRefreshHostUpdateTarget, // Fork add-on(host-releases)
-} from "~/host-release/hostRelease"; // Fork add-on(host-releases)
-import { HostReleaseCheckNotice } from "~/host-release/HostReleaseCheckNotice"; // Fork add-on(host-releases): release check.
+import {
+  ForkHostReleaseCheckNotice,
+  useForkHostVersionMismatch,
+} from "./forkConnectionsSettingsHooks"; // Fork add-on(host-releases)
 import { useUiStateStore } from "~/uiStateStore";
 import {
   resolveServerConfigVersionMismatch,
@@ -359,14 +357,10 @@ function ConnectionsSettingsContent({
     environment,
     updateStatus: savedUpdateStates[index]!.status,
   }));
-  const hostUpdateTarget = useHostUpdateTarget(); // Fork add-on(host-releases)
-  const refreshHostUpdateTarget = useRefreshHostUpdateTarget(); // Fork add-on(host-releases)
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-reads the desktop bridge's host build status, which lives outside React, when this page opens
-  useEffect(() => refreshHostUpdateTarget(), [refreshHostUpdateTarget]); // Fork add-on(host-releases)
+  const resolveHostMismatch = useForkHostVersionMismatch(); // Fork add-on(host-releases)
   const savedServerUpdateTargets = savedServerUpdateStates.flatMap(
     ({ environment, updateStatus }): ServerUpdateTarget[] => {
-      // Fork add-on(host-releases): the compiler re-derives targets when hostUpdateTarget changes.
-      const mismatch = resolveHostVersionMismatch(environment.serverConfig, hostUpdateTarget, m); // Fork add-on(host-releases)
+      const mismatch = resolveHostMismatch(environment.serverConfig, m); // Fork add-on(host-releases)
       const selfUpdate = resolveServerSelfUpdateCapability(environment.serverConfig);
       const desktopAppUpdate = supportsDesktopAppUpdate(environment.serverConfig);
       if (
@@ -1727,11 +1721,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           </div>
         }
       >
-        {
-          listedEnvironments.length > 0 ? (
-            <HostReleaseCheckNotice />
-          ) : null /* Fork add-on(host-releases) */
-        }
+        <ForkHostReleaseCheckNotice show={listedEnvironments.length > 0} />{" "}
+        {/* Fork add-on(host-releases) */}
         {environmentsView === "map" ? (
           <EnvironmentsMap
             footerId={searchableSetting("linked-environments").id}

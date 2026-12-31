@@ -1,0 +1,1499 @@
+{
+  "aefbf114a9f399ce": "Delegación",
+  "dd6ddefb747109fd": "Modelo de worker",
+  "8c79253f005d0eaf": "Destinos fijos de workers",
+  "f9c9fd78d011441f": "Modelo de worker de revisión",
+  "9fc6ed271da26971": "Modelo de worker de investigación",
+  "f39e3a0023126c03": "Equilibrar workers",
+  "cd540ee5ea859ff9": "Reserva del agente principal",
+  "784b0f6e0aab3032": "Conmutación automática según cuota",
+  "93374513eec29740": "Workers en paralelo",
+  "2d89b3be1201f07f": "Profundidad de delegación",
+  "6c1e2ff4b2d9ec6d": "Revisores de solo lectura",
+  "30ecd7678bd4e124": "Enrutamiento de workers en flota",
+  "fb9d6c431c8af6c8": "Hosts preferidos de desbordamiento",
+  "e8fcd185cb2a98a4": "Hosts excluidos de desbordamiento",
+  "ac6eb274f3852c47": "Rondas de revisión",
+  "76ba105d756133f7": "El orquestador gestiona git",
+  "4b89531d89775d1d": "Verificación",
+  "d060e58d4df2e285": "Commit y push",
+  "130879b5aa8435a0": "Espacio de trabajo del worker",
+  "e5bbb6490996b1be": "Límite de tiempo del worker",
+  "d69039a889352236": "Bloquear subagentes nativos",
+  "a8394f20f14e1da2": "Autonomía",
+  "ae066e618c600a1e": "Estilo de informe",
+  "6db519a3d02fb988": "Instrucciones adicionales",
+  "28158cce35e99b83": "Instrucciones del proveedor",
+  "e81059b3cbead29f": "Desactivado (trabajar solo)",
+  "4476cfc6f88925ad": "Cuando sea útil",
+  "e6ae255b0859fbf4": "Checkout compartido",
+  "5a50a2ccc450ef65": "Worktree por worker",
+  "df8891039628d3cd": "El agente decide",
+  "76e6ed080282bd85": "Una ronda",
+  "32131c2379b9ea06": "Hasta quedar limpio",
+  "8492b85d97e88738": "Reglas del proyecto",
+  "74446863e6ef2880": "Solo revisión",
+  "5b089f505f7a7b18": "Comprobaciones puntuales",
+  "77f3bb7f471b9214": "Comprobaciones completas",
+  "78152a6dda05f99e": "Tras cada cambio",
+  "cc789f34f69cbf8a": "Trabajar sin preguntar",
+  "f95ecaef06005154": "Preguntar antes de pasos riesgosos",
+  "bb86bff50ead6701": "Preguntar antes de cualquier cambio",
+  "fa9bbbeedcad4c42": "Conciso",
+  "f8e5dd56dc46313a": "Detallado",
+  "dc63f3a89021503b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " nivel"],
+        "other": [["count"], " niveles"]
+      }
+    ]
+  ],
+  "cc84de5aae856d4e": "Sin límite",
+  "3d799f1cb8173d21": [["minutes"], " min"],
+  "b6ea58668f6f63ae": [["hours"], " h"],
+  "2b35a42d991fe8b3": [["model"], " con otras opciones"],
+  "e5eab00409b80e75": "Cómo el agente del hilo delega trabajo a otros agentes. Desactivado lo hace trabajar solo: T3 rechaza delegate_task y desactiva los subagentes nativos. Estas reglas prevalecen sobre reglas en conflicto en CLAUDE.md o AGENTS.md.",
+  "dce27fb921981f1e": "Restablecer delegación al valor predeterminado",
+  "ab2eb8bb68162fd5": "Desactivado (modelo del hilo)",
+  "f4b62702638aece7": "Aplica los modelos configurados por rol o worker y rechaza otros destinos. Se rechazan los roles sin destino asignado. No cambia el modelo principal ni los subagentes nativos.",
+  "fe0f83cd01467cfa": "Restablecer destinos fijos de workers al valor predeterminado",
+  "abf801f33aecb3ad": "Desactivado (modelo de worker)",
+  "ed46c1b8d15de019": "Con dos o más modelos, cada worker se asigna al que tenga más margen en el ritmo semanal de su suscripción, nunca a uno en el límite de uso. Los destinos fijos de workers desactivan esta opción.",
+  "d0924dae91a5be9e": "Restablecer equilibrio de workers al valor predeterminado",
+  "0d138a4aabf0248a": "Cuando a la suscripción del agente del hilo le quede esta proporción de la semana o menos, T3 no le envía workers, incluso si el agente pide ese modelo, para que el hilo principal siga funcionando.",
+  "009353b3bc3958e8": "Restablecer reserva del agente principal al valor predeterminado",
+  "8a05350c12e04dfd": "Redirige workers automáticamente al siguiente proveedor disponible o de respaldo cuando el destino alcanza el 90 % de la cuota de sesión o el 95 % de la cuota semanal.",
+  "3a89ae13cf5a3f5d": "Restablecer conmutación automática según cuota al valor predeterminado",
+  "1c9dea4e1a91b256": "Restablecer workers en paralelo al valor predeterminado",
+  "c597f73329ab7890": "Niveles máximos de anidación de workers. 1: solo delega el agente principal; 2+: los workers pueden delegar más tareas. El límite de workers en paralelo cuenta todos los niveles.",
+  "11925a2bc712d3d0": "Restablecer profundidad de delegación al valor predeterminado",
+  "406fcd00e8909f74": "Checkout compartido ejecuta los workers en el propio checkout del agente. Worktree por worker asigna a cada uno su propio git worktree y rama desde el commit actual; el agente los fusiona.",
+  "2510c498e1978b2f": "Restablecer espacio de trabajo del worker al valor predeterminado",
+  "db8986b90074d761": "T3 detiene un worker que siga ejecutándose pasado este tiempo. Al reiniciar el servidor se pierden los límites activos.",
+  "92917fec1dd8e2ae": "Restablecer límite de tiempo del worker al valor predeterminado",
+  "ca143f9437f7f6e3": "Pasadas de revisión sobre el trabajo terminado, cada una a cargo de un worker de revisión nuevo.",
+  "ed201fc07751ad36": "Restablecer rondas de revisión al valor predeterminado",
+  "f0e6cff9d4969d9e": "Se indica a los workers de revisión e investigación que no editen archivos, ni hagan commit ni push, en sus instrucciones y al inicio de su tarea. Es una instrucción, no un sandbox.",
+  "438cd6fcedad5f09": "Restablecer revisores de solo lectura al valor predeterminado",
+  "7a10b8a1126b1d28": "Cuando este host está ocupado, comprueba los entornos vinculados del mismo proyecto y recomienda un par inactivo para workers de solo lectura o consulta. Vuelve a local en silencio si no hay ningún par listo.",
+  "2706f0df8c0a1ef2": "Restablecer enrutamiento de workers en flota al valor predeterminado",
+  "4a90962d6c5d4ed1": "Nombres de host, etiquetas o ID de entorno separados por comas en orden de prioridad para desbordamiento automático (los pares inactivos siguen teniendo prioridad sobre los ocupados).",
+  "1e6e6d654a7f3ff5": "Restablecer hosts preferidos de desbordamiento al valor predeterminado",
+  "d0bf57aba427cba0": "workstation-1, gpu-node, linux-dev",
+  "a86b6e73a1f7e924": "Nombres de host, etiquetas o ID de entorno separados por comas que nunca se eligen para desbordamiento automático; si este host coincide, las tareas de consulta se derivan a otro.",
+  "28ec6a1620c28111": "Restablecer hosts excluidos de desbordamiento al valor predeterminado",
+  "c8e18de53987ee34": "laptop, home-server",
+  "8b9b2528930d315b": "El agente que delega hace commit y publica; los workers nunca hacen commit ni push.",
+  "0f1e52d2eaf1f865": "Restablecer propiedad de git al valor predeterminado",
+  "bec21b8c21826422": "Cómo comprueban su trabajo los agentes. Reglas del proyecto no añade nada, por lo que deciden CLAUDE.md o AGENTS.md.",
+  "7a8c189abad4e8dd": "Restablecer verificación al valor predeterminado",
+  "f894e7bd61478c18": "Cuándo hacen commit y push los agentes. Reglas del proyecto no añade nada, por lo que deciden CLAUDE.md o AGENTS.md.",
+  "c5cccf6b25860acb": "Restablecer commit y push al valor predeterminado",
+  "ffd51d66d52a3d9b": "Los agentes usan solo delegate_task de T3, nunca los subagentes nativos de su harness. T3 desactiva esas herramientas en Claude y Codex; el resto de proveedores recibe la regla como instrucción.",
+  "acf857df238bcd9b": "Restablecer bloqueo de subagentes nativos al valor predeterminado",
+  "2240cb445355c69e": "Qué te consultan primero los agentes. Es una instrucción; usa el modo de acceso del cuadro de mensaje para aprobaciones estrictas.",
+  "e53740c46922b297": "Restablecer autonomía al valor predeterminado",
+  "5ee0b737775318c6": "Cuánto detalle escriben los agentes al terminar.",
+  "6eb5d92e3bf51866": "Restablecer estilo de informe al valor predeterminado",
+  "a64a934398de1d05": "Cualquier otra indicación que deba seguir todo agente, añadida después de las reglas anteriores. Claude aplica los cambios en el siguiente mensaje; las sesiones activas de Pi conservan las instrucciones iniciales.",
+  "39fb23836258aedb": "Restablecer instrucciones adicionales al valor predeterminado",
+  "be7215777926fbff": "Texto que solo reciben los agentes de un proveedor, después de las instrucciones adicionales. Un punto marca los proveedores que tienen texto configurado.",
+  "42f7b18c93ec5fd6": "Restablecer instrucciones del proveedor al valor predeterminado",
+  "d0aca3f806e8dae8": "Las instrucciones que estos ajustes entregan a cada agente, para el ámbito elegido arriba.",
+  "e093d4d45cc6769c": "Ejecuta el formateador del proyecto antes de responder.",
+  "f1acc0a7d3c6f678": "Máximo de workers ejecutándose a la vez bajo el agente de un hilo, contando los workers iniciados por otros workers. T3 rechaza cualquier delegación que supere el límite.",
+  "ef3d67dd914d4f5f": [
+    ["count"],
+    " a la vez equivalen aproximadamente a ",
+    ["lowGb"],
+    "–",
+    ["highGb"],
+    " GB de memoria, ya que cada worker es un proceso de agente completo, y pueden consumir los límites de tu plan hasta ",
+    ["count"],
+    "× más rápido que un solo agente."
+  ],
+  "d5dccb8ab7fdef18": [
+    ["count"],
+    " a la vez equivalen aproximadamente a ",
+    ["lowGb"],
+    "–",
+    ["highGb"],
+    " GB de memoria, ya que cada worker es un proceso de agente completo."
+  ],
+  "f30db51be959ed39": "Los workers comparten un mismo checkout, así que cuantos más haya, mayor es el riesgo de que dos editen el mismo archivo.",
+  "f3d36bb98569514a": [
+    "Los hilos sin ajuste preestablecido usan el ajuste predeterminado, ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", que establece esto en ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "b4e946cf4eb09614": "Aplica los valores preestablecidos a este ámbito. Claude los aplica en el siguiente turno; Pi y Codex en sesiones nuevas.",
+  "5eb352c59e6dcce8": [
+    "El ajuste predeterminado ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " anula:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "7d96e592b3df6a32": [
+    "Guardar escribe estos valores en ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "72814a7fb6c832df": "Proveedor y modelo para workers delegados. Desactivado ejecuta los workers con el modelo del hilo. T3 lo usa siempre que el agente no especifique un destino.",
+  "f94f98bed5ce2046": "Modelo para workers de revisión. Desactivado usa el modelo de worker.",
+  "262e26e54be80074": "Modelo para workers de investigación. Desactivado usa el modelo de worker.",
+  "8fb585a671794508": [["label"], " sin guardar"],
+  "5580d113bc27d48c": ["Usar un ", ["label"], " distinto"],
+  "7db9eb18194eb6bc": "Conecta un entorno para elegir este modelo.",
+  "2bb7bdedcbc8d3c8": "ahora",
+  "a0d1bf7ca33add24": "Entrada de subagente",
+  "d7384fe73b0435f6": "Mensaje de invitado",
+  "2d84f2abd5fe5225": "Plan listo",
+  "8e4718c779c60cce": "Resuelto",
+  "153dca26049e2574": "Finalizado",
+  "dc2dba10a4ff852d": [["percent"], "% restante"],
+  "3a540c08953a7c27": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " cta."],
+        "other": [["count"], " ctas."]
+      }
+    ]
+  ],
+  "9d05421baf6e6d4b": "Local",
+  "83d86ded0ce776bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " host conectado · hilos activos, agentes y margen de cuota."],
+        "other": [["count"], " hosts conectados · hilos activos, agentes y margen de cuota."]
+      }
+    ]
+  ],
+  "a90de2118ea53baa": "Activos ahora",
+  "f6ccd363af862721": "Recién terminados / Requieren atención",
+  "5ffd35595f6046a6": "Medidores de cuota en vivo",
+  "145d8127cf4b5d26": "Subagente",
+  "38f9779f6603cedd": "Activos ahora",
+  "75f16d657263dc00": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en ejecución"
+  ],
+  "bb8a4ee6aa904cbc": "Todo tranquilo en los hosts conectados.",
+  "03125fb267a32a91": "Hilos y subagentes de T3",
+  "a0fa07e5b5d9549a": "Agentes externos",
+  "0ace8c5d776a728f": "Nada pendiente de revisión ahora mismo.",
+  "99c6c4b7f8d33420": "Mostrando % usado",
+  "36b7b03d76fe50f4": "Mostrando % restante",
+  "7ca6d038a684f5c8": "Los proveedores conectados no informan límites de uso continuo.",
+  "666086487a6e657a": "Otros agentes",
+  "17eff614deb073e1": ["Otros agentes · ", ["environmentLabel"]],
+  "03d18d07bf191684": "No se pudo desarchivar la sesión",
+  "11e381600f259bd2": "Desarchivada en T3",
+  "814a7ba95952c350": [["productName"], " no pudo restaurarla: ", ["warning"]],
+  "898cc3f0d393e715": [
+    "Esto también elimina la sesión en ",
+    ["productName"],
+    ". No se puede deshacer."
+  ],
+  "8c5baf0665a48304": "No se pudo eliminar la sesión",
+  "f65eb05210766b09": ["Archivada en el escritorio de ", ["app"], " ", ["time"]],
+  "f57123e2731cfb3e": ["Archivada ", ["time"]],
+  "780de8e722d1f9fd": [
+    "Desarchívala en ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4f10e7a23b9185ea": "Desarchivar",
+  "aba29e77e52bca46": "Eliminar",
+  "9bc5ac6d7fff2247": [["agent"], " terminó · ", ["host"]],
+  "b4368209a04829ef": [["agent"], " terminó"],
+  "7b0aa21dde485b57": "Abrir",
+  "3b9ed4a725d1fb01": "Hay un turno en curso",
+  "5e083308974ec5df": "Sin turno en curso; activa en la última hora",
+  "3625d98c1180eb97": "Sin actividad en la última hora",
+  "1cdd5cad162d035a": "Las sesiones de este proveedor se pueden ver aquí, pero no continuar.",
+  "6bbe5cea12d9625d": "T3 ejecuta este agente con su propio almacén de sesiones, así que no puede retomar esta sesión aquí.",
+  "06a4c7b554e669c5": "Esta sesión no tiene una carpeta de trabajo para abrir como proyecto.",
+  "2be25e28a68364a5": "La carpeta de trabajo de esta sesión ya no existe.",
+  "17172fe4bedf8b65": "Ningún proveedor habilitado en T3 lee la carpeta de esta sesión.",
+  "13f70a0281ac969a": "Esta sesión aún no tiene mensajes para continuar.",
+  "b0b90e4227edb9ec": ["No se pudo cargar esta sesión. ", ["error"]],
+  "e1cabf00f1449ffe": "Desconectado. Reconectando…",
+  "8c7dba9dd122466f": "Esperando al entorno…",
+  "d13f548b96526d41": "Cargando sesión…",
+  "6bb345760e97751e": ["En ejecución en ", ["origin"], ". Detenla allí para continuar aquí."],
+  "1ca755bc4b083d0f": ["Detén primero la sesión en ", ["origin"], "."],
+  "25290a9a84e976a3": ["Las sesiones de ", ["product"], " aún no se pueden continuar en T3."],
+  "aaa8ef0da28d773d": "Esta conexión no puede continuar sesiones.",
+  "283df0a47fa13e2b": "Aún no hay mensajes.",
+  "317f0dfd3384e62d": "Aún no hay nada que continuar.",
+  "8574aa0d79c89197": ["Continúa esta sesión de ", ["origin"], " en T3 para responder aquí."],
+  "3676ee7ea56650a7": "Última actividad",
+  "d9e1765307098ba6": "Iniciada",
+  "5737875718619901": "Sandbox",
+  "84173d68900b5a55": "Mensajes",
+  "e04f13145dc71ca0": "Pasos",
+  "a04302f7b098bd15": "Total procesado",
+  "17b875b68b15c9d7": "Ir al final",
+  "9ace143114211a21": "Ruta de navegación de la sesión",
+  "1c046ce23ff6bc0d": "Nivel de razonamiento",
+  "d788d91d4773be35": "No se pudo continuar esta sesión en T3.",
+  "bd5ce1e8e5ba26ed": "El hilo se creó, pero aún no ha llegado a este cliente. Ábrelo desde la barra lateral.",
+  "14c1a3d7d9e56967": "Abriendo esta sesión como hilo de T3…",
+  "96bb77c4b1f0be2d": "Abre esta sesión como hilo de T3 y responde aquí",
+  "5452681adba716ab": [["kind"], ": ", ["effort"]],
+  "cac6b51e9c6896de": ["No se pudo abrir ", ["label"]],
+  "9c1a473bca4e083b": ["Sesión de ", ["label"]],
+  "4c7f00c6b48a8b2e": "ID de sesión",
+  "cdea2f6ac999a91a": ["Copiar ID de sesión ", ["sessionId"]],
+  "3847231389ab453c": "Mensajes anteriores: cargar más arriba.",
+  "fe7a59947e02b16f": "Continuar en T3",
+  "927fac0c37af09d0": [
+    "Abrir esta sesión en ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4d0911e09a00b9f5": [
+    "Rama: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "261c4bb0159f9c4e": "Ramas, de la más reciente a la más antigua:",
+  "b9e5f595203a145f": "Haz clic para copiar",
+  "8951fc74cc2eb122": "Sesión",
+  "c30b9fe639cc18dc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo archivar ", ["count"], " sesión"],
+        "other": ["No se pudieron archivar ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "516aa8907c5e18f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo eliminar ", ["count"], " sesión"],
+        "other": ["No se pudieron eliminar ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "fd8c8690cbe4aa41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo continuar ", ["count"], " sesión"],
+        "other": ["No se pudieron continuar ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "6a017c6a76e50a56": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo abrir ", ["count"], " sesión"],
+        "other": ["No se pudieron abrir ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "dca26bc321a432b5": "No se pudieron cargar sesiones más antiguas",
+  "68ab70bbfe88f87e": "No se pudo continuar en T3",
+  "01607c10caff80b8": "Aún no ha llegado a este cliente. Ábrelo desde la barra lateral.",
+  "4b59b4839624edbc": "No se pudo abrir la carpeta",
+  "3dfab2eec436a68f": ["No se pudo abrir ", ["origin"]],
+  "1d4c1861ef7cd62b": "No se pudo archivar la sesión",
+  "1128e241ddc94967": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["¿Eliminar ", ["count"], " sesión?"],
+        "other": ["¿Eliminar ", ["count"], " sesiones?"]
+      }
+    ]
+  ],
+  "8dbb18ff59d47dc9": [
+    "Esto también elimina la sesión en ",
+    ["product"],
+    ". No se puede deshacer."
+  ],
+  "ed9d7a01e25ef979": "Esto también elimina cada sesión en la propia app de su agente. No se puede deshacer.",
+  "95a25acd6ae9002a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo abrir ", ["count"], " carpeta"],
+        "other": ["No se pudieron abrir ", ["count"], " carpetas"]
+      }
+    ]
+  ],
+  "840d46fa1b90d23e": ["Continuar en T3 (", ["count"], ")"],
+  "5c780d195256d060": ["Abrir en ", ["origin"], " (", ["count"], ")"],
+  "cf52c469e5ff4683": ["Copiar ID de sesiones (", ["count"], ")"],
+  "1cfbf0eeba5a209f": ["Copiar rutas de carpetas (", ["count"], ")"],
+  "f7870bef5bc962d8": ["Abrir carpetas (", ["count"], ")"],
+  "88a5a3c491098c43": "Abrir carpetas en",
+  "9880288bddc83b5a": ["Archivar (", ["count"], ")"],
+  "b149fb469599d6d0": "Limpiar selección",
+  "606fc2958702d036": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ID de sesión copiado"],
+        "other": [["count"], " ID de sesión copiados"]
+      }
+    ]
+  ],
+  "3221101c38c16210": "Ruta copiada",
+  "b5c98a77b69fb8a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ruta copiada"],
+        "other": [["count"], " rutas copiadas"]
+      }
+    ]
+  ],
+  "bb65742f602231c0": "Continuar en T3",
+  "cc7fbb48e4613889": ["Abrir en ", ["origin"]],
+  "9ad3ba6b7211be13": "Copiar ID de sesión",
+  "4a2bad8c7cc9ecbd": "Abrir carpeta",
+  "979081841d9624ba": "Abrir carpeta en",
+  "dda0b75fc5854fda": "Eliminar",
+  "8782bbfb0e343eaa": "ID de sesión copiado",
+  "7d17180bfd13b668": "Mostrar sesiones archivadas",
+  "0f8bf9c96f5dc5c4": [["count"], " activas"],
+  "91fd9ff86d1c89c7": [["status"], " · última actividad ", ["time"]],
+  "3553f50660917b75": ["Última actividad ", ["time"]],
+  "9b2878798a6aafa3": "activa",
+  "5472d28c6d20d6cd": "Otros agentes",
+  "54f5c50a649cfbeb": "Reparaciones de sincronización",
+  "b23c52f2046bf9fa": [
+    "En ejecución en ",
+    ["agent"],
+    " fuera de T3. Espera a que termine antes de enviar aquí."
+  ],
+  "3742e4de733bc942": "En ejecución en su propia app fuera de T3. Espera a que termine antes de enviar aquí.",
+  "5c38d867a92d1716": "Inactivo",
+  "2afad0e8cf429f79": ["Devolver a ", ["name"]],
+  "254eba314da588b2": "Mover de vuelta a Otros agentes",
+  "3e4db660447fc673": "No se pudo devolver",
+  "8085d3dc44c651e0": "No se pudo mover de vuelta",
+  "6291ace9aa39986c": [
+    "Continuado desde ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d6793fff07171297": ["Error al compactar en ", ["label"]],
+  "1c1eae6d67352431": "No se pudo compactar la base de datos.",
+  "d3df53513a2513dc": ["Compactado en ", ["label"]],
+  "5afe984499629eb5": ["Actualizar estado de ", ["label"]],
+  "c15a257538f80c05": "CPU / Carga",
+  "dbdeade047e2cb8c": "RAM de T3",
+  "468ba813149f8363": "RAM libre / total",
+  "c9ee045d26ec66b7": "BD + WAL",
+  "a7c1a37048590417": "Archivo en frío",
+  "736c8360a4aa5e6d": "Workers activos",
+  "4c44b3387b645081": "Compactar",
+  "79cc83feba6edc9b": [
+    "Estado no disponible en este host (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "fedd6fb785505181": "Muestreando recursos del host…",
+  "8c40124bd4f38ca0": "Estado del host",
+  "0df7fbf4bb10dfaa": "Estado de la flota",
+  "ab12693c764499d0": [
+    "(",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " conectados)"
+  ],
+  "bf1fe488a46dab1a": ["Enviar al mejor host (", ["host"], ")"],
+  "ce393cade772b8f9": "No se pudieron comprobar los hosts vinculados",
+  "bde2d3f1cb2ec27c": "Selecciona un host de destino",
+  "bd44ef0d4f0000fa": "Ningún host vinculado pudo aceptar este hilo automáticamente; elige o vincula un destino abajo.",
+  "2f23d52018a468ab": ["No se pudo mover el hilo a ", ["host"]],
+  "65451b72201c9f4b": ["Moviendo hilo a ", ["host"]],
+  "1a20d8b192a04de2": "Se están transfiriendo la conversación y los cambios del espacio de trabajo.",
+  "7a94b9df115fc804": "Host",
+  "6b268e06ed44479c": "Relay",
+  "3dd67d0fbd01ca8f": ["Host ", ["host"]],
+  "14a8033a40632449": "En este host",
+  "2543655df54b5176": "Activo",
+  "8f8887123b6b4278": "No hay otros hilos recientes en este host.",
+  "b3fdf81690e7fd1a": "Enviar al mejor host",
+  "622a159ad0eabdcb": "En ejecución",
+  "1b6108b441ef91cf": "Mover a otro host…",
+  "7a6ac06f9dc681d1": [["t3"], " en T3 · ", ["external"], " externos activos"],
+  "8e9227dd276b535f": [["t3"], " activos en T3"],
+  "d8bd23780da8a8bb": [["external"], " externos activos"],
+  "0aef27c48eaee940": "Hosts de la flota",
+  "fa62f078cd8f97ac": ["Quitar filtro de host para ", ["host"]],
+  "30931a0d2670d601": ["Filtrar barra lateral por ", ["host"]],
+  "1de664d6e7578760": "Filtrado · Haz clic o pulsa Esc para quitar",
+  "82e8fc4f7551c059": "Haz clic para filtrar la barra lateral",
+  "becfb11cf8033f4f": ["Actualizando: ", ["hosts"]],
+  "95cddd5af301b7e9": ["Con error: ", ["hosts"]],
+  "ce28a57a049ce962": ["Atrasados: ", ["hosts"]],
+  "e7520d3909f22cb5": ["Sin conexión: ", ["hosts"]],
+  "826dfdb9ba22a3dc": "Servicios con error",
+  "858d4bfe1f80ed19": "Desfase de CLI",
+  "069b195c7b74cd96": "Retenido",
+  "f3af0c5029b7f123": "desconocido",
+  "955c109cb90b2382": "Archivo en frío: ninguno",
+  "785adaa08649de4a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Archivo en frío: ", ["size"], " en ", ["count"], " archivo"],
+        "other": ["Archivo en frío: ", ["size"], " en ", ["count"], " archivos"]
+      }
+    ]
+  ],
+  "490642e4d71ef49d": "actualizando",
+  "08a7d342b2c1b901": ["Compactar base de datos SQLite en ", ["label"]],
+  "605dc831d48acbad": "Instalar actualización",
+  "40937d83a991724b": "Actualización lista",
+  "2c63b9ce5cf6ad1e": "Telemetría de flota y Full Monty",
+  "2402cfbe0841a75e": "Actualizar métricas de base de datos y memoria de la flota",
+  "a99b5847d1bc01fc": [
+    "+",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " WAL"
+  ],
+  "c287100859d3932a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " recuperable"
+  ],
+  "409e4a84b675be07": ">4 GB",
+  "e01bcfade2520074": [
+    "BD: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · WAL:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "a267f0dfe9713a07": [
+    "Lista libre: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1b6723329e7f1c60": "Se compacta y archiva en frío automáticamente en reposo",
+  "0e30e82aaf498100": "En frío",
+  "920345eea7c08258": [
+    "RSS del servidor T3: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · RAM libre:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "acf7406c7a4520bf": "Métricas no disponibles",
+  "3d4bd36132204b04": "Muestreando…",
+  "06b168b69bd1cee2": "Ejecuta VACUUM completo + INCREMENTAL en reposo, o recuperación incremental en línea si está ocupado.",
+  "b64727ec02462c42": "Seguro mientras los agentes trabajan: ejecuta VACUUM completo + INCREMENTAL en reposo, o recuperación incremental en línea si está ocupado.",
+  "5fb40955e83f48b8": "Flota y Full Monty",
+  "8f58ad7a245958c4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " sincronizados"
+  ],
+  "c211f979e59b89f1": [
+    "Objetivo: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c50b1ff2d92f026f": [
+    "objetivo ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "90f250fa9fae8e6f": "Compilación correcta · Aviso de servicios",
+  "d73d3dee4fd40290": "Compilación de flota correcta",
+  "b113e2e2740e1de1": "Compilando flota…",
+  "ce7a187ef1e6ade2": "Error en la compilación de flota",
+  "c878cf39963c98c4": [
+    "commit ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "53beed0f549fc9e1": "Reintentando…",
+  "f7376cb552223a58": "Ningún host conectado informa métricas en vivo de base de datos o memoria.",
+  "7e269347979cbb10": "No hay hilos activos ni terminados sin leer",
+  "238212b2e645084f": "Ya estás viendo el único hilo activo",
+  "8f82a990650390a7": "Ir al hilo activo o terminado",
+  "d139497487ad2931": "Abrir centro de control Activos ahora",
+  "3f4835a46ee26537": ["Centro de control Activos ahora (", ["shortcut"], ")"],
+  "789da743ce25d3f5": ["No se pudieron listar las sesiones archivadas de ", ["product"]],
+  "ea2a904a62d8ffd3": [
+    "Archivadas de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52f03dd63213b52d": [
+    "Nunca se ofrece a través de ",
+    ["product"],
+    ": sus términos no permiten usarlo desde otra app."
+  ],
+  "2172f710b77bce33": ["Sin sesión iniciada en ", ["product"], "."],
+  "302f22bcd87c9776": ["No se pudieron listar los proveedores de ", ["product"]],
+  "f2cd84e5e738d7b7": ["Filtrar modelos de ", ["product"]],
+  "cd38b0e19c1499bb": ["Mostrar predeterminado de ", ["product"]],
+  "7929f030d5ef0bef": "Oculto",
+  "ba8f292e70083a0c": ["Mostrar modelos de ", ["provider"]],
+  "6f41de810f2b3b7a": ["Mostrar ", ["model"]],
+  "d2a9dc01265db59d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " proveedor"],
+        "other": [["count"], " proveedores"]
+      }
+    ]
+  ],
+  "97adda4c2a748675": "Cargando",
+  "7dbfe2a06dcdaf29": [
+    "Elige qué ofrece T3 desde ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Ocultar un proveedor o modelo aquí no cambia nada en ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "1b363b6a0524efe2": "Cargando proveedores",
+  "7be6b853668ab5bc": "Configura arriba la URL y la clave de la API y luego actualiza.",
+  "c9211e4fea839818": [
+    "Aún no hay modelos listados. Actualiza cuando ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "los informe."
+  ],
+  "2355938e3a2324a9": "Requiere permiso de gestión de proveedores en esta conexión.",
+  "cf446ba578c9d978": "Introduce un número.",
+  "bf07fa12a0f043e7": "Introduce un array JSON.",
+  "940a1ad86a06a7d6": "Introduce un objeto JSON.",
+  "1f5bd247457dcdd5": "Introduce JSON válido.",
+  "8d2918035f7b1581": "Requiere la URL del panel de arriba.",
+  "9d96e8303145c07d": ["No se pudo acceder al panel de ", ["product"]],
+  "7a5fe500d5b124ae": "Comprueba la URL del panel de arriba.",
+  "eb6ad44dc5a093a3": ["Configuración de ", ["product"]],
+  "85817c75e544309e": ["Claves de ", ["product"]],
+  "539e2599b7d7884f": "Endpoints personalizados",
+  "c07b8cd4bbeace4b": "Herramientas de T3",
+  "930b4d1afc285fcf": "Activado · Solo servidor API",
+  "ac1a7e8b887b2b18": "Desactivado · limpieza pendiente",
+  "3a16b8cf9cae2e20": "Global: Discord, cron y la CLI también lo usan",
+  "61bdfba7fc6bfcc5": "Solo escritura",
+  "35f51a2127cdde83": "Pasarelas compatibles con OpenAI",
+  "91e434da0fa04a83": ["¿Dar herramientas de T3 a ", ["product"], "?"],
+  "beb42a1826e66854": [
+    "T3 añade un servidor MCP ",
+    ["server"],
+    " a ",
+    ["product"],
+    " solo para su servidor API, fija Discord, cron, la CLI y el resto de plataformas sin servidores MCP y reinicia la pasarela de ",
+    ["product"],
+    ", por lo que Discord se desconectará un momento."
+  ],
+  "541ef67c4deb2e89": ["¿Quitar las herramientas de T3 de ", ["product"], "?"],
+  "e8b4981666112926": [
+    "T3 elimina el servidor ",
+    ["server"],
+    " y su clave, restaura los conjuntos de herramientas de cada plataforma y reinicia la pasarela de ",
+    ["product"],
+    ", por lo que Discord se desconectará un momento."
+  ],
+  "68609a1c8b57d31f": "No se pudieron activar las herramientas de T3",
+  "38cf453bc23eacdd": "No se pudieron desactivar las herramientas de T3",
+  "8a2de67cf510c00d": "Las herramientas de T3 están activadas",
+  "88fe83dac0e84223": "Las herramientas de T3 están desactivadas",
+  "0f065db434ae2391": ["La pasarela de ", ["product"], " se está reiniciando."],
+  "344905af38ace66f": [
+    ["product"],
+    " rechazó reiniciar su pasarela, así que aplicará el cambio por su cuenta en breve."
+  ],
+  "d9458d73a26384fe": ["No se pudo completar la limpieza de ", ["product"]],
+  "8455cfc1377f8d7a": ["Limpieza de ", ["product"], " completada"],
+  "512cf78a6cb03c9f": "Limpieza pendiente",
+  "e4bde166ea190e5f": [
+    "Permite que ",
+    ["product"],
+    " inicie y dirija hilos colaboradores de T3 mientras uno de sus hilos de T3 ejecuta un turno. Solo los recibe el servidor API de ",
+    ["product"],
+    "."
+  ],
+  "c7ef18632ba7e470": ["Dirección de T3 que usa ", ["product"]],
+  "427094c30cf70211": [
+    "El acceso a T3 está desactivado; ",
+    ["product"],
+    " todavía conserva la entrada anterior ",
+    ["server"],
+    " o conjuntos de herramientas fijados."
+  ],
+  "d13f5e86dfd9081b": ["No se pudo cargar el esquema de configuración de ", ["product"]],
+  "654da091d48e2509": ["No se pudo cargar la configuración de ", ["product"]],
+  "2810a3a39d29c2c4": ["Cargando configuración de ", ["product"]],
+  "98fe7bd20e095da1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["¿Guardar ", ["count"], " ajuste de ", ["product"], "?"],
+        "other": ["¿Guardar ", ["count"], " ajustes de ", ["product"], "?"]
+      }
+    ]
+  ],
+  "396d82d630909d8d": [
+    "Esto modifica ",
+    ["product"],
+    " en todas partes, incluidos Discord y cron."
+  ],
+  "4a8a738c73cccc4f": ["No se pudo guardar la configuración de ", ["product"]],
+  "9681486e2117f388": ["Configuración de ", ["product"], " guardada"],
+  "bad8bbecdafdfe0a": "Categoría",
+  "dce2ffd2be74ae71": [
+    "Los cambios se aplican a ",
+    ["product"],
+    " en su host, para cada chat y tarea."
+  ],
+  "a8d6cf239cde650d": ["Categoría de configuración de ", ["product"]],
+  "132b9f19bb0917fa": ["Guardar (", ["count"], ")"],
+  "561b11c2d961eeba": "Sin guardar",
+  "b5c5652256d43523": ["No se pudieron cargar las claves de ", ["product"]],
+  "32f54d1f40873dfd": ["No se pudo guardar ", ["name"]],
+  "9b2d0fccc7e3eac7": [["name"], " guardada"],
+  "7db87991bc70ef53": ["¿Eliminar ", ["name"], " de ", ["product"], "?"],
+  "bba3252b2b943b5d": ["No se pudo eliminar ", ["name"]],
+  "4cb7cb52af884069": ["Cargando claves de ", ["product"]],
+  "8a38f645ddd67d89": "Claves",
+  "6aba7fba397653ed": "Los valores nunca se muestran aquí. Busca para encontrar una clave que aún no esté configurada.",
+  "af9d755c0062d971": "Buscar claves",
+  "cf2dfeffc59ebb7c": "Configurada",
+  "4e3d4d7e4456dd49": "Reemplazar valor",
+  "e1dfd4688f142ffb": ["Valor de ", ["name"]],
+  "6515d59576f48635": "Añadir una clave",
+  "a48789e0e85b6db4": [
+    "Cualquier nombre que ",
+    ["product"],
+    " lea desde su archivo ",
+    ["file"],
+    "."
+  ],
+  "73e1928dbe0d3be8": "Nuevo valor de clave",
+  "c7665f4fe4d30d85": "No se pudieron cargar los endpoints personalizados",
+  "f267feec203deb59": "No se pudo añadir el endpoint",
+  "06d836a744669c90": ["¿Eliminar el endpoint ", ["name"], " de ", ["product"], "?"],
+  "9ee1510efd621b9e": "No se pudo eliminar el endpoint",
+  "a9068a0ffcda0af8": [
+    "¿Convertir ",
+    ["name"],
+    " en el modelo predeterminado de ",
+    ["product"],
+    "?"
+  ],
+  "2e9e4fa762d1283f": "Discord y cron también usan el predeterminado.",
+  "5dca3f51e60565c3": "No se pudo establecer el endpoint como predeterminado",
+  "5448e7aa2597bbed": "Cargando endpoints",
+  "0308ff7ac7d7ec1e": "sin modelo",
+  "18fa3ef2202b2da4": "clave configurada",
+  "9e977bfe535a7ac0": "sin clave",
+  "c74ccfcfa0409bef": "Añadir un endpoint",
+  "19baaf743e90d91e": [
+    ["product"],
+    " lista sus modelos. Deja la clave vacía para una pasarela que no la requiera."
+  ],
+  "e6f8228a78ed49c9": "Reintentando",
+  "db933ab63418efcd": "Limpiando",
+  "e121fb0f2f5a2249": "Completar limpieza",
+  "01a07a3e26c3af43": "Hacer predeterminado",
+  "60f4c9e4f0f33ec5": "Añadir endpoint",
+  "95f8af3ae41a975f": ["No se pudieron listar las sesiones de ", ["product"]],
+  "31994c6d963bdf02": ["No se puede abrir esta sesión de ", ["product"]],
+  "8cdebc4c43684f66": "Requiere permiso de operación en esta conexión.",
+  "5bd5334e03324ab9": ["No se pudo abrir esta sesión de ", ["product"]],
+  "c61f7145e08739ef": ["No se pudo iniciar una sesión de ", ["product"]],
+  "4ba4d7570164d46b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo fijar ", ["count"], " sesión"],
+        "other": ["No se pudieron fijar ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "7ae97e7e49796118": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["No se pudo desfijar ", ["count"], " sesión"],
+        "other": ["No se pudieron desfijar ", ["count"], " sesiones"]
+      }
+    ]
+  ],
+  "721fbda1689e97a8": "No se pudo fijar",
+  "afd2b28984c91b04": "No se pudo desfijar",
+  "e0be3c29992ec944": "No se pudo archivar",
+  "ad1ef7833f46d69f": "¿Eliminar esta sesión?",
+  "2451ab69b88022df": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["¿Eliminar ", ["count"], " sesión de ", ["product"], "?"],
+        "other": ["¿Eliminar ", ["count"], " sesiones de ", ["product"], "?"]
+      }
+    ]
+  ],
+  "d3218b109858733a": [
+    "Esto elimina la sesión en ",
+    ["product"],
+    " y su hilo en T3. No se puede deshacer."
+  ],
+  "f70dba14fe92819c": "No se pudo eliminar",
+  "cf2eb95127c7b368": ["Fijar (", ["count"], ")"],
+  "b3b87fb870e58948": "Desfijar",
+  "2eb6f1d20a05af91": "ID de sesiones copiados",
+  "71328874103ba433": ["Nueva sesión de ", ["agent"]],
+  "9073d6f8546ef5b2": "Abriendo",
+  "0f7b5089e185cd0d": [["title"], ", en ejecución"],
+  "18d86ac880593e0a": [["title"], ", abriendo"],
+  "597dd131e53221f0": [["agentName"], " · Predeterminado"],
+  "248a90782bacc25e": ["su servidor de ", ["product"]],
+  "c5a66e35f02cf40a": ["el host de ", ["app"]],
+  "62a7f9832374ba98": [["agent"], " siempre se ejecuta en ", ["machine"]],
+  "0a837ce531299c41": "La actualización de la app",
+  "bf982729c0f7eb5f": "La actualización ya no está lista para instalarse.",
+  "66b26678d589c95e": "No se pudo cancelar la actualización",
+  "5d2b85190d985606": "un host desconectado",
+  "8c2a12a7039aca6b": ["Esperando a que ", ["host"], " se reconecte"],
+  "d09b0294bf9b9670": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " se ejecuta automáticamente en cuanto terminan las sesiones activas y quedan inactivas."
+  ],
+  "f95d848d6edec4ef": "Actualizar ahora",
+  "02f1ad0821470024": "La actualización de la app lleva 4 horas esperando",
+  "792d13b240f4e436": [
+    ["waiting"],
+    ". Usa Actualizar ahora en la barra lateral para instalarla de todos modos."
+  ],
+  "8b7a1cae87641664": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Esperando a ", ["count"], " sesión activa en ", ["host"]],
+        "other": ["Esperando a ", ["count"], " sesiones activas en ", ["host"]]
+      }
+    ]
+  ],
+  "32313a98fdde6238": ["Esperando a que ", ["host"], " permanezca inactivo"],
+  "ab3334726d49d9c4": [["title"], " finalizó"],
+  "02c7f3f74e0278de": [["title"], " falló en ", ["host"]],
+  "0a85afc9f6dab8a3": "No se pudo ejecutar la actualización.",
+  "30ed6e6b57995c65": [["title"], " lleva 4 horas esperando"],
+  "58877546f43fef19": [
+    ["waiting"],
+    ". Usa Actualizar ahora en la barra lateral para ejecutarla de todos modos."
+  ],
+  "a40046dfc5a3d1a5": "La actualización del proveedor espera a las sesiones activas",
+  "2ba0b9380ab67a95": "Carpeta de notas",
+  "326fea89c3be4832": [
+    "Dónde Guardar en notas, Resumen pide al agente que archive una nota. El agente sigue el archivo ",
+    ["agentsFile"],
+    " o ",
+    ["claudeFile"],
+    " de la carpeta para elegir el lugar. ",
+    ["envVar"],
+    " usa la variable de entorno de esta máquina."
+  ],
+  "9c7daf611275fcd4": "Restablecer carpeta de notas al valor predeterminado",
+  "f6242e25e79e8224": "Carpeta de hilos guardados",
+  "a173e7dedeec7004": [
+    "Dónde Guardar en notas, Copia completa guarda los prompts y respuestas finales de un hilo, un archivo por hilo. ",
+    ["envVar"],
+    " usa la variable de entorno de esta máquina."
+  ],
+  "09789c6005b5ca14": "Restablecer carpeta de hilos guardados al valor predeterminado",
+  "55cb92fc128bf109": "Resumen (lo escribe el agente)",
+  "ec93f687c882c277": "Copia completa (prompts y respuestas)",
+  "c1ba70140a5d043b": "Guardar en notas…",
+  "2ee43deca909a8f6": "No se pudo guardar la copia",
+  "52f9d8f6b847a206": "Copia guardada en notas",
+  "df2b7200fddb77cc": "No se pudo solicitar un resumen",
+  "8fe2252c6e948486": "Se solicitó un resumen al agente",
+  "b9e16e8e76358be7": "Escribe la nota en tu carpeta de notas y responde con su ruta.",
+  "3521db86dde8c2a6": "guardar en notas resumen bóveda vault obsidian markdown carpeta ruta",
+  "1decad6f76dec604": "guardar en notas copia completa transcripción prompts respuestas carpeta ruta",
+  "7cce0e18c3b34eb8": "Tú:",
+  "8a8014097c2994b2": "Agente:",
+  "09a0d4620acb0975": "Título:",
+  "d300ebc1cdede0d9": ["Otros agentes (", ["count"], ")"],
+  "db1eb5f3bd27770a": [["count"], " · buscado en ", ["answered"], " de ", ["total"], " hosts"],
+  "19f5400af7eb10ec": "Parcial",
+  "630612ec18b03a6e": "Resultados de búsqueda en Otros agentes",
+  "0a525fc08440688b": [
+    "No se buscó en Otros agentes · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7f8bba3168a6c336": [
+    "Sin coincidencias · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a67731eb57ea33a3": "La búsqueda alcanzó su límite de tiempo; pueden faltar sesiones más antiguas.",
+  "90b4f7b247511d54": "Copiar ID de hilo",
+  "635d824f6d17c2f2": ["¿Archivar el subagente \"", ["title"], "\"?"],
+  "1d5bf1765ffb766e": "No se pudo archivar el subagente",
+  "2d2ec5d4e907e333": ["¿Eliminar el subagente \"", ["title"], "\"?"],
+  "c0b8b4fef66aba16": "No se pudo eliminar el subagente",
+  "d52aa1da12e43104": "ID de hilo copiado",
+  "b7756fd11ecad512": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Ocultar ", ["count"], " subagente"],
+        "other": ["Ocultar ", ["count"], " subagentes"]
+      }
+    ]
+  ],
+  "bccb63e0102f8af1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Mostrar ", ["count"], " subagente"],
+        "other": ["Mostrar ", ["count"], " subagentes"]
+      }
+    ]
+  ],
+  "5ec7b2f7aca6f420": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · última actividad",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "d6eb499a08ce5196": "Exportar…",
+  "58fae8afc91c0c48": ["Markdown (", ["ext"], ")"],
+  "e4ec9ce027f10397": ["JSON (", ["ext"], ")"],
+  "3b106ff14765d4c6": "No se pudo exportar el hilo",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo"],
+        "other": [["count"], " hilos"]
+      }
+    ]
+  ],
+  "30fdfc6ead976cf6": [["size"], " · ", ["subagentCount"]],
+  "bcf86d95cc78e342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " hilo resuelto más"],
+        "other": [["count"], " hilos resueltos más"]
+      }
+    ]
+  ],
+  "77b412babfa42110": "Todas las máquinas",
+  "6c2038c3f754c433": ["Medido en ", ["loaded"], " de ", ["total"], " máquinas hasta ahora."],
+  "40d4d973f8313a02": [
+    "Base de datos y archivos adjuntos de ",
+    ["product"],
+    " en cada máquina de este ámbito."
+  ],
+  "4b47f11f97b68943": "Midiendo…",
+  "cdf3eb3525d4c095": ["Base de datos ", ["size"]],
+  "ed7a6a4b76051db5": ["adjuntos ", ["size"]],
+  "bdd9a4de09de4d49": ["resueltos ", ["size"], " (", ["count"], ")"],
+  "5f241ae5f6bd0ed4": ["archivados ", ["size"], " (", ["count"], ")"],
+  "e532c3eebdfb1466": ["otros hilos ", ["size"]],
+  "199a2e443fc65798": ["eliminados, pendientes de purga ", ["size"]],
+  "6fea48d7abbb2804": "Retención",
+  "52fe65ba74ae377e": "Los hilos resueltos sin actividad durante este tiempo pasan al archivo junto con sus hilos de subagentes. Los hilos fijados y los que tienen trabajo en curso o programado permanecen.",
+  "4f639d792b0cd620": "Días resueltos antes de archivar",
+  "141e9c0b75e8b639": "Se cuenta desde que se resolvió el hilo. Cualquier actividad nueva lo quita de resueltos.",
+  "0b573bc58f6141ac": "Restablecer archivado de hilos resueltos al valor predeterminado",
+  "ab668beb0dec0fd4": "Los hilos archivados con más antigüedad que esta se eliminan junto con sus hilos de subagentes, y su historial se purga del disco un día después.",
+  "de386f66a520fed6": "Días archivados antes de eliminar",
+  "bac6515d8d7cc5f8": "Desarchiva un hilo para conservarlo.",
+  "ef55cb5b4bb2309f": "Restablecer eliminación de hilos archivados al valor predeterminado",
+  "2aac1bb37ca363a7": "Archivar en frío la salida de herramientas de workers",
+  "56d2e96c170278d8": [
+    "Opcional. Mueve la salida sin procesar de comandos y herramientas de hilos worker inactivos y terminados a archivos ",
+    ["format"],
+    " sin pérdida (~90 % más pequeños, aún legibles bajo demanda en ",
+    ["product"],
+    " y analíticas). Todos los informes, mensajes y métricas de uso quedan intactos; se omiten familias fijadas, programadas o activas."
+  ],
+  "cb45897fe22a8ceb": "Archivar en frío la salida de herramientas de workers tras (días)",
+  "e86d47b1b97baa43": [
+    "La salida sin procesar de comandos y herramientas con más días de antigüedad se mueve a archivos ",
+    ["format"],
+    " sin pérdida (~90 % más pequeños, aún legibles bajo demanda en ",
+    ["product"],
+    " y analíticas). Desactívalo para mantener la salida sin procesar en la base de datos."
+  ],
+  "69c844a2168e78eb": "Restablecer archivo en frío de salidas de workers al valor predeterminado",
+  "4dd1eca346142075": "Cargando hilos resueltos",
+  "95247b38b187d4cf": "No hay hilos resueltos",
+  "8c913f5620ea5e37": "Aquí aparecen los hilos que mueves a la sección Resueltos de la barra lateral o que se resuelven automáticamente.",
+  "e13121c85b52f04a": "Proyecto desconocido",
+  "95b4023c1d629fb6": "No se pudo quitar el hilo de resueltos",
+  "58a56cb3f0905132": "Mostrar más",
+  "6858ebdb468dc43e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Resuelto",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "924fceb1b4430170": [
+    "Resuelto",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "· ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "570586655c880a7e": "Quitar de resueltos",
+  "c6e1d4f94545dc5a": "Archivar",
+  "d921f0dd54834f4b": "Hilos archivados",
+  "5b061ce4d8724597": [["provider"], " (", ["pattern"], ")"],
+  "dcf08559b91cffd3": "Coincidencia personalizada de ruta / modelo",
+  "b28f14f29ee21893": "Mes natural (día 1)",
+  "1d2f8af3cde1b746": "Día mensual de reinicio",
+  "e33e5530e379ec26": "Saldo continuo de créditos",
+  "e9eb296c158a9b35": "Saldo continuo",
+  "a34280847e7da8d9": ["Se reinicia en ", ["days"], " d"],
+  "2a6ee3aefbf9605a": "continuo",
+  "31a9a48c4cfae952": ["↻ ", ["days"], " d"],
+  "74986395dafe43f4": "Cancelar edición",
+  "0b6eedb02938246f": ["p. ej., ", ["example"]],
+  "a2492d510cb8ad0f": "Filtro de ruta de API",
+  "f3a07eb2ae9d2216": "Sin tope estricto",
+  "fe111ea8b9ccd29f": "Ciclo de facturación",
+  "cdf8b7c74467bd60": "Déjalo vacío para usar el saldo del ciclo",
+  "b60f7fdfe6de2c4b": ["tope de ", ["amount"]],
+  "77a519f93b2964f6": ["saldo de ", ["amount"]],
+  "cbad927977a5b845": ["Abrir consola de facturación de ", ["label"]],
+  "ddab71e0f37f5641": ["Editar presupuesto de ", ["label"]],
+  "2097ad800d743d93": "Presupuestos de crédito de API",
+  "56bd65fa881c9b91": "Contraer presupuestos de crédito de API",
+  "8ac8416882ab729f": "Expandir presupuestos de crédito de API",
+  "b64f538ecdd280d0": "Añadir presupuesto de crédito de API",
+  "9e1f9180053f5ccd": [
+    "Editar ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "12213bee093a9859": "Etiqueta",
+  "b4fc6455932094b0": "Filtro de ruta de API",
+  "04e7aa5af650308c": "Coincidencia personalizada (subcadenas de ruta, proveedor o modelo separadas por comas)",
+  "950b9a6f4063da4b": "Saldo de créditos (USD)",
+  "5b36e03deaf6282c": "Tope de gasto (USD, opcional)",
+  "f4485182d7505db1": "Ciclo de facturación",
+  "a8d75eb60989755d": "Día de reinicio del mes (1–28)",
+  "41b7d6d51b18354c": "URL de la consola de facturación (opcional)",
+  "28aefb4208bc7257": "Saldo a fecha de hoy (ancla opcional de consola)",
+  "b1d67998b6acbaf3": "Borrar ancla",
+  "0506cd5a3cfe6aae": "Saldo restante (USD)",
+  "12e464733be41f44": "A fecha de",
+  "7c3c333d559428e0": [
+    "Cuando se configura, ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " solo resta de tu saldo anclado de consola el gasto de API escaneado en la flota a partir de esta fecha."
+  ],
+  "13fd6d86d7ebb215": [
+    "saldo de ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "10b61ae8794df8cb": "Límite alcanzado",
+  "607a8455c4fda884": [
+    "Est.",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": [
+        "~",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    },
+    " ",
+    "restante"
+  ],
+  "74059e93de37d3f9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " de margen bajo el tope"
+  ],
+  "36055769883173eb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sobre el tope"
+  ],
+  "41ddbb8b3540b6e1": [
+    "Anclado en ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " el",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "51c55aac9a7fe83a": [
+    "Ancla anterior (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") sustituida por el reinicio de ciclo"
+  ],
+  "255e883c3c592df6": [
+    "Escaneado desde ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (selecciona 30d/Todo para el ciclo completo)"
+  ],
+  "d50eb025cee50336": "Presupuestos de crédito de API",
+  "fb32297061abbaa9": "Gasto de API seguido en la flota",
+  "aa431bea5535f90f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " gastado · ~",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "restante"
+  ],
+  "3d61b6e26b5f3a65": "No hay presupuestos de crédito de API configurados.",
+  "0083115d5662d788": "Restaurar predeterminados",
+  "a9aaef7d7fee8608": [
+    "Excluye harnesses con suscripción (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ",",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ") para evitar el doble conteo."
+  ],
+  "3831e254f13d33ea": "Restablecer predeterminados",
+  "2c1df4bcba902a08": "En caché al abrir Uso",
+  "406860b3d56fb546": [
+    "~",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " restante"
+  ],
+  "b12eac55dae41534": "Abre Uso para escanear",
+  "70664f4291d34fb9": "Aún sin escanear",
+  "d57e39b3cb742e86": [
+    ["model"],
+    " solo tiene un ",
+    ["hitRate"],
+    " de aciertos de caché en ",
+    ["inputTokens"],
+    " tokens de entrada (",
+    ["uncachedTokens"],
+    " sin caché); sesiones persistentes más largas o menos reinicios de prefijo reducirían el consumo."
+  ],
+  "d3c21f0830fb2825": [
+    "Excelente reutilización de caché de prompts con un ",
+    ["hitRate"],
+    " global (~",
+    ["savings"],
+    " ahorrados); mantén activos los hilos multiturno para conservar esta tasa."
+  ],
+  "1ac6363bc106251f": [
+    "Excelente reutilización de caché de prompts con un ",
+    ["hitRate"],
+    " global; mantén activos los hilos multiturno para conservar esta tasa."
+  ],
+  "409c7fc7503db008": [
+    "La tasa global de aciertos de caché está en ",
+    ["hitRate"],
+    " (~",
+    ["savings"],
+    " ahorrados); mantener estables los prefijos de contexto entre turnos puede llevar más entrada a lecturas de caché."
+  ],
+  "2a5db0d04120a0c0": [
+    "La tasa global de aciertos de caché está en ",
+    ["hitRate"],
+    "; mantener estables los prefijos de contexto entre turnos puede llevar más entrada a lecturas de caché."
+  ],
+  "5e3dee32cf93bd90": [
+    ["model"],
+    " representa el ",
+    ["share"],
+    " del gasto (",
+    ["amount"],
+    ") a ",
+    ["rate"],
+    "/1M tokens; enrutar consultas rutinarias a un modelo más económico tendría el mayor impacto."
+  ],
+  "7c8960eda5a1dfc3": [
+    ["model"],
+    " representa el ",
+    ["share"],
+    " del gasto (",
+    ["amount"],
+    "); enrutar consultas rutinarias a un modelo más económico tendría el mayor impacto."
+  ],
+  "4a9f93f46fc2ac28": [
+    ["model"],
+    " representa el ",
+    ["share"],
+    " de los tokens (",
+    ["amount"],
+    ") a ",
+    ["rate"],
+    "/1M tokens; enrutar consultas rutinarias a un modelo más económico tendría el mayor impacto."
+  ],
+  "e7e1aec8036c5def": [
+    ["model"],
+    " representa el ",
+    ["share"],
+    " de los tokens (",
+    ["amount"],
+    "); enrutar consultas rutinarias a un modelo más económico tendría el mayor impacto."
+  ],
+  "600f4d50dfcd341d": [
+    "El uso está bien diversificado entre ",
+    ["count"],
+    " modelos; el modelo principal ",
+    ["model"],
+    " representa el ",
+    ["share"],
+    " del gasto (",
+    ["rate"],
+    "/1M tokens)."
+  ],
+  "c64c978dc0a2dc62": [
+    "El uso está bien diversificado entre ",
+    ["count"],
+    " modelos; el modelo principal ",
+    ["model"],
+    " representa el ",
+    ["share"],
+    " de los tokens (",
+    ["rate"],
+    "/1M tokens)."
+  ],
+  "f7dfadbbfc2cea5c": [
+    ["heaviest"],
+    " promedia ",
+    ["heaviestAvg"],
+    "/sesión (",
+    ["tokens"],
+    " tok) frente a ",
+    ["lightestAvg"],
+    "/sesión en ",
+    ["lightest"],
+    " (",
+    ["ratio"],
+    "x gasto por sesión)."
+  ],
+  "0c65b18716404e92": [
+    ["heaviest"],
+    " consume ",
+    ["heaviestAvg"],
+    " tokens/sesión frente a ",
+    ["lightestAvg"],
+    " en ",
+    ["lightest"],
+    " (",
+    ["ratio"],
+    "x más pesado por sesión)."
+  ],
+  "78011b46825d3e13": [
+    "Revisión de carga en hosts ligeros: ",
+    ["hosts"],
+    " concentró el ",
+    ["tokenShare"],
+    " de los tokens (",
+    ["sessionShare"],
+    " de las sesiones); mueve las ejecuciones de agentes más pesadas a hosts worker para mantener ágiles los hosts ligeros."
+  ],
+  "05006eaa654a03e1": [
+    "El equilibrio de la flota es saludable: ",
+    ["hosts"],
+    " se mantuvo ligero con el ",
+    ["tokenShare"],
+    " de los tokens, mientras ",
+    ["leadHost"],
+    " lideró la carga de trabajo con el ",
+    ["leadShare"],
+    "."
+  ],
+  "b95fbc633a4e0aa5": [
+    ["leadHost"],
+    " concentró el ",
+    ["tokenShare"],
+    " de los tokens de la flota (",
+    ["sessions"],
+    " sesiones) entre ",
+    ["hostCount"],
+    " hosts activos."
+  ],
+  "bb3c3d3aaf505884": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " host"],
+        "other": [["count"], " hosts"]
+      }
+    ]
+  ],
+  "19d90e766fec0f20": [["rate"], " acierto de caché"],
+  "b09e333b84d74571": [["amount"], " ahorrados"],
+  "a1d961e875c9ba7d": "Información de flujo de trabajo y eficiencia",
+  "3a11f29c8bbb9ea8": "Acierto de caché global",
+  "fc9b8fba0f5f48e0": "Ahorro est. por caché",
+  "625799042e05c8eb": "Entrada en caché",
+  "adc85edc345c6080": "Sin caché + escrituras",
+  "2114e64abc5637ba": "Mayor acierto de caché",
+  "9e9884c3da5cb2a1": "Menor acierto de caché",
+  "09c77ee2c73f31fd": "Información de flujo de trabajo y eficiencia",
+  "7382d1606e17529a": "Avisos de optimización",
+  "ce595dea70c49aa0": "Panel de eficiencia de caché",
+  "0494a9ba3de0f6e8": "Aprovechamiento de sesiones por harness",
+  "5a5288b0bf5d4a74": "Ordenado por coste medio / sesión",
+  "d0bd2e9b40cb49cb": "Ordenado por tokens medios / sesión",
+  "b6f319cedd309b03": "Harness",
+  "cc179544336c9988": "Sesiones",
+  "977c1a30a2000eeb": "Coste med. / ses.",
+  "fca88b82b7cf6d32": "Tokens med. / ses.",
+  "9816ff8f6674461d": "Acierto caché",
+  "24866795e7f6198f": "Coste total",
+  "cf6627ee44737b42": "Tokens totales",
+  "b26c65d33cbeaf98": "Reparto de carga de la flota",
+  "6d262c96f40f62eb": "Todos los hosts conectados",
+  "c8b8f5d2f6f83781": "Proporción de sesiones y tokens por host",
+  "c7ba283177957905": "host ligero",
+  "681cce6f9ce27154": "worker",
+  "2790653e15823129": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ",
+    "tokens (",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ") ·",
+    " ",
+    {
+      "t": "span",
+      "i": 4,
+      "c": {
+        "i": 5,
+        "v": "v"
+      }
+    },
+    " ",
+    "sesiones (",
+    {
+      "i": 6,
+      "v": "v"
+    },
+    ") ·",
+    " ",
+    {
+      "i": 7,
+      "v": "v"
+    }
+  ],
+  "f9ab487f88c3a3d7": [
+    "(",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " entr.)"
+  ],
+  "67a62b8cdd21baa6": "API de Google Gemini",
+  "e213e8edd7fb4880": "API de OpenAI",
+  "bd78479ba42e8376": ["API de ", ["pattern"]],
+  "1ab682fc4932e90c": "coincidencia personalizada"
+}

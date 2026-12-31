@@ -85,7 +85,7 @@ import {
 } from "@t3tools/provider-core/server/attachmentPrompt";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { sessionUsageBreakdown } from "@t3tools/provider-core/server/sessionInsights"; // Fork add-on(session-details)
+import { makeMuseSessionInsights } from "./forkAdapterHooks.ts"; // Fork add-on(session-details)
 import {
   backgroundWorkNotification,
   type BackgroundWorkReport,
@@ -2317,17 +2317,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             }
             return (nativeTaskId) => running.has(nativeTaskId);
           }),
-        sessionInsights: /* Fork add-on(session-details) */ {
-          contextBreakdown: ({ providerThread } /* Fork add-on(session-details) */) =>
-            /* Fork add-on(session-details) */ Effect.sync(
-              (/* Fork add-on(session-details) */) =>
-                /* Fork add-on(session-details) */ sessionUsageBreakdown(
-                  thread?.id === providerThread.id // Fork add-on(session-details)
-                    ? thread.contextUsage // Fork add-on(session-details)
-                    : providerThread.contextUsage, // Fork add-on(session-details)
-                ), // Fork add-on(session-details)
-            ), // Fork add-on(session-details)
-        }, // Fork add-on(session-details)
+        sessionInsights: makeMuseSessionInsights(() => thread), // Fork add-on(session-details)
         ensureThread: (args) =>
           register(args).pipe(
             commands.withPermits(1),

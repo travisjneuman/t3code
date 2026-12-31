@@ -172,10 +172,10 @@ import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
 import {
   ForkContinuedFromLine,
-  ForkHostAccentDot,
-  ForkSubagentToggle,
-  ForkThreadCardMetaLine,
-  THREAD_CARD_LAYOUT,
+  forkRowItemAttrs,
+  ForkSlimRowLeading,
+  ForkThreadCardBody,
+  renderForkRowToken,
 } from "./forkSidebarThreadRowHooks"; // Fork add-on(core)
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
@@ -1391,24 +1391,27 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       "bg-sidebar bg-linear-to-b from-sidebar-row-active to-sidebar-row-active text-sidebar-foreground opacity-100 shadow-lg",
   );
   const sortable = props.sortable;
-  const sortableRootProps = sortable
-    ? {
-        ref: sortable.setNodeRef,
-        style: {
-          transform: props.followsGroupDrag
-            ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
-            : CSS.Translate.toString(sortable.transform),
-          transition: props.followsGroupDrag ? "none" : sortable.transition,
-          // A zero-height boundary also makes dnd-kit scale the source to
-          // zero. Only projected peers use scaleY as a visibility sentinel.
-          visibility:
-            !sortable.isDragging && !props.followsGroupDrag && sortable.transform?.scaleY === 0
-              ? ("hidden" as const)
-              : undefined,
-        },
-        ...sortable.listeners,
-      }
-    : { style: undefined };
+  const sortableRootProps = {
+    ...(sortable
+      ? {
+          ref: sortable.setNodeRef,
+          style: {
+            transform: props.followsGroupDrag
+              ? `translate3d(0, var(${SIDEBAR_GROUP_DRAG_OFFSET}, 0px), 0)`
+              : CSS.Translate.toString(sortable.transform),
+            transition: props.followsGroupDrag ? "none" : sortable.transition,
+            // A zero-height boundary also makes dnd-kit scale the source to
+            // zero. Only projected peers use scaleY as a visibility sentinel.
+            visibility:
+              !sortable.isDragging && !props.followsGroupDrag && sortable.transform?.scaleY === 0
+                ? ("hidden" as const)
+                : undefined,
+          },
+          ...sortable.listeners,
+        }
+      : { style: undefined }),
+    ...forkRowItemAttrs(variant), // Fork add-on(compact-cards)
+  };
   const destinationVerb = sortable?.isDragging
     ? props.dropVerb
     : props.sweepAction === "unsnooze"
@@ -1723,13 +1726,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
+    const forkTokenNode = renderForkRowToken(token, {
+      projectDisplayName: props.projectDisplayName,
+      environmentLabel: props.environmentLabel,
+      environmentIcon,
+      compactEnvironment,
+      titleStretches,
+    }); // Fork add-on(compact-cards)
+    if (forkTokenNode !== undefined) return forkTokenNode;
     switch (token.id) {
       case "projectIcon":
         return projectFavicon;
       case "projectName":
         return props.projectDisplayName ? (
           <span
-            data-fork-card-part="project" // Fork add-on(compact-cards)
             className={cn(
               "truncate font-normal text-secondary-label text-xs",
               sidebarRowItemFlexClassName(token, titleStretches),
@@ -1751,7 +1761,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
           >
             {environmentIcon}
-            <ForkHostAccentDot label={props.environmentLabel} /* Fork add-on(compact-cards) */ />
             <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
               {props.environmentLabel}
             </span>
@@ -1980,7 +1989,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         : props.settlementSupported || (variantAction !== "unsettle" && showSnoozeButton);
     return (
       <li
-        data-fork-slim-row={THREAD_CARD_LAYOUT} // Fork add-on(compact-cards)
         data-thread-item={threadKey}
         data-sidebar-section={props.section}
         {...sortableRootProps}
@@ -2056,27 +2064,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            {inFolder || !shows("projectIcon") ? null : (
-              <span
-                className={cn(
-                  "flex shrink-0 items-center transition-opacity",
-                  (!props.isActive || variantAction === "unsettle") &&
-                    DIMMED_PROJECT_ICON_CLASS_NAME,
-                )}
-              >
-                {props.project ? (
-                  <ProjectFavicon
-                    project={props.project}
-                    fallbackProjects={projectIconFallbacks}
-                    className="size-3" /* Fork add-on(compact-cards) */
-                  />
-                ) : null}
-              </span>
-            )}
-            {outline && shows("projectIcon") ? projectFavicon : null}
-            <ForkSubagentToggle
+            <ForkSlimRowLeading // Fork add-on(compact-cards,subagent-tree)
+              inFolder={inFolder}
+              outline={outline}
+              showProjectIcon={shows("projectIcon")}
+              dimmed={!props.isActive || variantAction === "unsettle"}
+              dimmedClassName={DIMMED_PROJECT_ICON_CLASS_NAME}
+              project={props.project}
+              projectIconFallbacks={projectIconFallbacks}
+              projectFavicon={projectFavicon}
               threadKey={threadKey}
-              count={props.subagentCount} /* Fork add-on(subagent-tree) */
+              subagentCount={props.subagentCount}
             />
             {draftIndicator}
             {title}
@@ -2249,7 +2247,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   return (
     <li
       data-thread-item={threadKey}
-      data-fork-thread-card={THREAD_CARD_LAYOUT} // Fork add-on(compact-cards)
       data-sidebar-section={props.section}
       {...sortableRootProps}
       {...(fileDropHandlers ?? {})}
@@ -2418,24 +2415,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {props.sweepAction !== null ? dragDestination : null}
           </div>
-          {middleFolds ? null : (
-            <div
-              data-fork-card-part="title" // Fork add-on(compact-cards)
-              className={cn(
-                "mt-1 flex min-w-0 gap-1.5 overflow-x-clip",
-                LINE_BADGE_ROOM_CLASS_NAME,
-                titleWraps && titleLine === "middle"
-                  ? titleGrows
-                    ? "min-h-5 items-start"
-                    : "h-10 items-start"
-                  : "h-5 items-center",
-              )}
-            >
-              {titleLineItems}
-            </div>
-          )}
-          <ForkThreadCardMetaLine // Fork add-on(core)
+          <ForkThreadCardBody // Fork add-on(core)
+            middleFolds={middleFolds}
             titleLine={titleLine}
+            titleWraps={titleWraps}
+            titleGrows={titleGrows}
+            lineBadgeRoomClassName={LINE_BADGE_ROOM_CLASS_NAME}
+            titleLineItems={titleLineItems}
             metaLine={metaLine}
             thread={thread}
             threadKey={threadKey}

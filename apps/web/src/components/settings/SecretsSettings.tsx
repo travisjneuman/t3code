@@ -6,7 +6,7 @@ import { useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import { AllEnvironmentsSecretProviders } from "../../secrets/AllEnvironmentsSecretProviders"; // Fork add-on(all-environments-secrets)
+import { useForkAllEnvironmentsSecretsView } from "./forkSecretsSettingsHooks"; // Fork add-on(all-environments-secrets)
 import type { EnvironmentPresentation } from "../../state/environments";
 import { useEnvironmentSessionState } from "../../state/session";
 import { OnePasswordIcon, type Icon } from "../Icons";
@@ -45,45 +45,44 @@ const SECRET_PROVIDER_KINDS: Readonly<
 
 export function SecretsSettingsPanel() {
   const setting = useSearchableSetting();
-  const { scope, environment, connectedEnvironments, configPending } = useSettingsScope(); // Fork add-on(all-environments-secrets)
-  const allEnvironments = scope.kind === "all" && connectedEnvironments.length > 0; // Fork add-on(all-environments-secrets)
+  const { scope, environment, configPending } = useSettingsScope();
+  const forkAllEnvironmentsView = useForkAllEnvironmentsSecretsView(); // Fork add-on(all-environments-secrets)
   const connected = environment?.connection.phase === "connected";
   return (
     <SettingsPageContainer>
-      {allEnvironments ? ( // Fork add-on(all-environments-secrets)
-        <AllEnvironmentsSecretProviders connectedEnvironments={connectedEnvironments} /> // Fork add-on(all-environments-secrets)
-      ) : connected && // Fork add-on(all-environments-secrets)
-      environment.serverConfig !== null &&
-      environment.serverConfig.secretProviderSettings !== true ? (
-        <SettingsSection {...setting("secret-providers")}>
-          <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Update T3 Code on <Var>{environment.label}</Var> to manage its secret providers.
-            </T>
-          </p>
-        </SettingsSection>
-      ) : connected ? (
-        <EnvironmentSecretProviders
-          key={environment.environmentId}
-          environment={environment}
-          projectScoped={scope.kind === "project" || scope.kind === "checkout"}
-        />
-      ) : configPending ? (
-        <SettingsSection {...setting("secret-providers")}>
-          <div className="px-4 py-3">
-            <SettingsLoadingNotice />
-          </div>
-        </SettingsSection>
-      ) : (
-        <SettingsSection {...setting("secret-providers")}>
-          <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Connect an environment to manage the secret providers its provider variables read
-              from.
-            </T>
-          </p>
-        </SettingsSection>
-      )}
+      {forkAllEnvironmentsView ??
+        (connected &&
+        environment.serverConfig !== null &&
+        environment.serverConfig.secretProviderSettings !== true ? (
+          <SettingsSection {...setting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              <T>
+                Update T3 Code on <Var>{environment.label}</Var> to manage its secret providers.
+              </T>
+            </p>
+          </SettingsSection>
+        ) : connected ? (
+          <EnvironmentSecretProviders
+            key={environment.environmentId}
+            environment={environment}
+            projectScoped={scope.kind === "project" || scope.kind === "checkout"}
+          />
+        ) : configPending ? (
+          <SettingsSection {...setting("secret-providers")}>
+            <div className="px-4 py-3">
+              <SettingsLoadingNotice />
+            </div>
+          </SettingsSection>
+        ) : (
+          <SettingsSection {...setting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              <T>
+                Connect an environment to manage the secret providers its provider variables read
+                from.
+              </T>
+            </p>
+          </SettingsSection>
+        ))}
     </SettingsPageContainer>
   );
 }

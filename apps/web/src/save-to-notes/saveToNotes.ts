@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * "Save to notes…" thread menu actions: agent-written summary or full prompt/answer
  * copy to server-configured folders. Fork add-on: save to notes.
@@ -13,9 +12,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { SAVE_TO_NOTES_WS_METHODS } from "@t3tools/contracts/forkExports";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { getMessages, mSource, msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const saveCopyCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -33,11 +34,9 @@ export type SaveToNotesMenuId = "save-to-notes" | "save-to-notes:summary" | "sav
 export const isSaveToNotesMenuId = (value: string | null): value is SaveToNotesMenuId =>
   value === "save-to-notes" || value === "save-to-notes:summary" || value === "save-to-notes:copy";
 
-const SUMMARY_ITEM = {
-  id: "save-to-notes:summary",
-  label: "Summary (the agent writes it)",
-} as const;
-const COPY_ITEM = { id: "save-to-notes:copy", label: "Full copy (prompts and answers)" } as const;
+const SUMMARY_LABEL = msg("Summary (the agent writes it)");
+const COPY_LABEL = msg("Full copy (prompts and answers)");
+const SAVE_TO_NOTES_LABEL = msg("Save to notes…");
 
 /**
  * Adds "Save to notes…" right after "Export…", or last when a menu has none.
@@ -47,17 +46,20 @@ const COPY_ITEM = { id: "save-to-notes:copy", label: "Full copy (prompts and ans
 export const withSaveToNotesMenuItem = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
   environmentId: EnvironmentId,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<T | SaveToNotesMenuId>> => {
-  const children = [
+  const children: Array<ContextMenuItem<SaveToNotesMenuId>> = [
     ...(appAtomRegistry.get(requestSummaryCommand.permissionAtom(environmentId))
-      ? [SUMMARY_ITEM]
+      ? [{ id: "save-to-notes:summary" as const, label: resolve(SUMMARY_LABEL) }]
       : []),
-    ...(appAtomRegistry.get(saveCopyCommand.permissionAtom(environmentId)) ? [COPY_ITEM] : []),
+    ...(appAtomRegistry.get(saveCopyCommand.permissionAtom(environmentId))
+      ? [{ id: "save-to-notes:copy" as const, label: resolve(COPY_LABEL) }]
+      : []),
   ];
   if (children.length === 0) return items;
   const item: ContextMenuItem<SaveToNotesMenuId> = {
     id: "save-to-notes",
-    label: "Save to notes…",
+    label: resolve(SAVE_TO_NOTES_LABEL),
     icon: "folder",
     children,
   };
@@ -66,12 +68,12 @@ export const withSaveToNotesMenuItem = <T extends string>(
   return [...items.slice(0, exportIndex + 1), item, ...items.slice(exportIndex + 1)];
 };
 
-const failureToast = (title: string, error: unknown) =>
+const failureToast = (title: string, error: unknown, resolve: MessageResolver) =>
   toastManager.add(
     stackedThreadToast({
       type: "error",
       title,
-      description: error instanceof Error ? error.message : "An error occurred.",
+      description: error instanceof Error ? error.message : resolve(msg("An error occurred.")),
     }),
   );
 
@@ -90,14 +92,16 @@ export const saveThreadToNotes = async (
     });
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
-        failureToast("Failed to save a copy", squashAtomCommandFailure(result));
+        const m = await getMessages();
+        failureToast(m(msg("Failed to save a copy")), squashAtomCommandFailure(result), m);
       }
       return;
     }
+    const m = await getMessages();
     toastManager.add(
       stackedThreadToast({
         type: "success",
-        title: "Saved a copy to notes",
+        title: m(msg("Saved a copy to notes")),
         description: result.value.path,
       }),
     );
@@ -109,15 +113,17 @@ export const saveThreadToNotes = async (
   });
   if (result._tag === "Failure") {
     if (!isAtomCommandInterrupted(result)) {
-      failureToast("Failed to ask for a summary", squashAtomCommandFailure(result));
+      const m = await getMessages();
+      failureToast(m(msg("Failed to ask for a summary")), squashAtomCommandFailure(result), m);
     }
     return;
   }
+  const m = await getMessages();
   toastManager.add(
     stackedThreadToast({
       type: "success",
-      title: "Asked the agent for a summary",
-      description: "It writes the note in your notes folder and replies with its path.",
+      title: m(msg("Asked the agent for a summary")),
+      description: m(msg("It writes the note in your notes folder and replies with its path.")),
     }),
   );
 };

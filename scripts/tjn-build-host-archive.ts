@@ -82,17 +82,33 @@ async function isDirectory(target: string): Promise<boolean> {
   }
 }
 
+const REFLINK_UNSUPPORTED_ERRNOS: ReadonlySet<string> = new Set([
+  "ENOSYS",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EINVAL",
+  "EXDEV",
+]);
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Skip failing FICLONE syscalls on Windows NTFS.
+let reflinkSupported = process.platform !== "win32";
+
 async function copyOrLinkDistFile(
   sourcePath: string,
   targetPath: string,
   sourceStat: NodeFS.Stats,
 ): Promise<void> {
-  try {
-    await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
-    await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
-    return;
-  } catch {
-    // Reflink/CoW unavailable (ext4, NTFS, cross-device); fall through to hardlink.
+  if (reflinkSupported) {
+    try {
+      await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
+      await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== undefined && REFLINK_UNSUPPORTED_ERRNOS.has(code)) {
+        reflinkSupported = false;
+      }
+      // Reflink/CoW unavailable (ext4, NTFS, cross-device); fall through to hardlink.
+    }
   }
   try {
     await NodeFSP.link(sourcePath, targetPath);
@@ -677,6 +693,7 @@ async function main() {
       VITE_HTTP_URL: "",
       VITE_WS_URL: "",
       T3CODE_WEB_SOURCEMAP: "0",
+      T3CODE_FAST_ARCHIVE: process.env.T3CODE_FAST_ARCHIVE?.trim() || "1",
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
       TMPDIR: scratch,
       TMP: scratch,
@@ -872,9 +889,84 @@ async function main() {
     // cli.ts invokes vp pack, which selects the managed Node version from this
     // environment variable. Never pass --target: Windows cross-downloads use tar.
     const buildExeStartMs = NodePerfHooks.performance.now();
-    await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
-      env: { ...env, VP_NODE_VERSION: seaNodeVersion },
-    });
+    const exeDir = NodePath.join(repoRoot, "apps/server/dist-exe");
+    const exeBinary = NodePath.join(exeDir, `t3${extension}`);
+    const exeHashFile = NodePath.join(exeDir, ".t3-exe-hash");
+    const exeCacheEnabled = env.T3CODE_BUILD_EXE_CACHE !== "0";
+    const confirmedSha = expectedSha;
+    const confirmedVersion = version;
+    const confirmedSeaNodeVersion = seaNodeVersion;
+
+    async function computeBuildExeHash(): Promise<string> {
+      const hash = NodeCrypto.createHash("sha256");
+      const updateField = (key: string, value: string) => {
+        hash.update(key);
+        hash.update("=");
+        hash.update(value);
+        hash.update("\0");
+      };
+      // Checkout is clean at expectedSha, so expectedSha commits all tracked inputs vp pack reads.
+      updateField("expectedSha", confirmedSha);
+      updateField("version", confirmedVersion);
+      updateField("forkBuild", env.T3CODE_FORK_BUILD ?? "");
+      updateField("seaNodeVersion", confirmedSeaNodeVersion);
+      updateField("platformKey", platformKey);
+      updateField("installHash", installHash);
+      updateField("telemetryChannel", env.T3CODE_TELEMETRY_CHANNEL?.trim() || "dev");
+      for (const envFile of [".env", ".env.local"]) {
+        try {
+          const bytes = await NodeFSP.readFile(NodePath.join(repoRoot, envFile));
+          hash.update(`file:${envFile}\0`);
+          hash.update(bytes);
+          hash.update("\0");
+        } catch {
+          updateField(`file:${envFile}`, "<missing>");
+        }
+      }
+      for (const envKey of [
+        "T3CODE_RELAY_URL",
+        "VITE_T3CODE_RELAY_URL",
+        "T3CODE_CLERK_PUBLISHABLE_KEY",
+        "VITE_CLERK_PUBLISHABLE_KEY",
+        "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
+        "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+        "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
+        "T3CODE_RELAY_CLIENT_OTLP_TRACES_URL",
+        "VITE_RELAY_OTLP_TRACES_URL",
+        "T3CODE_RELAY_CLIENT_OTLP_TRACES_DATASET",
+        "VITE_RELAY_OTLP_TRACES_DATASET",
+        "T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN",
+        "VITE_RELAY_OTLP_TRACES_TOKEN",
+      ]) {
+        updateField(`env:${envKey}`, env[envKey]?.trim() ?? "");
+      }
+      return hash.digest("hex");
+    }
+
+    const exeHash = await computeBuildExeHash();
+    let cachedExeValid = false;
+    if (exeCacheEnabled) {
+      try {
+        const exeStat = await NodeFSP.lstat(exeBinary);
+        if (exeStat.isFile() && !exeStat.isSymbolicLink() && exeStat.size > 0) {
+          const cachedExeHash = (await NodeFSP.readFile(exeHashFile, "utf8")).trim();
+          cachedExeValid = cachedExeHash === exeHash;
+        }
+      } catch {
+        cachedExeValid = false;
+      }
+    }
+    if (cachedExeValid) {
+      // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+      console.error(
+        `Skipping build-exe (apps/server/dist-exe/.t3-exe-hash matches ${exeHash.slice(0, 12)}).`,
+      );
+    } else {
+      await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
+        env: { ...env, VP_NODE_VERSION: seaNodeVersion },
+      });
+      await NodeFSP.writeFile(exeHashFile, `${exeHash}\n`, "utf8");
+    }
     buildExeMs = NodePerfHooks.performance.now() - buildExeStartMs;
     const archiveStartMs = NodePerfHooks.performance.now();
     const monitorDir = NodePath.join(scratch, "resource-monitor");

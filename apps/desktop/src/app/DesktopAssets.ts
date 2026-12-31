@@ -5,7 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { FORK_BRAND_ASSET_PATHS } from "../../../../scripts/lib/fork-brand-assets.mjs"; // Fork add-on(ndev-icons)
+import { resolveForkSourceTreeIconPath } from "../fork/desktopAssetsHooks.ts"; // Fork add-on(ndev-icons)
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 
 export interface DesktopIconPaths {
@@ -62,28 +62,6 @@ const resolveResourcePath = Effect.fn("desktop.assets.resolveResourcePath")(func
   return Option.none<string>();
 });
 
-// Fork add-on(ndev-icons): ndev app icon for every brand, as repository-relative paths.
-const sourceTreeIconPaths /* Fork add-on(ndev-icons) */ = {
-  ico: FORK_BRAND_ASSET_PATHS.windowsIconIco, // Fork add-on(ndev-icons)
-  macPng: FORK_BRAND_ASSET_PATHS.macIconPng, // Fork add-on(ndev-icons)
-  universalPng: FORK_BRAND_ASSET_PATHS.universalIconPng, // Fork add-on(ndev-icons)
-} as const;
-
-function resolveSourceTreeIconPath(
-  environment: DesktopEnvironment.DesktopEnvironment["Service"],
-  ext: keyof DesktopIconPaths,
-): string | undefined {
-  if (environment.isPackaged || ext === "icns") return undefined;
-  // Fork add-on(ndev-icons): no per-brand directory.
-  const fileName =
-    ext === "ico"
-      ? sourceTreeIconPaths.ico // Fork add-on(ndev-icons)
-      : environment.platform === "darwin"
-        ? sourceTreeIconPaths.macPng // Fork add-on(ndev-icons)
-        : sourceTreeIconPaths.universalPng; // Fork add-on(ndev-icons)
-  return environment.path.join(environment.rootDir, fileName); // Fork add-on(ndev-icons)
-}
-
 const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
   ext: keyof DesktopIconPaths,
 ): Effect.fn.Return<
@@ -93,7 +71,7 @@ const resolveIconPath = Effect.fn("desktop.assets.resolveIconPath")(function* (
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
-  const sourceTreeIconPath = resolveSourceTreeIconPath(environment, ext);
+  const sourceTreeIconPath = resolveForkSourceTreeIconPath(environment, ext); // Fork add-on(ndev-icons)
   if (sourceTreeIconPath !== undefined) {
     const sourceTreeIconExists = yield* fileSystem.exists(sourceTreeIconPath).pipe(
       Effect.mapError(

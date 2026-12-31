@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 /**
  * Zero-overhead Workflow & Efficiency Insights card derived from already-loaded usage atoms.
  */
@@ -23,6 +22,7 @@ import {
   type ModelTotals,
 } from "@t3tools/shared/usageMerge";
 import * as Option from "effect/Option";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronDownIcon, GaugeIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -31,14 +31,15 @@ import { cacheHitRate, costPerMillionTokens } from "../components/usage/usageBre
 import { usageModelTitle } from "../components/usage/usageModelRows";
 import { readUsagePagePreferences } from "../components/usage/usagePagePreferences";
 import { PROVIDER_PRESENTATION } from "../components/usage/usageProviders";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 
 const USAGE_WINDOW_LABEL_PREFIX = "web-usage:window:";
 const MIN_MODEL_INPUT_FOR_EXTREMES = 50_000;
-const LIGHT_HOST_PATTERN = /\b(?:serve|tjn-?serve|tjnmpm|mac|macbook|local)\b/i;
-const WORKER_HOST_PATTERN = /\b(?:desk|tjn-?desk|yoga|tjn-?yoga|omarchy|tjn-?omarchy)\b/i;
+const LIGHT_HOST_PATTERN = /\b(?:serve|server|laptop|mac|macbook|local|light)\b/i;
+const WORKER_HOST_PATTERN = /\b(?:desk|desktop|workstation|worker|gpu|yoga|omarchy|linux)\b/i;
 
 type Metric = "cost" | "tokens";
 
@@ -253,6 +254,7 @@ function buildInsights(
   models: readonly ModelTotals[],
   metric: Metric,
   activeStatuses: readonly EnvironmentUsageStatus[] | null,
+  resolve: MessageResolver,
 ): EfficiencyInsights {
   const hiddenProviders = new Set(readUsagePagePreferences().hiddenProviders ?? []);
 
@@ -392,20 +394,37 @@ function buildInsights(
     );
   if (lowCacheTarget !== undefined) {
     callouts.push(
-      `${lowCacheTarget.label} has only ${formatPercent(lowCacheTarget.hitRate)} cache hits across ${formatTokens(lowCacheTarget.inputTokens)} input tokens (${formatTokens(lowCacheTarget.uncachedInputTokens)} uncached); longer persistent sessions or fewer prefix resets would cut burn.`,
+      resolve(
+        msg`${{ model: lowCacheTarget.label }} has only ${{ hitRate: formatPercent(lowCacheTarget.hitRate) }} cache hits across ${{ inputTokens: formatTokens(lowCacheTarget.inputTokens) }} input tokens (${{ uncachedTokens: formatTokens(lowCacheTarget.uncachedInputTokens) }} uncached); longer persistent sessions or fewer prefix resets would cut burn.`,
+      ),
     );
   } else if (overallCacheHitRate !== null) {
-    const savingsSuffix =
+    const hasSavings =
       merged !== null &&
       merged.costQuality.cacheSavingsStatus !== "unavailable" &&
-      merged.costQuality.cacheSavingsUsd > 0
-        ? ` (~${formatUsd(merged.costQuality.cacheSavingsUsd)} saved)`
-        : "";
-    callouts.push(
-      overallCacheHitRate >= 0.75
-        ? `Strong prompt-cache reuse at ${formatPercent(overallCacheHitRate)} overall${savingsSuffix}; keep multi-turn threads warm to preserve this rate.`
-        : `Overall cache hit rate sits at ${formatPercent(overallCacheHitRate)}${savingsSuffix}; keeping context prefixes stable across turns can push more input into cache reads.`,
-    );
+      merged.costQuality.cacheSavingsUsd > 0;
+    const hitRate = formatPercent(overallCacheHitRate);
+    if (overallCacheHitRate >= 0.75) {
+      callouts.push(
+        hasSavings
+          ? resolve(
+              msg`Strong prompt-cache reuse at ${{ hitRate }} overall (~${{ savings: formatUsd(merged.costQuality.cacheSavingsUsd) }} saved); keep multi-turn threads warm to preserve this rate.`,
+            )
+          : resolve(
+              msg`Strong prompt-cache reuse at ${{ hitRate }} overall; keep multi-turn threads warm to preserve this rate.`,
+            ),
+      );
+    } else {
+      callouts.push(
+        hasSavings
+          ? resolve(
+              msg`Overall cache hit rate sits at ${{ hitRate }} (~${{ savings: formatUsd(merged.costQuality.cacheSavingsUsd) }} saved); keeping context prefixes stable across turns can push more input into cache reads.`,
+            )
+          : resolve(
+              msg`Overall cache hit rate sits at ${{ hitRate }}; keeping context prefixes stable across turns can push more input into cache reads.`,
+            ),
+      );
+    }
   }
 
   // 2. Top model cost/token concentration callout.
@@ -419,14 +438,43 @@ function buildInsights(
           : 0;
     const perMillion = costPerMillionTokens(topModel);
     const title = usageModelTitle(topModel);
+    const shareText = formatPercent(share);
+    const amount =
+      metric === "cost" && !isModelCostUnknown(topModel)
+        ? formatUsd(topModel.costUsd)
+        : formatTokens(topModel.totalTokens);
     if (share >= 0.35) {
-      const rateNote = perMillion !== null ? ` at ${formatUsd(perMillion)}/1M tokens` : "";
-      callouts.push(
-        `${title} accounts for ${formatPercent(share)} of ${metric === "cost" ? "spend" : "tokens"} (${metric === "cost" && !isModelCostUnknown(topModel) ? formatUsd(topModel.costUsd) : formatTokens(topModel.totalTokens)})${rateNote}; routing routine lookups to a cheaper model would move the needle most.`,
-      );
+      if (metric === "cost") {
+        callouts.push(
+          perMillion !== null
+            ? resolve(
+                msg`${{ model: title }} accounts for ${{ share: shareText }} of spend (${{ amount }}) at ${{ rate: formatUsd(perMillion) }}/1M tokens; routing routine lookups to a cheaper model would move the needle most.`,
+              )
+            : resolve(
+                msg`${{ model: title }} accounts for ${{ share: shareText }} of spend (${{ amount }}); routing routine lookups to a cheaper model would move the needle most.`,
+              ),
+        );
+      } else {
+        callouts.push(
+          perMillion !== null
+            ? resolve(
+                msg`${{ model: title }} accounts for ${{ share: shareText }} of tokens (${{ amount }}) at ${{ rate: formatUsd(perMillion) }}/1M tokens; routing routine lookups to a cheaper model would move the needle most.`,
+              )
+            : resolve(
+                msg`${{ model: title }} accounts for ${{ share: shareText }} of tokens (${{ amount }}); routing routine lookups to a cheaper model would move the needle most.`,
+              ),
+        );
+      }
     } else if (perMillion !== null) {
+      const rate = formatUsd(perMillion);
       callouts.push(
-        `Usage is well-diversified across ${models.length} models; lead model ${title} represents ${formatPercent(share)} of ${metric === "cost" ? "spend" : "tokens"} (${formatUsd(perMillion)}/1M tokens).`,
+        metric === "cost"
+          ? resolve(
+              msg`Usage is well-diversified across ${{ count: models.length }} models; lead model ${{ model: title }} represents ${{ share: shareText }} of spend (${{ rate }}/1M tokens).`,
+            )
+          : resolve(
+              msg`Usage is well-diversified across ${{ count: models.length }} models; lead model ${{ model: title }} represents ${{ share: shareText }} of tokens (${{ rate }}/1M tokens).`,
+            ),
       );
     }
   }
@@ -445,7 +493,9 @@ function buildInsights(
       const ratio = heaviest.avgCostPerSession / lightest.avgCostPerSession;
       if (ratio >= 1.5) {
         callouts.push(
-          `${heaviest.label} averages ${formatUsd(heaviest.avgCostPerSession)}/session (${formatTokens(heaviest.avgTokensPerSession ?? 0)} tok) vs. ${formatUsd(lightest.avgCostPerSession)}/session on ${lightest.label} (${ratio.toFixed(1)}x spend per session).`,
+          resolve(
+            msg`${{ heaviest: heaviest.label }} averages ${{ heaviestAvg: formatUsd(heaviest.avgCostPerSession) }}/session (${{ tokens: formatTokens(heaviest.avgTokensPerSession ?? 0) }} tok) vs. ${{ lightestAvg: formatUsd(lightest.avgCostPerSession) }}/session on ${{ lightest: lightest.label }} (${{ ratio: ratio.toFixed(1) }}x spend per session).`,
+          ),
         );
       }
     } else if (
@@ -456,7 +506,9 @@ function buildInsights(
       const ratio = heaviest.avgTokensPerSession / lightest.avgTokensPerSession;
       if (ratio >= 1.5) {
         callouts.push(
-          `${heaviest.label} burns ${formatTokens(heaviest.avgTokensPerSession)} tokens/session vs. ${formatTokens(lightest.avgTokensPerSession)} on ${lightest.label} (${ratio.toFixed(1)}x heavier per session).`,
+          resolve(
+            msg`${{ heaviest: heaviest.label }} burns ${{ heaviestAvg: formatTokens(heaviest.avgTokensPerSession) }} tokens/session vs. ${{ lightestAvg: formatTokens(lightest.avgTokensPerSession) }} on ${{ lightest: lightest.label }} (${{ ratio: ratio.toFixed(1) }}x heavier per session).`,
+          ),
         );
       }
     }
@@ -471,16 +523,22 @@ function buildInsights(
     if (lightHosts.length > 0 && (lightTokenShare >= 0.25 || lightSessionShare >= 0.3)) {
       const lightNames = lightHosts.map((host) => host.label).join(" + ");
       callouts.push(
-        `Light host load check: ${lightNames} carried ${formatPercent(lightTokenShare)} of tokens (${formatPercent(lightSessionShare)} of sessions); shift heavier agent runs onto DESK/YOGA/OMARCHY to keep Mac & SERVE lean.`,
+        resolve(
+          msg`Light host load check: ${{ hosts: lightNames }} carried ${{ tokenShare: formatPercent(lightTokenShare) }} of tokens (${{ sessionShare: formatPercent(lightSessionShare) }} of sessions); shift heavier agent runs onto worker hosts to keep light hosts lean.`,
+        ),
       );
     } else if (lightHosts.length > 0) {
       const lightNames = lightHosts.map((host) => host.label).join(" + ");
       callouts.push(
-        `Fleet balance looks healthy: ${lightNames} stayed light at ${formatPercent(lightTokenShare)} of tokens while ${leadHost.label} led workload share at ${formatPercent(leadHost.tokenShare)}.`,
+        resolve(
+          msg`Fleet balance looks healthy: ${{ hosts: lightNames }} stayed light at ${{ tokenShare: formatPercent(lightTokenShare) }} of tokens while ${{ leadHost: leadHost.label }} led workload share at ${{ leadShare: formatPercent(leadHost.tokenShare) }}.`,
+        ),
       );
     } else {
       callouts.push(
-        `${leadHost.label} carried ${formatPercent(leadHost.tokenShare)} of fleet tokens (${formatCount(leadHost.sessions)} sessions) across ${hostRows.length} active hosts.`,
+        resolve(
+          msg`${{ leadHost: leadHost.label }} carried ${{ tokenShare: formatPercent(leadHost.tokenShare) }} of fleet tokens (${{ sessions: formatCount(leadHost.sessions) }} sessions) across ${{ hostCount: hostRows.length }} active hosts.`,
+        ),
       );
     }
   }
@@ -511,35 +569,45 @@ export function UsageEfficiencySection({
   readonly metric: Metric;
   readonly loadingProviders: ReadonlySet<UsageProviderKind>;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [expanded, setExpanded] = useState(true);
   // Already mounted by UsagePage; keeps host labels in sync without creating any queries.
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const activeStatuses =
     presentations.size >= 0 && loadingProviders.size >= 0 ? readActiveWindowEnvironments() : null;
-  const insights = buildInsights(models, metric, activeStatuses);
+  const insights = buildInsights(models, metric, activeStatuses, m);
 
   if (!insights.hasData) return null;
 
   const summaryBits: string[] = [];
   if (insights.overallCacheHitRate !== null) {
-    summaryBits.push(`${formatPercent(insights.overallCacheHitRate)} cache hit`);
+    summaryBits.push(gt`${{ rate: formatPercent(insights.overallCacheHitRate) }} cache hit`);
   }
   if (
     insights.cacheSavingsUsd !== null &&
     insights.cacheSavingsStatus !== null &&
     insights.cacheSavingsStatus !== "unavailable"
   ) {
-    summaryBits.push(`${formatUsd(insights.cacheSavingsUsd)} saved`);
+    summaryBits.push(gt`${{ amount: formatUsd(insights.cacheSavingsUsd) }} saved`);
   }
   if (insights.hostRows.length > 0) {
     summaryBits.push(
-      `${insights.hostRows.length} ${insights.hostRows.length === 1 ? "host" : "hosts"}`,
+      m(
+        msg`${plural(
+          { count: insights.hostRows.length },
+          {
+            one: part`${{ count: insights.hostRows.length }} host`,
+            other: part`${{ count: insights.hostRows.length }} hosts`,
+          },
+        )}`,
+      ),
     );
   }
 
   return (
     <section
-      aria-label="Workflow & Efficiency Insights"
+      aria-label={gt`Workflow & Efficiency Insights`}
       className="mt-6 rounded-lg border border-border bg-card/40"
     >
       <button
@@ -551,7 +619,7 @@ export function UsageEfficiencySection({
         <span className="flex min-w-0 items-center gap-2">
           <GaugeIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <span className="text-sm font-medium text-foreground">
-            Workflow &amp; Efficiency Insights
+            <T>Workflow &amp; Efficiency Insights</T>
           </span>
           {summaryBits.length > 0 ? (
             <span className="hidden truncate text-xs text-muted-foreground tabular-nums sm:inline">
@@ -573,7 +641,9 @@ export function UsageEfficiencySection({
           {/* 1. Actionable Optimization Callouts */}
           {insights.callouts.length > 0 ? (
             <div className="flex flex-col gap-2">
-              <h3 className="text-xs font-medium text-muted-foreground">Optimization Callouts</h3>
+              <h3 className="text-xs font-medium text-muted-foreground">
+                <T>Optimization Callouts</T>
+              </h3>
               <ul className="flex flex-col gap-1.5 text-xs leading-relaxed text-foreground/90">
                 {insights.callouts.map((callout) => (
                   <li key={callout} className="flex items-start gap-2">
@@ -591,11 +661,11 @@ export function UsageEfficiencySection({
           {/* 2. Cache Efficiency Scorecard */}
           <div className="flex flex-col gap-3 border-t border-border/50 pt-4">
             <h3 className="text-xs font-medium text-muted-foreground">
-              Cache Efficiency Scorecard
+              <T>Cache Efficiency Scorecard</T>
             </h3>
             <dl className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
               <ScorecardStat
-                label="Overall Cache Hit"
+                label={gt`Overall Cache Hit`}
                 value={
                   insights.overallCacheHitRate === null
                     ? "-"
@@ -603,7 +673,7 @@ export function UsageEfficiencySection({
                 }
               />
               <ScorecardStat
-                label="Est. Cache Savings"
+                label={gt`Est. Cache Savings`}
                 value={
                   insights.cacheSavingsUsd === null ||
                   insights.cacheSavingsStatus === null ||
@@ -615,20 +685,23 @@ export function UsageEfficiencySection({
                 }
               />
               <ScorecardStat
-                label="Cached Input"
+                label={gt`Cached Input`}
                 value={formatTokens(insights.cachedInputTokens)}
               />
               <ScorecardStat
-                label="Uncached + Writes"
+                label={gt`Uncached + Writes`}
                 value={formatTokens(insights.uncachedInputTokens)}
               />
             </dl>
 
             {insights.topCachedModels.length > 0 ? (
               <div className="grid gap-4 md:grid-cols-2">
-                <CacheModelList title="Highest Cache Hit" entries={insights.topCachedModels} />
+                <CacheModelList title={gt`Highest Cache Hit`} entries={insights.topCachedModels} />
                 {insights.bottomCachedModels.length > 0 ? (
-                  <CacheModelList title="Lowest Cache Hit" entries={insights.bottomCachedModels} />
+                  <CacheModelList
+                    title={gt`Lowest Cache Hit`}
+                    entries={insights.bottomCachedModels}
+                  />
                 ) : null}
               </div>
             ) : null}
@@ -639,23 +712,37 @@ export function UsageEfficiencySection({
             <div className="flex flex-col gap-2 border-t border-border/50 pt-4">
               <div className="flex items-baseline justify-between gap-2">
                 <h3 className="text-xs font-medium text-muted-foreground">
-                  Session Leverage by Harness
+                  <T>Session Leverage by Harness</T>
                 </h3>
                 <span className="text-2xs text-muted-foreground">
-                  Sorted by avg {metric === "cost" ? "cost" : "tokens"} / session
+                  {metric === "cost" ? (
+                    <T>Sorted by avg cost / session</T>
+                  ) : (
+                    <T>Sorted by avg tokens / session</T>
+                  )}
                 </span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-border text-right text-2xs text-muted-foreground">
-                      <th className="py-1.5 pr-3 text-left font-normal">Harness</th>
-                      <th className="py-1.5 pl-4 font-normal">Sessions</th>
-                      <th className="py-1.5 pl-4 font-normal">Avg Cost / Sess</th>
-                      <th className="py-1.5 pl-4 font-normal">Avg Tokens / Sess</th>
-                      <th className="hidden py-1.5 pl-4 font-normal sm:table-cell">Cache Hit</th>
+                      <th className="py-1.5 pr-3 text-left font-normal">
+                        <T>Harness</T>
+                      </th>
                       <th className="py-1.5 pl-4 font-normal">
-                        {metric === "cost" ? "Total Cost" : "Total Tokens"}
+                        <T>Sessions</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        <T>Avg Cost / Sess</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        <T>Avg Tokens / Sess</T>
+                      </th>
+                      <th className="hidden py-1.5 pl-4 font-normal sm:table-cell">
+                        <T>Cache Hit</T>
+                      </th>
+                      <th className="py-1.5 pl-4 font-normal">
+                        {metric === "cost" ? <T>Total Cost</T> : <T>Total Tokens</T>}
                       </th>
                     </tr>
                   </thead>
@@ -714,12 +801,16 @@ export function UsageEfficiencySection({
           {insights.hostRows.length > 0 ? (
             <div className="flex flex-col gap-2.5 border-t border-border/50 pt-4">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="text-xs font-medium text-muted-foreground">Fleet Workload Split</h3>
+                <h3 className="text-xs font-medium text-muted-foreground">
+                  <T>Fleet Workload Split</T>
+                </h3>
                 {insights.hostDataFiltered ? (
-                  <span className="text-2xs text-muted-foreground">All connected hosts</span>
+                  <span className="text-2xs text-muted-foreground">
+                    <T>All connected hosts</T>
+                  </span>
                 ) : (
                   <span className="text-2xs text-muted-foreground">
-                    Share of sessions &amp; tokens by host
+                    <T>Share of sessions &amp; tokens by host</T>
                   </span>
                 )}
               </div>
@@ -734,21 +825,26 @@ export function UsageEfficiencySection({
                           <span>{host.label}</span>
                           {host.role === "light" ? (
                             <span className="rounded bg-muted px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
-                              light host
+                              <T>light host</T>
                             </span>
                           ) : host.role === "worker" ? (
                             <span className="rounded bg-muted px-1.5 py-0.5 text-2xs font-normal text-muted-foreground">
-                              worker
+                              <T>worker</T>
                             </span>
                           ) : null}
                         </span>
                         <span className="text-muted-foreground">
-                          <span className="text-foreground">{formatPercent(host.tokenShare)}</span>{" "}
-                          tokens ({formatTokens(host.totalTokens)}) ·{" "}
-                          <span className="text-foreground">
-                            {formatPercent(host.sessionShare)}
-                          </span>{" "}
-                          sessions ({formatCount(host.sessions)}) · {formatUsd(host.costUsd)}
+                          <T>
+                            <span className="text-foreground">
+                              <Var>{formatPercent(host.tokenShare)}</Var>
+                            </span>{" "}
+                            tokens (<Var>{formatTokens(host.totalTokens)}</Var>) ·{" "}
+                            <span className="text-foreground">
+                              <Var>{formatPercent(host.sessionShare)}</Var>
+                            </span>{" "}
+                            sessions (<Var>{formatCount(host.sessions)}</Var>) ·{" "}
+                            <Var>{formatUsd(host.costUsd)}</Var>
+                          </T>
                         </span>
                       </div>
                       <div
@@ -814,7 +910,11 @@ function CacheModelList({
               </span>
               <span className="shrink-0 text-muted-foreground">
                 <span className="font-medium text-foreground">{formatPercent(entry.hitRate)}</span>{" "}
-                <span className="text-2xs">({formatTokens(entry.inputTokens)} in)</span>
+                <span className="text-2xs">
+                  <T>
+                    (<Var>{formatTokens(entry.inputTokens)}</Var> in)
+                  </T>
+                </span>
               </span>
             </li>
           );

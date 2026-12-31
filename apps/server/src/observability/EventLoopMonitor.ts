@@ -18,6 +18,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
+import { stallProcessCpuFallback } from "./forkEventLoopMonitorHooks.ts"; // Fork add-on(serve-efficiency)
 import * as Metrics from "./Metrics.ts";
 
 // Lag is measured against this timer, so a stall can be undercounted by up to LAG_TIMER_MS.
@@ -183,13 +184,10 @@ const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, rssBytes, loadAverage, cpuCount, elapsedMs } = readings; // Fork add-on(serve-efficiency)
+        const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
-          // Fork add-on(serve-efficiency): without a load average (Windows), the sample's own
-          // process CPU time is the only measured figure to show; the stall lies inside that sample's interval.
-          const intervalMs = Math.round(elapsedMs); // Fork add-on(serve-efficiency)
           yield* Ref.set(latestNoticeableStall, {
             detectedAtMs: DateTime.toEpochMillis(now),
             stall: {
@@ -199,17 +197,7 @@ const layerWith = (
                 ? {}
                 : { loadAverage: Math.round(loadAverage * 10) / 10 }),
               cpuCount,
-              /* Fork add-on(serve-efficiency) */ ...(loadAverage === undefined && intervalMs > 0
-                ? /* Fork add-on(serve-efficiency) */ {
-                    processCpu: /* Fork add-on(serve-efficiency) */ {
-                      cpuMs: /* Fork add-on(serve-efficiency) */ Math.max(
-                        0, // Fork add-on(serve-efficiency)
-                        Math.round((usage.userCPUTime + usage.systemCPUTime) / 1000), // Fork add-on(serve-efficiency)
-                      ), // Fork add-on(serve-efficiency)
-                      intervalMs, // Fork add-on(serve-efficiency)
-                    }, // Fork add-on(serve-efficiency)
-                  } // Fork add-on(serve-efficiency)
-                : {}), // Fork add-on(serve-efficiency)
+              ...stallProcessCpuFallback(readings), // Fork add-on(serve-efficiency)
             },
           });
         }

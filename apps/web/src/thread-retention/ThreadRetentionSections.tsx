@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Settings → Archive additions: per-machine disk usage, retention settings,
  * and settled threads with subagent-inclusive sizes. Fork add-on: thread retention.
@@ -25,6 +24,7 @@ import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { useSettingsScope } from "../components/settings/SettingsScopeContext";
@@ -47,6 +47,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { WorkspacePageContainer } from "../components/WorkspacePageContainer";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { useThreadActions } from "../hooks/useThreadActions";
+import type { MessageResolver } from "../i18n/messages";
 import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
 import { formatBytes } from "../lib/formatBytes";
 import { useEnvironments } from "../state/environments";
@@ -107,25 +108,47 @@ function useEnvironmentLabel() {
   };
 }
 
-function reportFailure(title: string, result: AtomCommandResult<unknown, unknown>) {
+function reportFailure(
+  title: string,
+  result: AtomCommandResult<unknown, unknown>,
+  resolve: MessageResolver,
+) {
   if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
   toastManager.add(
     stackedThreadToast({
       type: "error",
       title,
-      description: error instanceof Error ? error.message : "An error occurred.",
+      description: error instanceof Error ? error.message : resolve(msg("An error occurred.")),
     }),
   );
 }
 
-const countLabel = (count: number) => (count === 1 ? "1 thread" : `${count} threads`);
+const countLabel = (count: number, resolve: MessageResolver) =>
+  resolve(
+    msg`${plural(
+      { count },
+      {
+        one: part`${{ count }} thread`,
+        other: part`${{ count }} threads`,
+      },
+    )}`,
+  );
 
-const sizeLabel = (thread: ThreadRetentionStorageThread) => {
+const sizeLabel = (thread: ThreadRetentionStorageThread, resolve: MessageResolver) => {
   const subagents = thread.subagentCount ?? 0;
   const size = formatBytes(thread.bytes);
   if (subagents === 0) return size;
-  return `${size} · ${subagents === 1 ? "1 subagent" : `${subagents} subagents`}`;
+  const subagentCount = resolve(
+    msg`${plural(
+      { count: subagents },
+      {
+        one: part`${{ count: subagents }} subagent`,
+        other: part`${{ count: subagents }} subagents`,
+      },
+    )}`,
+  );
+  return resolve(msg`${{ size }} · ${{ subagentCount }}`);
 };
 
 const totalBytes = (storage: ThreadRetentionStorageResult) =>
@@ -156,16 +179,17 @@ function ThreadStorageSection({ environmentIds }: { environmentIds: readonly Env
 }
 
 function AllMachinesStorageRow({ environmentIds }: { environmentIds: readonly EnvironmentId[] }) {
+  const gt = useGT();
   const results = useScopeStorage(environmentIds);
   const loaded = results.flatMap((result) => (result.storage ? [result.storage] : []));
   const pending = loaded.length < results.length;
   return (
     <SettingsRow
-      title="All machines"
+      title={gt`All machines`}
       description={
         pending
-          ? `Measured ${loaded.length} of ${results.length} machines so far.`
-          : "T3 Code's database and attachments on every machine in this scope."
+          ? gt`Measured ${{ loaded: loaded.length }} of ${{ total: results.length }} machines so far.`
+          : gt`${{ product: "T3 Code" }}'s database and attachments on every machine in this scope.`
       }
       control={
         <span className="font-medium text-sm tabular-nums">
@@ -177,6 +201,8 @@ function AllMachinesStorageRow({ environmentIds }: { environmentIds: readonly En
 }
 
 function MachineStorageRow({ environmentId }: { environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
   const label = useEnvironmentLabel();
   const query = useEnvironmentQuery(storageQueryFor(environmentId));
   const storage = query.data;
@@ -184,15 +210,17 @@ function MachineStorageRow({ environmentId }: { environmentId: EnvironmentId }) 
   const archived = storage?.threads.filter((thread) => thread.state === "archived") ?? [];
   const description =
     storage === null
-      ? (query.error ?? "Measuring…")
+      ? (query.error ?? gt`Measuring…`)
       : [
-          `Database ${formatBytes(storage.databaseBytes)}`,
-          `attachments ${formatBytes(storage.attachmentsBytes)}`,
-          `settled ${formatBytes(storage.settledBytes)} (${countLabel(settled.length)})`,
-          `archived ${formatBytes(storage.archivedBytes)} (${countLabel(archived.length)})`,
-          `other threads ${formatBytes(storage.otherThreadsBytes)}`,
+          gt`Database ${{ size: formatBytes(storage.databaseBytes) }}`,
+          gt`attachments ${{ size: formatBytes(storage.attachmentsBytes) }}`,
+          gt`settled ${{ size: formatBytes(storage.settledBytes) }} (${{ count: countLabel(settled.length, m) }})`,
+          gt`archived ${{ size: formatBytes(storage.archivedBytes) }} (${{ count: countLabel(archived.length, m) }})`,
+          gt`other threads ${{ size: formatBytes(storage.otherThreadsBytes) }}`,
           ...(storage.deletedPendingPurgeBytes > 0
-            ? [`deleted, waiting to be purged ${formatBytes(storage.deletedPendingPurgeBytes)}`]
+            ? [
+                gt`deleted, waiting to be purged ${{ size: formatBytes(storage.deletedPendingPurgeBytes) }}`,
+              ]
             : []),
         ].join(" · ");
   return (
@@ -207,7 +235,7 @@ function MachineStorageRow({ environmentId }: { environmentId: EnvironmentId }) 
             </span>
           ) : null}
           <Button size="sm" variant="outline" disabled={query.isPending} onClick={query.refresh}>
-            Refresh
+            <T>Refresh</T>
           </Button>
         </div>
       }
@@ -266,6 +294,7 @@ function RetentionRows(
     description: string;
     daysTitle: string;
     daysDescription: string;
+    resetAriaLabel: string;
   } & (
     | {
         searchId: "thread-retention-archive-settled" | "thread-retention-delete-archived";
@@ -277,7 +306,7 @@ function RetentionRows(
       }
   ),
 ) {
-  const { settingKey, description, daysTitle, daysDescription } = props;
+  const { settingKey, description, daysTitle, daysDescription, resetAriaLabel } = props;
   const searchableSetting = useSearchableSetting();
   const days = useScopedSettings((settings) => settings[settingKey]);
   const updateSettings = useUpdateScopedSettings();
@@ -297,7 +326,7 @@ function RetentionRows(
         resetAction={
           days !== DEFAULT_UNIFIED_SETTINGS[settingKey] ? (
             <SettingResetButton
-              ariaLabel={`Reset ${title.toLowerCase()} to default`}
+              ariaLabel={resetAriaLabel}
               onClick={() => updateSettings({ [settingKey]: DEFAULT_UNIFIED_SETTINGS[settingKey] })}
             />
           ) : null
@@ -333,37 +362,43 @@ function RetentionRows(
 }
 
 function ThreadRetentionSettingsSection() {
+  const gt = useGT();
   const { scope } = useSettingsScope();
   if (scope.kind !== "all" && scope.kind !== "environment") return null;
   return (
-    <SettingsSection title="Retention">
+    <SettingsSection title={gt`Retention`}>
       <RetentionRows
         settingKey="threadRetentionArchiveSettledAfterDays"
         searchId="thread-retention-archive-settled"
-        description="Settled threads untouched for this long move to the archive, with their subagent threads. Pinned threads and threads with running or scheduled work stay."
-        daysTitle="Days settled before archiving"
-        daysDescription="Counted from when the thread settled. Any new activity un-settles it."
+        description={gt`Settled threads untouched for this long move to the archive, with their subagent threads. Pinned threads and threads with running or scheduled work stay.`}
+        daysTitle={gt`Days settled before archiving`}
+        daysDescription={gt`Counted from when the thread settled. Any new activity un-settles it.`}
+        resetAriaLabel={gt`Reset archive settled threads to default`}
       />
       <RetentionRows
         settingKey="threadRetentionDeleteArchivedAfterDays"
         searchId="thread-retention-delete-archived"
-        description="Archived threads older than this are deleted with their subagent threads, and their history is purged from disk a day later."
-        daysTitle="Days archived before deleting"
-        daysDescription="Unarchive a thread to keep it."
+        description={gt`Archived threads older than this are deleted with their subagent threads, and their history is purged from disk a day later.`}
+        daysTitle={gt`Days archived before deleting`}
+        daysDescription={gt`Unarchive a thread to keep it.`}
+        resetAriaLabel={gt`Reset delete archived threads to default`}
       />
       <RetentionRows
         settingKey="workerToolOutputRetentionDays"
         id="thread-retention-worker-tool-output"
-        title="Cold-archive worker tool output"
-        description="Opt-in. Moves raw command and tool output on finished idle worker threads into lossless zstd files (~90% smaller, still readable on demand in T3 & analytics). All reports, messages, and usage stay intact; pinned, scheduled, or active families are skipped."
-        daysTitle="Cold-archive worker tool output after (days)"
-        daysDescription="Raw command and tool output older than this many days is moved into lossless zstd files (~90% smaller, still readable on demand in T3 & analytics). Turn off to keep raw outputs in the database."
+        title={gt`Cold-archive worker tool output`}
+        description={gt`Opt-in. Moves raw command and tool output on finished idle worker threads into lossless ${{ format: "zstd" }} files (~90% smaller, still readable on demand in ${{ product: "T3" }} & analytics). All reports, messages, and usage stay intact; pinned, scheduled, or active families are skipped.`}
+        daysTitle={gt`Cold-archive worker tool output after (days)`}
+        daysDescription={gt`Raw command and tool output older than this many days is moved into lossless ${{ format: "zstd" }} files (~90% smaller, still readable on demand in ${{ product: "T3" }} & analytics). Turn off to keep raw outputs in the database.`}
+        resetAriaLabel={gt`Reset cold-archive worker tool output to default`}
       />
     </SettingsSection>
   );
 }
 
 function SettledThreadsSection({ environmentIds }: { environmentIds: readonly EnvironmentId[] }) {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const { scope, groups } = useSettingsScope();
   const label = useEnvironmentLabel();
@@ -402,8 +437,8 @@ function SettledThreadsSection({ environmentIds }: { environmentIds: readonly En
     <SettingsSection {...searchableSetting("settled-threads")}>
       {threads.length === 0 ? (
         <SettingsRow
-          title={loading ? "Loading settled threads" : "No settled threads"}
-          description="Threads you or auto-settle put on the sidebar's Settled shelf appear here."
+          title={loading ? gt`Loading settled threads` : gt`No settled threads`}
+          description={gt`Threads you or auto-settle put on the sidebar's Settled shelf appear here.`}
         />
       ) : (
         threads
@@ -416,7 +451,10 @@ function SettledThreadsSection({ environmentIds }: { environmentIds: readonly En
               context={[
                 ...(showMachine ? [label(environmentId)] : []),
                 ...(selectedProjects === null
-                  ? [projectNames.get(`${environmentId}:${thread.projectId}`) ?? "Unknown project"]
+                  ? [
+                      projectNames.get(`${environmentId}:${thread.projectId}`) ??
+                        gt`Unknown project`,
+                    ]
                   : []),
               ].join(" · ")}
             />
@@ -424,14 +462,22 @@ function SettledThreadsSection({ environmentIds }: { environmentIds: readonly En
       )}
       {threads.length > limit ? (
         <SettingsRow
-          title={`${threads.length - limit} more settled threads`}
+          title={m(
+            msg`${plural(
+              { count: threads.length - limit },
+              {
+                one: part`${{ count: threads.length - limit }} more settled thread`,
+                other: part`${{ count: threads.length - limit }} more settled threads`,
+              },
+            )}`,
+          )}
           control={
             <Button
               size="sm"
               variant="outline"
               onClick={() => setLimit((current) => current + SETTLED_PAGE_SIZE)}
             >
-              Show more
+              <T>Show more</T>
             </Button>
           }
         />
@@ -449,6 +495,8 @@ function SettledThreadRow({
   thread: ThreadRetentionStorageThread;
   context: string;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const refreshStorage = useAtomRefresh(storageQueryFor(environmentId));
   const [busy, setBusy] = useState(false);
   const { unsettleThread, confirmAndDeleteThread } = useThreadActions();
@@ -460,7 +508,7 @@ function SettledThreadRow({
     setBusy(true);
     const result = await action();
     setBusy(false);
-    reportFailure(title, result);
+    reportFailure(title, result, m);
     if (result._tag === "Success") refreshStorage();
   };
   return (
@@ -468,9 +516,23 @@ function SettledThreadRow({
       title={thread.title}
       description={
         <span className="block truncate">
-          {context ? `${context} · ` : null}
-          Settled <RelativeTime timestamp={thread.settledAt ?? thread.updatedAt} />
-          {` · ${sizeLabel(thread)}`}
+          {context ? (
+            <T>
+              <Var>{context}</Var> · Settled{" "}
+              <Var>
+                <RelativeTime timestamp={thread.settledAt ?? thread.updatedAt} />
+              </Var>{" "}
+              · <Var>{sizeLabel(thread, m)}</Var>
+            </T>
+          ) : (
+            <T>
+              Settled{" "}
+              <Var>
+                <RelativeTime timestamp={thread.settledAt ?? thread.updatedAt} />
+              </Var>{" "}
+              · <Var>{sizeLabel(thread, m)}</Var>
+            </T>
+          )}
         </span>
       }
       control={
@@ -479,16 +541,16 @@ function SettledThreadRow({
             size="sm"
             variant="outline"
             disabled={busy}
-            onClick={() => void run("Failed to unsettle thread", () => unsettleThread(threadRef))}
+            onClick={() => void run(gt`Failed to unsettle thread`, () => unsettleThread(threadRef))}
           >
-            Unsettle
+            <T>Unsettle</T>
           </Button>
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
             onClick={() =>
-              void run("Failed to archive thread", async () => {
+              void run(gt`Failed to archive thread`, async () => {
                 const result = await archive({
                   environmentId,
                   input: { threadId: thread.threadId },
@@ -498,17 +560,17 @@ function SettledThreadRow({
               })
             }
           >
-            Archive
+            <T>Archive</T>
           </Button>
           <Button
             size="sm"
             variant="outline"
             disabled={busy}
             onClick={() =>
-              void run("Failed to delete thread", () => confirmAndDeleteThread(threadRef))
+              void run(gt`Failed to delete thread`, () => confirmAndDeleteThread(threadRef))
             }
           >
-            Delete
+            <T>Delete</T>
           </Button>
         </div>
       }
@@ -550,7 +612,9 @@ export function hideArchivedSubagents<
 export function ArchivedThreadsHeading() {
   return (
     <div className="flex min-h-7 items-center px-3 sm:px-4">
-      <h2 className="text-base font-semibold text-foreground">Archived threads</h2>
+      <h2 className="text-base font-semibold text-foreground">
+        <T>Archived threads</T>
+      </h2>
     </div>
   );
 }
@@ -566,11 +630,12 @@ export function ThreadStorageBytes({
   environmentId: EnvironmentId;
   threadId: ThreadId;
 }) {
+  const m = useMessages();
   const { environments } = useEnvironments();
   const capable =
     environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
       ?.environment.capabilities.threadRetention === true;
   const storage = useEnvironmentQuery(capable ? storageQueryFor(environmentId) : null).data;
   const thread = storage ? storageThread(storage, threadId) : null;
-  return thread === null ? null : <>{` · ${sizeLabel(thread)}`}</>;
+  return thread === null ? null : <>{` · ${sizeLabel(thread, m)}`}</>;
 }

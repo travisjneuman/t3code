@@ -13,8 +13,7 @@ import {
 } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
-import * as CodexInsightsHooks from "./codexInsightsHooks.ts"; // Fork add-on(session-details)
-import type { CodexTokenUsage } from "./codexSessionInsights.ts"; // Fork add-on(session-details)
+import * as ForkCodexHooks from "./forkCodexAdapterHooks.ts"; // Fork add-on(agent-instructions,session-details)
 import {
   canSuggestPrompt,
   offerablePromptSuggestion,
@@ -217,10 +216,6 @@ import {
 } from "@t3tools/provider-core/server/adapterDriver";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
-/* Fork add-on(agent-instructions) */ import {
-  type ForkAgentScope, // Fork add-on(agent-instructions)
-  forkAgentBlocksNativeSubagents, // Fork add-on(agent-instructions)
-} from "@t3tools/provider-core/server/forkAgentInstructions"; // Fork add-on(agent-instructions)
 import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -1038,7 +1033,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
     readonly homeWidgetsAvailable?: boolean;
     readonly subscriptionSharing?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
-    readonly agentScope?: ForkAgentScope; // Fork add-on(agent-instructions)
     /** Set only for a model that offers Cyber Access; custom models never do. */
     readonly cyberAccess?: { readonly defaultProgram: string | undefined } | undefined;
     /** The user's `model_reasoning_summary` from the Codex config, when set. */
@@ -1077,7 +1071,6 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
               model: input.modelSelection.model,
               reasoningEffort: effort ?? undefined,
               agentFeedback: input.agentFeedback ?? "off",
-              agentScope: input.agentScope, // Fork add-on(agent-instructions)
             },
             {
               browser: input.browserToolsAvailable ?? true,
@@ -2038,12 +2031,7 @@ function codexThreadRuntimeParams(input: {
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
           ? CODEX_LATE_BACKGROUND_COMPACTION_CONFIG
           : CODEX_BACKGROUND_COMPACTION_CONFIG),
-      /* Fork add-on(agent-instructions) */ ...(forkAgentBlocksNativeSubagents({
-        threadId: mcpSession?.threadId, // Fork add-on(agent-instructions)
-        provider: CODEX_PROVIDER, // Fork add-on(agent-instructions)
-      }) // Fork add-on(agent-instructions)
-        ? { "features.multi_agent": false, "features.multi_agent_v2": false } // Fork add-on(agent-instructions)
-        : {}), // Fork add-on(agent-instructions)
+      ...ForkCodexHooks.nativeSubagentConfig(mcpSession?.threadId, CODEX_PROVIDER), // Fork add-on(agent-instructions)
       ...(input.reasoningEffort === undefined
         ? {}
         : { model_reasoning_effort: input.reasoningEffort }),
@@ -3015,7 +3003,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // By server name: the shared app-server signs a server in for every thread at once.
         const mcpSignIns = new Map<string, CodexMcpSignIn>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
-        const insightsTokenUsage = new Map<string, CodexTokenUsage>(); // Fork add-on(session-details)
         const usageStateForThread = (nativeThreadId: string) => {
           let state = turnTokenUsageByThread.get(nativeThreadId);
           if (!state) {
@@ -6602,7 +6589,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
-            insightsTokenUsage.set(payload.threadId, payload.tokenUsage); // Fork add-on(session-details)
+            ForkCodexHooks.recordTokenUsage(
+              turnTokenUsageByThread,
+              payload.threadId,
+              payload.tokenUsage,
+            ); // Fork add-on(session-details)
             accumulateCodexTurnTokenUsage(
               usageStateForThread(payload.threadId),
               payload.turnId,
@@ -9727,9 +9718,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ),
               subscriptionSharing: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
-              agentScope: { thread: turnInput.appThread, provider: CODEX_PROVIDER }, // Fork add-on(agent-instructions)
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
-            });
+            }).pipe(
+              Effect.map(
+                ForkCodexHooks.withTurnStartAgentContext(
+                  mcpSession !== undefined,
+                  turnInput.appThread,
+                  CODEX_PROVIDER,
+                ),
+              ),
+            ); // Fork add-on(agent-instructions)
             const pendingTurn = { turnInput, hasPrompt: codexInput.length > 0, startSent: false };
             yield* Ref.update(pendingRootTurns, (current) => {
               const updated = new Map(current);
@@ -10264,15 +10262,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             Effect.mapError(mcpAppsError("Codex MCP resource read failed.")),
           ),
         };
-        /* Fork add-on(session-details) */ const sessionInsights =
-          CodexInsightsHooks.makeSessionInsights({
-            client, // Fork add-on(session-details)
-            ensureInitialized, // Fork add-on(session-details)
-            getNativeThreadId, // Fork add-on(session-details)
-            cwd: input.runtimePolicy.cwd, // Fork add-on(session-details)
-            tokenUsage: insightsTokenUsage, // Fork add-on(session-details)
-            mcpServersError: mcpAppsError("Failed to list Codex MCP servers."), // Fork add-on(session-details)
-          }); // Fork add-on(session-details)
 
         // turn/steer carries no settings, and the turns Codex starts on its own reuse the thread's.
         const applyServiceTier = Effect.fn("CodexAdapter.applyServiceTier")(function* (
@@ -11574,7 +11563,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             ),
           ),
           mcpApps,
-          sessionInsights, // Fork add-on(session-details)
+          sessionInsights: ForkCodexHooks.makeSessionInsights(
+            client,
+            ensureInitialized,
+            getNativeThreadId,
+            input.runtimePolicy.cwd,
+            turnTokenUsageByThread,
+            mcpAppsError("Failed to list Codex MCP servers."),
+          ), // Fork add-on(session-details)
           mcpSignIn: {
             // Codex reconnects every loaded thread's servers from their config, the thread-level
             // gateway entries included.

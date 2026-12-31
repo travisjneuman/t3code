@@ -3,12 +3,22 @@
  * forge lookup gating (serve-efficiency), extracted from McpHttpServer.ts.
  */
 import * as Effect from "effect/Effect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as HermesMcpBridge from "../hermes/HermesMcpBridge.ts";
+import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
+
+class HermesBridgeRefusalError {
+  readonly _tag = "HermesBridgeRefusalError" as const;
+  readonly response: HttpServerResponse.HttpServerResponse;
+  constructor(response: HttpServerResponse.HttpServerResponse) {
+    this.response = response;
+  }
+}
 
 const messageNeedsForgeLookup = (message: unknown): boolean => {
   if (!Predicate.isReadonlyObject(message)) return false;
@@ -29,29 +39,61 @@ export const requestNeedsForgeLookup = Effect.fnUntraced(function* (
   const headerMethod = request.headers["mcp-method"]?.trim();
   if (headerMethod !== undefined && headerMethod.length > 0) {
     if (headerMethod === "tools/list" || headerMethod === "initialize") return true;
-    if (headerMethod !== "tools/call") return false;
-    const headerName = request.headers["mcp-name"]?.trim();
-    if (headerName !== undefined && headerName.length > 0) {
-      return headerName === McpToolExposure.TOOL_SEARCH;
+    if (headerMethod === "tools/call") {
+      const headerName = request.headers["mcp-name"]?.trim();
+      if (headerName !== undefined && headerName.length > 0) {
+        return headerName === McpToolExposure.TOOL_SEARCH;
+      }
+    } else {
+      return false;
     }
   }
   const body = yield* Effect.orElseSucceed(request.json, () => undefined);
   return Array.isArray(body) ? body.some(messageNeedsForgeLookup) : messageNeedsForgeLookup(body);
 });
 
-/** Resolves a Hermes instance bridge key as its running thread, or refuses unbound calls. */
-export const makeHermesBridgeResolver = Effect.gen(function* () {
+/** Wraps `McpSessionRegistry.resolve` to also authenticate Hermes bridge keys and surface refusals. */
+export const withHermesRegistry = Effect.fnUntraced(function* <
+  TRegistry extends {
+    readonly resolve: (
+      token: string,
+    ) => Effect.Effect<McpInvocationContext.McpInvocationScope | undefined>;
+  },
+>(registry: TRegistry) {
   const hermesBridge = yield* Effect.serviceOption(HermesMcpBridge.HermesMcpBridge);
-  return Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest, token: string) {
-    if (Option.isNone(hermesBridge) || token.length === 0 || token.includes(".")) {
-      return undefined;
-    }
-    const bridged = yield* hermesBridge.value.resolve(token);
-    if (bridged === undefined) return undefined;
-    if (bridged.refusal !== undefined) {
-      const refused = yield* HermesMcpBridge.refuseUnboundRequest(request, bridged.refusal);
-      if (refused !== undefined) return refused;
-    }
-    return bridged.scope;
-  });
+  return {
+    ...registry,
+    resolve: Effect.fnUntraced(function* (token: string) {
+      const existing = yield* registry.resolve(token);
+      if (existing !== undefined) return existing;
+      if (Option.isNone(hermesBridge) || token.length === 0 || token.includes(".")) {
+        return undefined;
+      }
+      const bridged = yield* hermesBridge.value.resolve(token);
+      if (bridged === undefined) return undefined;
+      if (bridged.refusal !== undefined) {
+        const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
+        if (Option.isSome(request)) {
+          const refused = yield* HermesMcpBridge.refuseUnboundRequest(
+            request.value,
+            bridged.refusal,
+          );
+          if (refused !== undefined) {
+            return yield* Effect.fail(new HermesBridgeRefusalError(refused));
+          }
+        }
+      }
+      return bridged.scope;
+    }),
+  };
 });
+
+/** Pipeable for `authenticateRequest` that turns Hermes bridge refusals into their HTTP response inside the span. */
+export const catchHermesRefusal = <A, R>(
+  effect: Effect.Effect<A, HermesBridgeRefusalError, R>,
+): Effect.Effect<A | HttpServerResponse.HttpServerResponse, never, R> =>
+  effect.pipe(
+    Effect.catchTags({
+      HermesBridgeRefusalError: (error) => Effect.succeed(error.response),
+    }),
+  );

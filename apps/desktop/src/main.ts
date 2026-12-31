@@ -29,7 +29,6 @@ import * as ElectronMenu from "./electron/ElectronMenu.ts";
 import * as ElectronNotification from "./electron/ElectronNotification.ts";
 import * as ElectronPowerMonitor from "./electron/ElectronPowerMonitor.ts";
 import * as ElectronProtocol from "./electron/ElectronProtocol.ts";
-// Fork add-on(keychain-free-secrets): ElectronSafeStorage is provided by ./fork/fileSafeStorage.ts.
 import * as ElectronShell from "./electron/ElectronShell.ts";
 import * as ElectronTheme from "./electron/ElectronTheme.ts";
 import * as ElectronUpdater from "./electron/ElectronUpdater.ts";
@@ -75,8 +74,7 @@ import * as DesktopLowPowerMode from "./telemetry/DesktopLowPowerMode.ts";
 import * as DesktopTelemetryPublisher from "./telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRendererHistory from "./telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
-import * as ForkLayers from "./fork/layers.ts"; // Fork add-on(core): its updates layer replaces DesktopUpdates.
-import * as ForkFileSafeStorage from "./fork/fileSafeStorage.ts"; // Fork add-on(keychain-free-secrets): replaces ElectronSafeStorage.
+import * as ForkLayers from "./fork/layers.ts"; // Fork add-on(core): replaces ElectronSafeStorage and DesktopUpdates.
 import * as BrowserImport from "./preview/BrowserImport/BrowserImport.ts";
 import * as LinuxBrowserSecret from "./preview/BrowserImport/LinuxBrowserSecret.ts";
 import * as AppleSpeech from "./speech/AppleSpeech.ts";
@@ -146,7 +144,7 @@ const layerElectron = Layer.mergeAll(
   ElectronNotification.layer,
   ElectronPowerMonitor.layer,
   ElectronProtocol.layer,
-  ForkFileSafeStorage.layer, // Fork add-on(keychain-free-secrets): replaces ElectronSafeStorage.layer.
+  ForkLayers.safeStorage, // Fork add-on(core): replaces ElectronSafeStorage.layer.
   ElectronShell.layer,
   ElectronTheme.layer,
   ElectronUpdater.layer,
@@ -271,7 +269,8 @@ const layerDesktopApplication = Layer.mergeAll(
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(layerDesktopTray),
   Layer.provideMerge(
-    ForkLayers.updates.pipe( // Fork add-on(core): replaces DesktopUpdates.layer.
+    ForkLayers.updates.pipe(
+      // Fork add-on(core): replaces DesktopUpdates.layer.
       Layer.provide(DesktopUpdatePolicy.layer),
       Layer.provide(DesktopNetworkCost.layer),
       Layer.provide(DesktopAlwaysOn.layer),

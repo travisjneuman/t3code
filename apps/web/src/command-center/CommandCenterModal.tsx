@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 /**
  * Calm "Active Now" Command Center modal: zero-polling, zero-extra-API view of
  * running agents, threads needing eyes, and live provider quota headroom across
@@ -27,7 +26,7 @@ import {
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
 import { useNavigate } from "@tanstack/react-router";
-import { mSource } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ActivityIcon,
   AlertCircleIcon,
@@ -64,6 +63,7 @@ import {
 import { FullMontyTelemetryStrip } from "../fork-ux/FullMontyTelemetryStrip";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useClientSettings } from "../hooks/useSettings";
+import type { MessageResolver } from "../i18n/messages";
 import { cn, isMacPlatform } from "../lib/utils";
 import {
   deriveProviderEntriesByEnvironment,
@@ -119,7 +119,7 @@ const HOST_TONES: ReadonlyArray<readonly [token: string, tone: HostTone]> = [
     },
   ],
   [
-    "TJNMPM",
+    "LOCAL",
     {
       badge: "border-cyan-500/20 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
       dot: "bg-cyan-500",
@@ -146,17 +146,17 @@ function parseTimestamp(iso: string | null | undefined): number {
   return Number.isFinite(ms) ? ms : 0;
 }
 
-function formatElapsedCompact(startedAtMs: number, nowMs: number): string {
-  if (startedAtMs <= 0) return "now";
+function formatElapsedCompact(startedAtMs: number, nowMs: number, m: MessageResolver): string {
+  if (startedAtMs <= 0) return m(msg("now"));
   const elapsedMs = Math.max(0, nowMs - startedAtMs);
-  if (elapsedMs < 60_000) return "<1m";
-  return formatDuration(elapsedMs, mSource);
+  if (elapsedMs < 60_000) return m(msg("<1m"));
+  return formatDuration(elapsedMs, m);
 }
 
-function formatRelativeCompact(timestampMs: number, nowMs: number): string {
+function formatRelativeCompact(timestampMs: number, nowMs: number, m: MessageResolver): string {
   if (timestampMs <= 0) return "";
-  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), mSource, nowMs);
-  if (label === "just now") return "now";
+  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), m, nowMs);
+  if (label === m(msg("just now")) || label === "just now") return m(msg("now"));
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
@@ -186,35 +186,35 @@ type AttentionBadge = {
 
 function resolveThreadAttention(thread: EnvironmentThreadShell): AttentionBadge | null {
   if (thread.hasPendingApprovals) {
-    return { label: "Approval needed", tone: "warning", urgent: true };
+    return { label: msg("Approval needed"), tone: "warning", urgent: true };
   }
   if (thread.hasPendingUserInput) {
-    return { label: "Needs input", tone: "warning", urgent: true };
+    return { label: msg("Needs input"), tone: "warning", urgent: true };
   }
   if (thread.pendingSubagentRequest != null) {
-    return { label: "Subagent input", tone: "warning", urgent: true };
+    return { label: msg("Subagent input"), tone: "warning", urgent: true };
   }
   if ((thread.pendingGuestMessageCount ?? 0) > 0) {
-    return { label: "Guest message", tone: "warning", urgent: true };
+    return { label: msg("Guest message"), tone: "warning", urgent: true };
   }
   if (thread.interactionMode === "plan" && thread.hasActionableProposedPlan) {
-    return { label: "Plan ready", tone: "info", urgent: true };
+    return { label: msg("Plan ready"), tone: "info", urgent: true };
   }
   if (thread.latestRun?.status === "failed") {
-    return { label: "Failed", tone: "error", urgent: true };
+    return { label: msg("Failed"), tone: "error", urgent: true };
   }
   if (
     thread.latestRun?.status === "interrupted" ||
     thread.latestRun?.status === "cancelled" ||
     thread.latestRun?.status === "rolled_back"
   ) {
-    return { label: "Stopped", tone: "muted", urgent: false };
+    return { label: msg("Stopped"), tone: "muted", urgent: false };
   }
   if (thread.settledAt !== null || thread.settledOverride === "settled") {
-    return { label: "Settled", tone: "muted", urgent: false };
+    return { label: msg("Settled"), tone: "muted", urgent: false };
   }
   if (thread.latestRun !== null) {
-    return { label: "Finished", tone: "muted", urgent: false };
+    return { label: msg("Finished"), tone: "muted", urgent: false };
   }
   return null;
 }
@@ -257,6 +257,7 @@ interface AttentionItem {
 function buildThreadAgentLabel(
   thread: EnvironmentThreadShell,
   providerEntry: ProviderInstanceEntry | null,
+  m: MessageResolver,
 ): string {
   const providerName =
     providerEntry?.displayName ??
@@ -265,7 +266,8 @@ function buildThreadAgentLabel(
     null;
   const model = shortModelLabel(thread.modelSelection.model);
   return (
-    [providerName, model].filter((part): part is string => Boolean(part)).join(" · ") || "Agent"
+    [providerName, model].filter((segment): segment is string => Boolean(segment)).join(" · ") ||
+    m(msg("Agent"))
   );
 }
 
@@ -319,6 +321,7 @@ function HostBadge({ label }: { readonly label: string }) {
 }
 
 function StatusPill({ badge }: { readonly badge: AttentionBadge }) {
+  const m = useMessages();
   const toneClass =
     badge.tone === "warning"
       ? "bg-warning/12 text-warning-foreground border-warning/25"
@@ -339,7 +342,7 @@ function StatusPill({ badge }: { readonly badge: AttentionBadge }) {
       ) : badge.tone === "muted" ? (
         <CheckCircle2Icon aria-hidden className="size-2.5 shrink-0 opacity-75" />
       ) : null}
-      {badge.label}
+      {m(badge.label)}
     </span>
   );
 }
@@ -380,6 +383,7 @@ function ActiveRow({
   readonly nowMs: number;
   readonly onJump: (target: JumpTarget) => void;
 }) {
+  const m = useMessages();
   return (
     <button
       type="button"
@@ -393,7 +397,7 @@ function ActiveRow({
           <span className="min-w-0 truncate text-xs font-medium text-foreground">{item.title}</span>
           {item.isSubagent ? (
             <span className="shrink-0 rounded border border-border/60 bg-muted/70 px-1 py-px text-3xs leading-tight text-muted-foreground">
-              Subagent
+              <T>Subagent</T>
             </span>
           ) : null}
         </div>
@@ -402,7 +406,7 @@ function ActiveRow({
       <div className="flex shrink-0 items-center gap-2">
         <HostBadge label={item.hostLabel} />
         <span className="w-11 text-right text-2xs text-muted-foreground tabular-nums">
-          {formatElapsedCompact(item.startedAtMs, nowMs)}
+          {formatElapsedCompact(item.startedAtMs, nowMs, m)}
         </span>
         <ArrowUpRightIcon
           aria-hidden
@@ -422,6 +426,7 @@ function AttentionRow({
   readonly nowMs: number;
   readonly onJump: (target: JumpTarget) => void;
 }) {
+  const m = useMessages();
   return (
     <button
       type="button"
@@ -442,7 +447,7 @@ function AttentionRow({
         <StatusPill badge={item.badge} />
         <HostBadge label={item.hostLabel} />
         <span className="w-9 text-right text-2xs text-muted-foreground tabular-nums">
-          {formatRelativeCompact(item.timestampMs, nowMs)}
+          {formatRelativeCompact(item.timestampMs, nowMs, m)}
         </span>
         <ArrowUpRightIcon
           aria-hidden
@@ -470,6 +475,7 @@ function QuotaWindowMeter({
   readonly pacePercent: number | null;
   readonly resetLabel: string | null;
 }) {
+  const gt = useGT();
   const lowHeadroom = remaining <= 15;
   return (
     <div className="flex flex-col gap-1">
@@ -486,7 +492,7 @@ function QuotaWindowMeter({
                   : "text-foreground",
             )}
           >
-            {showUsed ? `${displayed}% used` : `${remaining}% left`}
+            {showUsed ? gt`${{ percent: displayed }}% used` : gt`${{ percent: remaining }}% left`}
           </span>
           {resetLabel ? <span className="text-3xs text-muted-foreground">{resetLabel}</span> : null}
         </span>
@@ -519,6 +525,8 @@ function QuotaPoolCard({
   readonly nowMs: number;
   readonly showUsed: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const windows = displayLimitWindows(pool);
   if (windows.length === 0) return null;
   const label =
@@ -529,9 +537,9 @@ function QuotaPoolCard({
 
   const resolveWindowReset = (window: LimitPoolWindow): string | null => {
     const nextReset = window.resets.find((reset) => reset.at > nowMs);
-    if (nextReset) return `↻ ${formatDuration(nextReset.at - nowMs, mSource)}`;
+    if (nextReset) return `↻ ${formatDuration(nextReset.at - nowMs, m)}`;
     const memberWindow = window.members[0]?.window;
-    return memberWindow ? formatResetsIn(memberWindow, nowMs, mSource, "refill") : null;
+    return memberWindow ? formatResetsIn(memberWindow, nowMs, m, "refill") : null;
   };
 
   return (
@@ -547,7 +555,13 @@ function QuotaPoolCard({
         <span className="min-w-0 truncate text-xs font-medium text-foreground">{label}</span>
         {pool.accounts.length > 1 ? (
           <span className="ms-auto shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs leading-none text-muted-foreground tabular-nums">
-            {pool.accounts.length} accts
+            {gt`${plural(
+              { count: pool.accounts.length },
+              {
+                one: part`${{ count: pool.accounts.length }} acct`,
+                other: part`${{ count: pool.accounts.length }} accts`,
+              },
+            )}`}
           </span>
         ) : null}
       </div>
@@ -577,6 +591,8 @@ function QuotaPoolCard({
 }
 
 export function CommandCenterModal({ onClose }: { readonly onClose: () => void }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const threads = useAtomValue(commandCenterThreadShellsAtom);
   const externalSessions = useAtomValue(externalSessionEntriesAtom);
@@ -595,7 +611,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
     identities.map((identity) => [identity.environmentId, identity.label] as const),
   );
   const resolveHostLabel = (environmentId: EnvironmentId, fallback?: string | null): string =>
-    hostLabelById.get(environmentId) ?? fallback ?? "Local";
+    hostLabelById.get(environmentId) ?? fallback ?? gt`Local`;
 
   const providerEntriesByEnvironment = deriveProviderEntriesByEnvironment(
     [...presentationsWithProviders].flatMap(([environmentId, presentation]) =>
@@ -624,7 +640,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
         .get(thread.environmentId)
         ?.get(thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId) ?? null;
     const hostLabel = resolveHostLabel(thread.environmentId);
-    const agentLabel = buildThreadAgentLabel(thread, providerEntry);
+    const agentLabel = buildThreadAgentLabel(thread, providerEntry, m);
     const icon = buildThreadIcon(providerEntry);
     const target: JumpTarget = {
       kind: "thread",
@@ -642,7 +658,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
       activeT3Items.push({
         key: `thread:${thread.environmentId}:${thread.id}`,
         group: "t3",
-        title: thread.title.trim() || "Untitled thread",
+        title: thread.title.trim() || gt`Untitled thread`,
         hostLabel,
         agentLabel,
         isSubagent: subagent,
@@ -664,7 +680,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
     );
     const item: AttentionItem = {
       key: `thread:${thread.environmentId}:${thread.id}`,
-      title: thread.title.trim() || "Untitled thread",
+      title: thread.title.trim() || gt`Untitled thread`,
       hostLabel,
       agentLabel,
       badge,
@@ -712,7 +728,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
       hostLabel,
       agentLabel,
       badge: {
-        label: entry.session.liveness === "idle" ? "Idle" : "Finished",
+        label: entry.session.liveness === "idle" ? msg("Idle") : msg("Finished"),
         tone: "muted",
         urgent: false,
       },
@@ -778,18 +794,26 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
         <DialogHeader>
           <div className="flex items-center gap-2.5 pe-8">
             <RadioIcon aria-hidden className="size-4 shrink-0 text-info-foreground" />
-            <DialogTitle>Active Now</DialogTitle>
+            <DialogTitle>
+              <T>Active Now</T>
+            </DialogTitle>
             {totalActiveCount > 0 ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-info/12 px-2 py-0.5 text-2xs font-medium text-info-foreground tabular-nums">
-                {totalActiveCount} running
+                <T>
+                  <Var>{totalActiveCount}</Var> running
+                </T>
               </span>
             ) : null}
             <Kbd className="ms-auto hidden sm:inline-flex">{isMac ? "⇧⌘A" : "Ctrl+Shift+A"}</Kbd>
           </div>
           <DialogDescription>
-            {connectedEnvironmentIds.length === 1
-              ? "1 host connected · live threads, agents, and quota headroom."
-              : `${connectedEnvironmentIds.length} hosts connected · live threads, agents, and quota headroom.`}
+            {gt`${plural(
+              { count: connectedEnvironmentIds.length },
+              {
+                one: part`${{ count: connectedEnvironmentIds.length }} host connected · live threads, agents, and quota headroom.`,
+                other: part`${{ count: connectedEnvironmentIds.length }} hosts connected · live threads, agents, and quota headroom.`,
+              },
+            )}`}
           </DialogDescription>
         </DialogHeader>
 
@@ -799,12 +823,12 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
             <section className="flex flex-col gap-2.5">
               <SectionHeading
                 icon={<ActivityIcon aria-hidden className="size-3.5 text-info-foreground" />}
-                title="Active Now"
+                title={gt`Active Now`}
                 count={totalActiveCount}
               />
               {totalActiveCount === 0 ? (
                 <p className="rounded-lg border border-dashed border-border/60 px-3.5 py-3 text-xs text-muted-foreground">
-                  All quiet across connected hosts.
+                  <T>All quiet across connected hosts.</T>
                 </p>
               ) : (
                 <div className="flex flex-col gap-2.5">
@@ -812,7 +836,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
                     <div className="flex flex-col gap-1.5">
                       {activeExternalItems.length > 0 ? (
                         <span className="text-3xs font-medium tracking-wide text-muted-foreground/80 uppercase">
-                          T3 Threads & Subagents
+                          <T>T3 Threads &amp; Subagents</T>
                         </span>
                       ) : null}
                       {activeT3Items.map((item) => (
@@ -824,7 +848,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
                     <div className="flex flex-col gap-1.5">
                       {activeT3Items.length > 0 ? (
                         <span className="text-3xs font-medium tracking-wide text-muted-foreground/80 uppercase">
-                          External Agents
+                          <T>External Agents</T>
                         </span>
                       ) : null}
                       {activeExternalItems.map((item) => (
@@ -840,12 +864,12 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
             <section className="flex flex-col gap-2.5">
               <SectionHeading
                 icon={<EyeIcon aria-hidden className="size-3.5" />}
-                title="Just Finished / Needs Eyes"
+                title={gt`Just Finished / Needs Eyes`}
                 count={urgentAttentionItems.length > 0 ? urgentAttentionItems.length : undefined}
               />
               {attentionItems.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border/60 px-3.5 py-3 text-xs text-muted-foreground">
-                  Nothing awaiting review right now.
+                  <T>Nothing awaiting review right now.</T>
                 </p>
               ) : (
                 <div className="flex flex-col gap-1">
@@ -860,16 +884,16 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
             <section className="flex flex-col gap-2.5">
               <SectionHeading
                 icon={<GaugeIcon aria-hidden className="size-3.5" />}
-                title="Live Quota Gauges"
+                title={gt`Live Quota Gauges`}
                 trailing={
                   <span className="text-3xs text-muted-foreground">
-                    {showUsed ? "Showing % used" : "Showing % left"}
+                    {showUsed ? <T>Showing % used</T> : <T>Showing % left</T>}
                   </span>
                 }
               />
               {limitPools.length === 0 && httpQuotaSources.length === 0 ? (
                 <p className="rounded-lg border border-dashed border-border/60 px-3.5 py-3 text-xs text-muted-foreground">
-                  No rolling usage limits reported by connected providers.
+                  <T>No rolling usage limits reported by connected providers.</T>
                 </p>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -909,7 +933,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
                                 showUsed={showUsed}
                                 color="var(--foreground)"
                                 pacePercent={null}
-                                resetLabel={formatResetsIn(window, nowMs, mSource, "refill")}
+                                resetLabel={formatResetsIn(window, nowMs, m, "refill")}
                               />
                             );
                           })}

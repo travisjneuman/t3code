@@ -4,7 +4,6 @@
  * Claude can restore, and Delete where the agent's store allows it. Fork
  * add-on; see docs/internals/external-sessions.md.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -21,7 +20,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { ArchiveX, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { SettingsRow, SettingsSection } from "../components/settings/settingsLayout";
@@ -44,13 +43,16 @@ export function ArchivedExternalSessions(props: {
   readonly environmentLabel: string | null;
 }) {
   const { environmentId, environmentLabel } = props;
+  const gt = useGT();
   const archived = Option.getOrNull(
     AsyncResult.value(useAtomValue(externalSessionsArchived({ environmentId, input: {} }))),
   );
   if (archived === null || archived.sessions.length === 0) return null;
   return (
     <SettingsSection
-      title={environmentLabel === null ? "Other Agents" : `Other Agents · ${environmentLabel}`}
+      title={
+        environmentLabel === null ? gt`Other Agents` : gt`Other Agents · ${{ environmentLabel }}`
+      }
     >
       {archived.sessions.map((session) => (
         <ArchivedSessionRow key={session.key} environmentId={environmentId} session={session} />
@@ -64,6 +66,8 @@ function ArchivedSessionRow(props: {
   session: ExternalSessionArchivedSession;
 }) {
   const { environmentId, session } = props;
+  const gt = useGT();
+  const m = useMessages();
   const runUnarchive = useAtomCommand(externalSessionUnarchive, { reportFailure: false });
   const canUnarchive = useAtomValue(externalSessionUnarchive.permissionAtom(environmentId));
   const runDelete = useAtomCommand(externalSessionDelete, { reportFailure: false });
@@ -74,6 +78,7 @@ function ArchivedSessionRow(props: {
   const productName =
     PROVIDER_DISPLAY_NAMES[session.driver] ?? formatProviderDriverKindLabel(session.driver);
   const folder = cwdBasename(session.cwd);
+  const sessionTitle = externalSessionTitle(session, m);
   // Mirrored from the Claude app, read-only: only Claude can unarchive it.
   const inClaudeDesktop = session.archivedIn === "claudeDesktop";
 
@@ -87,16 +92,16 @@ function ArchivedSessionRow(props: {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Failed to unarchive session",
-        description: failure instanceof Error ? failure.message : "An error occurred.",
+        title: gt`Failed to unarchive session`,
+        description: failure instanceof Error ? failure.message : gt`An error occurred.`,
       });
       return;
     }
     if (result.value.warning !== null) {
       toastManager.add({
         type: "warning",
-        title: "Unarchived in T3",
-        description: `${productName} could not restore it: ${result.value.warning}`,
+        title: gt`Unarchived in T3`,
+        description: gt`${{ productName }} could not restore it: ${{ warning: result.value.warning }}`,
       });
     }
   };
@@ -108,8 +113,8 @@ function ArchivedSessionRow(props: {
     const confirmed = await api.dialogs
       .confirm(
         [
-          `Delete "${externalSessionTitle(session)}"?`,
-          `This deletes the session in ${productName} too. It cannot be undone.`,
+          gt`Delete "${{ title: sessionTitle }}"?`,
+          gt`This deletes the session in ${{ productName }} too. It cannot be undone.`,
         ].join("\n"),
         { variant: "destructive" },
       )
@@ -122,14 +127,19 @@ function ArchivedSessionRow(props: {
     const failure = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: "Could not delete session",
-      description: failure instanceof Error ? failure.message : "An error occurred.",
+      title: gt`Could not delete session`,
+      description: failure instanceof Error ? failure.message : gt`An error occurred.`,
     });
   };
 
+  const archivedRelative = formatRelativeTimeLabel(session.archivedAt, m);
+  const archivedLabel = inClaudeDesktop
+    ? gt`Archived in ${{ app: "Claude" }} desktop ${{ time: archivedRelative }}`
+    : gt`Archived ${{ time: archivedRelative }}`;
+
   return (
     <SettingsRow
-      title={externalSessionTitle(session)}
+      title={sessionTitle}
       description={
         <span className="inline-flex min-w-0 flex-wrap items-center gap-1">
           <ProviderInstanceIcon
@@ -139,11 +149,7 @@ function ArchivedSessionRow(props: {
             iconClassName="size-3.5"
           />
           <span>
-            {[
-              productName,
-              folder,
-              `${inClaudeDesktop ? "Archived in Claude desktop" : "Archived"} ${formatRelativeTimeLabel(session.archivedAt, mSource)}`,
-            ]
+            {[productName, folder, archivedLabel]
               .filter((part): part is string => part !== null && part.length > 0)
               .join(" · ")}
           </span>
@@ -152,7 +158,11 @@ function ArchivedSessionRow(props: {
       control={
         <div className="flex shrink-0 items-center gap-2">
           {inClaudeDesktop ? (
-            <span className="text-muted-foreground text-xs">Unarchive it in Claude</span>
+            <span className="text-muted-foreground text-xs">
+              <T>
+                Unarchive it in <Var>Claude</Var>
+              </T>
+            </span>
           ) : !canUnarchive ? null : (
             <Button
               type="button"
@@ -162,7 +172,9 @@ function ArchivedSessionRow(props: {
               onClick={() => void unarchive()}
             >
               <ArchiveX className="size-3.5" />
-              <span>Unarchive</span>
+              <span>
+                <T>Unarchive</T>
+              </span>
             </Button>
           )}
           {canDelete ? (
@@ -174,7 +186,9 @@ function ArchivedSessionRow(props: {
               onClick={() => void deleteSession()}
             >
               <Trash2 className="size-3.5" />
-              <span>Delete</span>
+              <span>
+                <T>Delete</T>
+              </span>
             </Button>
           ) : null}
         </div>

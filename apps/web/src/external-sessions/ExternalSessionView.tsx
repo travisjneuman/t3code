@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -6,17 +5,17 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
-  EXTERNAL_SESSION_UNSUPPORTED_MESSAGES,
   externalSessionOpensInOrigin,
   externalSessionUnsupportedReason,
   type ExternalSessionMessage,
   type ExternalSessionSummary,
+  type ExternalSessionUnsupportedReason,
 } from "@t3tools/contracts/forkExports";
 import { MessageId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
-import { useMessages } from "gt-react";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   BrainIcon,
   ChevronDownIcon,
@@ -55,6 +54,7 @@ import { isElectron } from "../env";
 import { useTimelineLiveFollow } from "../forkTimelineLiveFollow";
 import { namedClipboardTarget, useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useFormattingLocale } from "../i18n/I18nProvider";
+import type { MessageResolver } from "../i18n/messages";
 import { useEnvironmentSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { observeResize } from "../lib/observeResize";
@@ -79,7 +79,7 @@ import {
   externalSessionReadEarlier,
   externalSessionTitle,
   externalSessionTranscript,
-  LIVENESS_LABEL,
+  livenessLabel,
   shortModelLabel,
 } from "./atoms";
 import { ExternalSessionDetailsCard } from "./ExternalSessionDetails";
@@ -92,10 +92,21 @@ const NO_RUNS: [] = [];
 const TOOL_LABEL_MAX_CHARS = 240;
 
 const LIVENESS_DESCRIPTION = {
-  running: "A turn is in progress",
-  idle: "No turn running; active in the last hour",
-  recent: "No activity in the last hour",
-} as const satisfies Record<ExternalSessionSummary["liveness"], string>;
+  running: msg("A turn is in progress"),
+  idle: msg("No turn running; active in the last hour"),
+  recent: msg("No activity in the last hour"),
+} as const satisfies Record<ExternalSessionSummary["liveness"], string | Msg>;
+
+const UNSUPPORTED_REASON_MESSAGES = {
+  provider: msg("This provider's sessions can be watched here but not continued."),
+  "separate-store": msg(
+    "T3 runs this agent with its own session store, so it cannot pick up this session here.",
+  ),
+  "no-folder": msg("This session has no working folder to open as a project."),
+  "folder-missing": msg("This session's working folder no longer exists."),
+  "no-instance": msg("No enabled provider in T3 reads this session's folder."),
+  empty: msg("This session has no messages to continue yet."),
+} as const satisfies Record<ExternalSessionUnsupportedReason, string | Msg>;
 
 /**
  * A composer toolbar control's look at its expanded size, without the button
@@ -185,6 +196,7 @@ function useSessionTimelineEntries(
  */
 export function ExternalSessionView(props: { environmentId: EnvironmentId; sessionKey: string }) {
   const { environmentId, sessionKey } = props;
+  const gt = useGT();
   const atom = externalSessionTranscript({ environmentId, input: { key: sessionKey } });
   const { data, error, refresh } = useEnvironmentQuery(atom);
   const connected = useConnectedEnvironmentIds().includes(environmentId);
@@ -328,7 +340,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                       variant="glass"
                     >
                       <ChevronUpIcon className="size-3.5" />
-                      {loadingEarlier ? "Loading…" : "Load more"}
+                      {loadingEarlier ? <T>Loading…</T> : <T>Load more</T>}
                     </Button>
                   </div>
                 ) : null}
@@ -338,7 +350,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                     style={{ bottom: overlayHeight + 4 }}
                   >
                     <Button
-                      aria-label="Scroll to end"
+                      aria-label={gt`Scroll to end`}
                       onPointerDown={(event) => event.preventDefault()}
                       onClick={() => scrollToEnd(true)}
                       className="pointer-events-auto"
@@ -346,7 +358,7 @@ export function ExternalSessionView(props: { environmentId: EnvironmentId; sessi
                       variant="glass"
                     >
                       <ChevronDownIcon className="size-3.5" />
-                      Scroll to end
+                      <T>Scroll to end</T>
                     </Button>
                   </div>
                 ) : null}
@@ -424,7 +436,9 @@ function ExternalSessionHeader({
   summary: ExternalSessionSummary | null;
   controls: ReactNode;
 }) {
-  const title = summary === null ? "Session" : externalSessionTitle(summary);
+  const gt = useGT();
+  const m = useMessages();
+  const title = summary === null ? gt`Session` : externalSessionTitle(summary, m);
   const folder = summary === null ? null : cwdBasename(summary.cwd);
   const project =
     summary?.cwd != null && folder !== null
@@ -446,7 +460,7 @@ function ExternalSessionHeader({
       {/* ChatHeader's row; pr-24 is the room a thread reserves for its panel toggles. */}
       <div className="flex min-w-0 flex-1 items-center gap-2 pr-24 sm:gap-3">
         <WorkspaceBreadcrumb
-          ariaLabel="Session breadcrumb"
+          ariaLabel={gt`Session breadcrumb`}
           className="flex-1 overflow-clip [overflow-clip-margin:2px]"
         >
           {project !== null ? (
@@ -492,49 +506,57 @@ interface ComposerBlockState {
   readonly blockedReason: string | null;
 }
 
-function resolveComposerBlockState(input: {
-  summary: ExternalSessionSummary | null;
-  hasMessages: boolean;
-  loaded: boolean;
-  error: string | null;
-  connected: boolean;
-  /** This connection's grants allow continuing sessions. */
-  canContinue: boolean;
-  continueError: string | null;
-}): ComposerBlockState {
+function resolveComposerBlockState(
+  input: {
+    summary: ExternalSessionSummary | null;
+    hasMessages: boolean;
+    loaded: boolean;
+    error: string | null;
+    connected: boolean;
+    /** This connection's grants allow continuing sessions. */
+    canContinue: boolean;
+    continueError: string | null;
+  },
+  resolve: MessageResolver,
+): ComposerBlockState {
   const { summary } = input;
   if (input.error !== null) {
-    const message = `Could not load this session. ${input.error}`;
+    const message = resolve(msg`Could not load this session. ${{ error: input.error }}`);
     return { message, tone: "error", blockedReason: message };
   }
   if (!input.connected) {
-    const message = input.loaded ? "Disconnected. Reconnecting…" : "Waiting for the environment…";
+    const message = input.loaded
+      ? resolve(msg("Disconnected. Reconnecting…"))
+      : resolve(msg("Waiting for the environment…"));
     return { message, tone: "muted", blockedReason: message };
   }
   if (summary === null) {
-    return { message: "Loading session…", tone: "muted", blockedReason: "Loading session…" };
+    const message = resolve(msg("Loading session…"));
+    return { message, tone: "muted", blockedReason: message };
   }
   const origin = externalSessionOriginLabel(summary);
   const unsupported = externalSessionUnsupportedReason(summary);
   let message: string;
   let blockedReason: string | null = null;
   if (summary.liveness === "running") {
-    message = `Running in ${origin}. Stop it there to continue here.`;
-    blockedReason = `Stop the session in ${origin} first.`;
+    message = resolve(msg`Running in ${{ origin }}. Stop it there to continue here.`);
+    blockedReason = resolve(msg`Stop the session in ${{ origin }} first.`);
   } else if (unsupported === "provider") {
-    message = `${externalSessionProductName(summary)} sessions can't be continued in T3 yet.`;
+    message = resolve(
+      msg`${{ product: externalSessionProductName(summary) }} sessions can't be continued in T3 yet.`,
+    );
     blockedReason = message;
   } else if (unsupported !== null) {
-    message = EXTERNAL_SESSION_UNSUPPORTED_MESSAGES[unsupported];
+    message = resolve(UNSUPPORTED_REASON_MESSAGES[unsupported]);
     blockedReason = message;
   } else if (!input.canContinue) {
-    message = "This connection can't continue sessions.";
+    message = resolve(msg("This connection can't continue sessions."));
     blockedReason = message;
   } else if (!input.hasMessages) {
-    message = "No messages yet.";
-    blockedReason = "Nothing to continue yet.";
+    message = resolve(msg("No messages yet."));
+    blockedReason = resolve(msg("Nothing to continue yet."));
   } else {
-    message = `Continue this ${origin} session in T3 to reply here.`;
+    message = resolve(msg`Continue this ${{ origin }} session in T3 to reply here.`);
   }
   return input.continueError !== null
     ? { message: input.continueError, tone: "error", blockedReason }
@@ -559,9 +581,11 @@ function ExternalSessionComposerBlock(props: {
   onRetry: () => void;
 }) {
   const { environmentId, sessionKey, summary } = props;
+  const gt = useGT();
+  const m = useMessages();
   const details = summary?.details;
   const effort = details?.effort === undefined ? null : sessionSettingLabel(details.effort);
-  const effortKind = summary?.driver === "pi" ? "Thinking level" : "Reasoning effort";
+  const effortKind = summary?.driver === "pi" ? gt`Thinking level` : gt`Reasoning effort`;
   const branches = details?.gitBranches ?? [];
   const navigate = useNavigate();
   const runContinue = useAtomCommand(externalSessionContinue, { reportFailure: false });
@@ -578,7 +602,7 @@ function ExternalSessionComposerBlock(props: {
       if (!isAtomCommandInterrupted(result)) {
         const failure = squashAtomCommandFailure(result);
         setContinueError(
-          failure instanceof Error ? failure.message : "Could not continue this session in T3.",
+          failure instanceof Error ? failure.message : gt`Could not continue this session in T3.`,
         );
       }
       return;
@@ -588,7 +612,7 @@ function ExternalSessionComposerBlock(props: {
     if (!(await waitForThreadShell(threadRef))) {
       setContinuing(false);
       setContinueError(
-        "The thread was created, but it has not reached this client yet. Open it from the sidebar.",
+        gt`The thread was created, but it has not reached this client yet. Open it from the sidebar.`,
       );
       return;
     }
@@ -598,18 +622,21 @@ function ExternalSessionComposerBlock(props: {
     });
   };
 
-  const { message, tone, blockedReason } = resolveComposerBlockState({
-    summary,
-    hasMessages: props.hasMessages,
-    loaded: props.loaded,
-    error: props.error,
-    connected: props.connected,
-    canContinue,
-    continueError,
-  });
+  const { message, tone, blockedReason } = resolveComposerBlockState(
+    {
+      summary,
+      hasMessages: props.hasMessages,
+      loaded: props.loaded,
+      error: props.error,
+      connected: props.connected,
+      canContinue,
+      continueError,
+    },
+    m,
+  );
   const continueTooltip = continuing
-    ? "Opening this session as a T3 thread…"
-    : (blockedReason ?? "Open this session as a T3 thread and reply here");
+    ? gt`Opening this session as a T3 thread…`
+    : (blockedReason ?? gt`Open this session as a T3 thread and reply here`);
   const continueBlocked = blockedReason !== null || continuing;
 
   return (
@@ -633,7 +660,7 @@ function ExternalSessionComposerBlock(props: {
                   {message}
                   {props.truncated && props.hasMessages ? (
                     <span className="ms-2 text-xs text-muted-foreground/70">
-                      Earlier messages: Load more at the top.
+                      <T>Earlier messages: Load more at the top.</T>
                     </span>
                   ) : null}
                 </p>
@@ -670,7 +697,7 @@ function ExternalSessionComposerBlock(props: {
                     </SessionChip>
                     {effort !== null ? (
                       // TraitsPicker's effort control, read-only.
-                      <SessionChip tooltip={`${effortKind}: ${effort}`}>
+                      <SessionChip tooltip={gt`${{ kind: effortKind }}: ${{ effort }}`}>
                         <BrainIcon aria-hidden />
                         {effort}
                       </SessionChip>
@@ -689,11 +716,11 @@ function ExternalSessionComposerBlock(props: {
                       sessionKey={sessionKey}
                       summary={summary}
                     />
-                    <SessionChip tooltip={LIVENESS_DESCRIPTION[summary.liveness]}>
+                    <SessionChip tooltip={m(LIVENESS_DESCRIPTION[summary.liveness])}>
                       {summary.liveness === "running" ? (
                         <CircleDashedIcon aria-hidden className="text-info-foreground" />
                       ) : null}
-                      {LIVENESS_LABEL[summary.liveness]}
+                      {livenessLabel(summary.liveness, m)}
                     </SessionChip>
                   </>
                 ) : null}
@@ -701,7 +728,7 @@ function ExternalSessionComposerBlock(props: {
               <div className="flex shrink-0 flex-nowrap items-center justify-end gap-2">
                 {props.error !== null ? (
                   <Button variant="default" size="default" onClick={props.onRetry}>
-                    Retry
+                    <T>Retry</T>
                   </Button>
                 ) : (
                   <Tooltip>
@@ -725,7 +752,7 @@ function ExternalSessionComposerBlock(props: {
                       ) : (
                         <PlayIcon aria-hidden className="fill-current" />
                       )}
-                      Continue in T3
+                      <T>Continue in T3</T>
                     </TooltipTrigger>
                     <TooltipPopup>{continueTooltip}</TooltipPopup>
                   </Tooltip>
@@ -758,6 +785,7 @@ function OriginChip(props: {
   summary: ExternalSessionSummary;
 }) {
   const { environmentId, sessionKey, summary } = props;
+  const gt = useGT();
   const label = externalSessionOriginLabel(summary);
   const originIsLocal = useAtomValue(externalSessionOriginIsLocalAtom(environmentId));
   const canOpen = useAtomValue(externalSessionOpenInOrigin.permissionAtom(environmentId));
@@ -769,12 +797,12 @@ function OriginChip(props: {
     const failure = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: `Failed to open ${label}`,
-      description: failure instanceof Error ? failure.message : "An error occurred.",
+      title: gt`Failed to open ${{ label }}`,
+      description: failure instanceof Error ? failure.message : gt`An error occurred.`,
     });
   };
   if (!originIsLocal || !canOpen || !externalSessionOpensInOrigin(summary)) {
-    return <SessionChip tooltip={`Session from ${label}`}>{label}</SessionChip>;
+    return <SessionChip tooltip={gt`Session from ${{ label }}`}>{label}</SessionChip>;
   }
   return (
     <Tooltip>
@@ -790,17 +818,29 @@ function OriginChip(props: {
         {label}
         <ExternalLinkIcon aria-hidden className="size-3" />
       </TooltipTrigger>
-      <TooltipPopup side="top">Open this session in {label}</TooltipPopup>
+      <TooltipPopup side="top">
+        <T>
+          Open this session in <Var>{label}</Var>
+        </T>
+      </TooltipPopup>
     </Tooltip>
   );
 }
 
 /** Every branch the session ran on, most recently used first. */
 function BranchList(props: { branches: ReadonlyArray<string> }) {
-  if (props.branches.length === 1) return <>Branch: {props.branches[0]}</>;
+  if (props.branches.length === 1) {
+    return (
+      <T>
+        Branch: <Var>{props.branches[0]}</Var>
+      </T>
+    );
+  }
   return (
     <div className="flex flex-col">
-      <span>Branches, most recent first:</span>
+      <span>
+        <T>Branches, most recent first:</T>
+      </span>
       {props.branches.map((branch) => (
         <span key={branch}>{branch}</span>
       ))}
@@ -810,10 +850,11 @@ function BranchList(props: { branches: ReadonlyArray<string> }) {
 
 /** The agent's own session id, in full; clicking copies it. */
 function SessionIdValue(props: { sessionId: string }) {
+  const gt = useGT();
   const m = useMessages();
   const ref = useRef<HTMLButtonElement>(null);
   const { copyToClipboard } = useCopyToClipboard<void>({
-    target: namedClipboardTarget("session ID"),
+    target: namedClipboardTarget(gt`session ID`),
     onError: (error) => showAnchoredCopyErrorToast(ref, error, m),
     timeout: ANCHORED_COPY_TOAST_TIMEOUT_MS,
   });
@@ -824,7 +865,7 @@ function SessionIdValue(props: { sessionId: string }) {
           <button
             ref={ref}
             type="button"
-            aria-label={`Copy session ID ${props.sessionId}`}
+            aria-label={gt`Copy session ID ${{ sessionId: props.sessionId }}`}
             className="flex min-w-0 items-center gap-1 rounded-sm font-medium text-secondary-label hover:text-foreground focus-visible:outline-1 focus-visible:outline-ring"
             onClick={() => copyToClipboard(props.sessionId, undefined)}
           />
@@ -833,12 +874,15 @@ function SessionIdValue(props: { sessionId: string }) {
         <span className="min-w-0 truncate">{props.sessionId}</span>
         <CopyIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </TooltipTrigger>
-      <TooltipPopup side="top">Click to copy</TooltipPopup>
+      <TooltipPopup side="top">
+        <T>Click to copy</T>
+      </TooltipPopup>
     </Tooltip>
   );
 }
 
 interface DetailItem {
+  readonly id: string;
   readonly label: string;
   readonly value: string;
   /** Full text when the value is abbreviated. */
@@ -854,16 +898,18 @@ function sessionDetailItems(
   summary: ExternalSessionSummary,
   timestampFormat: TimestampFormat,
   locale: string | undefined,
+  resolve: MessageResolver,
 ): ReadonlyArray<DetailItem> {
   const details = summary.details;
   const items: Array<DetailItem> = [];
-  const add = (label: string, value: string | undefined, title?: string) => {
+  const add = (id: string, label: string, value: string | undefined, title?: string) => {
     if (value !== undefined && value !== "")
-      items.push({ label, value, ...(title ? { title } : {}) });
+      items.push({ id, label, value, ...(title ? { title } : {}) });
   };
-  const timestamp = (label: string, iso: string | undefined) => {
+  const timestamp = (id: string, label: string, iso: string | undefined) => {
     if (iso === undefined) return;
     add(
+      id,
       label,
       formatDayAwareTimestamp(iso, timestampFormat),
       formatChatTimestampTooltip(iso, timestampFormat),
@@ -872,24 +918,29 @@ function sessionDetailItems(
   const setting = (value: string | undefined) =>
     value === undefined ? undefined : sessionSettingLabel(value);
 
-  timestamp("Last active", summary.updatedAt);
-  timestamp("Started", details?.createdAt);
+  timestamp("last-active", resolve(msg("Last active")), summary.updatedAt);
+  timestamp("started", resolve(msg("Started")), details?.createdAt);
   if (details?.contextTokens !== undefined) {
     const used = formatContextWindowTokens(details.contextTokens, locale);
     add(
-      "Context",
+      "context",
+      resolve(msg("Context")),
       details.contextWindow === undefined
         ? used
         : `${used} / ${formatContextWindowTokens(details.contextWindow, locale)}`,
     );
   }
-  add("Permissions", setting(details?.approval));
-  add("Version", details?.version);
-  add("Sandbox", setting(details?.sandbox));
-  add("Messages", details?.messageCount?.toLocaleString());
-  add("Steps", details?.stepCount?.toLocaleString());
+  add("permissions", resolve(msg("Permissions")), setting(details?.approval));
+  add("version", resolve(msg("Version")), details?.version);
+  add("sandbox", resolve(msg("Sandbox")), setting(details?.sandbox));
+  add("messages", resolve(msg("Messages")), details?.messageCount?.toLocaleString(locale));
+  add("steps", resolve(msg("Steps")), details?.stepCount?.toLocaleString(locale));
   if (details?.totalTokens !== undefined) {
-    add("Total processed", formatContextWindowTokens(details.totalTokens, locale));
+    add(
+      "total-processed",
+      resolve(msg("Total processed")),
+      formatContextWindowTokens(details.totalTokens, locale),
+    );
   }
   return items;
 }
@@ -904,20 +955,25 @@ function SessionDetails(props: {
 }) {
   const { summary } = props;
   const locale = useFormattingLocale();
-  const items = sessionDetailItems(summary, props.timestampFormat, locale);
+  const m = useMessages();
+  const items = sessionDetailItems(summary, props.timestampFormat, locale, m);
   return (
     <div className="flex min-w-0 flex-col gap-1 text-xs leading-4">
       <div className="flex min-w-0 items-center gap-4">
         <Tooltip>
           <TooltipTrigger render={<span className="flex min-w-0 gap-1" />}>
-            <span className="shrink-0 text-muted-foreground">Folder</span>
+            <span className="shrink-0 text-muted-foreground">
+              <T>Folder</T>
+            </span>
             <span className="min-w-0 truncate font-medium text-secondary-label">{summary.cwd}</span>
           </TooltipTrigger>
           <TooltipPopup side="top">{summary.cwd}</TooltipPopup>
         </Tooltip>
         {summary.details !== undefined ? (
           <span className="flex min-w-0 gap-1">
-            <span className="shrink-0 text-muted-foreground">Session</span>
+            <span className="shrink-0 text-muted-foreground">
+              <T>Session</T>
+            </span>
             <SessionIdValue sessionId={summary.details.sessionId} />
           </span>
         ) : null}
@@ -926,7 +982,7 @@ function SessionDetails(props: {
         // One line; items that wrap are clipped whole.
         <dl className="flex h-4 min-w-0 flex-wrap gap-x-4 overflow-hidden">
           {items.map((item) => (
-            <Tooltip key={item.label}>
+            <Tooltip key={item.id}>
               <TooltipTrigger render={<div className="flex shrink-0 gap-1" />}>
                 <dt className="text-muted-foreground">{item.label}</dt>
                 <dd className="font-medium tabular-nums text-secondary-label">{item.value}</dd>

@@ -1518,13 +1518,11 @@ export function VoiceSettingsPanel() {
     )
     .map((environment) => ({
       environment,
-      choices: CloudSpeechProvider.literals
-        .filter((provider) => provider !== "xai") // Fork add-on(no-grok)
-        .map((provider) => ({
-          environment,
-          provider,
-          value: JSON.stringify(["cloud", environment.environmentId, provider]),
-        })),
+      choices: CloudSpeechProvider.literals.map((provider) => ({
+        environment,
+        provider,
+        value: JSON.stringify(["cloud", environment.environmentId, provider]),
+      })),
     }));
   const cloudChoices = cloudGroups.flatMap((group) => group.choices);
   const destinationValue = destination.device

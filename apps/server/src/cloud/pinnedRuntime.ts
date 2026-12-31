@@ -18,17 +18,12 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
-  CLI_RELEASE_CHECKSUMS_FILE,
   cliArchivePlatformKey,
   cliArchiveTarCommand,
   cliReleaseChannelOf,
-  cliReleaseIndexPageUrl,
-  type CliArchivePlatformKey,
-  parseChecksums,
 } from "@t3tools/shared/cliRelease";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as HttpObservability from "@t3tools/shared/httpObservability";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ForkHooks from "./forkPinnedRuntimeHooks.ts"; // Fork add-on(host-releases)
@@ -182,84 +177,6 @@ const concatChunks = (chunks: ReadonlyArray<Uint8Array>, length: number): Uint8A
   return bytes;
 };
 
-const GITHUB_API_ORIGIN = "https://api.github.com";
-const GITHUB_RELEASE_INDEX_MAX_PAGES = 10;
-
-const GithubReleaseIndex = Schema.Array(
-  Schema.Struct({
-    tag_name: Schema.String,
-    assets: Schema.optional(
-      Schema.Array(
-        Schema.Struct({
-          name: Schema.String,
-          url: Schema.String,
-        }),
-      ),
-    ),
-  }),
-);
-const decodeGithubReleaseIndex = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(GithubReleaseIndex),
-);
-
-const resolveGithubReleaseAssets = Effect.fn("cloud.pinned_runtime.resolve_github_release_assets")(
-  function* (
-    httpClient: HttpClient.HttpClient,
-    version: string,
-    githubToken: string,
-    repository?: string, // Fork add-on(host-releases)
-  ) {
-    const tag = `v${version}`;
-    for (let page = 1; page <= GITHUB_RELEASE_INDEX_MAX_PAGES; page += 1) {
-      const url = cliReleaseIndexPageUrl(page, undefined, repository); // Fork add-on(host-releases)
-      const request = HttpClientRequest.get(url).pipe(
-        HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
-        HttpClientRequest.setHeader("Authorization", `Bearer ${githubToken}`),
-      );
-      const body = yield* httpClient.execute(request).pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap((response) => response.text),
-        Effect.timeout(PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT),
-        Effect.retry({ ...DOWNLOAD_RETRY, while: isTransientDownloadFailure }),
-        Effect.mapError(
-          (cause) =>
-            new PinnedRuntimeInstallError({
-              step:
-                cause._tag === "TimeoutError"
-                  ? "listing t3 releases (timed out)"
-                  : "listing t3 releases",
-              httpStatus:
-                HttpClientError.isHttpClientError(cause) && cause.reason._tag === "StatusCodeError"
-                  ? cause.reason.response.status
-                  : undefined,
-              downloadHost: URL.parse(
-                HttpClientError.isHttpClientError(cause) ? cause.request.url : url,
-              )?.host,
-              cause,
-            }),
-        ),
-      );
-      const releases = yield* decodeGithubReleaseIndex(body).pipe(
-        Effect.mapError(
-          (cause) =>
-            new PinnedRuntimeInstallError({
-              step: "decoding the t3 release index",
-              cause,
-            }),
-        ),
-      );
-      const release = releases.find((candidate) => candidate.tag_name === tag);
-      if (release !== undefined) {
-        return new Map((release.assets ?? []).map((asset) => [asset.name, asset.url] as const));
-      }
-      if (releases.length === 0) break;
-    }
-    return yield* new PinnedRuntimeInstallError({
-      step: `finding t3@${version} in GitHub releases`,
-    });
-  },
-);
-
 const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(function* (
   httpClient: HttpClient.HttpClient,
   url: string,
@@ -274,183 +191,162 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
   let received = 0;
   // Bound stalls and unusable trickles while holding the install lock; a transfer that keeps
   // receiving bytes at a usable rate finishes regardless of its total duration.
-  return yield* Effect.suspend(() => {
-    if (!resume) {
-      chunks = [];
-      received = 0;
-    }
-    let request = HttpClientRequest.get(url);
-    if (headers !== undefined) {
-      request = HttpClientRequest.setHeaders(request, headers);
-    }
-    if (received > 0) {
-      request = HttpClientRequest.setHeader(request, "range", `bytes=${received}-`);
-    }
-    return httpClient.execute(request);
-  }).pipe(
-    // A resume answered 416 has nothing after the held bytes to send; the archive
-    // checksum decides whether they are the whole file.
-    Effect.filterOrElse(
-      (response) => received > 0 && response.status === 416,
-      HttpClientResponse.filterStatusOk,
-    ),
-    Effect.timeout(PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT),
-    Effect.flatMap(
-      Effect.fn(function* (response) {
-        if (response.status === 416) return concatChunks(chunks, received);
-        yield* ForkHooks.checkReleaseAssetLength(response); // Fork add-on(host-releases)
-        const contentRange =
-          response.status === 206
-            ? CONTENT_RANGE.exec(response.headers["content-range"] ?? "")
-            : null;
-        if (response.status === 206 && Number(contentRange?.[1]) !== received) {
-          chunks = [];
-          received = 0;
-          return yield* new HttpClientError.HttpClientError({
-            reason: new HttpClientError.DecodeError({
-              request: response.request,
-              response,
-              description: "partial content does not resume the bytes already received",
-            }),
-          });
-        }
-        // Reconnecting a trickle only helps when the held bytes carry over.
-        const checkThroughput = resume && (contentRange !== null || received === 0);
-        if (contentRange === null) {
+  return yield* ForkHooks.runGuardedDownload(
+    // Fork add-on(host-releases)
+    {
+      retryPolicy: DOWNLOAD_RETRY,
+      isTrickle,
+      isTransient: isTransientDownloadFailure,
+      step,
+      url,
+      getReceived: () => received,
+      makeError: (fields) => new PinnedRuntimeInstallError(fields),
+    },
+    (guardResponse) =>
+      Effect.suspend(() => {
+        if (!resume) {
           chunks = [];
           received = 0;
         }
-        const length = Number(
-          contentRange === null ? response.headers["content-length"] : contentRange[2],
-        );
-        const total = Number.isFinite(length) && length > 0 ? length : undefined;
-        onProgress?.({ stage: "download", received, total });
-        const attemptStart = received;
-        // The window starts at the first byte, so the retry backoff is not charged to the link.
-        let windowStart: number | undefined;
-        let windowBytes = 0;
-        let slowWindow = false;
-        yield* response.stream.pipe(
-          Stream.timeoutOrElse({
-            duration: PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT,
-            orElse: () => Stream.fail(new Cause.TimeoutError()),
-          }),
-          Stream.tap(ForkHooks.releaseAssetByteCap(received)), // Fork add-on(host-releases)
-          Stream.runForEach((chunk) =>
-            Effect.gen(function* () {
-              chunks.push(chunk);
-              received += chunk.byteLength;
-              onProgress?.({ stage: "download", received, total });
-              // Only a lengthless response can end on a chunk that closes a slow window
-              // with nothing left to send, so its verdict waits for the next byte.
-              let trickled = slowWindow;
-              slowWindow = false;
-              const now = yield* Clock.currentTimeMillis;
-              windowStart ??= now;
-              windowBytes += chunk.byteLength;
-              if (
-                checkThroughput &&
-                now - windowStart >= PINNED_RUNTIME_DOWNLOAD_RATE_WINDOW_MILLIS
-              ) {
-                const slow = windowBytes < PINNED_RUNTIME_DOWNLOAD_MINIMUM_BYTES_PER_WINDOW;
-                windowStart = now;
-                windowBytes = 0;
-                if (slow) {
-                  if (total === undefined) slowWindow = true;
-                  else if (received < total) trickled = true;
-                }
-              }
-              if (!trickled) return;
+        let request = HttpClientRequest.get(url);
+        if (headers !== undefined) {
+          request = HttpClientRequest.setHeaders(request, headers);
+        }
+        if (received > 0) {
+          request = HttpClientRequest.setHeader(request, "range", `bytes=${received}-`);
+        }
+        return httpClient.execute(request);
+      }).pipe(
+        // A resume answered 416 has nothing after the held bytes to send; the archive
+        // checksum decides whether they are the whole file.
+        Effect.filterOrElse(
+          (response) => received > 0 && response.status === 416,
+          HttpClientResponse.filterStatusOk,
+        ),
+        Effect.timeout(PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT),
+        Effect.flatMap(
+          Effect.fn(function* (response) {
+            if (response.status === 416) return concatChunks(chunks, received);
+            const assetStream = yield* guardResponse(response);
+            const contentRange =
+              response.status === 206
+                ? CONTENT_RANGE.exec(response.headers["content-range"] ?? "")
+                : null;
+            if (response.status === 206 && Number(contentRange?.[1]) !== received) {
+              chunks = [];
+              received = 0;
               return yield* new HttpClientError.HttpClientError({
                 reason: new HttpClientError.DecodeError({
                   request: response.request,
                   response,
-                  description: TRICKLE_DESCRIPTION,
+                  description: "partial content does not resume the bytes already received",
                 }),
               });
-            }),
-          ),
-        );
-        // A server may end a 206 before the declared total; a retry asks for the rest.
-        if (
-          resume &&
-          contentRange !== null &&
-          total !== undefined &&
-          received > attemptStart &&
-          received < total
-        ) {
-          return yield* new HttpClientError.HttpClientError({
-            reason: new HttpClientError.DecodeError({
-              request: response.request,
-              response,
-              description: "partial content ended before the declared total",
-            }),
-          });
-        }
-        if (total === undefined && received > 0) {
-          onProgress?.({ stage: "download", received, total: received });
-        }
-        return concatChunks(chunks, received);
-      }),
-    ),
-    ForkHooks.retryGuardedDownload(DOWNLOAD_RETRY, isTrickle, isTransientDownloadFailure), // Fork add-on(host-releases)
-    Effect.mapError(
-      (cause) =>
-        new PinnedRuntimeInstallError({
-          step: ForkHooks.downloadErrorStep(step, cause), // Fork add-on(host-releases)
-          httpStatus:
-            HttpClientError.isHttpClientError(cause) && cause.reason._tag === "StatusCodeError"
-              ? cause.reason.response.status
-              : undefined,
-          downloadHost: URL.parse(
-            HttpClientError.isHttpClientError(cause) ? cause.request.url : url,
-          )?.host,
-          cause,
-        }),
-    ),
-    // A mirror's query can sign the download under any name, such as a token or signature.
-    HttpObservability.redactingEveryUrlParam,
+            }
+            // Reconnecting a trickle only helps when the held bytes carry over.
+            const checkThroughput = resume && (contentRange !== null || received === 0);
+            if (contentRange === null) {
+              chunks = [];
+              received = 0;
+            }
+            const length = Number(
+              contentRange === null ? response.headers["content-length"] : contentRange[2],
+            );
+            const total = Number.isFinite(length) && length > 0 ? length : undefined;
+            onProgress?.({ stage: "download", received, total });
+            const attemptStart = received;
+            // The window starts at the first byte, so the retry backoff is not charged to the link.
+            let windowStart: number | undefined;
+            let windowBytes = 0;
+            let slowWindow = false;
+            yield* assetStream.pipe(
+              Stream.timeoutOrElse({
+                duration: PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT,
+                orElse: () => Stream.fail(new Cause.TimeoutError()),
+              }),
+              Stream.runForEach((chunk) =>
+                Effect.gen(function* () {
+                  chunks.push(chunk);
+                  received += chunk.byteLength;
+                  onProgress?.({ stage: "download", received, total });
+                  // Only a lengthless response can end on a chunk that closes a slow window
+                  // with nothing left to send, so its verdict waits for the next byte.
+                  let trickled = slowWindow;
+                  slowWindow = false;
+                  const now = yield* Clock.currentTimeMillis;
+                  windowStart ??= now;
+                  windowBytes += chunk.byteLength;
+                  if (
+                    checkThroughput &&
+                    now - windowStart >= PINNED_RUNTIME_DOWNLOAD_RATE_WINDOW_MILLIS
+                  ) {
+                    const slow = windowBytes < PINNED_RUNTIME_DOWNLOAD_MINIMUM_BYTES_PER_WINDOW;
+                    windowStart = now;
+                    windowBytes = 0;
+                    if (slow) {
+                      if (total === undefined) slowWindow = true;
+                      else if (received < total) trickled = true;
+                    }
+                  }
+                  if (!trickled) return;
+                  return yield* new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.DecodeError({
+                      request: response.request,
+                      response,
+                      description: TRICKLE_DESCRIPTION,
+                    }),
+                  });
+                }),
+              ),
+            );
+            // A server may end a 206 before the declared total; a retry asks for the rest.
+            if (
+              resume &&
+              contentRange !== null &&
+              total !== undefined &&
+              received > attemptStart &&
+              received < total
+            ) {
+              return yield* new HttpClientError.HttpClientError({
+                reason: new HttpClientError.DecodeError({
+                  request: response.request,
+                  response,
+                  description: "partial content ended before the declared total",
+                }),
+              });
+            }
+            if (total === undefined && received > 0) {
+              onProgress?.({ stage: "download", received, total: received });
+            }
+            return concatChunks(chunks, received);
+          }),
+        ),
+      ),
   );
 });
 
-const fetchNamedReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_named_release_asset")(
-  function* (
-    input: PinnedRuntimeInstallInput,
-    fileName: string,
-    step: string,
-    resume: boolean,
-    releaseAssets: ReadonlyMap<string, string> | undefined,
-    onProgress?: (progress: PinnedRuntimeProgress) => void,
-  ) {
-    if (releaseAssets !== undefined) {
-      const assetUrl = releaseAssets.get(fileName);
-      if (assetUrl === undefined) {
-        return yield* new PinnedRuntimeInstallError({
-          step: `finding ${fileName} in the t3 release assets`,
-        });
-      }
-      const headers: Record<string, string> = { Accept: "application/octet-stream" };
-      if (input.githubToken !== undefined && URL.parse(assetUrl)?.origin === GITHUB_API_ORIGIN) {
-        headers["Authorization"] = `Bearer ${input.githubToken}`;
-      }
-      return yield* fetchReleaseAsset(
-        input.httpClient,
-        assetUrl,
-        step,
-        resume,
-        onProgress,
-        headers,
-      );
-    }
-    return yield* fetchReleaseAsset(
-      input.httpClient,
-      ForkHooks.releaseAssetUrl(input, fileName), // Fork add-on(host-releases)
-      step,
-      resume,
-      onProgress,
-    );
-  },
-);
+const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
+
+/** Whether an install failed because the release source does not publish the version for this machine. */
+export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
+  isPinnedRuntimeInstallError(error) &&
+  (error.step.startsWith("finding ") ||
+    (error.step.startsWith("downloading the t3 release") &&
+      HttpClientError.isHttpClientError(error.cause) &&
+      error.cause.response?.status === 404));
+
+const { fetchNamedReleaseAsset, publishedArchive } = ForkHooks.makeReleaseLookup<
+  PinnedRuntimeInstallInput,
+  PinnedRuntimeProgress,
+  PinnedRuntimeInstallError
+>({
+  stallTimeout: PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT,
+  retryPolicy: DOWNLOAD_RETRY,
+  isTransient: isTransientDownloadFailure,
+  isUnpublishedRelease,
+  makeError: (fields) => new PinnedRuntimeInstallError(fields),
+  fetchReleaseAsset,
+}); // Fork add-on(host-releases)
 
 const downloadArchive = Effect.fn("cloud.pinned_runtime.download_archive")(function* (
   input: PinnedRuntimeInstallInput,
@@ -523,65 +419,6 @@ const installFromArchive = Effect.fn("cloud.pinned_runtime.install_archive")(fun
     );
   yield* fs.remove(archivePath, { force: true }).pipe(Effect.ignore);
 });
-
-/** The release's archive for this machine and its checksum; fails when the release lists none. */
-const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(function* (
-  input: PinnedRuntimeInstallInput,
-  platformKey: CliArchivePlatformKey,
-) {
-  const { releaseVersion, fileName } = ForkHooks.releaseTarget(input.version, platformKey); // Fork add-on(host-releases)
-  const canUseGithubApi = input.releaseBaseUrl === undefined && input.githubToken !== undefined;
-  let releaseAssets: ReadonlyMap<string, string> | undefined;
-  const fetchChecksumsFromApi = Effect.gen(function* () {
-    releaseAssets = yield* resolveGithubReleaseAssets(
-      input.httpClient,
-      releaseVersion, // Fork add-on(host-releases)
-      input.githubToken!,
-      input.releaseRepository, // Fork add-on(host-releases)
-    );
-    return yield* fetchNamedReleaseAsset(
-      input,
-      CLI_RELEASE_CHECKSUMS_FILE,
-      "downloading the t3 release checksums",
-      false,
-      releaseAssets,
-    );
-  });
-  // Preview releases stay GitHub drafts, so their public download URLs always 404.
-  const checksumsBytes =
-    canUseGithubApi && cliReleaseChannelOf(input.version) === "preview"
-      ? yield* fetchChecksumsFromApi
-      : yield* fetchNamedReleaseAsset(
-          input,
-          CLI_RELEASE_CHECKSUMS_FILE,
-          "downloading the t3 release checksums",
-          false,
-          undefined,
-        ).pipe(
-          Effect.catchIf(
-            (error) => canUseGithubApi && isUnpublishedRelease(error),
-            () => fetchChecksumsFromApi,
-          ),
-        );
-  const checksums = parseChecksums(new TextDecoder().decode(checksumsBytes));
-  const expected = checksums.get(fileName);
-  if (expected === undefined) {
-    return yield* new PinnedRuntimeInstallError({
-      step: `finding ${fileName} in the t3 release checksums`,
-    });
-  }
-  return { fileName, expected, releaseAssets };
-});
-
-const isPinnedRuntimeInstallError = Schema.is(PinnedRuntimeInstallError);
-
-/** Whether an install failed because the release source does not publish the version for this machine. */
-export const isUnpublishedRelease = (error: unknown): error is PinnedRuntimeInstallError =>
-  isPinnedRuntimeInstallError(error) &&
-  (error.step.startsWith("finding ") ||
-    (error.step.startsWith("downloading the t3 release") &&
-      HttpClientError.isHttpClientError(error.cause) &&
-      error.cause.response?.status === 404));
 
 const installPinnedRuntime = Effect.fn("cloud.pinned_runtime.ensure_installed")(function* (
   input: PinnedRuntimeInstallInput,

@@ -3,11 +3,12 @@
  * are rows for virtualization and keyboard navigation. Fork add-on: Hermes provider.
  * @module hermes/hermesModelGroups
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { mSource, msg } from "gt-react";
 
 import { getTriggerDisplayModelName, type ModelEsque } from "../components/chat/providerIconUtils";
+import type { MessageResolver } from "../i18n/messages";
 import { HERMES_DRIVER, hermesModelProvider } from "./hermesSessions";
 
 const GROUP_KEY_PREFIX = "hermes-group:";
@@ -125,9 +126,10 @@ export function hermesComposerTriggerLabel(
   agentName: string,
   model: string,
   options: ReadonlyArray<ModelEsque>,
+  resolve: MessageResolver = mSource,
 ): string {
   if (model === HERMES_DEFAULT_MODEL || model === "hermes-agent") {
-    return `${agentName} · Default`;
+    return resolve(msg`${{ agentName }} · Default`);
   }
   const option = options.find((candidate) => candidate.slug === model);
   return `${agentName} · ${option ? getTriggerDisplayModelName(option, HERMES_DRIVER) : model}`;

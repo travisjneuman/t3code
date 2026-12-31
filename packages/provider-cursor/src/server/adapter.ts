@@ -80,7 +80,7 @@ import {
   providerMessageTextWithAttachmentPaths,
 } from "@t3tools/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { sessionConfiguredMcpServers } from "@t3tools/provider-core/server/sessionInsights"; // Fork add-on(session-details)
+import { makeCursorSessionInsights } from "./forkAdapterHooks.ts"; // Fork add-on(session-details)
 import {
   makeSubagentChildThread,
   makeSubagentConversationArtifacts,
@@ -3737,16 +3737,11 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               ),
           ),
           startTurn,
-          sessionInsights: /* Fork add-on(session-details) */ {
-            mcpServers: ({ providerThread } /* Fork add-on(session-details) */) =>
-              mcpSessions // Fork add-on(session-details)
-                .read(providerThread.appThreadId ?? input.threadId) // Fork add-on(session-details)
-                /* Fork add-on(session-details) */ .pipe(
-                  /* Fork add-on(session-details) */ Effect.map(
-                    (mcp) => sessionConfiguredMcpServers(Object.keys(cursorMcpServers(mcp) ?? {})), // Fork add-on(session-details)
-                  ), // Fork add-on(session-details)
-                ), // Fork add-on(session-details)
-          }, // Fork add-on(session-details)
+          sessionInsights: makeCursorSessionInsights({
+            readMcpSession: (threadId) => mcpSessions.read(threadId),
+            defaultThreadId: input.threadId,
+            getMcpServers: cursorMcpServers,
+          }), // Fork add-on(session-details)
           resumeTurn: (input) => startTurn(ProviderAdapter.resumeTurnInput(input)),
           compactThread: (turnInput) =>
             startTurn({

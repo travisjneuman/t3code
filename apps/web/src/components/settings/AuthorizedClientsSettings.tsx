@@ -65,7 +65,10 @@ import { readEnvironmentScope } from "~/state/session";
 import { useManagedPolicy, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { ManagedControl } from "../ManagedPolicy";
-import { ConnectionStatusDot } from "../ConnectionStatusDot";
+import {
+  ForkPairingLinkStatusDot,
+  ForkTailscaleSetupDescription,
+} from "./forkAuthorizedClientsSettingsHooks"; // Fork add-on(core)
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "./itemRows";
 import { formatAccessTimestamp } from "./ConnectionsSettings.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -276,11 +279,11 @@ export const PairingLinkListRow = memo(function PairingLinkListRow({
       <div className={ITEM_ROW_INNER_CLASSNAME}>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex min-h-5 items-center gap-1.5">
-            {/* Fork add-on(status-colors): an unused, unexpired link is waiting, not a problem. */}
-            <ConnectionStatusDot
-              tooltipText={gt`Waiting to be used · created ${{ time: formatAccessTimestamp(pairingLink.createdAt, timestampFormat) }}`} // Fork add-on(status-colors): unused link status.
-              dotClassName={"bg-info" /* Fork add-on(status-colors): unused link status. */}
-            />
+            <ForkPairingLinkStatusDot
+              createdAt={pairingLink.createdAt}
+              timestampFormat={timestampFormat}
+            />{" "}
+            {/* Fork add-on(status-colors) */}
             <h3 data-broadcast-private className="text-sm font-medium text-foreground">
               {primaryLabel}
             </h3>
@@ -831,10 +834,11 @@ export const AdvertisedEndpointListRow = memo(function AdvertisedEndpointListRow
           ) : null}
         </div>
       </div>
-      {/* Fork add-on(tailscale-https): says what Tailscale HTTPS still needs. */}
-      {needsTailscaleSetup && endpoint.description ? ( // Fork add-on(tailscale-https)
-        <p className="mt-1 text-xs text-muted-foreground">{endpoint.description}</p> // Fork add-on(tailscale-https)
-      ) : /* Fork add-on(tailscale-https) */ null}{" "}
+      <ForkTailscaleSetupDescription
+        needsTailscaleSetup={needsTailscaleSetup}
+        description={endpoint.description}
+      />{" "}
+      {/* Fork add-on(tailscale-https) */}
     </div>
   );
 });

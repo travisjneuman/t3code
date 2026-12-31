@@ -2,7 +2,6 @@
  * Settings › Providers › Hermes Agent: models, T3 tools switch, and proxied global
  * Hermes config, keys, and custom endpoints. Fork add-on: Hermes provider.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { withProviderConfig } from "@t3tools/client-runtime/provider-instance-settings";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -13,6 +12,7 @@ import type {
 } from "@t3tools/contracts/providerInstance";
 import type { AdvertisedEndpoint } from "@t3tools/contracts/remoteAccess";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { msg, part, plural, T, useGT, useMessages, type Msg } from "gt-react";
 import { useEffect, useState } from "react";
 
 import { FoldedSettingsSection } from "../components/settings/FoldedSettingsSection";
@@ -34,7 +34,12 @@ import { desktopNetworkAccessStateAtom } from "../state/desktopNetworkAccess";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { HermesModelsSection } from "./HermesModelsSection";
-import { hermesDashboard, hermesT3Tools, runHermes } from "./hermesSessions";
+import {
+  HERMES_DEFAULT_AGENT_NAME,
+  hermesDashboard,
+  hermesT3Tools,
+  runHermes,
+} from "./hermesSessions";
 
 type Target = { readonly environmentId: EnvironmentId; readonly instanceId: ProviderInstanceId };
 
@@ -64,14 +69,17 @@ function DashboardPendingRow(props: {
   readonly failed: boolean;
   readonly onRetry: () => Promise<void>;
 }) {
+  const gt = useGT();
   const [retrying, setRetrying] = useState(false);
   if (!props.failed) {
-    return <SettingsRow title={props.loadingTitle} description="Needs the dashboard URL above." />;
+    return (
+      <SettingsRow title={props.loadingTitle} description={gt`Needs the dashboard URL above.`} />
+    );
   }
   return (
     <SettingsRow
-      title="Couldn't reach the Hermes dashboard"
-      description="Check the dashboard URL above."
+      title={gt`Couldn't reach the ${{ product: HERMES_DEFAULT_AGENT_NAME }} dashboard`}
+      description={gt`Check the dashboard URL above.`}
       control={
         <Button
           type="button"
@@ -83,18 +91,19 @@ function DashboardPendingRow(props: {
             void props.onRetry().finally(() => setRetrying(false));
           }}
         >
-          {retrying ? "Retrying" : "Retry"}
+          {retrying ? <T>Retrying</T> : <T>Retry</T>}
         </Button>
       }
     />
   );
 }
 
-const NEEDS_MANAGE_ACCESS = "Needs provider management access on this connection.";
+const NEEDS_MANAGE_ACCESS = msg("Needs provider management access on this connection.");
 
 /** Stands in for a dashboard section the connection may not reach, so it never loads. */
 function NeedsManageAccessRow(props: { readonly title: string }) {
-  return <SettingsRow title={props.title} description={NEEDS_MANAGE_ACCESS} />;
+  const m = useMessages();
+  return <SettingsRow title={props.title} description={m(NEEDS_MANAGE_ACCESS)} />;
 }
 
 /** The Hermes part of a provider's page, reading and saving `hiddenProviders` in its config. */
@@ -150,6 +159,7 @@ function HermesSettingsSection(props: {
   readonly readOnly: boolean;
   readonly canWritePreferences: boolean;
 }) {
+  const gt = useGT();
   const target = { environmentId: props.environmentId, instanceId: props.instanceId };
   const id = `provider-instance-${props.instanceId}-hermes`;
   const mayUseDashboard = useAtomValue(hermesDashboard.permissionAtom(props.environmentId));
@@ -164,6 +174,9 @@ function HermesSettingsSection(props: {
     isRecord(props.config) &&
     typeof props.config.t3ToolsRestore === "string" &&
     props.config.t3ToolsRestore !== "";
+  const hermesConfigTitle = gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} config`;
+  const hermesKeysTitle = gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} keys`;
+  const customEndpointsTitle = gt`Custom endpoints`;
   return (
     <>
       <HermesModelsSection {...props} target={target} />
@@ -174,13 +187,13 @@ function HermesSettingsSection(props: {
       >
         <FoldedSettingsSection
           id={`${id}-t3-tools`}
-          title="T3 tools"
+          title={gt`T3 tools`}
           summary={
             t3Tools
-              ? "On · API server only"
+              ? gt`On · API server only`
               : t3ToolsCleanupPending
-                ? "Off · clean-up unfinished"
-                : "Off"
+                ? gt`Off · clean-up unfinished`
+                : gt`Off`
           }
         >
           <HermesT3Tools
@@ -193,31 +206,31 @@ function HermesSettingsSection(props: {
         </FoldedSettingsSection>
         <FoldedSettingsSection
           id={`${id}-config`}
-          title="Hermes config"
-          summary="Global: Discord, cron and the CLI use it too"
+          title={hermesConfigTitle}
+          summary={gt`Global: Discord, cron and the CLI use it too`}
         >
           {mayUseDashboard ? (
             <HermesConfigForm target={target} />
           ) : (
-            <NeedsManageAccessRow title="Hermes config" />
+            <NeedsManageAccessRow title={hermesConfigTitle} />
           )}
         </FoldedSettingsSection>
-        <FoldedSettingsSection id={`${id}-keys`} title="Hermes keys" summary="Write-only">
+        <FoldedSettingsSection id={`${id}-keys`} title={hermesKeysTitle} summary={gt`Write-only`}>
           {mayUseDashboard ? (
             <HermesKeys target={target} />
           ) : (
-            <NeedsManageAccessRow title="Hermes keys" />
+            <NeedsManageAccessRow title={hermesKeysTitle} />
           )}
         </FoldedSettingsSection>
         <FoldedSettingsSection
           id={`${id}-endpoints`}
-          title="Custom endpoints"
-          summary="OpenAI-compatible gateways"
+          title={customEndpointsTitle}
+          summary={gt`OpenAI-compatible gateways`}
         >
           {mayUseDashboard ? (
             <HermesEndpoints target={target} />
           ) : (
-            <NeedsManageAccessRow title="Custom endpoints" />
+            <NeedsManageAccessRow title={customEndpointsTitle} />
           )}
         </FoldedSettingsSection>
       </div>
@@ -259,6 +272,8 @@ function HermesT3Tools(props: {
   readonly url: string;
   readonly canChange: boolean;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const isPrimary = props.target.environmentId === primaryEnvironmentId;
   const network = useEnvironmentQuery(
@@ -272,8 +287,14 @@ function HermesT3Tools(props: {
   const toggle = async (enabled: boolean) => {
     const confirmed = await ensureLocalApi().dialogs.confirm(
       enabled
-        ? "Give Hermes T3 tools?\nT3 adds a t3-code MCP server to Hermes for its API server only, pins Discord, cron, the CLI and every other platform to no MCP servers, and restarts the Hermes gateway, so Discord drops for a moment."
-        : "Take T3 tools away from Hermes?\nT3 removes the t3-code server and its key, puts back each platform's toolsets, and restarts the Hermes gateway, so Discord drops for a moment.",
+        ? [
+            gt`Give ${{ product: HERMES_DEFAULT_AGENT_NAME }} T3 tools?`,
+            gt`T3 adds a ${{ server: "t3-code" }} MCP server to ${{ product: HERMES_DEFAULT_AGENT_NAME }} for its API server only, pins Discord, cron, the CLI and every other platform to no MCP servers, and restarts the ${{ product: HERMES_DEFAULT_AGENT_NAME }} gateway, so Discord drops for a moment.`,
+          ].join("\n")
+        : [
+            gt`Take T3 tools away from ${{ product: HERMES_DEFAULT_AGENT_NAME }}?`,
+            gt`T3 removes the ${{ server: "t3-code" }} server and its key, puts back each platform's toolsets, and restarts the ${{ product: HERMES_DEFAULT_AGENT_NAME }} gateway, so Discord drops for a moment.`,
+          ].join("\n"),
     );
     if (!confirmed) return;
     setBusy(true);
@@ -281,17 +302,17 @@ function HermesT3Tools(props: {
       hermesT3Tools,
       props.target.environmentId,
       { instanceId: props.target.instanceId, enabled, ...(enabled ? { url } : {}) },
-      enabled ? "Could not turn on T3 tools" : "Could not turn off T3 tools",
+      enabled ? gt`Could not turn on T3 tools` : gt`Could not turn off T3 tools`,
     );
     setBusy(false);
     if (result === null) return;
     setDraft(null);
     toastManager.add({
       type: "success",
-      title: enabled ? "T3 tools are on" : "T3 tools are off",
+      title: enabled ? gt`T3 tools are on` : gt`T3 tools are off`,
       description: result.restarted
-        ? "The Hermes gateway is restarting."
-        : "Hermes refused to restart its gateway, so it picks up the change on its own shortly.",
+        ? gt`The ${{ product: HERMES_DEFAULT_AGENT_NAME }} gateway is restarting.`
+        : gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} refused to restart its gateway, so it picks up the change on its own shortly.`,
     });
   };
 
@@ -301,28 +322,28 @@ function HermesT3Tools(props: {
       hermesT3Tools,
       props.target.environmentId,
       { instanceId: props.target.instanceId, enabled: false },
-      "Could not finish Hermes clean-up",
+      gt`Could not finish ${{ product: HERMES_DEFAULT_AGENT_NAME }} clean-up`,
     );
     setBusy(false);
     if (result === null) return;
     toastManager.add({
       type: "success",
-      title: "Hermes clean-up finished",
+      title: gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} clean-up finished`,
       description: result.restarted
-        ? "The Hermes gateway is restarting."
-        : "Hermes refused to restart its gateway, so it picks up the change on its own shortly.",
+        ? gt`The ${{ product: HERMES_DEFAULT_AGENT_NAME }} gateway is restarting.`
+        : gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} refused to restart its gateway, so it picks up the change on its own shortly.`,
     });
   };
 
   return (
     <>
       <SettingsRow
-        title="T3 tools"
-        status={props.cleanupPending ? "Clean-up unfinished" : undefined}
+        title={gt`T3 tools`}
+        status={props.cleanupPending ? gt`Clean-up unfinished` : undefined}
         description={
           props.canChange
-            ? "Lets Hermes start and steer T3 coworker threads while one of its T3 threads runs a turn. Only Hermes's API server gets them."
-            : NEEDS_MANAGE_ACCESS
+            ? gt`Lets ${{ product: HERMES_DEFAULT_AGENT_NAME }} start and steer T3 coworker threads while one of its T3 threads runs a turn. Only ${{ product: HERMES_DEFAULT_AGENT_NAME }}'s API server gets them.`
+            : m(NEEDS_MANAGE_ACCESS)
         }
         control={
           <div className="flex items-center gap-2">
@@ -330,14 +351,14 @@ function HermesT3Tools(props: {
               size="sm"
               className="w-64"
               placeholder="https://<mac>.ts.net/mcp"
-              aria-label="T3 address Hermes uses"
+              aria-label={gt`T3 address ${{ product: HERMES_DEFAULT_AGENT_NAME }} uses`}
               spellCheck={false}
               disabled={!props.canChange || props.enabled || busy}
               value={url}
               onChange={(event) => setDraft(event.target.value)}
             />
             <Switch
-              aria-label="T3 tools"
+              aria-label={gt`T3 tools`}
               checked={props.enabled}
               disabled={!props.canChange || busy || (!props.enabled && !isHttpUrl(url))}
               onCheckedChange={(checked) => void toggle(checked)}
@@ -347,8 +368,8 @@ function HermesT3Tools(props: {
       />
       {props.cleanupPending ? (
         <SettingsRow
-          title="Clean-up unfinished"
-          description="T3 access is off; Hermes still has the old t3-code entry or pinned toolsets."
+          title={gt`Clean-up unfinished`}
+          description={gt`T3 access is off; ${{ product: HERMES_DEFAULT_AGENT_NAME }} still has the old ${{ server: "t3-code" }} entry or pinned toolsets.`}
           control={
             <Button
               type="button"
@@ -357,7 +378,7 @@ function HermesT3Tools(props: {
               disabled={!props.canChange || busy}
               onClick={() => void finishCleanup()}
             >
-              {busy ? "Cleaning up" : "Finish clean-up"}
+              {busy ? <T>Cleaning up</T> : <T>Finish clean-up</T>}
             </Button>
           }
         />
@@ -391,10 +412,15 @@ const nestedPatch = (changes: ReadonlyMap<string, unknown>) => {
   return root;
 };
 
-const parseField = (field: SchemaField, raw: string): { value: unknown } | { error: string } => {
+const parseField = (
+  field: SchemaField,
+  raw: string,
+): { value: unknown } | { error: string | Msg } => {
   if (field.type === "number") {
     const value = Number(raw);
-    return raw.trim() !== "" && Number.isFinite(value) ? { value } : { error: "Enter a number." };
+    return raw.trim() !== "" && Number.isFinite(value)
+      ? { value }
+      : { error: msg("Enter a number.") };
   }
   if (field.type === "list" || field.type === "object") {
     try {
@@ -402,9 +428,11 @@ const parseField = (field: SchemaField, raw: string): { value: unknown } | { err
       const ok = field.type === "list" ? Array.isArray(value) : isRecord(value);
       return ok
         ? { value }
-        : { error: `Enter a JSON ${field.type === "list" ? "array" : "object"}.` };
+        : {
+            error: field.type === "list" ? msg("Enter a JSON array.") : msg("Enter a JSON object."),
+          };
     } catch {
-      return { error: "Enter valid JSON." };
+      return { error: msg("Enter valid JSON.") };
     }
   }
   return { value: raw };
@@ -419,6 +447,8 @@ const displayValue = (field: SchemaField, value: unknown): string =>
 
 /** Hermes's schema-driven config form, one category at a time. */
 function HermesConfigForm(props: { readonly target: Target }) {
+  const gt = useGT();
+  const m = useMessages();
   const [schema, setSchema] = useState<{
     readonly fields: ReadonlyArray<readonly [string, SchemaField]>;
     readonly categories: ReadonlyArray<string>;
@@ -435,8 +465,18 @@ function HermesConfigForm(props: { readonly target: Target }) {
     async (environmentId: EnvironmentId, instanceId: ProviderInstanceId) => {
       const target = { environmentId, instanceId };
       const [schemaBody, configBody] = await Promise.all([
-        dashboard(target, "GET", "/api/config/schema", "Could not load the Hermes config schema"),
-        dashboard(target, "GET", "/api/config", "Could not load the Hermes config"),
+        dashboard(
+          target,
+          "GET",
+          "/api/config/schema",
+          gt`Could not load the ${{ product: HERMES_DEFAULT_AGENT_NAME }} config schema`,
+        ),
+        dashboard(
+          target,
+          "GET",
+          "/api/config",
+          gt`Could not load the ${{ product: HERMES_DEFAULT_AGENT_NAME }} config`,
+        ),
       ]);
       if (!isRecord(schemaBody) || !isRecord(schemaBody.fields) || configBody === null) {
         setFailed(true);
@@ -490,7 +530,7 @@ function HermesConfigForm(props: { readonly target: Target }) {
   if (schema === null) {
     return (
       <DashboardPendingRow
-        loadingTitle="Loading Hermes config"
+        loadingTitle={gt`Loading ${{ product: HERMES_DEFAULT_AGENT_NAME }} config`}
         failed={failed}
         onRetry={() => load(props.target.environmentId, props.target.instanceId)}
       />
@@ -512,7 +552,7 @@ function HermesConfigForm(props: { readonly target: Target }) {
     if (raw === undefined) return;
     const parsed = parseField(field, raw);
     if ("error" in parsed) {
-      toastManager.add({ type: "error", title: path, description: parsed.error });
+      toastManager.add({ type: "error", title: path, description: m(parsed.error) });
       return;
     }
     change(path, parsed.value);
@@ -520,7 +560,16 @@ function HermesConfigForm(props: { readonly target: Target }) {
 
   const save = async () => {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      `Save ${changes.size} Hermes setting${changes.size === 1 ? "" : "s"}?\nThis changes Hermes everywhere, including Discord and cron.`,
+      [
+        gt`${plural(
+          { count: changes.size },
+          {
+            one: part`Save ${{ count: changes.size }} ${{ product: HERMES_DEFAULT_AGENT_NAME }} setting?`,
+            other: part`Save ${{ count: changes.size }} ${{ product: HERMES_DEFAULT_AGENT_NAME }} settings?`,
+          },
+        )}`,
+        gt`This changes ${{ product: HERMES_DEFAULT_AGENT_NAME }} everywhere, including Discord and cron.`,
+      ].join("\n"),
     );
     if (!confirmed) return;
     setSaving(true);
@@ -528,28 +577,31 @@ function HermesConfigForm(props: { readonly target: Target }) {
       props.target,
       "PUT",
       "/api/config",
-      "Could not save the Hermes config",
+      gt`Could not save the ${{ product: HERMES_DEFAULT_AGENT_NAME }} config`,
       {
         config: nestedPatch(changes),
       },
     );
     setSaving(false);
     if (result === null) return;
-    toastManager.add({ type: "success", title: "Hermes config saved" });
+    toastManager.add({
+      type: "success",
+      title: gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} config saved`,
+    });
     await load(props.target.environmentId, props.target.instanceId);
   };
 
   return (
     <>
       <SettingsRow
-        title="Category"
-        description="Changes apply to Hermes on its host, for every chat and job."
+        title={gt`Category`}
+        description={gt`Changes apply to ${{ product: HERMES_DEFAULT_AGENT_NAME }} on its host, for every chat and job.`}
         control={
           <div className="flex flex-wrap items-center gap-2">
             <Input
               size="sm"
               className="w-40"
-              placeholder="Search settings"
+              placeholder={gt`Search settings`}
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             />
@@ -557,7 +609,11 @@ function HermesConfigForm(props: { readonly target: Target }) {
               value={category ?? ""}
               onValueChange={(value) => value !== null && setCategory(value)}
             >
-              <SelectTrigger aria-label="Hermes config category" className="w-36" size="sm">
+              <SelectTrigger
+                aria-label={gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} config category`}
+                className="w-36"
+                size="sm"
+              >
                 <SelectValue>{category}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
@@ -574,7 +630,13 @@ function HermesConfigForm(props: { readonly target: Target }) {
               disabled={changes.size === 0 || saving}
               onClick={() => void save()}
             >
-              {saving ? "Saving" : changes.size > 0 ? `Save (${changes.size})` : "Save"}
+              {saving ? (
+                <T>Saving</T>
+              ) : changes.size > 0 ? (
+                gt`Save (${{ count: changes.size }})`
+              ) : (
+                <T>Save</T>
+              )}
             </Button>
           </div>
         }
@@ -594,12 +656,12 @@ function HermesConfigForm(props: { readonly target: Target }) {
               onValueChange={(next) => next !== null && change(path, next)}
             >
               <SelectTrigger aria-label={path} className="w-48" size="sm">
-                <SelectValue>{displayValue(field, value) || "Default"}</SelectValue>
+                <SelectValue>{displayValue(field, value) || gt`Default`}</SelectValue>
               </SelectTrigger>
               <SelectPopup>
                 {field.options.map((option) => (
                   <SelectItem key={option} value={option}>
-                    {option || "Default"}
+                    {option || gt`Default`}
                   </SelectItem>
                 ))}
               </SelectPopup>
@@ -625,7 +687,7 @@ function HermesConfigForm(props: { readonly target: Target }) {
             key={path}
             title={<code className="text-xs">{path}</code>}
             description={field.description}
-            status={changes.has(path) ? "Unsaved" : undefined}
+            status={changes.has(path) ? gt`Unsaved` : undefined}
             control={control}
           />
         );
@@ -643,6 +705,7 @@ interface EnvKey {
 
 /** Hermes's `.env` keys: set or remove, never read back. */
 function HermesKeys(props: { readonly target: Target }) {
+  const gt = useGT();
   const [keys, setKeys] = useState<ReadonlyArray<EnvKey> | null>(null);
   const [failed, setFailed] = useState(false);
   const [filter, setFilter] = useState("");
@@ -656,7 +719,7 @@ function HermesKeys(props: { readonly target: Target }) {
         { environmentId, instanceId },
         "GET",
         "/api/env",
-        "Could not load Hermes keys",
+        gt`Could not load ${{ product: HERMES_DEFAULT_AGENT_NAME }} keys`,
       );
       if (!isRecord(body)) {
         setFailed(true);
@@ -698,7 +761,7 @@ function HermesKeys(props: { readonly target: Target }) {
   const setKey = async (name: string, value: string) => {
     if (value === "") return;
     setBusy(name);
-    const result = await dashboard(props.target, "PUT", "/api/env", `Could not set ${name}`, {
+    const result = await dashboard(props.target, "PUT", "/api/env", gt`Could not set ${{ name }}`, {
       key: name,
       value,
     });
@@ -709,19 +772,28 @@ function HermesKeys(props: { readonly target: Target }) {
       next.delete(name);
       return next;
     });
-    toastManager.add({ type: "success", title: `${name} saved` });
+    toastManager.add({ type: "success", title: gt`${{ name }} saved` });
     await load(props.target.environmentId, props.target.instanceId);
   };
 
   const removeKey = async (name: string) => {
-    const confirmed = await ensureLocalApi().dialogs.confirm(`Remove ${name} from Hermes?`, {
-      variant: "destructive",
-    });
+    const confirmed = await ensureLocalApi().dialogs.confirm(
+      gt`Remove ${{ name }} from ${{ product: HERMES_DEFAULT_AGENT_NAME }}?`,
+      {
+        variant: "destructive",
+      },
+    );
     if (!confirmed) return;
     setBusy(name);
-    const result = await dashboard(props.target, "DELETE", "/api/env", `Could not remove ${name}`, {
-      key: name,
-    });
+    const result = await dashboard(
+      props.target,
+      "DELETE",
+      "/api/env",
+      gt`Could not remove ${{ name }}`,
+      {
+        key: name,
+      },
+    );
     setBusy(null);
     if (result !== null) await load(props.target.environmentId, props.target.instanceId);
   };
@@ -729,7 +801,7 @@ function HermesKeys(props: { readonly target: Target }) {
   if (keys === null) {
     return (
       <DashboardPendingRow
-        loadingTitle="Loading Hermes keys"
+        loadingTitle={gt`Loading ${{ product: HERMES_DEFAULT_AGENT_NAME }} keys`}
         failed={failed}
         onRetry={() => load(props.target.environmentId, props.target.instanceId)}
       />
@@ -749,13 +821,13 @@ function HermesKeys(props: { readonly target: Target }) {
   return (
     <>
       <SettingsRow
-        title="Keys"
-        description="Values are never shown here. Search to find a key that is not set yet."
+        title={gt`Keys`}
+        description={gt`Values are never shown here. Search to find a key that is not set yet.`}
         control={
           <Input
             size="sm"
             className="w-48"
-            placeholder="Search keys"
+            placeholder={gt`Search keys`}
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
           />
@@ -766,7 +838,7 @@ function HermesKeys(props: { readonly target: Target }) {
           key={key.name}
           title={<code className="text-xs">{key.name}</code>}
           description={[key.label, key.description].filter(Boolean).join(" · ") || undefined}
-          status={key.isSet ? "Set" : "Not set"}
+          status={key.isSet ? gt`Set` : gt`Not set`}
           control={
             <div className="flex items-center gap-1">
               <Input
@@ -774,8 +846,8 @@ function HermesKeys(props: { readonly target: Target }) {
                 type="password"
                 autoComplete="off"
                 className="w-44"
-                placeholder={key.isSet ? "Replace value" : "Value"}
-                aria-label={`${key.name} value`}
+                placeholder={key.isSet ? gt`Replace value` : gt`Value`}
+                aria-label={gt`${{ name: key.name }} value`}
                 value={drafts.get(key.name) ?? ""}
                 onChange={(event) =>
                   setDrafts((previous) => new Map(previous).set(key.name, event.target.value))
@@ -791,7 +863,7 @@ function HermesKeys(props: { readonly target: Target }) {
                 disabled={busy !== null || (drafts.get(key.name) ?? "") === ""}
                 onClick={() => void setKey(key.name, drafts.get(key.name) ?? "")}
               >
-                Save
+                <T>Save</T>
               </Button>
               {key.isSet ? (
                 <Button
@@ -801,7 +873,7 @@ function HermesKeys(props: { readonly target: Target }) {
                   disabled={busy !== null}
                   onClick={() => void removeKey(key.name)}
                 >
-                  Remove
+                  <T>Remove</T>
                 </Button>
               ) : null}
             </div>
@@ -809,8 +881,8 @@ function HermesKeys(props: { readonly target: Target }) {
         />
       ))}
       <SettingsRow
-        title="Add a key"
-        description="Any name Hermes reads from its .env file."
+        title={gt`Add a key`}
+        description={gt`Any name ${{ product: HERMES_DEFAULT_AGENT_NAME }} reads from its ${{ file: ".env" }} file.`}
         control={
           <div className="flex items-center gap-1">
             <Input
@@ -826,8 +898,8 @@ function HermesKeys(props: { readonly target: Target }) {
               type="password"
               autoComplete="off"
               className="w-40"
-              placeholder="Value"
-              aria-label="New key value"
+              placeholder={gt`Value`}
+              aria-label={gt`New key value`}
               value={drafts.get("\u0000new") ?? ""}
               onChange={(event) =>
                 setDrafts((previous) => new Map(previous).set("\u0000new", event.target.value))
@@ -851,7 +923,7 @@ function HermesKeys(props: { readonly target: Target }) {
                 })
               }
             >
-              Add
+              <T>Add</T>
             </Button>
           </div>
         }
@@ -874,6 +946,7 @@ const EMPTY_ENDPOINT_DRAFT = { name: "", baseUrl: "", model: "", apiKey: "" };
 
 /** OpenAI-compatible endpoints Hermes routes to, such as a free gateway. */
 function HermesEndpoints(props: { readonly target: Target }) {
+  const gt = useGT();
   const [endpoints, setEndpoints] = useState<ReadonlyArray<Endpoint> | null>(null);
   const [failed, setFailed] = useState(false);
   const [draft, setDraft] = useState(EMPTY_ENDPOINT_DRAFT);
@@ -885,7 +958,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
         { environmentId, instanceId },
         "GET",
         "/api/providers/custom-endpoints",
-        "Could not load custom endpoints",
+        gt`Could not load custom endpoints`,
       );
       if (!isRecord(body) || !Array.isArray(body.endpoints)) {
         setFailed(true);
@@ -931,19 +1004,24 @@ function HermesEndpoints(props: { readonly target: Target }) {
   };
 
   const add = async () => {
-    const ok = await run("POST", "/api/providers/custom-endpoints", "Could not add the endpoint", {
-      name: draft.name.trim(),
-      base_url: draft.baseUrl.trim(),
-      model: draft.model.trim(),
-      ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
-      discover_models: true,
-    });
+    const ok = await run(
+      "POST",
+      "/api/providers/custom-endpoints",
+      gt`Could not add the endpoint`,
+      {
+        name: draft.name.trim(),
+        base_url: draft.baseUrl.trim(),
+        model: draft.model.trim(),
+        ...(draft.apiKey === "" ? {} : { api_key: draft.apiKey }),
+        discover_models: true,
+      },
+    );
     if (ok) setDraft(EMPTY_ENDPOINT_DRAFT);
   };
 
   const remove = async (endpoint: Endpoint) => {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      `Remove the ${endpoint.name} endpoint from Hermes?`,
+      gt`Remove the ${{ name: endpoint.name }} endpoint from ${{ product: HERMES_DEFAULT_AGENT_NAME }}?`,
       {
         variant: "destructive",
       },
@@ -952,20 +1030,23 @@ function HermesEndpoints(props: { readonly target: Target }) {
       await run(
         "DELETE",
         `/api/providers/custom-endpoints/${endpoint.id}`,
-        "Could not remove the endpoint",
+        gt`Could not remove the endpoint`,
       );
     }
   };
 
   const makeDefault = async (endpoint: Endpoint) => {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      `Make ${endpoint.name} Hermes's default model?\nDiscord and cron use the default too.`,
+      [
+        gt`Make ${{ name: endpoint.name }} ${{ product: HERMES_DEFAULT_AGENT_NAME }}'s default model?`,
+        gt`Discord and cron use the default too.`,
+      ].join("\n"),
     );
     if (confirmed) {
       await run(
         "POST",
         `/api/providers/custom-endpoints/${endpoint.id}/activate`,
-        "Could not make the endpoint the default",
+        gt`Could not make the endpoint the default`,
       );
     }
   };
@@ -973,7 +1054,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
   if (endpoints === null) {
     return (
       <DashboardPendingRow
-        loadingTitle="Loading endpoints"
+        loadingTitle={gt`Loading endpoints`}
         failed={failed}
         onRetry={() => load(props.target.environmentId, props.target.instanceId)}
       />
@@ -986,46 +1067,57 @@ function HermesEndpoints(props: { readonly target: Target }) {
 
   return (
     <>
-      {endpoints.map((endpoint) => (
-        <SettingsRow
-          key={endpoint.id}
-          title={endpoint.name}
-          description={`${endpoint.baseUrl} · ${endpoint.model || "no model"} · ${endpoint.modelCount} model${endpoint.modelCount === 1 ? "" : "s"}${endpoint.hasApiKey ? " · key set" : " · no key"}`}
-          status={endpoint.isCurrent ? "Default" : undefined}
-          control={
-            <div className="flex items-center gap-1">
-              {!endpoint.isCurrent ? (
+      {endpoints.map((endpoint) => {
+        const modelLabel = endpoint.model || gt`no model`;
+        const modelCountLabel = gt`${plural(
+          { count: endpoint.modelCount },
+          {
+            one: part`${{ count: endpoint.modelCount }} model`,
+            other: part`${{ count: endpoint.modelCount }} models`,
+          },
+        )}`;
+        const keyLabel = endpoint.hasApiKey ? gt`key set` : gt`no key`;
+        return (
+          <SettingsRow
+            key={endpoint.id}
+            title={endpoint.name}
+            description={`${endpoint.baseUrl} · ${modelLabel} · ${modelCountLabel} · ${keyLabel}`}
+            status={endpoint.isCurrent ? gt`Default` : undefined}
+            control={
+              <div className="flex items-center gap-1">
+                {!endpoint.isCurrent ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    disabled={busy}
+                    onClick={() => void makeDefault(endpoint)}
+                  >
+                    <T>Make default</T>
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="xs"
-                  variant="ghost-muted"
+                  variant="ghost-destructive"
                   disabled={busy}
-                  onClick={() => void makeDefault(endpoint)}
+                  onClick={() => void remove(endpoint)}
                 >
-                  Make default
+                  <T>Remove</T>
                 </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost-destructive"
-                disabled={busy}
-                onClick={() => void remove(endpoint)}
-              >
-                Remove
-              </Button>
-            </div>
-          }
-        />
-      ))}
+              </div>
+            }
+          />
+        );
+      })}
       <SettingsRow
-        title="Add an endpoint"
-        description="Hermes lists its models. Leave the key blank for a gateway that needs none."
+        title={gt`Add an endpoint`}
+        description={gt`${{ product: HERMES_DEFAULT_AGENT_NAME }} lists its models. Leave the key blank for a gateway that needs none.`}
         control={
           <div className="grid grid-cols-2 gap-1">
             <Input
               size="sm"
-              placeholder="Name"
+              placeholder={gt`Name`}
               value={draft.name}
               onChange={(event) => setDraft({ ...draft, name: event.target.value })}
             />
@@ -1038,7 +1130,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
             />
             <Input
               size="sm"
-              placeholder="Model"
+              placeholder={gt`Model`}
               spellCheck={false}
               value={draft.model}
               onChange={(event) => setDraft({ ...draft, model: event.target.value })}
@@ -1047,7 +1139,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
               size="sm"
               type="password"
               autoComplete="off"
-              placeholder="API key (optional)"
+              placeholder={gt`API key (optional)`}
               value={draft.apiKey}
               onChange={(event) => setDraft({ ...draft, apiKey: event.target.value })}
             />
@@ -1059,7 +1151,7 @@ function HermesEndpoints(props: { readonly target: Target }) {
               disabled={busy || !canAdd}
               onClick={() => void add()}
             >
-              Add endpoint
+              <T>Add endpoint</T>
             </Button>
           </div>
         }

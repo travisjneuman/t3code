@@ -41,6 +41,7 @@
         "hermes",
         "save-to-notes",
         "thread-export",
+        "session-details",
         "session-search",
         "maintenance-queue",
         "existing-checkout",
@@ -82,6 +83,7 @@
         "hermes",
         "save-to-notes",
         "thread-export",
+        "session-details",
         "session-search",
         "maintenance-queue",
         "existing-checkout",
@@ -98,6 +100,7 @@
         "hermes",
         "save-to-notes",
         "thread-export",
+        "session-details",
         "session-search",
         "maintenance-queue",
         "existing-checkout",
@@ -178,7 +181,7 @@
       "name": "desktop layers",
       "registry": "apps/desktop/src/fork/layers.ts",
       "hookedFrom": ["apps/desktop/src/main.ts"],
-      "addons": ["upstream-sync", "host-releases"]
+      "addons": ["keychain-free-secrets", "upstream-sync", "host-releases"]
     },
     {
       "name": "archived page sections",
@@ -202,7 +205,18 @@
       "name": "RPC span labels",
       "registry": "apps/server/src/observability/forkRpcAggregates.ts",
       "hookedFrom": ["apps/server/src/observability/RpcInstrumentation.ts"],
-      "addons": ["other-agents", "hermes", "save-to-notes", "thread-export", "session-search"]
+      "addons": [
+        "other-agents",
+        "hermes",
+        "save-to-notes",
+        "thread-export",
+        "session-details",
+        "session-search",
+        "maintenance-queue",
+        "existing-checkout",
+        "thread-retention",
+        "host-backups"
+      ]
     },
     {
       "name": "fork migrations",
@@ -217,7 +231,7 @@
       "name": "desktop artifact build",
       "registry": "scripts/lib/fork-desktop-artifact.ts",
       "hookedFrom": ["scripts/build-desktop-artifact.ts"],
-      "addons": ["identity", "upstream-sync"]
+      "addons": ["identity", "ndev-icons", "upstream-sync"]
     },
     {
       "name": "desktop application menu",
@@ -238,6 +252,38 @@
         "no-project-start",
         "other-agents"
       ]
+    },
+    {
+      "name": "settings schemas",
+      "registry": "packages/contracts/src/forkSettingsSchemas.ts",
+      "hookedFrom": ["packages/contracts/src/settings.ts"],
+      "addons": [
+        "agent-instructions",
+        "codex-hidden-models",
+        "compact-cards",
+        "hermes",
+        "openbot",
+        "removable-providers",
+        "usage-all-time"
+      ]
+    },
+    {
+      "name": "chat view extensions",
+      "registry": "apps/web/src/fork-chat/ForkChatViewExtensions.tsx",
+      "hookedFrom": ["apps/web/src/components/ChatView.tsx"],
+      "addons": ["hermes", "other-agents", "session-details"]
+    },
+    {
+      "name": "settings panels",
+      "registry": "apps/web/src/components/settings/forkSettingsPanelsHooks.tsx",
+      "hookedFrom": ["apps/web/src/components/settings/SettingsPanels.tsx"],
+      "addons": ["agent-instructions", "save-to-notes", "session-lifetime", "upstream-sync"]
+    },
+    {
+      "name": "settings search",
+      "registry": "apps/web/src/components/settings/forkSettingsSearchHooks.ts",
+      "hookedFrom": ["apps/web/src/components/settings/settingsSearch.ts"],
+      "addons": ["agent-instructions", "save-to-notes", "thread-retention"]
     }
   ],
   "addons": [
@@ -245,13 +291,19 @@
       "id": "core",
       "tier": "core",
       "title": "Fork core",
-      "summary": "Shared plumbing the add-ons plug into: one registry per extension point (see extensionPoints), the fork migration ledger, and the fork's docs front doors. It depends on no add-on.",
+      "summary": "Shared plumbing the add-ons plug into: one registry per extension point (see extensionPoints), plug-in fork i18n overlays, centralized fork config, the fork migration ledger, and the fork's docs and agent standards. It depends on no add-on.",
       "upstream": "Fork-only by nature.",
-      "docs": ["docs/internals/fork-add-ons.md", "docs/user/fork-behavior.md"],
+      "docs": [
+        "docs/internals/fork-add-ons.md",
+        "docs/internals/fork-agent-standards.md",
+        "docs/user/fork-behavior.md"
+      ],
       "dependsOn": [],
-      "surfaces": ["build", "ci", "contracts", "desktop", "server", "web"],
+      "surfaces": ["build", "ci", "contracts", "desktop", "server", "shared", "web"],
       "files": [
+        ".cursor/rules/fork-standards.mdc",
         ".github/README.md",
+        ".github/copilot-instructions.md",
         "apps/desktop/src/fork/channels.ts",
         "apps/desktop/src/fork/confirm.ts",
         "apps/desktop/src/fork/ipcHandlers.ts",
@@ -263,23 +315,39 @@
         "apps/server/src/forkRpcHandlers.ts",
         "apps/server/src/forkServerLayers.ts",
         "apps/server/src/mcp/forkMcpHttpServerHooks.ts",
+        "apps/server/src/mcp/forkOrchestratorMcpHooks.ts",
         "apps/server/src/observability/forkRpcAggregates.ts",
+        "apps/server/src/orchestration-v2/Adapters/forkClaudeAdapterHooks.ts",
+        "apps/server/src/orchestration-v2/Adapters/forkCodexAdapterHooks.ts",
+        "apps/server/src/orchestration-v2/forkOrchestratorHooks.ts",
+        "apps/server/src/orchestration-v2/forkProviderSessionManagerHooks.ts",
+        "apps/server/src/orchestration-v2/forkRuntimeLayerHooks.ts",
         "apps/server/src/orchestration-v2/forkRuntimeLayers.ts",
         "apps/server/src/persistence/ForkMigrations.ts",
+        "apps/server/src/provider/Drivers/forkClaudeDriverHooks.ts",
         "apps/server/src/provider/forkProviderRegistryHooks.ts",
         "apps/server/src/usage/usageServiceHooks.ts",
+        "apps/web/gt.fork.config.json",
         "apps/web/src/components/chat/forkComposerControlsHooks.tsx",
         "apps/web/src/components/chat/forkModelPickerHooks.tsx",
         "apps/web/src/components/chat/forkThreadDetailsHooks.tsx",
+        "apps/web/src/components/forkProviderUpdatesActionHooks.ts",
         "apps/web/src/components/settings/ForkAddOnsRow.tsx",
+        "apps/web/src/components/settings/forkAuthorizedClientsSettingsHooks.tsx",
         "apps/web/src/components/settings/forkProjectDefaultsHooks.ts",
+        "apps/web/src/components/settings/forkProjectSettingsPanelHooks.tsx",
         "apps/web/src/components/settings/forkProviderInstanceDetailHooks.tsx",
         "apps/web/src/components/settings/forkProviderSettingsPanelHooks.tsx",
         "apps/web/src/components/settings/forkSavedEnvironmentRowsHooks.tsx",
+        "apps/web/src/components/settings/forkSettingsPanelsHooks.tsx",
+        "apps/web/src/components/settings/forkSettingsSearchHooks.ts",
         "apps/web/src/components/sidebar/forkSidebarHooks.ts",
         "apps/web/src/components/sidebar/forkSidebarThreadRowHooks.tsx",
         "apps/web/src/components/sidebar/forkSidebarUpdatePillHooks.ts",
+        "apps/web/src/components/sidebar/forkUpdateEverythingLogicHooks.ts",
         "apps/web/src/components/sidebar/forkUseUpdateEverythingHooks.ts",
+        "apps/web/src/components/ui/forkCollapsibleSectionHeaderHooks.tsx",
+        "apps/web/src/fork-chat/ForkChatViewExtensions.tsx",
         "apps/web/src/fork-ux/WorkingThreadJumpHost.tsx",
         "apps/web/src/fork-ux/forkStyles.css",
         "apps/web/src/forkArchivedPanel.tsx",
@@ -290,6 +358,18 @@
         "apps/web/src/forkSlots.ts",
         "apps/web/src/forkThreadMenu.ts",
         "apps/web/src/forkTimelineLiveFollow.ts",
+        "apps/web/src/i18n/fork-translations/de.json",
+        "apps/web/src/i18n/fork-translations/en.json",
+        "apps/web/src/i18n/fork-translations/es.json",
+        "apps/web/src/i18n/fork-translations/fr.json",
+        "apps/web/src/i18n/fork-translations/ja.json",
+        "apps/web/src/i18n/fork-translations/ko.json",
+        "apps/web/src/i18n/fork-translations/pl.json",
+        "apps/web/src/i18n/fork-translations/pt-BR.json",
+        "apps/web/src/i18n/fork-translations/ru.json",
+        "apps/web/src/i18n/fork-translations/sv.json",
+        "apps/web/src/i18n/fork-translations/zh.json",
+        "apps/web/src/i18n/forkI18nOverlay.ts",
         "apps/web/src/shortcuts/forkChatRouteCommandsHooks.ts",
         "apps/web/src/sidebar-compact/AgentSectionParts.tsx",
         "apps/web/src/sidebar-compact/ForkSidebarExtensions.tsx",
@@ -300,13 +380,18 @@
         "apps/web/src/usage/apiCreditBudgets.ts",
         "docs/internals/README.md",
         "docs/internals/fork-add-ons.md",
+        "docs/internals/fork-agent-standards.md",
         "docs/user/fork-behavior.md",
         "packages/contracts/src/forkCapabilities.ts",
         "packages/contracts/src/forkClientRpcScopes.ts",
         "packages/contracts/src/forkDesktopBridge.ts",
         "packages/contracts/src/forkExports.ts",
         "packages/contracts/src/forkRpcs.ts",
+        "packages/contracts/src/forkServerHooks.ts",
         "packages/contracts/src/forkServerSettings.ts",
+        "packages/contracts/src/forkSettingsSchemas.ts",
+        "packages/provider-acp/src/server/forkAdapterHooks.ts",
+        "packages/shared/src/forkConfig.ts",
         "scripts/fork-addons-export.ts",
         "scripts/fork-addons.ts",
         "scripts/lib/fork-addons.ts",
@@ -319,23 +404,43 @@
         "apps/desktop/src/window/DesktopApplicationMenu.ts",
         "apps/server/src/auth/RpcAuthorization.ts",
         "apps/server/src/environment/ServerEnvironment.ts",
+        "apps/server/src/mcp/McpHttpServer.ts",
         "apps/server/src/observability/RpcInstrumentation.ts",
+        "apps/server/src/orchestration-v2/Orchestrator.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.ts",
+        "apps/server/src/provider/ProviderRegistry.ts",
         "apps/server/src/server.ts",
         "apps/server/src/ws.ts",
+        "apps/web/src/components/ChatView.tsx",
         "apps/web/src/components/CommandPalette.tsx",
+        "apps/web/src/components/ProviderUpdatesAction.tsx",
         "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/chat/ChatComposer.tsx",
         "apps/web/src/components/chat/ChatOverlayHosts.tsx",
+        "apps/web/src/components/chat/ComposerControlsBar.tsx",
+        "apps/web/src/components/chat/ModelPickerContent.tsx",
+        "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
         "apps/web/src/components/settings/ArchivedThreadsPanel.tsx",
+        "apps/web/src/components/settings/AuthorizedClientsSettings.tsx",
         "apps/web/src/components/settings/ProjectDefaultsSettings.tsx",
+        "apps/web/src/components/settings/ProjectSettingsPanel.tsx",
+        "apps/web/src/components/settings/ProviderInstanceDetail.tsx",
+        "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+        "apps/web/src/components/settings/SavedEnvironmentRows.tsx",
         "apps/web/src/components/settings/SettingsPanels.tsx",
+        "apps/web/src/components/settings/settingsSearch.ts",
         "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
+        "apps/web/src/components/sidebar/SidebarUpdatePill.tsx",
+        "apps/web/src/components/sidebar/updateEverything.logic.ts",
+        "apps/web/src/components/sidebar/useUpdateEverything.ts",
         "apps/web/src/components/usage/UsagePage.tsx",
         "apps/web/src/contextMenuFallback.ts",
         "apps/web/src/hooks/useThreadActionMenu.ts",
         "apps/web/src/hooks/useThreadActions.ts",
+        "apps/web/src/i18n/initializeI18n.ts",
         "apps/web/src/routes/__root.tsx",
         "apps/web/src/routes/_chat.settings.archived.tsx",
+        "apps/web/src/shortcuts/chatRouteCommands.ts",
         "apps/web/vite.config.ts",
         "docs/user/README.md",
         "knip.jsonc",
@@ -439,6 +544,8 @@
         "apps/server/src/hermes/hermesSessionEntries.ts",
         "apps/server/src/orchestration-v2/forkThreadLaunchHooks.ts",
         "apps/server/src/provider/hermesAccountCodexModels.ts",
+        "apps/web/src/components/chat/ForkDraftHeroExtensions.tsx",
+        "apps/web/src/components/forkBranchToolbarEnvironmentSelectorHooks.tsx",
         "apps/web/src/fork-chat/hermesChatPresentation.ts",
         "apps/web/src/hermes/ArchivedHermesSessions.tsx",
         "apps/web/src/hermes/HermesModelGroupRow.tsx",
@@ -478,13 +585,11 @@
         "apps/web/src/components/BranchToolbarEnvironmentSelector.tsx",
         "apps/web/src/components/ChatView.tsx",
         "apps/web/src/components/Sidebar.tsx",
-        "apps/web/src/components/chat/ChatComposer.tsx",
         "apps/web/src/components/chat/ComposerControlsBar.tsx",
         "apps/web/src/components/chat/DraftHeroHeadline.tsx",
         "apps/web/src/components/chat/ModelPickerContent.tsx",
         "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
         "apps/web/src/components/chat/useDraftEnvironmentRouting.ts",
-        "apps/web/src/components/settings/ProviderInstanceDetail.tsx",
         "apps/web/src/components/usage/usageProviders.ts",
         "docs/user/README.md",
         "packages/client-runtime/package.json",
@@ -581,7 +686,8 @@
         "apps/web/src/agent-instructions/agentInstructionsSettingsSearch.ts",
         "docs/user/agent-instructions.md",
         "packages/contracts/src/forkAgentSettings.ts",
-        "packages/provider-core/src/server/forkAgentInstructions.ts"
+        "packages/provider-core/src/server/forkAgentInstructions.ts",
+        "packages/provider-pi/src/server/forkMcpInjectionHooks.ts"
       ],
       "hooks": [
         "apps/server/src/mcp/OrchestratorMcpService.ts",
@@ -590,7 +696,6 @@
         "apps/server/src/orchestration-v2/Orchestrator.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
         "apps/server/src/provider/CodexDeveloperInstructions.ts",
-        "apps/web/src/components/chat/ChatComposer.tsx",
         "apps/web/src/components/chat/CompactComposerControlsMenu.tsx",
         "apps/web/src/components/chat/ComposerControlsBar.tsx",
         "apps/web/src/components/settings/SettingsPanels.tsx",
@@ -720,6 +825,7 @@
         "apps/web/src/components/chat/ThreadDetailsStatRow.tsx",
         "apps/web/src/components/chat/ThreadOutputsSection.tsx",
         "apps/web/src/components/chat/ThreadSessionInsightsSection.tsx",
+        "apps/web/src/components/chat/forkRightPanelActionsHooks.ts",
         "apps/web/src/components/chat/sessionInsights.logic.ts",
         "apps/web/src/components/chat/useOpenSessionFile.ts",
         "apps/web/src/fork-chat/ForkChatViewHooks.ts",
@@ -728,8 +834,13 @@
         "docs/user/session-details.md",
         "packages/contracts/src/sessionInsights.ts",
         "packages/provider-acp/src/server/acpSessionInsights.ts",
+        "packages/provider-core/src/server/forkProviderAdapterHooks.ts",
         "packages/provider-core/src/server/sessionInsights.ts",
-        "packages/provider-opencode/src/server/openCodeAdapterHooks.ts"
+        "packages/provider-cursor/src/server/forkAdapterHooks.ts",
+        "packages/provider-muse/src/server/forkAdapterHooks.ts",
+        "packages/provider-opencode/src/server/openCodeAdapterHooks.ts",
+        "packages/provider-opencode/src/server/v2/forkAdapterHooks.ts",
+        "packages/provider-pi/src/server/forkAdapterHooks.ts"
       ],
       "hooks": [
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
@@ -772,6 +883,8 @@
       "dependsOn": ["fleet-worker-routing", "other-agents", "subagent-tree"],
       "surfaces": ["web"],
       "files": [
+        "apps/web/src/components/forkSidebarDragHooks.ts",
+        "apps/web/src/components/sidebar/forkSidebarDraftBlockHooks.tsx",
         "apps/web/src/fork-sidebar/ThreadCardMeta.tsx",
         "apps/web/src/fork-ux/ChatHeaderHostPill.tsx",
         "apps/web/src/fork-ux/FleetPulseStrip.tsx",
@@ -804,7 +917,9 @@
       "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/orchestration-v2/forkOmittedSubagents.ts",
+        "apps/web/src/components/chat/forkThreadDetailsPanelStyles.ts",
         "apps/web/src/components/chat/forkThreadLineageWorkflowHooks.tsx",
+        "apps/web/src/components/chat/forkThreadRelationshipIconHooks.tsx",
         "apps/web/src/components/chat/forkThreadRelationshipsHooks.tsx",
         "apps/web/src/subagents/SidebarSubagentRows.tsx",
         "apps/web/src/subagents/lineageTree.ts",
@@ -927,6 +1042,7 @@
       "dependsOn": ["core"],
       "surfaces": ["contracts", "server", "web"],
       "files": [
+        "apps/server/src/orchestration-v2/forkProjectStoreHooks.ts",
         "apps/server/src/persistence/ForkMigrations/003_ProjectLinks.ts",
         "apps/server/src/persistence/ProjectLinks.ts",
         "apps/web/src/components/settings/ProjectMachineLinks.tsx"
@@ -1068,10 +1184,10 @@
       "surfaces": ["web"],
       "files": [
         "apps/web/src/components/settings/AllEnvironmentsProviders.tsx",
+        "apps/web/src/components/settings/forkProviderSetupSectionHooks.ts",
         "apps/web/src/fork-settings/ForkProviderSettingsHooks.tsx"
       ],
       "hooks": [
-        "apps/web/src/components/settings/ProviderInstanceDetail.tsx",
         "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
         "apps/web/src/components/settings/ProviderSetupSection.tsx",
         "apps/web/src/routes/_chat.settings.providers.tsx",
@@ -1105,6 +1221,7 @@
       "dependsOn": [],
       "surfaces": ["web"],
       "files": [
+        "apps/web/src/components/settings/forkSecretsSettingsHooks.tsx",
         "apps/web/src/secrets/AllEnvironmentsSecretProviders.tsx",
         "apps/web/src/secrets/useAllEnvironmentsSecrets.ts"
       ],
@@ -1186,6 +1303,7 @@
       "surfaces": ["server", "shared", "web"],
       "files": [
         "apps/web/src/components/usage/UsageModelBreakdown.tsx",
+        "apps/web/src/components/usage/forkUsageModelDialogHooks.tsx",
         "apps/web/src/components/usage/usageModelRows.ts",
         "packages/shared/src/usageModelGroups.ts",
         "packages/shared/src/usageModelIdentity.ts"
@@ -1253,7 +1371,10 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["contracts", "server"],
-      "files": ["packages/contracts/src/forkCodexSettings.ts"],
+      "files": [
+        "apps/server/src/provider/forkCodexProviderHooks.ts",
+        "packages/contracts/src/forkCodexSettings.ts"
+      ],
       "hooks": [
         "apps/server/src/provider/CodexChatGptModels.ts",
         "apps/server/src/provider/CodexProvider.ts",
@@ -1273,7 +1394,10 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["contracts", "server", "shared", "web"],
-      "files": ["apps/server/src/provider/ModelReferenceRepair.ts"],
+      "files": [
+        "apps/server/src/provider/ModelReferenceRepair.ts",
+        "apps/web/src/forkModelSelectionHooks.ts"
+      ],
       "hooks": [
         "apps/web/src/components/chat/ModelListRow.tsx",
         "apps/web/src/components/chat/ModelPickerContent.tsx",
@@ -1338,8 +1462,7 @@
         "apps/web/src/components/CommandPaletteLookups.ts",
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/components/settings/ProjectSettingsPanel.tsx",
-        "apps/web/src/components/settings/useSettingsProjectGroups.ts",
-        "apps/web/src/shortcuts/chatRouteCommands.ts"
+        "apps/web/src/components/settings/useSettingsProjectGroups.ts"
       ]
     },
     {
@@ -1354,8 +1477,7 @@
       "files": ["apps/web/src/default-project/defaultProject.tsx"],
       "hooks": [
         "apps/web/src/components/Sidebar.tsx",
-        "apps/web/src/components/settings/ProjectSettingsPanel.tsx",
-        "apps/web/src/shortcuts/chatRouteCommands.ts"
+        "apps/web/src/components/settings/ProjectSettingsPanel.tsx"
       ]
     },
     {
@@ -1385,7 +1507,10 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["server", "shared", "web"],
-      "files": ["packages/shared/src/modelBrandNames.ts"],
+      "files": [
+        "packages/provider-pi/src/server/forkStatusHooks.ts",
+        "packages/shared/src/modelBrandNames.ts"
+      ],
       "hooks": [
         "apps/web/src/components/chat/providerIconUtils.ts",
         "packages/client-runtime/src/state/subagentDisplay.ts",
@@ -1423,7 +1548,7 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["desktop", "web"],
-      "files": [],
+      "files": ["apps/desktop/src/backend/tailscaleEndpointHooks.ts"],
       "hooks": [
         "apps/desktop/src/backend/DesktopServerExposure.ts",
         "apps/desktop/src/backend/tailscaleEndpointProvider.ts",
@@ -1593,7 +1718,7 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["web"],
-      "files": [],
+      "files": ["apps/web/src/components/settings/forkTelemetryExportHooks.ts"],
       "hooks": ["apps/web/src/components/settings/TelemetryExportSettings.tsx"]
     },
     {
@@ -1605,7 +1730,7 @@
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
       "surfaces": ["server"],
-      "files": [],
+      "files": ["apps/server/src/peer/peerLinksHooks.ts"],
       "hooks": ["apps/server/src/peer/PeerLinks.ts"]
     },
     {
@@ -1631,20 +1756,37 @@
       "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/environment/directEndpointsHooks.ts",
+        "apps/server/src/mcp/forkMcpToolExposureHooks.ts",
+        "apps/server/src/observability/forkEventLoopMonitorHooks.ts",
         "apps/server/src/orchestration-v2/CheckpointServiceHooks.ts",
+        "apps/server/src/orchestration-v2/forkPullRequestSyncHooks.ts",
+        "apps/server/src/orchestration-v2/forkThreadSettlementHooks.ts",
         "apps/server/src/peer/handoff/HandoffGitHooks.ts",
         "apps/server/src/peer/handoff/ThreadHandoffHooks.ts",
         "apps/server/src/peer/handoff/handoffImportHooks.ts",
+        "apps/server/src/persistence/forkDatabaseStorageHooks.ts",
         "apps/server/src/project/forkFaviconCacheHooks.ts",
         "apps/server/src/provider/acp/AntigravityChildWorkHooks.ts",
+        "apps/server/src/provider/localBinaryProbeHooks.ts",
         "apps/server/src/scheduledTasks/ScheduledTaskServiceHooks.ts",
         "apps/server/src/scheduledTasks/scheduledTaskHooks.ts",
         "apps/server/src/vcs/GitVcsDriverHooks.ts",
         "apps/server/src/vcs/checkpointCaptureIndexHooks.ts",
+        "apps/web/src/browser/forkElectronBrowserHostHooks.ts",
         "apps/web/src/connection/forkStorageHooks.ts",
         "apps/web/src/fork-ux/ZeroGpuIdleHost.tsx",
         "apps/web/src/fork-ux/zeroGpuIdle.css",
-        "packages/provider-acp/src/server/acpAdapterEfficiencyHooks.ts"
+        "apps/web/src/forkComposerDraftStorageHooks.ts",
+        "apps/web/src/lib/forkStorageHooks.ts",
+        "packages/client-runtime/src/connection/forkHostFreezeHooks.ts",
+        "packages/client-runtime/src/state/forkEnvironmentShellsHooks.ts",
+        "packages/client-runtime/src/state/forkEnvironmentThreadsHooks.ts",
+        "packages/client-runtime/src/state/forkIdleThreadPagesHooks.ts",
+        "packages/client-runtime/src/state/forkVcsStatusRevalidationHooks.ts",
+        "packages/provider-acp/src/server/acpAdapterEfficiencyHooks.ts",
+        "packages/shared/src/forkNodeSqliteClientHooks.ts",
+        "packages/ssh/src/forkTunnelHooks.ts",
+        "packages/tailscale/src/forkTailscaleHooks.ts"
       ],
       "hooks": [
         "apps/desktop/src/app/DesktopApp.ts",
@@ -1653,7 +1795,6 @@
         "apps/server/src/mcp/McpToolExposure.ts",
         "apps/server/src/mcp/OrchestratorMcpService.ts",
         "apps/server/src/observability/EventLoopMonitor.ts",
-        "apps/server/src/orchestration-v2/CheckpointRollbackService.ts",
         "apps/server/src/orchestration-v2/CheckpointService.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
         "apps/server/src/orchestration-v2/PullRequestSyncReactor.ts",
@@ -1664,11 +1805,11 @@
         "apps/server/src/peer/handoff/ThreadHandoff.ts",
         "apps/server/src/persistence/DatabaseStorage.ts",
         "apps/server/src/persistence/Sqlite.ts",
+        "apps/server/src/project/ProjectFaviconResolver.ts",
         "apps/server/src/provider/AntigravityInstallation.ts",
         "apps/server/src/provider/Drivers/ClaudeDriver.ts",
         "apps/server/src/provider/ProviderRegistry.ts",
         "apps/server/src/provider/acp/AntigravityChildWork.ts",
-        "apps/server/src/provider/localBinaryProbe.ts",
         "apps/server/src/provider/providerStatusCache.ts",
         "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
         "apps/server/src/storageCleanup.ts",
@@ -1752,6 +1893,7 @@
       "dependsOn": [],
       "surfaces": ["build", "desktop", "web"],
       "files": [
+        "apps/desktop/src/fork/desktopAssetsHooks.ts",
         "apps/web/public/icon-192.png",
         "apps/web/public/icon-512.png",
         "assets/ndev/README.md",
@@ -1784,7 +1926,8 @@
         "assets/ndev/source/master.png",
         "scripts/export-ndev-brand-assets.mjs",
         "scripts/lib/fork-brand-assets.d.mts",
-        "scripts/lib/fork-brand-assets.mjs"
+        "scripts/lib/fork-brand-assets.mjs",
+        "scripts/lib/fork-brand-assets.ts"
       ],
       "hooks": [
         "apps/desktop/scripts/electron-launcher.mjs",
@@ -1844,8 +1987,7 @@
       ],
       "hooks": [
         "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
-        "apps/desktop/src/electron/ElectronSafeStorage.ts",
-        "apps/desktop/src/main.ts"
+        "apps/desktop/src/electron/ElectronSafeStorage.ts"
       ]
     },
     {
@@ -1901,6 +2043,8 @@
       "files": [
         "apps/desktop/src/updates/HostReleaseIpc.ts",
         "apps/desktop/src/updates/HostReleasePublisher.ts",
+        "apps/server/scripts/forkClientSync.ts",
+        "apps/server/src/cli/serviceHooks.ts",
         "apps/server/src/cli/updateHooks.ts",
         "apps/server/src/cloud/bootServiceGuards.ts",
         "apps/server/src/cloud/bootServiceHooks.ts",
@@ -1908,12 +2052,16 @@
         "apps/server/src/cloud/currentRuntimeMove.ts",
         "apps/server/src/cloud/forkPinnedRuntimeHooks.ts",
         "apps/server/src/cloud/forkServicePreflight.ts",
+        "apps/server/src/cloud/forkServicePreflightHooks.ts",
         "apps/server/src/cloud/pinnedRuntimeGuards.ts",
         "apps/server/src/cloud/runtimeRetention.ts",
         "apps/server/src/cloud/runtimeVersion.ts",
         "apps/server/src/cloud/selfUpdateHooks.ts",
+        "apps/server/src/cloud/serviceProtocolHooks.ts",
         "apps/server/src/environment/ServerReleaseFacts.ts",
         "apps/server/src/serviceLauncherHooks.ts",
+        "apps/web/src/components/settings/forkConnectionsSettingsHooks.tsx",
+        "apps/web/src/forkVersionSkewHooks.ts",
         "apps/web/src/host-release/ForkEnvironmentRowExtras.tsx",
         "apps/web/src/host-release/HostReleaseAutoUpdate.tsx",
         "apps/web/src/host-release/HostReleaseCheckNotice.tsx",
@@ -1922,11 +2070,16 @@
         "apps/web/src/host-release/hostReleaseSource.ts",
         "apps/web/src/host-release/hostRowFacts.ts",
         "docs/operations/fork-host-releases.md",
+        "packages/client-runtime/src/state/forkServerHooks.ts",
         "packages/contracts/src/desktopHostRelease.ts",
+        "packages/contracts/src/forkEnvironmentHooks.ts",
         "packages/shared/src/cliReleaseGuards.ts",
-        "packages/ssh/src/releaseMirror.ts"
+        "packages/shared/src/forkCliReleaseHooks.ts",
+        "packages/ssh/src/releaseMirror.ts",
+        "scripts/lib/fork-cli-archive-hooks.ts"
       ],
       "hooks": [
+        "apps/server/scripts/cli.ts",
         "apps/server/src/binCli.ts",
         "apps/server/src/cli/service.ts",
         "apps/server/src/cli/servicePreflight.ts",
@@ -1956,7 +2109,8 @@
         "packages/client-runtime/src/state/server.ts",
         "packages/contracts/src/environment.ts",
         "packages/shared/src/cliRelease.ts",
-        "packages/ssh/src/tunnel.ts"
+        "packages/ssh/src/tunnel.ts",
+        "scripts/build-cli-archive.ts"
       ],
       "upstreamDeletions": [
         {
@@ -2033,7 +2187,7 @@
       "id": "tjn-fleet",
       "tier": "personal",
       "title": "TJN fleet",
-      "summary": "The owner's multi-host build and backup scripts; off without a private host list, and not useful to other people.",
+      "summary": "Optional multi-host build and backup scripts driven by ~/.config/t3code-hosts.json; off by default for single-machine installs.",
       "upstream": "Fork-only by nature.",
       "docs": ["docs/operations/fork-host-releases.md"],
       "dependsOn": ["host-releases"],
@@ -2061,7 +2215,7 @@
       "id": "push-safe-git-actions",
       "tier": "personal",
       "title": "Push-safe Git actions",
-      "summary": "When TJN_REPO_SYNC_RUNNER is set, routes T3 Git pushes for owned repos through repo-sync push-safe (auto-pulling all fleet hosts) and blocks non-owned pushes.",
+      "summary": "When TJN_REPO_SYNC_RUNNER is set, routes T3 Git pushes for owned repos (configured via T3CODE_PUSH_SAFE_OWNERS) through repo-sync push-safe and blocks non-owned pushes.",
       "upstream": "Fork-only owner workflow.",
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
@@ -2079,41 +2233,6 @@
       "surfaces": [],
       "files": [],
       "hooks": ["AGENTS.md"]
-    },
-    {
-      "id": "no-grok",
-      "tier": "personal",
-      "title": "No Grok",
-      "summary": "The owner removed Grok (2026-12-16): Grok Build (the cursor driver) is not registered, Grok Bot is not listed as an MCP app, and xAI is not offered for read aloud or voice transcription.",
-      "upstream": "Upstream ships Grok Build, Grok Bot and xAI voice.",
-      "dependsOn": [],
-      "surfaces": [
-        "Settings > Providers",
-        "model pickers",
-        "Usage",
-        "Use T3 Code in another app",
-        "Settings > Voice",
-        "read aloud"
-      ],
-      "files": [],
-      "hooks": [
-        "apps/server/src/provider/builtInDrivers.ts",
-        "apps/web/src/components/mcp/mcpApps.ts",
-        "apps/web/src/components/settings/ReadAloudSettingsSection.tsx",
-        "apps/web/src/components/settings/VoiceSettingsPanel.tsx"
-      ],
-      "upstreamDeletions": [
-        {
-          "file": "apps/server/src/provider/builtInDrivers.ts",
-          "line": "  CursorDriver,",
-          "why": "Grok Build is not registered for instances or usage"
-        },
-        {
-          "file": "apps/web/src/components/mcp/mcpApps.ts",
-          "line": "import grokBotLogo from \"./logos/grokbot.png\";",
-          "why": "the Grok Bot entry is removed"
-        }
-      ]
     },
     {
       "id": "antigravity-skill-usage",

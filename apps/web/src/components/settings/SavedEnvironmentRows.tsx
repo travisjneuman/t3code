@@ -23,7 +23,6 @@ import {
   connectionRoutes,
   hasSavedBearerRoute,
   connectionErrorText,
-  connectionStatusText,
   environmentMcpUrl,
   localEnvironmentMcpUrl,
   type ConnectionCatalogEntry,
@@ -45,21 +44,14 @@ import {
   useConnectionDiagnosis,
 } from "./ConnectionDiagnosisDetails";
 import { usePreparedConnection } from "~/state/session";
-import { EnvironmentRow, environmentTransportLabel } from "./EnvironmentRow";
+import { EnvironmentRow } from "./EnvironmentRow";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import {
-  FleetHealthSection,
-  ForkEnvironmentRowDialogs,
-  ForkEnvironmentRowMenuItems,
-  ForkEnvironmentStatusDot,
-  useForkSavedEnvironmentRow,
-} from "./forkSavedEnvironmentRowsHooks"; // Fork add-on(core)
+import { FleetHealthSection, useForkSavedEnvironmentRow } from "./forkSavedEnvironmentRowsHooks"; // Fork add-on(core)
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
@@ -219,12 +211,10 @@ export function SavedBackendListRow({
     copyTraceIdToClipboard(traceId, { traceId });
   };
   const { copyToClipboard: copyMcpUrl } = useCopyMcpUrl();
-  const { forkExtras, versionMismatch } = useForkSavedEnvironmentRow(environment, isConnected); // Fork add-on(host-releases, host-backups, remote-pairing)
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
   const status = savedBackendStatus(environment, messages);
-  const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   // Discovery empties its map on every refresh, so hold the last descriptor
   // seen or the glyph would blink back to the generic one each time.
   const relayDiscovery = useRelayEnvironmentDiscovery();
@@ -253,6 +243,18 @@ export function SavedBackendListRow({
   const diagnosis = resumingServerUpdate ? null : currentDiagnosis;
   const prepared = usePreparedConnection(environmentId);
   const connectedTarget = isConnected && prepared._tag === "Some" ? prepared.value.target : null;
+  const fork = useForkSavedEnvironmentRow({
+    environment,
+    isConnected,
+    enabled,
+    unsupported,
+    resumingServerUpdate,
+    status,
+    hasDiagnosis: diagnosis !== null,
+    connectedTarget,
+    initialRoutesOpen,
+  }); // Fork add-on(host-releases, host-backups, remote-pairing, status-colors, thread-retention)
+  const versionMismatch = fork.versionMismatch;
   const mcpUrl = environmentMcpUrl({
     entry: environment.entry,
     relayHttpBaseUrl: discoveredRelayHttpBaseUrl ?? lastRelayHttpBaseUrl,
@@ -263,35 +265,12 @@ export function SavedBackendListRow({
       (lastDescriptor === undefined ? null : { environment: lastDescriptor }),
   );
   const routeCount = connectionRoutes(environment.entry).length;
-  const lastKnownVersion =
-    serverVersion === null ? null : gt`Last known host version ${{ version: serverVersion }}`;
-  const subtitleText = [
-    environmentTransportLabel(environment, connectedTarget, messages),
-    // The headline below names the failure in full.
-    diagnosis ? null : resumingServerUpdate ? gt`Restarting` : status.text,
-    forkExtras.subtitleVersion(enabled, serverVersion, lastKnownVersion), // Fork add-on(host-releases)
-  ]
-    .filter((value): value is string => value !== null)
-    .join(" · ");
 
   const showUpdateAction =
     enabled &&
     isConnected &&
     versionMismatch !== null &&
     (serverUpdateState.status === "idle" || serverUpdateState.status === "failed");
-
-  const statusTooltip = `${
-    unsupported
-      ? (connectionErrorText(environment.connection, messages) ??
-        connectionStatusText(environment.connection, messages))
-      : enabled
-        ? connectionStatusText(environment.connection, messages)
-        : gt`Switched off`
-  }${
-    versionMismatch
-      ? `\n${isConnected ? gt`Update available: ${{ serverVersion: versionMismatch.serverVersion }} → ${{ clientVersion: versionMismatch.clientVersion }}` : lastKnownVersion}`
-      : ""
-  }${forkExtras.tooltipFacts}`; // Fork add-on(host-releases)
 
   return (
     <EnvironmentRow
@@ -300,34 +279,7 @@ export function SavedBackendListRow({
       dimmed={!enabled}
       subtitle={
         <span className="flex min-w-0 items-center gap-1">
-          <ForkEnvironmentStatusDot
-            environment={environment}
-            resumingServerUpdate={resumingServerUpdate} /* Fork add-on(status-colors) */
-          />
-          <Tooltip>
-            {/* The status can change while the tooltip is open, and base-ui only
-                re-measures the popup when the trigger's payload changes. */}
-            <TooltipTrigger
-              payload={statusTooltip}
-              render={
-                <span
-                  className={cn(
-                    "min-w-0 truncate",
-                    enabled &&
-                      status.tone === "error" &&
-                      !resumingServerUpdate &&
-                      !diagnosis &&
-                      "text-destructive",
-                  )}
-                />
-              }
-            >
-              {subtitleText}
-            </TooltipTrigger>
-            <TooltipPopup side="top" className="whitespace-pre-wrap">
-              {statusTooltip}
-            </TooltipPopup>
-          </Tooltip>
+          {fork.subtitleStatus}
           <span aria-hidden className="shrink-0">
             ·
           </span>
@@ -422,11 +374,7 @@ export function SavedBackendListRow({
               />
             </div>
           )}
-          {initialRoutesOpen ? (
-            <FleetHealthSection
-              onlyEnvironmentId={environmentId} /* Fork add-on(thread-retention) */
-            />
-          ) : null}
+          {fork.detailExtra}
         </>
       }
     >
@@ -550,18 +498,14 @@ export function SavedBackendListRow({
               <T>Copy trace ID</T>
             </MenuItem>
           ) : null}
-          <ForkEnvironmentRowMenuItems
-            extras={forkExtras} /* Fork add-on(host-backups, remote-pairing) */
-          />
+          {fork.menuItems}
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
             {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
           </MenuItem>
         </MenuPopup>
       </Menu>
-      <ForkEnvironmentRowDialogs
-        extras={forkExtras} /* Fork add-on(host-backups, remote-pairing) */
-      />
+      {fork.dialogs}
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}

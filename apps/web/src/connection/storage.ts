@@ -82,7 +82,6 @@ const StoredVcsRefs = Schema.Struct({
   environmentId: EnvironmentId,
   cwd: Schema.String,
   refs: VcsListRefsResult,
-  updatedAt: Schema.optionalKey(Schema.Number), // Fork add-on(serve-efficiency)
 });
 const StoredVcsRefsJson = Schema.fromJsonString(StoredVcsRefs);
 const isStoredQuery = Schema.is(
@@ -344,7 +343,6 @@ function replaceDatabaseValueOnConnection(
   key: IDBValidKey,
   value: unknown,
   replaces: (stored: unknown) => boolean,
-  onWritten?: (store: IDBObjectStore) => void, // Fork add-on(serve-efficiency)
 ) {
   return Effect.callback<boolean, ConnectionTransientError>((resume) => {
     try {
@@ -362,7 +360,6 @@ function replaceDatabaseValueOnConnection(
         if (!replaces(read.result)) return;
         store.put(value, key);
         wrote = true;
-        onWritten?.(store); // Fork add-on(serve-efficiency)
       });
     } catch (cause) {
       resume(Effect.fail(catalogError("write", cause)));
@@ -841,7 +838,6 @@ export const layer = Layer.effectContext(
         Effect.flatMap((text) => Effect.transposeOption(Option.map(text, packThread))),
       );
     const threadWriteOrder = makeThreadCacheWriteOrder();
-    const forkCache = ForkStorageHooks.make(database, withDatabase, catalogError, catalogFailure); // Fork add-on(serve-efficiency)
 
     const targetStore = Persistence.ConnectionTargetStore.of({
       list: catalog.readStored.pipe(
@@ -1082,7 +1078,6 @@ export const layer = Layer.effectContext(
             THREAD_STORE_NAME,
             threadCacheKey(environmentId, threadId),
           ).pipe(
-            Effect.flatMap((raw) => forkCache.expireThread(raw, environmentId, threadId)), // Fork add-on(serve-efficiency)
             Effect.flatMap((raw) => {
               if (typeof raw !== "string" && !isPackedThread(raw)) {
                 return Effect.succeedNone;
@@ -1123,7 +1118,7 @@ export const layer = Layer.effectContext(
               // An older copy of a thread now too large to keep would paint stale on reopen.
               yield* Option.match(encoded, {
                 onNone: () => removeDatabaseValue(database, THREAD_STORE_NAME, key),
-                onSome: (payload) => forkCache.saveThread(environmentId, key, payload), // Fork add-on(serve-efficiency)
+                onSome: (payload) => writeDatabaseValue(database, THREAD_STORE_NAME, key, payload),
               });
             }),
           );
@@ -1144,17 +1139,15 @@ export const layer = Layer.effectContext(
             snapshot,
           }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
           if (Option.isNone(encoded)) return false;
-          const stamped = yield* forkCache.stampThread(encoded.value, environmentId); // Fork add-on(serve-efficiency)
           return yield* withDatabase(database, (opened) =>
             replaceDatabaseValueOnConnection(
               opened,
               THREAD_STORE_NAME,
               threadCacheKey(environmentId, threadId),
-              stamped.value, // Fork add-on(serve-efficiency)
+              encoded.value,
               (stored) =>
                 wanted() &&
                 storedThreadIsOlderThan(isPackedThread(stored) ? stored.head : stored, snapshot),
-              stamped.onWritten, // Fork add-on(serve-efficiency)
             ),
           );
         },
@@ -1177,7 +1170,11 @@ export const layer = Layer.effectContext(
               }
               return decodeStoredVcsRefs(raw).pipe(
                 Effect.mapError((cause) => persistenceError("load-vcs-refs", cause)),
-                Effect.flatMap((stored) => forkCache.resolveVcsRefs(stored, environmentId, cwd)), // Fork add-on(serve-efficiency)
+                Effect.map((stored) =>
+                  stored.environmentId === environmentId && stored.cwd === cwd
+                    ? Option.some(stored.refs)
+                    : Option.none(),
+                ),
               );
             }),
             Effect.mapError((cause) =>
@@ -1190,15 +1187,18 @@ export const layer = Layer.effectContext(
       ),
       saveVcsRefs: Effect.fn("storage.saveVcsRefs")(
         function* (environmentId, cwd, refs) {
-          const now = yield* Clock.currentTimeMillis; // Fork add-on(serve-efficiency)
           const encoded = yield* encodeStoredVcsRefs({
             schemaVersion: 1,
             environmentId,
             cwd,
             refs,
-            updatedAt: now, // Fork add-on(serve-efficiency)
           }).pipe(Effect.mapError((cause) => persistenceError("save-vcs-refs", cause)));
-          yield* forkCache.saveVcsRefs(environmentId, cwd, encoded, now); // Fork add-on(serve-efficiency)
+          yield* writeDatabaseValue(
+            database,
+            VCS_REFS_STORE_NAME,
+            vcsRefsCacheKey(environmentId, cwd),
+            encoded,
+          );
         },
         Effect.mapError((cause) =>
           cause._tag === "ConnectionPersistenceError"
@@ -1297,7 +1297,22 @@ export const layer = Layer.effectContext(
       Context.add(ProfileStore.ConnectionProfileStore, profileStore),
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
       Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
-      Context.add(Persistence.EnvironmentCacheStore, cacheStore),
+      Context.add(
+        Persistence.EnvironmentCacheStore,
+        ForkStorageHooks.wrapCacheStore(cacheStore, {
+          database,
+          withDatabase,
+          readDatabaseValue,
+          removeDatabaseValue,
+          catalogError,
+          catalogFailure,
+          persistenceError,
+          encodeStoredThreadSnapshot,
+          unpackThread,
+          isPackedThread,
+          threadWriteOrder,
+        }),
+      ), // Fork add-on(serve-efficiency)
       Context.add(ThreadTriageOutboxStore, browserThreadTriageOutboxStore),
       Context.add(EnvironmentQueryStore, queryStore),
     );

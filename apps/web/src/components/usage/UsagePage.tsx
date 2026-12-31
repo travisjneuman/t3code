@@ -50,7 +50,6 @@ import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage
 import { useUsage } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
-  enumerateDays,
   enumerateHourStarts,
   formatCount,
   formatDateTimeShort,
@@ -60,7 +59,6 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { chartSinceDay, parseUsageWindowDays } from "@t3tools/shared/forkUsageAllTime"; // Fork add-on(usage-all-time)
 import {
   formatUsageContractMismatch,
   formatCacheSavings,
@@ -98,7 +96,12 @@ import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
-import { findForkUsageModel, renderForkUsageModelTable } from "../../usage/ForkUsagePageHooks"; // Fork add-on(core)
+import {
+  createForkUsageWindowSelector,
+  findForkUsageModel,
+  renderForkUsageModelTable,
+  resolveForkUsageWindowDisplay,
+} from "../../usage/ForkUsagePageHooks"; // Fork add-on(core)
 import {
   breakdownHourLabel,
   costTypeSegments,
@@ -127,11 +130,6 @@ import {
 
 function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
-}
-
-function isUsageWindowDays(value: number | "all"): value is UsagePagePreferences["windowDays"] {
-  // Fork add-on(usage-all-time)
-  return WINDOW_OPTIONS.some((option) => option.days === value);
 }
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
@@ -264,15 +262,7 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
-  const selectWindow = (days: number | "all") => {
-    // Fork add-on(usage-all-time)
-    if (!isUsageWindowDays(days)) return;
-    updatePreferences({ windowDays: days });
-    setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
-    });
-  };
+  const selectWindow = createForkUsageWindowSelector(updatePreferences, setWindowSelection); // Fork add-on(usage-all-time)
   const selectMetric = (nextMetric: UsageMetric) => {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
@@ -380,8 +370,12 @@ export function UsagePage() {
     if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
 
-  const shownSinceDay = chartSinceDay(shownWindow, merged.daily[0]?.day); // Fork add-on(usage-all-time)
-  const days = enumerateDays(shownSinceDay, shownWindow.untilDay); // Fork add-on(usage-all-time)
+  const { days, dayWindowLabel } = resolveForkUsageWindowDisplay(
+    shownWindow,
+    merged.daily[0]?.day,
+    locale,
+    gt,
+  ); // Fork add-on(usage-all-time)
   const hours =
     shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
       ? []
@@ -397,7 +391,7 @@ export function UsagePage() {
   const windowLabel =
     shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
-      : gt`${{ start: formatDayShort(shownSinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`; // Fork add-on(usage-all-time)
+      : dayWindowLabel;
   const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
@@ -446,7 +440,7 @@ export function UsagePage() {
             value={[String(windowDays)]}
             onValueChange={(next) => {
               const value = next[0];
-              if (value) selectWindow(parseUsageWindowDays(value)); // Fork add-on(usage-all-time)
+              if (value) selectWindow(value);
             }}
           >
             {WINDOW_OPTIONS.map((option) => (
@@ -484,12 +478,7 @@ export function UsagePage() {
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
-          <Select
-            value={String(windowDays)}
-            onValueChange={(value) => selectWindow(parseUsageWindowDays(value))}
-          >
-            {" "}
-            {/* Fork add-on(usage-all-time) */}
+          <Select value={String(windowDays)} onValueChange={selectWindow}>
             <SelectTrigger
               aria-label={gt`Usage period`}
               size="compact"
@@ -706,15 +695,6 @@ function UsageOverview({
     0,
   );
   const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
-  const forkModelTable =
-    breakdown === "model"
-      ? renderForkUsageModelTable({
-          models: breakdownModels,
-          metric,
-          loadingProviders,
-          onSelectModel,
-        })
-      : null; // Fork add-on(core)
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -964,92 +944,97 @@ function UsageOverview({
           </ToggleGroup>
         </div>
 
-        {forkModelTable ? ( // Fork add-on(core)
-          forkModelTable // Fork add-on(core)
-        ) : breakdown === "model" ? ( // Fork add-on(core)
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-right text-xs text-muted-foreground">
-                <th className="py-2 pr-3 pl-2 text-left font-normal">#</th>
-                <th className="w-full py-2 text-left font-normal">
-                  <T>Model</T>
-                </th>
-                <th className="py-2 pl-6 font-normal">
-                  <T>Cost</T>
-                </th>
-                <th className="hidden py-2 pl-6 font-normal sm:table-cell">
-                  <T context="column heading, percentage share">Share</T>
-                </th>
-                <th className="py-2 pr-2 pl-6 font-normal">
-                  <T>Tokens</T>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {breakdownModels.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-6 text-center text-muted-foreground">
-                    <T>No activity in this window.</T>
-                  </td>
+        {breakdown === "model" ? (
+          (renderForkUsageModelTable({
+            models: breakdownModels,
+            metric,
+            loadingProviders,
+            onSelectModel,
+          }) ?? ( // Fork add-on(core)
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-right text-xs text-muted-foreground">
+                  <th className="py-2 pr-3 pl-2 text-left font-normal">#</th>
+                  <th className="w-full py-2 text-left font-normal">
+                    <T>Model</T>
+                  </th>
+                  <th className="py-2 pl-6 font-normal">
+                    <T>Cost</T>
+                  </th>
+                  <th className="hidden py-2 pl-6 font-normal sm:table-cell">
+                    <T context="column heading, percentage share">Share</T>
+                  </th>
+                  <th className="py-2 pr-2 pl-6 font-normal">
+                    <T>Tokens</T>
+                  </th>
                 </tr>
-              ) : (
-                breakdownModels.map((model, index) => {
-                  const key = `${model.provider}:${model.model}`;
-                  const value = metric === "tokens" ? model.totalTokens : model.costUsd;
-                  const hasBar = value > 0 && breakdownPeak > 0;
-                  const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
-                  const rowFigures = figureClass(loadingProviders.has(model.provider));
-                  return (
-                    <tr
-                      key={key}
-                      className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
-                    >
-                      <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
-                      <td className="py-2.5 text-left whitespace-normal">
-                        <button
-                          type="button"
-                          onClick={() => onSelectModel(key)}
-                          className={cn(
-                            "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
-                            !hasBar && "py-1",
+              </thead>
+              <tbody>
+                {breakdownModels.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                      <T>No activity in this window.</T>
+                    </td>
+                  </tr>
+                ) : (
+                  breakdownModels.map((model, index) => {
+                    const key = `${model.provider}:${model.model}`;
+                    const value = metric === "tokens" ? model.totalTokens : model.costUsd;
+                    const hasBar = value > 0 && breakdownPeak > 0;
+                    const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
+                    const rowFigures = figureClass(loadingProviders.has(model.provider));
+                    return (
+                      <tr
+                        key={key}
+                        className="relative border-b border-border/50 text-right whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:bg-muted/50 has-focus-visible:bg-muted/50"
+                      >
+                        <td className="py-2.5 pr-3 pl-2 text-left text-xs">{index + 1}</td>
+                        <td className="py-2.5 text-left whitespace-normal">
+                          <button
+                            type="button"
+                            onClick={() => onSelectModel(key)}
+                            className={cn(
+                              "flex items-center gap-2 text-left text-foreground outline-none after:absolute after:inset-0",
+                              !hasBar && "py-1",
+                            )}
+                          >
+                            <ProviderMark provider={model.provider} className="size-3.5" />
+                            {model.model}
+                          </button>
+                          {hasBar ? (
+                            <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
+                                  backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                                }}
+                              />
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
+                          {isModelCostUnknown(model) ? (
+                            <span className="text-muted-foreground">
+                              <T>Unpriced</T>
+                            </span>
+                          ) : (
+                            formatUsd(model.costUsd, locale)
                           )}
-                        >
-                          <ProviderMark provider={model.provider} className="size-3.5" />
-                          {model.model}
-                        </button>
-                        {hasBar ? (
-                          <div aria-hidden className={cn("mt-1.5 h-0.5 max-w-48", rowFigures)}>
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
-                              }}
-                            />
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
-                        {isModelCostUnknown(model) ? (
-                          <span className="text-muted-foreground">
-                            <T>Unpriced</T>
-                          </span>
-                        ) : (
-                          formatUsd(model.costUsd, locale)
-                        )}
-                      </td>
-                      <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
-                        {share === null ? "" : formatPercent(share, undefined, locale)}
-                      </td>
-                      <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
-                        {formatTokens(model.totalTokens, locale)}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                        </td>
+                        <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
+                          {share === null ? "" : formatPercent(share, undefined, locale)}
+                        </td>
+                        <td className={cn("py-2.5 pr-2 pl-6", rowFigures)}>
+                          {formatTokens(model.totalTokens, locale)}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          ))
         ) : (
           <div
             className="overflow-x-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

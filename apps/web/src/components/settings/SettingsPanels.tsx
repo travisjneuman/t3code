@@ -45,7 +45,6 @@ import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import { HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
-import { ForkAddOnsRow } from "./ForkAddOnsRow"; // Fork add-on(core)
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
@@ -135,14 +134,13 @@ import { useSearchableSetting, useSettingsSubsection } from "./settingsSearch";
 import { nativeLanguageName, SYSTEM_LANGUAGE } from "@t3tools/client-runtime/locales";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import { BackgroundActivitySettingsRow } from "./BackgroundActivitySettings";
-import { SaveToNotesSettingsRows } from "../../save-to-notes/SaveToNotesSettings"; // Fork add-on(save-to-notes)
-import { SessionLifetimeSettings } from "../../session-lifetime/SessionLifetimeSettings"; // Fork add-on(session-lifetime)
-import { RepairAgentsSettings } from "../../source-updates/RepairAgentsSettings"; // Fork add-on(upstream-sync)
-import { AgentInstructionsSettingsSection } from "../../agent-instructions/AgentInstructionsSettings"; // Fork add-on(agent-instructions)
-/* Fork add-on(upstream-sync) */ import {
-  SOURCE_UPDATE_ACTION_LABELS, // Fork add-on(upstream-sync)
-  withSourceUpdateDescription, // Fork add-on(upstream-sync)
-} from "../../source-updates/sourceUpdateWording"; // Fork add-on(upstream-sync)
+import {
+  ForkAboutAddOns,
+  ForkAgentInstructionsSection,
+  ForkMaintenanceExtras,
+  ForkSaveToNotesRows,
+  resolveForkSourceUpdateWording,
+} from "./forkSettingsPanelsHooks"; // Fork add-on(core)
 import { AdvancedSettings } from "./AdvancedSettings";
 import { PullRequestLinksOpenInAppSetting } from "./IntegrationsSettings";
 import { StorageCleanupSections } from "./StorageSettings";
@@ -307,7 +305,11 @@ function AboutVersionSection() {
       : isDesktopUpdateButtonDisabled(updateState);
 
   const actionLabel: Record<string, string> = { download: gt`Download`, install: gt`Install` };
-  if (updateState?.sourceUpdate) Object.assign(actionLabel, SOURCE_UPDATE_ACTION_LABELS); // Fork add-on(upstream-sync)
+  const updateAvailableDescription = resolveForkSourceUpdateWording(
+    updateState,
+    actionLabel,
+    gt`Update available.`,
+  ); // Fork add-on(upstream-sync)
   const statusLabel: Record<string, string> = {
     checking: gt`Checking…`,
     downloading: gt`Downloading…`,
@@ -334,7 +336,7 @@ function AboutVersionSection() {
     ) : updateState?.enabled === false && disabledReason === null ? (
       messages(manualUpdateGuidance)
     ) : action === "download" || action === "install" ? (
-      withSourceUpdateDescription(updateState, gt`Update available.`) // Fork add-on(upstream-sync)
+      updateAvailableDescription
     ) : (
       (disabledReason ?? gt`Current version of the application.`)
     );
@@ -2279,17 +2281,14 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
-        <SaveToNotesSettingsRows /* Fork add-on(save-to-notes) */ />
+        <ForkSaveToNotesRows /> {/* Fork add-on(save-to-notes) */}
       </SettingsSection>
-
       <ProjectDefaultsSettings category="general" />
-
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>
           <SnoozePresetsRow />
         </SettingsSection>
       ) : null}
-
       <SettingsSection {...subsection("usage-limits")}>
         <SettingsRow
           serverScoped
@@ -2324,7 +2323,6 @@ export function ThreadsSettingsPanel() {
           }
         />
       </SettingsSection>
-
       {hasServerTargets ? (
         <SettingsSection {...subsection("auto-settle")}>
           <SettingsRow
@@ -2425,9 +2423,7 @@ export function ThreadsSettingsPanel() {
           ) : null}
         </SettingsSection>
       ) : null}
-
-      <AgentInstructionsSettingsSection /* Fork add-on(agent-instructions) */ />
-
+      <ForkAgentInstructionsSection /> {/* Fork add-on(agent-instructions) */}
       <SettingsSection {...subsection("text-generation")}>
         <SettingsRow
           serverScoped
@@ -2812,8 +2808,7 @@ export function MaintenanceSettingsPanel() {
           }
         />
       </SettingsSection>
-      <SessionLifetimeSettings /> {/* Fork add-on(session-lifetime) */}
-      <RepairAgentsSettings /> {/* Fork add-on(upstream-sync) */}
+      <ForkMaintenanceExtras /> {/* Fork add-on(session-lifetime, upstream-sync) */}
     </SettingsPageContainer>
   );
 }
@@ -2860,7 +2855,7 @@ export function AboutSettingsPanel() {
             />
           </>
         )}
-        <ForkAddOnsRow /* Fork add-on(core) */ />
+        <ForkAboutAddOns /> {/* Fork add-on(core) */}
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow

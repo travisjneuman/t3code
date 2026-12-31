@@ -59,6 +59,7 @@ import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { TriageDraftHero } from "./TriageDraftHero";
+import { ForkHermesDraftHero, type HermesAgentRef } from "./ForkDraftHeroExtensions"; // Fork add-on(hermes)
 
 const ADD_PROJECT_VALUE = "add-project";
 
@@ -73,11 +74,7 @@ interface DraftHeroHeadlineProps {
   readonly draftId: DraftId | null;
   readonly activeProjectRef: ScopedProjectRef | null;
   readonly activeProjectTitle: string | null;
-  /** Fork add-on(hermes)
-   * Set while a Hermes model is picked. Hermes works on its own machine, so
-   * the headline names the agent and that machine instead of a project.
-   */
-  readonly hermesAgent?: { readonly name: string; readonly machine: string } | null; // Fork add-on(hermes)
+  readonly hermesAgent?: HermesAgentRef | null; // Fork add-on(hermes)
 }
 
 export function DraftHeroHeadline({
@@ -241,28 +238,7 @@ export function DraftHeroHeadline({
       </Tooltip>
     ) : null;
 
-  if (hermesAgent /* Fork add-on(hermes) */) {
-    /* Fork add-on(hermes) */ return (
-      <div
-        className="mx-auto flex w-full max-w-5xl flex-col items-center" /* Fork add-on(hermes) */
-      >
-        <h1 // Fork add-on(hermes)
-          className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl" // Fork add-on(hermes)
-        >
-          <T /* Fork add-on(hermes) */>
-            What should <Var>{hermesAgent.name}</Var> work on?
-          </T>
-        </h1 /* Fork add-on(hermes) */>
-        <p // Fork add-on(hermes)
-          className="mt-2 flex h-6 items-center text-muted-foreground/70 text-sm" // Fork add-on(hermes)
-        >
-          <T /* Fork add-on(hermes) */>
-            Runs on <Var>{hermesAgent.machine}</Var>
-          </T>
-        </p /* Fork add-on(hermes) */>
-      </div> // Fork add-on(hermes)
-    ); // Fork add-on(hermes)
-  } // Fork add-on(hermes)
+  if (hermesAgent) return <ForkHermesDraftHero agent={hermesAgent} />; // Fork add-on(hermes)
   if (isScratchDraft && isTriageDraftPrompt) {
     const environment = environments.find(
       (entry) => entry.environmentId === activeProject.environmentId,

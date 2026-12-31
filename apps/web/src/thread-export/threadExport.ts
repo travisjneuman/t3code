@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * "Export…" thread menu action: requests Markdown or JSON from the environment
  * and triggers a Blob download (Electron uses its native Save dialog). Fork add-on.
@@ -12,9 +11,11 @@ import {
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { THREAD_EXPORT_WS_METHODS, type ThreadExportFormat } from "@t3tools/contracts/forkExports";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
+import { getMessages, mSource, msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 const threadExportCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -33,20 +34,24 @@ const FORMAT_BY_MENU_ID: Readonly<Record<ThreadExportMenuId, ThreadExportFormat 
 export const isExportMenuId = (value: string | null): value is ThreadExportMenuId =>
   value !== null && Object.hasOwn(FORMAT_BY_MENU_ID, value);
 
-const exportMenuItem: ContextMenuItem<ThreadExportMenuId> = {
-  id: "export",
-  label: "Export…",
-  icon: "download",
-  children: [
-    { id: "export:markdown", label: "Markdown (.md)" },
-    { id: "export:json", label: "JSON (.json)" },
-  ],
-};
+const EXPORT_LABEL = msg("Export…");
+const MARKDOWN_EXPORT_LABEL = msg`Markdown (${{ ext: ".md" }})`;
+const JSON_EXPORT_LABEL = msg`JSON (${{ ext: ".json" }})`;
 
 /** Adds "Export…" right after the "Copy" submenu, or last when a menu has none. */
 export const withExportMenuItem = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<T | ThreadExportMenuId>> => {
+  const exportMenuItem: ContextMenuItem<ThreadExportMenuId> = {
+    id: "export",
+    label: resolve(EXPORT_LABEL),
+    icon: "download",
+    children: [
+      { id: "export:markdown", label: resolve(MARKDOWN_EXPORT_LABEL) },
+      { id: "export:json", label: resolve(JSON_EXPORT_LABEL) },
+    ],
+  };
   const copyIndex = items.findIndex((item) => item.id === "copy");
   if (copyIndex === -1) return [...items, exportMenuItem];
   return [...items.slice(0, copyIndex + 1), exportMenuItem, ...items.slice(copyIndex + 1)];
@@ -81,11 +86,12 @@ export const exportThread = async (
   if (result._tag === "Failure") {
     if (isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
+    const m = await getMessages();
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: "Failed to export thread",
-        description: error instanceof Error ? error.message : "An error occurred.",
+        title: m(msg("Failed to export thread")),
+        description: error instanceof Error ? error.message : m(msg("An error occurred.")),
       }),
     );
     return;

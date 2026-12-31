@@ -17,7 +17,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import { makeProjectLinks } from "../persistence/ProjectLinks.ts"; // Fork add-on(project-links)
+import { wrapProjectStoreWithLinks } from "./forkProjectStoreHooks.ts"; // Fork add-on(project-links)
 
 export class ProjectStoreV2Error extends Schema.TaggedError<ProjectStoreV2Error>()(
   "ProjectStoreV2Error",
@@ -74,7 +74,6 @@ function toShell(row: ProjectRow): OrchestrationProjectShell {
     defaultModelSelection: row.defaultModelSelection,
     defaultThreadEnvMode: row.defaultThreadEnvMode,
     autoPull: row.autoPull,
-    linkKey: row.linkKey ?? null, // Fork add-on(project-links)
     faviconPath: row.faviconPath,
     projectIcon: row.projectIcon,
     scripts: row.scripts,
@@ -119,7 +118,6 @@ export class ProjectStoreV2 extends Context.Service<
 export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const encodeRow = Schema.encodeEffect(ProjectDbRow);
-  const projectLinks = yield* makeProjectLinks; // Fork add-on(project-links)
 
   const selectRows = SqlSchema.findAll({
     Request: Schema.Struct({
@@ -140,7 +138,6 @@ export const make = Effect.gen(function* () {
         default_model_selection_json AS "defaultModelSelection",
         default_thread_env_mode AS "defaultThreadEnvMode",
         auto_pull AS "autoPull",
-        ${projectLinks.linkKeyColumn} AS "linkKey", -- Fork add-on(project-links)
         favicon_path AS "faviconPath",
         project_icon_json AS "projectIcon",
         scripts_json AS "scripts",
@@ -287,7 +284,6 @@ export const make = Effect.gen(function* () {
           defaultModelSelection: payload.defaultModelSelection,
           defaultThreadEnvMode: payload.defaultThreadEnvMode ?? null,
           autoPull: false,
-          linkKey: null, // Fork add-on(project-links)
           faviconPath: payload.faviconPath ?? null,
           projectIcon: payload.projectIcon ?? null,
           scripts: payload.scripts,
@@ -329,27 +325,29 @@ export const make = Effect.gen(function* () {
         ...(payload.archivedAt === undefined ? {} : { archivedAt: payload.archivedAt }),
         updatedAt: payload.updatedAt,
       }).pipe(mapError("apply"));
-      yield* projectLinks.apply(payload).pipe(mapError("apply")); // Fork add-on(project-links)
     },
   );
 
-  return ProjectStoreV2.of({
-    apply,
-    get,
-    list,
-    findActiveByWorkspaceRoot,
-    getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
-      return get(projectId).pipe(Effect.map(Option.map(toShell)));
+  return yield* wrapProjectStoreWithLinks(
+    ProjectStoreV2.of({
+      apply,
+      get,
+      list,
+      findActiveByWorkspaceRoot,
+      getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
+        return get(projectId).pipe(Effect.map(Option.map(toShell)));
+      }),
+      listShells: Effect.fn("ProjectStoreV2.listShells")(function (options) {
+        return list({
+          ...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds }),
+          ...(options?.workspaceRoots === undefined
+            ? {}
+            : { workspaceRoots: options.workspaceRoots }),
+        }).pipe(Effect.map((rows) => rows.map(toShell)));
+      }),
     }),
-    listShells: Effect.fn("ProjectStoreV2.listShells")(function (options) {
-      return list({
-        ...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds }),
-        ...(options?.workspaceRoots === undefined
-          ? {}
-          : { workspaceRoots: options.workspaceRoots }),
-      }).pipe(Effect.map((rows) => rows.map(toShell)));
-    }),
-  });
+    mapError,
+  ); // Fork add-on(project-links)
 });
 
 export const layer = Layer.effect(ProjectStoreV2, make);

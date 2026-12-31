@@ -30,14 +30,12 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option"; // Fork add-on(serve-efficiency)
 import * as Schema from "effect/Schema";
-import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
-import * as BackgroundPolicy from "../background/BackgroundPolicy.ts"; // Fork add-on(serve-efficiency)
+import * as ForkPrSync from "./forkPullRequestSyncHooks.ts"; // Fork add-on(serve-efficiency)
 import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -528,8 +526,7 @@ export const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
   const random = yield* SecureRandom.SecureRandom;
-  const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy); // Fork add-on(serve-efficiency)
-  let hasKnownLinks = true; // Fork add-on(serve-efficiency)
+  const sweepGate = yield* ForkPrSync.makeSweepGate; // Fork add-on(serve-efficiency)
 
   const lastSyncedAt = new Map<string, number>();
   const requested = new Set<string>();
@@ -610,7 +607,7 @@ export const make = Effect.gen(function* () {
     }
 
     // A host-level refresh reaches every project, each retaining its own pending retry.
-    if (scope === "all") hasKnownLinks = groups.size > 0; // Fork add-on(serve-efficiency)
+    sweepGate.recordSweep(scope, groups.size); // Fork add-on(serve-efficiency)
     for (const [key, entries] of groups) {
       if (!pendingRequests.has(threadPullRequestKeyOf(entries[0]!.link))) continue;
       requested.add(key);
@@ -1035,21 +1032,16 @@ export const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Stream.runForEach(events, (event) => {
+        sweepGate.onReactorEvent(event.type); // Fork add-on(serve-efficiency)
         switch (event.type) {
           case "thread.pull-request-link-updated":
-            hasKnownLinks = true; // Fork add-on(serve-efficiency)
             return requestUnsyncedLinks(event.threadId, [event.payload]);
           case "thread.created":
           case "thread.pull-request-synced":
-            hasKnownLinks = true; // Fork add-on(serve-efficiency)
             return requestUnsyncedLinks(
               event.threadId,
               visibleThreadPullRequests(event.payload.pullRequests ?? []),
             );
-          case "thread.unarchived": // Fork add-on(serve-efficiency)
-          case "thread.unsettled": // Fork add-on(serve-efficiency)
-            hasKnownLinks = true; // Fork add-on(serve-efficiency)
-            return Effect.void; // Fork add-on(serve-efficiency)
           // An agent can merge or close its pull request from a shell with its host's CLI, which
           // sends no merge notification. Read the thread's unmerged links fresh once that command
           // ends, while the agent usually still replies, so settlement can land before the run
@@ -1085,29 +1077,13 @@ export const make = Effect.gen(function* () {
         }
       }).pipe(Effect.catchCause(logSkipped("pull request sync event stream failed", {}))),
     );
-    // Fork add-on(serve-efficiency): run once on start, then gate 1-minute sweeps when idle or no PR links exist.
     yield* forkParked(
-      Effect.gen(function* () {
-        yield* worker.enqueue("all");
-        yield* worker.drain;
-        yield* Effect.gen(function* () {
-          if (!hasKnownLinks && pendingRequests.size === 0 && requested.size === 0) return;
-          if (
-            Option.isSome(backgroundPolicy) &&
-            !(yield* backgroundPolicy.value.shouldRunOpportunisticWork)
-          ) {
-            return;
-          }
-          yield* worker.enqueue("all");
-          yield* worker.drain;
-        }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.delay("1 minute"));
-      }).pipe(Effect.asVoid),
-    );
+      sweepGate.runPeriodicSweeps(worker, () => pendingRequests.size > 0 || requested.size > 0),
+    ); // Fork add-on(serve-efficiency)
   });
 
   const requestSync: PullRequestSyncReactor["Service"]["requestSync"] = (key) =>
     Effect.suspend(() => {
-      hasKnownLinks = true; // Fork add-on(serve-efficiency)
       pendingRequests.add(threadPullRequestKeyOf(key));
       if (requestedSweepQueued) return Effect.void;
       requestedSweepQueued = true;

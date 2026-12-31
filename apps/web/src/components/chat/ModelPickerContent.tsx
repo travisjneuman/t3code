@@ -807,18 +807,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   })();
 
-  const hermes = useForkModelPicker({
-    // Fork add-on(hermes)
-    activeDriverKind: activeEntry?.driverKind,
-    activeInstanceId: props.activeInstanceId,
-    activeModelSlug,
-    selectedInstanceId,
-    entryByInstanceId,
-    isSearching,
-    filteredModels,
-    flatModels,
-    modelListRef,
-  });
   // A provider whose models run on several backends, such as fx, lists each
   // backend as a collapsible heading. Search and Favorites stay flat.
   const subProviderSections = (() => {
@@ -850,8 +838,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     subProviderSections?.sections.map((section) => [section.key, section] as const),
   );
 
-  const visibleModels = (() => {
-    if (hermes.sections) return hermes.sections.visibleModels; // Fork add-on(hermes)
+  const baseVisibleModels = (() => {
     if (subProviderSections) {
       return [
         ...subProviderSections.ungrouped,
@@ -868,6 +855,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       ...(legacySection.isExpanded ? legacySection.legacyModels : []),
     ];
   })();
+  const { visibleModels, ...hermes } = useForkModelPicker({
+    // Fork add-on(hermes)
+    activeDriverKind: activeEntry?.driverKind,
+    activeInstanceId: props.activeInstanceId,
+    activeModelSlug,
+    selectedInstanceId,
+    entryByInstanceId,
+    isSearching,
+    filteredModels,
+    flatModels,
+    modelListRef,
+    baseVisibleModels,
+  });
 
   const selectedEntry =
     selectedInstanceId === "favorites" ? undefined : entryByInstanceId.get(selectedInstanceId);
@@ -922,10 +922,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         modelPickerSubProviderSectionKey(instanceId, subProvider.name),
       ),
     ),
-    ...hermes.groupKeys, // Fork add-on(hermes)
   ])();
   const filteredItemKeys = ((): string[] => {
-    if (hermes.sections) return [...hermes.sections.itemKeys]; // Fork add-on(hermes)
     const keyOf = (model: ModelPickerItem) => modelPickerModelKey(model.instanceId, model.slug);
     if (subProviderSections) {
       return [
@@ -972,7 +970,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     modelJumpLabelByKey,
     activeModelKey,
     selectedModelKeySet,
-    expandedHermesGroups: hermes.expandedGroups, // Fork add-on(hermes)
   };
 
   const onWindowKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -1075,8 +1072,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
         <Combobox<string, boolean>
           inline
-          items={allItemKeys}
-          filteredItems={filteredItemKeys}
           inputValue={searchQuery}
           filter={null}
           autoHighlight
@@ -1093,33 +1088,30 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               });
             }
           }}
-          onValueChange={(value, details) => {
-            const modelKey = Array.isArray(value)
-              ? (value.find((key) => !selectedModelKeySet.has(key)) ??
-                [...selectedModelKeySet].find((key) => !value.includes(key)))
-              : value;
-            if (typeof modelKey !== "string") {
-              return;
-            }
-            const legacyInstanceId = parseModelPickerLegacySectionKey(modelKey);
-            if (legacyInstanceId) {
-              toggleLegacySection(legacyInstanceId);
-              return;
-            }
-            if (hermes.toggleGroup(modelKey)) return; // Fork add-on(hermes)
-            if (subProviderSectionByKey.has(modelKey)) {
-              toggleSubProviderSection(modelKey);
-              return;
-            }
-            const model = parseModelPickerModelKey(modelKey);
-            if (model) {
-              handleModelSelect(
-                model.slug,
-                model.instanceId,
-                "shiftKey" in details.event && details.event.shiftKey === true,
-              );
-            }
-          }}
+          {...hermes.comboboxProps({
+            baseAllItemKeys: allItemKeys,
+            baseFilteredItemKeys: filteredItemKeys,
+            selectedModelKeySet,
+            onSelectModelKey: (modelKey, details) => {
+              const legacyInstanceId = parseModelPickerLegacySectionKey(modelKey);
+              if (legacyInstanceId) {
+                toggleLegacySection(legacyInstanceId);
+                return;
+              }
+              if (subProviderSectionByKey.has(modelKey)) {
+                toggleSubProviderSection(modelKey);
+                return;
+              }
+              const model = parseModelPickerModelKey(modelKey);
+              if (model) {
+                handleModelSelect(
+                  model.slug,
+                  model.instanceId,
+                  "shiftKey" in details.event && details.event.shiftKey === true,
+                );
+              }
+            },
+          })} // Fork add-on(hermes)
         >
           <div
             className={cn(
@@ -1231,119 +1223,120 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
 
             <ModelPickerList
               listRef={modelListRef}
-              itemKeys={filteredItemKeys}
-              extraData={modelListExtraData}
-              renderItem={({ item: modelKey, index }) => {
-                if (legacySection?.key === modelKey) {
-                  return (
-                    <ComboboxItem
-                      hideIndicator
-                      index={index}
-                      value={modelKey}
-                      aria-expanded={legacySection.isExpanded}
-                      className="group w-full cursor-pointer"
-                    >
-                      <span className="text-sm leading-snug text-muted-foreground group-hover:text-foreground group-data-highlighted:text-foreground">
-                        {legacySection.isExpanded
-                          ? gt({ context: "collapses the list of older models" })`Show less`
-                          : gt({ context: "expands the list of older models" })`Show more`}
-                      </span>
-                    </ComboboxItem>
-                  );
-                }
-                if (hermes.hasGroup(modelKey)) return hermes.renderGroupRow(modelKey, index); // Fork add-on(hermes)
-                const subProviderSection = subProviderSectionByKey.get(modelKey);
-                if (subProviderSection) {
-                  const unavailable = subProviderSection.unavailableReason !== undefined;
-                  return (
-                    <ComboboxItem
-                      hideIndicator
-                      index={index}
-                      value={modelKey}
-                      disabled={unavailable}
-                      aria-expanded={unavailable ? undefined : subProviderSection.isExpanded}
-                      className="group w-full cursor-pointer"
-                    >
-                      <div className="min-w-0 flex-1 text-left">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <div className="min-w-0 truncate text-sm font-normal leading-snug">
-                            {subProviderSection.name}
+              {...hermes.listProps({
+                baseFilteredItemKeys: filteredItemKeys,
+                extraData: modelListExtraData,
+                renderItem: ({ item: modelKey, index }) => {
+                  if (legacySection?.key === modelKey) {
+                    return (
+                      <ComboboxItem
+                        hideIndicator
+                        index={index}
+                        value={modelKey}
+                        aria-expanded={legacySection.isExpanded}
+                        className="group w-full cursor-pointer"
+                      >
+                        <span className="text-sm leading-snug text-muted-foreground group-hover:text-foreground group-data-highlighted:text-foreground">
+                          {legacySection.isExpanded
+                            ? gt({ context: "collapses the list of older models" })`Show less`
+                            : gt({ context: "expands the list of older models" })`Show more`}
+                        </span>
+                      </ComboboxItem>
+                    );
+                  }
+                  const subProviderSection = subProviderSectionByKey.get(modelKey);
+                  if (subProviderSection) {
+                    const unavailable = subProviderSection.unavailableReason !== undefined;
+                    return (
+                      <ComboboxItem
+                        hideIndicator
+                        index={index}
+                        value={modelKey}
+                        disabled={unavailable}
+                        aria-expanded={unavailable ? undefined : subProviderSection.isExpanded}
+                        className="group w-full cursor-pointer"
+                      >
+                        <div className="min-w-0 flex-1 text-left">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div className="min-w-0 truncate text-sm font-normal leading-snug">
+                              {subProviderSection.name}
+                            </div>
+                            {unavailable ? (
+                              <Badge variant="outline" size="sm">
+                                {gt({ context: "backend cannot be used right now" })`Unavailable`}
+                              </Badge>
+                            ) : null}
                           </div>
-                          {unavailable ? (
-                            <Badge variant="outline" size="sm">
-                              {gt({ context: "backend cannot be used right now" })`Unavailable`}
-                            </Badge>
-                          ) : null}
+                          <div className="mt-1 text-xs font-normal leading-snug text-muted-foreground">
+                            {subProviderSection.unavailableReason ??
+                              gt`${plural(
+                                { count: subProviderSection.models.length },
+                                {
+                                  one: part`${{ count: subProviderSection.models.length }} model`,
+                                  other: part`${{ count: subProviderSection.models.length }} models`,
+                                },
+                              )}`}
+                          </div>
                         </div>
-                        <div className="mt-1 text-xs font-normal leading-snug text-muted-foreground">
-                          {subProviderSection.unavailableReason ??
-                            gt`${plural(
-                              { count: subProviderSection.models.length },
-                              {
-                                one: part`${{ count: subProviderSection.models.length }} model`,
-                                other: part`${{ count: subProviderSection.models.length }} models`,
-                              },
-                            )}`}
-                        </div>
-                      </div>
-                      {unavailable ? null : (
-                        <ChevronRightIcon
-                          className={cn(
-                            "size-4 shrink-0 transition-transform",
-                            subProviderSection.isExpanded && "rotate-90",
-                          )}
-                        />
-                      )}
-                    </ComboboxItem>
+                        {unavailable ? null : (
+                          <ChevronRightIcon
+                            className={cn(
+                              "size-4 shrink-0 transition-transform",
+                              subProviderSection.isExpanded && "rotate-90",
+                            )}
+                          />
+                        )}
+                      </ComboboxItem>
+                    );
+                  }
+                  const model = filteredModelByKey.get(modelKey);
+                  if (!model) {
+                    return null;
+                  }
+                  const disabledReason =
+                    getModelDisabledReason?.(model.instanceId, model.slug) ??
+                    (model.isNotOffered
+                      ? gt`${{ provider: model.instanceDisplayName }} doesn't offer this model on this environment`
+                      : null);
+                  return (
+                    <ModelListRow
+                      key={modelKey}
+                      index={index}
+                      slug={model.slug}
+                      name={model.name}
+                      subProvider={model.subProvider}
+                      showSubProvider={
+                        model.subProvider === undefined ||
+                        !subProviderSectionByKey.has(
+                          modelPickerSubProviderSectionKey(model.instanceId, model.subProvider),
+                        )
+                      }
+                      instanceId={model.instanceId}
+                      driverKind={model.driverKind}
+                      providerDisplayName={model.instanceDisplayName}
+                      providerAccentColor={model.instanceAccentColor}
+                      acpRegistryAgentId={model.acpRegistryAgentId}
+                      acpRegistryIconUrl={model.acpRegistryIconUrl}
+                      isFavorite={favoritesSet.has(providerModelKey(model.instanceId, model.slug))}
+                      isSelected={
+                        selectedModelKeys !== undefined
+                          ? selectedModelKeySet.has(modelKey)
+                          : modelKey === activeModelKey
+                      }
+                      favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
+                      showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
+                      providerBadgeText={badgeTextByInstanceId.get(model.instanceId)}
+                      showNewBadge={model.badge === "new"}
+                      unavailable={model.isUnavailable === true}
+                      notice={model.notice}
+                      jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
+                      disabledReason={disabledReason}
+                      canUnfavoriteWhileDisabled={model.isNotOffered === true}
+                      onToggleFavorite={toggleFavorite}
+                    />
                   );
-                }
-                const model = filteredModelByKey.get(modelKey);
-                if (!model) {
-                  return null;
-                }
-                const disabledReason =
-                  getModelDisabledReason?.(model.instanceId, model.slug) ??
-                  (model.isNotOffered
-                    ? gt`${{ provider: model.instanceDisplayName }} doesn't offer this model on this environment`
-                    : null);
-                return (
-                  <ModelListRow
-                    key={modelKey}
-                    index={index}
-                    slug={model.slug}
-                    name={model.name}
-                    subProvider={hermes.subProviderFor(model)} // Fork add-on(hermes)
-                    showSubProvider={
-                      model.subProvider === undefined ||
-                      !subProviderSectionByKey.has(
-                        modelPickerSubProviderSectionKey(model.instanceId, model.subProvider),
-                      )
-                    }
-                    instanceId={model.instanceId}
-                    driverKind={model.driverKind}
-                    providerDisplayName={model.instanceDisplayName}
-                    providerAccentColor={model.instanceAccentColor}
-                    acpRegistryAgentId={model.acpRegistryAgentId}
-                    acpRegistryIconUrl={model.acpRegistryIconUrl}
-                    isFavorite={favoritesSet.has(providerModelKey(model.instanceId, model.slug))}
-                    isSelected={
-                      selectedModelKeys !== undefined
-                        ? selectedModelKeySet.has(modelKey)
-                        : modelKey === activeModelKey
-                    }
-                    favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
-                    showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
-                    providerBadgeText={badgeTextByInstanceId.get(model.instanceId)}
-                    showNewBadge={model.badge === "new"}
-                    unavailable={model.isUnavailable === true}
-                    notice={model.notice}
-                    jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
-                    disabledReason={disabledReason}
-                    canUnfavoriteWhileDisabled={model.isNotOffered === true}
-                    onToggleFavorite={toggleFavorite}
-                  />
-                );
-              }}
+                },
+              })} // Fork add-on(hermes)
             />
             <ModelPickerProviderNotices
               setupEntries={providerSetupEntries}

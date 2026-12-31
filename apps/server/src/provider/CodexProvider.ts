@@ -44,6 +44,7 @@ import {
   codexUsesStrictConfig,
   resolveCodexLaunchArgs,
 } from "./codexLaunchArgs.ts";
+import * as CodexProviderHooks from "./forkCodexProviderHooks.ts"; // Fork add-on(codex-hidden-models)
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
@@ -592,7 +593,6 @@ function parseCodexSkillsListResponse(
 
 const requestAllCodexModels = Effect.fn("requestAllCodexModels")(function* (
   client: CodexClient.CodexAppServerClient["Service"],
-  includeHidden = false, // Fork add-on(codex-hidden-models)
 ) {
   const models: ServerProviderModel[] = [];
   let cursor: string | null | undefined = undefined;
@@ -600,7 +600,7 @@ const requestAllCodexModels = Effect.fn("requestAllCodexModels")(function* (
   do {
     const response: CodexSchema.V2ModelListResponse = yield* client.request(
       "model/list",
-      { ...(cursor ? { cursor } : {}), ...(includeHidden ? { includeHidden } : {}) }, // Fork add-on(codex-hidden-models)
+      yield* CodexProviderHooks.modelListParams(cursor), // Fork add-on(codex-hidden-models)
     );
     models.push(...parseCodexModelListResponse(response));
     cursor = response.nextCursor;
@@ -650,11 +650,10 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
   readonly client: CodexClient.CodexAppServerClient["Service"];
   readonly codexHome: string;
   readonly spawnedAtMs: number;
-  readonly includeHidden?: boolean; // Fork add-on(codex-hidden-models)
   readonly deadlineMs: number;
 }) {
   const models = yield* withCodexDiscoveryDeadline(
-    requestAllCodexModels(input.client, input.includeHidden), // Fork add-on(codex-hidden-models)
+    requestAllCodexModels(input.client),
     input.deadlineMs,
   );
   if (models === undefined) return undefined;
@@ -675,10 +674,7 @@ const requestCodexChatGptModels = Effect.fn("requestCodexChatGptModels")(functio
     return models;
   }
   return (
-    (yield* withCodexDiscoveryDeadline(
-      requestAllCodexModels(input.client, input.includeHidden),
-      input.deadlineMs,
-    )) ?? // Fork add-on(codex-hidden-models)
+    (yield* withCodexDiscoveryDeadline(requestAllCodexModels(input.client), input.deadlineMs)) ??
     models
   );
 });
@@ -829,7 +825,6 @@ export const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvide
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
-    readonly includeHiddenModels?: boolean; // Fork add-on(codex-hidden-models)
     readonly startupWorkScope: Scope.Scope;
   }) {
     const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -875,13 +870,9 @@ export const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvide
               client,
               codexHome: initialize.codexHome,
               spawnedAtMs,
-              includeHidden: input.includeHiddenModels === true, // Fork add-on(codex-hidden-models)
               deadlineMs,
             })
-          : withCodexDiscoveryDeadline(
-              requestAllCodexModels(client, input.includeHiddenModels), // Fork add-on(codex-hidden-models)
-              deadlineMs,
-            ),
+          : withCodexDiscoveryDeadline(requestAllCodexModels(client), deadlineMs),
         // The shared catalog must exclude config from the server's launch project.
         withCodexDiscoveryDeadline(
           client.request("config/read", { includeLayers: false }),
@@ -1296,7 +1287,6 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     readonly cwd: string;
     readonly environment?: NodeJS.ProcessEnv;
     readonly skipNativeUsage?: boolean;
-    readonly includeHiddenModels?: boolean; // Fork add-on(codex-hidden-models)
     readonly startupWorkScope: Scope.Scope;
   }) => Effect.Effect<
     CodexAppServerProviderSnapshot,
@@ -1344,10 +1334,10 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     cwd: process.cwd(),
     environment: resolvedEnvironment,
     ...(managedAuth ? { skipNativeUsage: true } : {}),
-    ...(codexSettings.showHiddenModels ? { includeHiddenModels: true } : {}), // Fork add-on(codex-hidden-models)
     // The provider's scope, not the probe's: it outlives this check and closes on shutdown.
     startupWorkScope: yield* Scope.Scope,
   }).pipe(
+    CodexProviderHooks.provideCodexHiddenModels(codexSettings.showHiddenModels), // Fork add-on(codex-hidden-models)
     // Process teardown can outlast the work budget without discarding a completed snapshot.
     Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
     Effect.scoped,

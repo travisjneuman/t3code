@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 /**
  * API Credit Budgets: local-only, zero-RPC budget tracking for metered API credit pools
  * (Google Gemini API, OpenAI API, Anthropic API, OpenRouter, or custom route matchers).
@@ -22,7 +21,9 @@ import { isUsageModelRow } from "@t3tools/shared/usageModelGroups";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { mSource, msg } from "gt-react";
 
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
 export const API_CREDIT_BUDGETS_STORAGE_KEY = "t3.fork.apiCreditBudgets.v1";
@@ -91,7 +92,7 @@ export interface CachedUsageWindow {
 export const DEFAULT_API_CREDIT_BUDGETS: readonly ApiCreditBudget[] = [
   {
     id: "google-gemini-api",
-    label: "Google Gemini API",
+    label: msg("Google Gemini API"),
     matchKey: "google",
     creditPoolUsd: 145,
     spendCapUsd: 115,
@@ -100,7 +101,7 @@ export const DEFAULT_API_CREDIT_BUDGETS: readonly ApiCreditBudget[] = [
   },
   {
     id: "openai-api",
-    label: "OpenAI API",
+    label: msg("OpenAI API"),
     matchKey: "openai",
     creditPoolUsd: 100,
     spendCapUsd: 100,
@@ -892,17 +893,18 @@ export function evaluateApiCreditBudgets(
 
 export function describeBudgetMatcher(
   budget: Pick<ApiCreditBudget, "matchKey" | "customMatch">,
+  resolve: MessageResolver = mSource,
 ): string {
   switch (budget.matchKey) {
     case "google":
-      return "google/* API";
+      return resolve(msg`${{ pattern: "google/*" }} API`);
     case "openai":
-      return "openai/* API";
+      return resolve(msg`${{ pattern: "openai/*" }} API`);
     case "anthropic":
-      return "anthropic/* API";
+      return resolve(msg`${{ pattern: "anthropic/*" }} API`);
     case "openrouter":
       return "openrouter/*";
     case "custom":
-      return budget.customMatch?.trim() || "custom match";
+      return budget.customMatch?.trim() || resolve(msg("custom match"));
   }
 }

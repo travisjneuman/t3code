@@ -19,9 +19,7 @@ import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { SUPPORTED_LOCALES } from "../../i18n/locales";
 import type { MessageResolver } from "../../i18n/messages";
 import { commandLabel } from "./KeybindingsSettings.logic";
-import { SAVE_TO_NOTES_SETTINGS_SEARCH_ITEMS } from "../../save-to-notes/saveToNotesSettingsSearch"; // Fork add-on(save-to-notes)
-import { AGENT_INSTRUCTIONS_SETTINGS_SEARCH_ITEMS } from "../../agent-instructions/agentInstructionsSettingsSearch"; // Fork add-on(agent-instructions)
-import { THREAD_RETENTION_SETTINGS_SEARCH_ITEMS } from "../../thread-retention/threadRetentionSettingsSearch"; // Fork add-on(thread-retention)
+import { FORK_SETTINGS_SEARCH_ITEMS } from "./forkSettingsSearchHooks"; // Fork add-on(core)
 import type { ResolvedSettingsScope } from "./settingsScope";
 
 export type SettingsPath =
@@ -1142,7 +1140,6 @@ const SETTINGS_ROWS = [
     scope: "environment-defaults",
     searchTerms: [msg("base directory folder browser path home")],
   },
-  ...SAVE_TO_NOTES_SETTINGS_SEARCH_ITEMS, // Fork add-on(save-to-notes)
   {
     id: "ghq-clone-layout",
     title: msg("Clone into host folders"),
@@ -1181,7 +1178,6 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("confirmation desktop app exit direct hold double click press twice")],
     desktopOnly: true,
   },
-  ...AGENT_INSTRUCTIONS_SETTINGS_SEARCH_ITEMS, // Fork add-on(agent-instructions)
   {
     id: "text-generation-model",
     title: msg("Text generation model"),
@@ -1837,7 +1833,7 @@ const SETTINGS_ROWS = [
     to: "/settings/archived",
     searchTerms: [msg("restore reopen deleted history projects")],
   },
-  ...THREAD_RETENTION_SETTINGS_SEARCH_ITEMS, // Fork add-on(thread-retention)
+  ...FORK_SETTINGS_SEARCH_ITEMS, // Fork add-on(save-to-notes, agent-instructions, thread-retention)
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 
 export type SettingsSearchItemId = (typeof SETTINGS_ROWS)[number]["id"];

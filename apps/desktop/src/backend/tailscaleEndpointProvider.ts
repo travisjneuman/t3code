@@ -21,6 +21,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type { NetworkInterfaces } from "./DesktopNetworkInterfaces.ts";
+import { withHttpsCertificateHint } from "./tailscaleEndpointHooks.ts"; // Fork add-on(tailscale-https)
 
 const TAILSCALE_ENDPOINT_PROVIDER: AdvertisedEndpointProvider = {
   id: "tailscale",
@@ -132,7 +133,6 @@ const resolveTailscaleMagicDnsAdvertisedEndpoint = Effect.fn(
   readonly localHttpUrl: string;
   readonly serveEnabled: boolean;
   readonly servePort?: number;
-  readonly httpsCertificatesEnabled?: boolean | null; // Fork add-on(tailscale-https)
   readonly probe?: (
     baseUrl: string,
   ) => Effect.Effect<TailscaleHttpsProbeResult, never, HttpClient.HttpClient>;
@@ -168,69 +168,65 @@ const resolveTailscaleMagicDnsAdvertisedEndpoint = Effect.fn(
         reachability: "private-network",
         hostedHttpsCompatibility: isReachable ? "compatible" : "requires-configuration",
         status: isReachable ? "available" : "unavailable",
-        // Fork add-on(tailscale-https): without tailnet HTTPS, Setup's `tailscale serve` waits for approval and times out.
         description: isReachable
           ? "HTTPS endpoint served by Tailscale Serve."
-          : input.httpsCertificatesEnabled === false // Fork add-on(tailscale-https)
-            ? "Turn on HTTPS Certificates on the DNS page of the Tailscale admin console, then choose Setup." // Fork add-on(tailscale-https)
-            : "MagicDNS hostname. Configure Tailscale Serve for HTTPS access.",
+          : "MagicDNS hostname. Configure Tailscale Serve for HTTPS access.",
       }),
     ),
   };
 });
 
-export const resolveTailscaleAdvertisedEndpoints = Effect.fn("resolveTailscaleAdvertisedEndpoints")(
-  function* (input: {
-    readonly port: number;
-    readonly serveEnabled?: boolean;
-    readonly servePort?: number;
-    readonly networkInterfaces: NetworkInterfaces;
-    readonly statusJson?: string | null;
-    readonly readStatus?: Effect.Effect<
-      TailscaleStatus | null,
+export const resolveTailscaleAdvertisedEndpoints = withHttpsCertificateHint(
+  Effect.fn("resolveTailscaleAdvertisedEndpoints")(
+    // Fork add-on(tailscale-https)
+    function* (input: {
+      readonly port: number;
+      readonly serveEnabled?: boolean;
+      readonly servePort?: number;
+      readonly networkInterfaces: NetworkInterfaces;
+      readonly statusJson?: string | null;
+      readonly readStatus?: Effect.Effect<
+        TailscaleStatus | null,
+        never,
+        ChildProcessSpawner.ChildProcessSpawner
+      >;
+      readonly probe?: (
+        baseUrl: string,
+      ) => Effect.Effect<TailscaleHttpsProbeResult, never, HttpClient.HttpClient>;
+    }): Effect.fn.Return<
+      readonly AdvertisedEndpoint[],
       never,
-      ChildProcessSpawner.ChildProcessSpawner
-    >;
-    readonly readHttpsCertificatesEnabled?: Effect.Effect<boolean | null>; // Fork add-on(tailscale-https)
-    readonly probe?: (
-      baseUrl: string,
-    ) => Effect.Effect<TailscaleHttpsProbeResult, never, HttpClient.HttpClient>;
-  }): Effect.fn.Return<
-    readonly AdvertisedEndpoint[],
-    never,
-    ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
-  > {
-    const readStatus =
-      input.readStatus ?? readTailscaleStatus.pipe(Effect.orElseSucceed(() => null));
-    const status =
-      input.statusJson === undefined
-        ? yield* readStatus
-        : input.statusJson
-          ? yield* parseTailscaleStatus(input.statusJson).pipe(Effect.orElseSucceed(() => null))
-          : null;
-    const { endpoint: magicDnsEndpoint, probeResult } =
-      yield* resolveTailscaleMagicDnsAdvertisedEndpoint({
-        dnsName: status?.magicDnsName ?? null,
-        localHttpUrl: `http://127.0.0.1:${input.port}`,
-        serveEnabled: input.serveEnabled === true,
-        ...(input.servePort === undefined ? {} : { servePort: input.servePort }),
-        ...(input.readHttpsCertificatesEnabled === undefined // Fork add-on(tailscale-https)
-          ? {} // Fork add-on(tailscale-https)
-          : { httpsCertificatesEnabled: yield* input.readHttpsCertificatesEnabled }), // Fork add-on(tailscale-https)
-        ...(input.probe === undefined ? {} : { probe: input.probe }),
+      ChildProcessSpawner.ChildProcessSpawner | HttpClient.HttpClient
+    > {
+      const readStatus =
+        input.readStatus ?? readTailscaleStatus.pipe(Effect.orElseSucceed(() => null));
+      const status =
+        input.statusJson === undefined
+          ? yield* readStatus
+          : input.statusJson
+            ? yield* parseTailscaleStatus(input.statusJson).pipe(Effect.orElseSucceed(() => null))
+            : null;
+      const { endpoint: magicDnsEndpoint, probeResult } =
+        yield* resolveTailscaleMagicDnsAdvertisedEndpoint({
+          dnsName: status?.magicDnsName ?? null,
+          localHttpUrl: `http://127.0.0.1:${input.port}`,
+          serveEnabled: input.serveEnabled === true,
+          ...(input.servePort === undefined ? {} : { servePort: input.servePort }),
+          ...(input.probe === undefined ? {} : { probe: input.probe }),
+        });
+      const ipEndpoints = resolveTailscaleIpAdvertisedEndpoints({
+        ...input,
+        status,
+        // Serve answers plain HTTP on its HTTPS port with a 400, so the IP link cannot pair.
+        httpsOwnsPort:
+          probeResult !== "unreachable" &&
+          (input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT) === input.port,
       });
-    const ipEndpoints = resolveTailscaleIpAdvertisedEndpoints({
-      ...input,
-      status,
-      // Serve answers plain HTTP on its HTTPS port with a 400, so the IP link cannot pair.
-      httpsOwnsPort:
-        probeResult !== "unreachable" &&
-        (input.servePort ?? DEFAULT_TAILSCALE_SERVE_PORT) === input.port,
-    });
 
-    return Option.match(magicDnsEndpoint, {
-      onNone: () => ipEndpoints,
-      onSome: (endpoint) => [...ipEndpoints, endpoint],
-    });
-  },
+      return Option.match(magicDnsEndpoint, {
+        onNone: () => ipEndpoints,
+        onSome: (endpoint) => [...ipEndpoints, endpoint],
+      });
+    },
+  ),
 );

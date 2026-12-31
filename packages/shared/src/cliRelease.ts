@@ -1,12 +1,14 @@
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as ReleaseGuards from "./cliReleaseGuards.ts"; // Fork add-on(host-releases)
+import {
+  FORK_CLI_RELEASE_REPOSITORY as CLI_RELEASE_REPOSITORY,
+  cliReleaseChannelOf,
+} from "./forkCliReleaseHooks.ts"; // Fork add-on(host-releases)
 import { compareSemverVersions } from "./semver.ts";
 
-export * from "./cliReleaseGuards.ts"; // Fork add-on(host-releases): release source, HTTPS and download-size guards.
+export * from "./forkCliReleaseHooks.ts"; // Fork add-on(host-releases): fork repository defaults, release guards, and channel parsing.
 
-const CLI_RELEASE_REPOSITORY = "travisjneuman/t3code"; // Fork add-on(host-releases): host releases come from the fork.
 export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 export const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
@@ -45,33 +47,11 @@ export function cliArchiveFileName(version: string, platformKey: CliArchivePlatf
   return `t3-${version}-${platformKey}.${platformKey.startsWith("win32") ? "zip" : "tar.gz"}`;
 }
 
-export function cliReleaseDownloadBaseUrl(
-  version: string,
-  baseUrl: string | undefined = undefined, // Fork add-on(host-releases)
-  repository: string = CLI_RELEASE_REPOSITORY, // Fork add-on(host-releases)
-): string {
-  return ReleaseGuards.cliReleaseDownloadBaseUrl(version, baseUrl, repository); // Fork add-on(host-releases)
-}
-
 /** `segments` added to `baseUrl`'s path, keeping its query, such as a signed mirror URL's token. */
 export function releaseAssetUrl(baseUrl: string, ...segments: ReadonlyArray<string>): string {
   const url = new URL(baseUrl);
   url.pathname = [url.pathname.replace(/\/+$/, ""), ...segments.map(encodeURIComponent)].join("/");
   return url.toString();
-}
-
-/** A file of release `version`, from `baseUrl` laid out as GitHub's release downloads. */
-export function cliReleaseAssetUrl(
-  version: string,
-  fileName: string,
-  baseUrl: string | undefined = undefined, // Fork add-on(host-releases)
-  repository: string = CLI_RELEASE_REPOSITORY, // Fork add-on(host-releases)
-): string {
-  return releaseAssetUrl(
-    baseUrl?.trim() || ReleaseGuards.cliReleaseDefaultBaseUrl(repository), // Fork add-on(host-releases)
-    `v${version}`,
-    fileName,
-  );
 }
 
 export function parseChecksums(text: string): ReadonlyMap<string, string> {
@@ -91,12 +71,6 @@ export const CLI_RELEASE_CHANNELS: ReadonlyArray<CliReleaseChannel> = [
   "nightly",
   "preview",
 ];
-
-export function cliReleaseChannelOf(version: string): CliReleaseChannel {
-  // Fork add-on(host-releases): fork host builds append `+<fork build>`, which keeps the channel.
-  const channel = /^[^-+]+-(nightly|preview)\.\d{8}\.\d+(?:\+[0-9A-Za-z.-]+)?$/.exec(version)?.[1];
-  return channel === "nightly" || channel === "preview" ? channel : "stable";
-}
 
 /** A version for a short line: "0.1.19 nightly" rather than its date and build number. */
 export function shortReleaseVersion(version: string): string {
@@ -149,15 +123,6 @@ export function acceptsTrackSwitchRelease(
     cliReleaseChannelOf(found) === (channel === "nightly" ? "nightly" : "stable") &&
     compareSemverVersions(found, checked) >= 0
   );
-}
-
-/** Page until the channel matches; nightlies can push preview/stable releases past the first page. */
-export function cliReleaseIndexPageUrl(
-  page: number,
-  pageSize = 100,
-  repository: string = CLI_RELEASE_REPOSITORY, // Fork add-on(host-releases)
-): string {
-  return ReleaseGuards.cliReleaseIndexPageUrl(page, repository, pageSize); // Fork add-on(host-releases)
 }
 
 /** Draft assets are not publicly downloadable; include them only when authenticated. */

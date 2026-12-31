@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI */
 /**
  * Calm, zero-polling Full Monty & Fleet Telemetry Strip for the Command Center modal.
  * Fork add-on(command-center).
@@ -26,7 +25,7 @@ import * as Queue from "effect/Queue";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
-import { mSource } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertCircleIcon,
   ArrowUpRightIcon,
@@ -51,6 +50,7 @@ import {
   toastHostBuildError,
   useRefreshHostUpdateTarget,
 } from "../host-release/hostRelease";
+import type { MessageResolver } from "../i18n/messages";
 import { formatBytes } from "../lib/formatBytes";
 import { cn } from "../lib/utils";
 import { useQueuedUpdates } from "../maintenance-queue/queueStore";
@@ -157,10 +157,10 @@ function formatShortVersionChip(runtimeVersion: string): string {
   return semverPart.startsWith("v") ? semverPart : `v${semverPart}`;
 }
 
-function formatRelativeAge(timestampMs: number, nowMs: number): string {
+function formatRelativeAge(timestampMs: number, nowMs: number, m: MessageResolver): string {
   if (timestampMs <= 0) return "";
-  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), mSource, nowMs);
-  if (label === "just now") return "now";
+  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), m, nowMs);
+  if (label === m(msg("just now")) || label === "just now") return m(msg("now"));
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
@@ -269,19 +269,19 @@ function deriveFleetParity(
   };
 }
 
-function buildParityAttentionText(parity: FleetParitySummary): string | null {
+function buildParityAttentionText(parity: FleetParitySummary, m: MessageResolver): string | null {
   const parts: string[] = [];
   if (parity.updatingLabels.length > 0) {
-    parts.push(`Updating: ${parity.updatingLabels.join(", ")}`);
+    parts.push(m(msg`Updating: ${{ hosts: parity.updatingLabels.join(", ") }}`));
   }
   if (parity.failedLabels.length > 0) {
-    parts.push(`Failed: ${parity.failedLabels.join(", ")}`);
+    parts.push(m(msg`Failed: ${{ hosts: parity.failedLabels.join(", ") }}`));
   }
   if (parity.laggingLabels.length > 0) {
-    parts.push(`Lagging: ${parity.laggingLabels.join(", ")}`);
+    parts.push(m(msg`Lagging: ${{ hosts: parity.laggingLabels.join(", ") }}`));
   }
   if (parity.offlineLabels.length > 0) {
-    parts.push(`Offline: ${parity.offlineLabels.join(", ")}`);
+    parts.push(m(msg`Offline: ${{ hosts: parity.offlineLabels.join(", ") }}`));
   }
   return parts.length > 0 ? parts.join(" · ") : null;
 }
@@ -303,9 +303,9 @@ function parseServicesDetail(detail: string | null): ParsedServicesDetail | null
     lower.includes("services-update exited");
 
   const tags: Array<{ readonly kind: "failed" | "held" | "drift"; readonly label: string }> = [];
-  if (hasFailed) tags.push({ kind: "failed", label: "Services failed" });
-  if (hasDrift) tags.push({ kind: "drift", label: "CLI drift" });
-  if (hasHeld) tags.push({ kind: "held", label: "Held" });
+  if (hasFailed) tags.push({ kind: "failed", label: msg("Services failed") });
+  if (hasDrift) tags.push({ kind: "drift", label: msg("CLI drift") });
+  if (hasHeld) tags.push({ kind: "held", label: msg("Held") });
 
   const summaryText = trimmed
     .replace(/^Services update issues\s*[:—-]\s*/i, "")
@@ -333,11 +333,11 @@ function needsCompactionAttention(data: ForkHostResourcesResult): boolean {
   return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
 }
 
-function formatAutoVacuumLabel(autoVacuum: number | undefined): string {
+function formatAutoVacuumLabel(autoVacuum: number | undefined, m: MessageResolver): string {
   if (autoVacuum === 2) return "INCREMENTAL";
   if (autoVacuum === 1) return "FULL";
   if (autoVacuum === 0) return "NONE";
-  return "unknown";
+  return m(msg("unknown"));
 }
 
 function formatCompactColdArchive(data: ForkHostResourcesResult): string {
@@ -352,6 +352,8 @@ function TelemetryHostRow({
   readonly environment: EnvironmentPresentation;
   readonly parityStatus: HostParityStatus;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const queryAtom = forkHostResourcesQuery({ environmentId: environment.environmentId, input: {} });
   const query = useEnvironmentQuery(queryAtom);
   const canCompact = useAtomValue(compactDatabaseCommand.permissionAtom(environment.environmentId));
@@ -373,8 +375,8 @@ function TelemetryHostRow({
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: `Compact failed on ${environment.label}`,
-              description: error instanceof Error ? error.message : "Could not compact database.",
+              title: gt`Compact failed on ${{ label: environment.label }}`,
+              description: error instanceof Error ? error.message : gt`Could not compact database.`,
             }),
           );
         }
@@ -382,7 +384,7 @@ function TelemetryHostRow({
       }
       toastManager.add({
         type: "success",
-        title: `Compacted ${environment.label}`,
+        title: gt`Compacted ${{ label: environment.label }}`,
         description: result.value.message,
       });
       query.refresh();
@@ -419,10 +421,14 @@ function TelemetryHostRow({
     data === null
       ? undefined
       : data.coldArchiveFiles === 0 && data.coldArchiveBytes === 0
-        ? "Cold archive: none"
-        : `Cold archive: ${formatBytes(data.coldArchiveBytes)} across ${data.coldArchiveFiles} ${
-            data.coldArchiveFiles === 1 ? "file" : "files"
-          }`;
+        ? gt`Cold archive: none`
+        : gt`${plural(
+            { count: data.coldArchiveFiles },
+            {
+              one: part`Cold archive: ${{ size: formatBytes(data.coldArchiveBytes) }} across ${{ count: data.coldArchiveFiles }} file`,
+              other: part`Cold archive: ${{ size: formatBytes(data.coldArchiveBytes) }} across ${{ count: data.coldArchiveFiles }} files`,
+            },
+          )}`;
 
   return (
     <div className={cn("flex flex-col gap-1 px-3 py-2 text-xs", heavyDb && "bg-warning/6")}>
@@ -446,9 +452,9 @@ function TelemetryHostRow({
                     )}
                   >
                     {parityStatus === "updating"
-                      ? "updating"
+                      ? gt`updating`
                       : parityStatus === "failed"
-                        ? "failed"
+                        ? gt`failed`
                         : formatShortVersionChip(runtimeVersion)}
                   </span>
                 }
@@ -475,37 +481,55 @@ function TelemetryHostRow({
                       <span>{formatBytes(data.dbBytes)}</span>
                       {data.walBytes >= COMPACT_WAL_THRESHOLD_BYTES ? (
                         <span className="text-3xs text-warning-foreground">
-                          +{formatBytes(data.walBytes)} WAL
+                          <T>
+                            +<Var>{formatBytes(data.walBytes)}</Var> WAL
+                          </T>
                         </span>
                       ) : null}
                       {reclaimableFreelist && data.freelistBytes !== undefined ? (
                         <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
-                          {formatBytes(data.freelistBytes)} freeable
+                          <T>
+                            <Var>{formatBytes(data.freelistBytes)}</Var> freeable
+                          </T>
                         </span>
                       ) : legacyLargeDb ? (
                         <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
-                          &gt;4 GB
+                          <T>&gt;4 GB</T>
                         </span>
                       ) : null}
                     </span>
                   }
                 />
                 <TooltipPopup>
-                  DB: {formatBytes(data.dbBytes)} · WAL: {formatBytes(data.walBytes)}
-                  {data.freelistBytes !== undefined
-                    ? ` · Freelist: ${formatBytes(data.freelistBytes)}`
-                    : ""}
-                  {data.autoVacuum !== undefined
-                    ? ` · auto_vacuum=${formatAutoVacuumLabel(data.autoVacuum)}`
-                    : ""}{" "}
-                  · Auto-compacts &amp; cold-archives when idle
+                  <T>
+                    DB: <Var>{formatBytes(data.dbBytes)}</Var> · WAL:{" "}
+                    <Var>{formatBytes(data.walBytes)}</Var>
+                  </T>
+                  {data.freelistBytes !== undefined ? (
+                    <>
+                      {" · "}
+                      <T>
+                        Freelist: <Var>{formatBytes(data.freelistBytes)}</Var>
+                      </T>
+                    </>
+                  ) : null}
+                  {data.autoVacuum !== undefined ? (
+                    <>
+                      {" · "}
+                      {`auto_vacuum=${formatAutoVacuumLabel(data.autoVacuum, m)}`}
+                    </>
+                  ) : null}
+                  {" · "}
+                  <T>Auto-compacts &amp; cold-archives when idle</T>
                 </TooltipPopup>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger
                   render={
                     <span className="inline-flex items-center gap-1 text-muted-foreground">
-                      <span className="font-sans text-3xs">Cold</span>
+                      <span className="font-sans text-3xs">
+                        <T>Cold</T>
+                      </span>
                       <span className="text-foreground/85">{formatCompactColdArchive(data)}</span>
                     </span>
                   }
@@ -522,17 +546,22 @@ function TelemetryHostRow({
                   }
                 />
                 <TooltipPopup>
-                  T3 Server RSS: {formatBytes(data.rssBytes)} · Free RAM:{" "}
-                  {formatBytes(data.freeMemBytes)} / {formatBytes(data.totalMemBytes)}
+                  <T>
+                    T3 Server RSS: <Var>{formatBytes(data.rssBytes)}</Var> · Free RAM:{" "}
+                    <Var>{formatBytes(data.freeMemBytes)}</Var> /{" "}
+                    <Var>{formatBytes(data.totalMemBytes)}</Var>
+                  </T>
                 </TooltipPopup>
               </Tooltip>
             </>
           ) : query.error !== null ? (
             <span className="truncate font-sans text-2xs text-muted-foreground">
-              Metrics unavailable
+              <T>Metrics unavailable</T>
             </span>
           ) : (
-            <span className="font-sans text-2xs text-muted-foreground">Sampling…</span>
+            <span className="font-sans text-2xs text-muted-foreground">
+              <T>Sampling…</T>
+            </span>
           )}
         </div>
 
@@ -548,15 +577,17 @@ function TelemetryHostRow({
                     variant={heavyDb ? "warning-outline" : "outline"}
                     disabled={compacting}
                     onClick={() => void handleCompact()}
-                    aria-label={`Compact SQLite database on ${environment.label}`}
+                    aria-label={gt`Compact SQLite database on ${{ label: environment.label }}`}
                   >
                     <HardDriveIcon aria-hidden className="size-3" />
-                    {compacting ? "Compacting…" : "Compact"}
+                    {compacting ? <T>Compacting…</T> : <T>Compact</T>}
                   </Button>
                 }
               />
               <TooltipPopup>
-                Runs full VACUUM + INCREMENTAL when idle, or online incremental reclaim if busy.
+                <T>
+                  Runs full VACUUM + INCREMENTAL when idle, or online incremental reclaim if busy.
+                </T>
               </TooltipPopup>
             </Tooltip>
           ) : null}
@@ -565,8 +596,10 @@ function TelemetryHostRow({
 
       {heavyDb && canCompact ? (
         <p className="text-3xs leading-snug text-muted-foreground">
-          Safe while agents work: runs full VACUUM + INCREMENTAL when idle, or online incremental
-          reclaim if busy.
+          <T>
+            Safe while agents work: runs full VACUUM + INCREMENTAL when idle, or online incremental
+            reclaim if busy.
+          </T>
         </p>
       ) : null}
     </div>
@@ -580,6 +613,8 @@ export function FullMontyTelemetryStrip({
   readonly onNavigateMaintenance: () => void;
   readonly nowMs: number;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { environments } = useEnvironments();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
   const updateStates = useAtomValue(environmentUpdateStatesAtom(environmentIds));
@@ -619,7 +654,7 @@ export function FullMontyTelemetryStrip({
     queuedServerEnvIds,
     releaseStatus,
   );
-  const parityAttentionText = buildParityAttentionText(parity);
+  const parityAttentionText = buildParityAttentionText(parity, m);
   const parsedDetail = parseServicesDetail(releaseStatus?.detail ?? null);
 
   const handleRefreshHealth = () => {
@@ -643,10 +678,10 @@ export function FullMontyTelemetryStrip({
 
   const maintenanceLinkLabel =
     desktopUpdate?.status === "downloaded"
-      ? "Install Update"
+      ? gt`Install Update`
       : desktopUpdate?.status === "available"
-        ? "Update Ready"
-        : "Maintenance";
+        ? gt`Update Ready`
+        : gt`Maintenance`;
 
   const maintenanceLinkHighlighted =
     desktopUpdate?.status === "downloaded" || desktopUpdate?.status === "available";
@@ -654,14 +689,14 @@ export function FullMontyTelemetryStrip({
   return (
     <section
       className="flex flex-col gap-2.5"
-      aria-label="Fleet and Full Monty telemetry"
+      aria-label={gt`Fleet and Full Monty telemetry`}
       data-slot="fork-full-monty-telemetry-strip"
     >
       {/* Section Header: Title + Fleet Version Parity Pill + Quick Refresh & Maintenance link */}
       <div className="flex flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">
           <ServerIcon aria-hidden className="size-3.5" />
-          Fleet &amp; Full Monty
+          <T>Fleet &amp; Full Monty</T>
         </span>
 
         {parity.totalEnabled > 0 ? (
@@ -682,7 +717,9 @@ export function FullMontyTelemetryStrip({
                     <TriangleAlertIcon aria-hidden className="size-2.5 shrink-0" />
                   )}
                   <span>
-                    {parity.syncedCount}/{parity.totalEnabled} Synced
+                    <T>
+                      <Var>{parity.syncedCount}</Var>/<Var>{parity.totalEnabled}</Var> Synced
+                    </T>
                   </span>
                   {parity.allSynced && parity.targetVersion !== null ? (
                     <span className="font-mono opacity-80">
@@ -693,7 +730,11 @@ export function FullMontyTelemetryStrip({
               }
             />
             {parity.targetVersion !== null ? (
-              <TooltipPopup>Target: {describeRuntimeVersion(parity.targetVersion)}</TooltipPopup>
+              <TooltipPopup>
+                <T>
+                  Target: <Var>{describeRuntimeVersion(parity.targetVersion)}</Var>
+                </T>
+              </TooltipPopup>
             ) : null}
           </Tooltip>
         ) : null}
@@ -704,10 +745,10 @@ export function FullMontyTelemetryStrip({
               type="button"
               onClick={handleRefreshHealth}
               className="inline-flex cursor-pointer items-center gap-1 text-3xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              aria-label="Refresh fleet database and memory metrics"
+              aria-label={gt`Refresh fleet database and memory metrics`}
             >
               <RefreshCwIcon aria-hidden className="size-3" />
-              Refresh
+              <T>Refresh</T>
             </button>
           ) : null}
           <button
@@ -734,7 +775,9 @@ export function FullMontyTelemetryStrip({
             <span className="min-w-0 truncate">{parityAttentionText}</span>
             {parity.targetVersion !== null ? (
               <span className="shrink-0 font-mono text-3xs opacity-85">
-                target {formatShortVersionChip(parity.targetVersion)}
+                <T>
+                  target <Var>{formatShortVersionChip(parity.targetVersion)}</Var>
+                </T>
               </span>
             ) : null}
           </div>
@@ -748,23 +791,23 @@ export function FullMontyTelemetryStrip({
                 parsedDetail !== null ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-warning/30 bg-warning/12 px-2 py-0.5 text-3xs leading-none font-medium text-warning-foreground">
                     <TriangleAlertIcon aria-hidden className="size-2.5 shrink-0" />
-                    Build succeeded · Services warning
+                    <T>Build succeeded · Services warning</T>
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1 rounded-full border border-success/25 bg-success/10 px-2 py-0.5 text-3xs leading-none font-medium text-success-foreground">
                     <CheckCircle2Icon aria-hidden className="size-2.5 shrink-0" />
-                    Fleet build succeeded
+                    <T>Fleet build succeeded</T>
                   </span>
                 )
               ) : releaseStatus.state === "running" ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-info/30 bg-info/12 px-2 py-0.5 text-3xs leading-none font-medium text-info-foreground">
                   <CircleDashedIcon aria-hidden className="size-2.5 shrink-0" />
-                  Building fleet…
+                  <T>Building fleet…</T>
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 rounded-full border border-destructive/30 bg-destructive/12 px-2 py-0.5 text-3xs leading-none font-medium text-destructive-foreground">
                   <AlertCircleIcon aria-hidden className="size-2.5 shrink-0" />
-                  Fleet build failed
+                  <T>Fleet build failed</T>
                 </span>
               )}
 
@@ -774,13 +817,15 @@ export function FullMontyTelemetryStrip({
                 </span>
               ) : releaseStatus.commit.length > 0 ? (
                 <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-                  commit {releaseStatus.commit.slice(0, 7)}
+                  <T>
+                    commit <Var>{releaseStatus.commit.slice(0, 7)}</Var>
+                  </T>
                 </span>
               ) : null}
 
               {releaseStatus.startedAt > 0 ? (
                 <span className="text-3xs text-muted-foreground tabular-nums">
-                  · {formatRelativeAge(releaseStatus.startedAt, nowMs)}
+                  · {formatRelativeAge(releaseStatus.startedAt, nowMs, m)}
                 </span>
               ) : null}
 
@@ -794,7 +839,7 @@ export function FullMontyTelemetryStrip({
                     onClick={() => void handleRetryBuild()}
                   >
                     <RotateCcwIcon aria-hidden className="size-3" />
-                    {retryingBuild ? "Retrying…" : "Retry"}
+                    {retryingBuild ? <T>Retrying…</T> : <T>Retry</T>}
                   </Button>
                 </div>
               ) : null}
@@ -812,7 +857,7 @@ export function FullMontyTelemetryStrip({
                         : "border-warning/30 bg-warning/12 text-warning-foreground",
                     )}
                   >
-                    {tag.label}
+                    {m(tag.label)}
                   </span>
                 ))}
                 <Tooltip>
@@ -852,7 +897,7 @@ export function FullMontyTelemetryStrip({
           </div>
         ) : (
           <p className="px-3 py-2.5 text-xs text-muted-foreground">
-            No connected hosts reporting live database or memory metrics.
+            <T>No connected hosts reporting live database or memory metrics.</T>
           </p>
         )}
       </div>

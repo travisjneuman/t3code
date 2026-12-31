@@ -7,7 +7,7 @@ import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-action
 import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
-import type { RunId } from "@t3tools/contracts/baseSchemas"; // Fork add-on(session-details)
+import { useWithForkRightPanelActions } from "./forkRightPanelActionsHooks"; // Fork add-on(session-details)
 import type { DeviceServiceState } from "@t3tools/contracts/device";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { PreviewSessionSnapshot } from "@t3tools/contracts/preview";
@@ -355,12 +355,6 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   });
-  const onOpenTurnDiffStable = useStableCallback((runId: RunId, filePath?: string) => { // Fork add-on(session-details)
-    if (!isServerThread || !activeThreadRef) return; // Fork add-on(session-details)
-    useDiffPanelStore.getState().selectTurn(activeThreadRef, runId, filePath); // Fork add-on(session-details)
-    useRightPanelStore.getState().open(activeThreadRef, "diff"); // Fork add-on(session-details)
-    onDiffPanelOpen?.(); // Fork add-on(session-details)
-  }); // Fork add-on(session-details)
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the preview action bus to toggle the preview panel
   useEffect(
     () =>
@@ -381,29 +375,32 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     "diff.toggle": () => onToggleDiff(),
   } satisfies ChatShortcutCommands;
 
-  return {
-    shortcuts,
-    activateRightPanelSurfaceStable,
-    addDeviceSurfaceStable,
-    addDiffSurfaceStable,
-    addFilesSurfaceStable,
-    addPullRequestSurfaceStable,
-    addPullRequestsSurfaceStable,
-    addSubagentsSurfaceStable,
-    closePreviewPanelStable,
-    copyRightPanelFilePathStable,
-    createBrowserSurface,
-    createBrowserSurfaceStable,
-    duplicateBrowserSurfaceStable,
-    keepFileSurfaceStable,
-    moveRightPanelSurfacesStable,
-    onOpenToolDiffStable,
-    onOpenTurnDiffStable, // Fork add-on(session-details)
-    onToggleDiffStable,
-    openChangesFromThreadPanelStable,
-    openFileSurfaceStable,
-    toggleRightPanelMaximizedStable,
-    toggleRightPanelStable,
-    toggleThreadPanelStable,
-  };
+  return useWithForkRightPanelActions(
+    // Fork add-on(session-details)
+    {
+      shortcuts,
+      activateRightPanelSurfaceStable,
+      addDeviceSurfaceStable,
+      addDiffSurfaceStable,
+      addFilesSurfaceStable,
+      addPullRequestSurfaceStable,
+      addPullRequestsSurfaceStable,
+      addSubagentsSurfaceStable,
+      closePreviewPanelStable,
+      copyRightPanelFilePathStable,
+      createBrowserSurface,
+      createBrowserSurfaceStable,
+      duplicateBrowserSurfaceStable,
+      keepFileSurfaceStable,
+      moveRightPanelSurfacesStable,
+      onOpenToolDiffStable,
+      onToggleDiffStable,
+      openChangesFromThreadPanelStable,
+      openFileSurfaceStable,
+      toggleRightPanelMaximizedStable,
+      toggleRightPanelStable,
+      toggleThreadPanelStable,
+    },
+    { isServerThread, activeThreadRef, onDiffPanelOpen },
+  );
 }

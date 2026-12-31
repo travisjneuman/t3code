@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * "Other Agents" group under sidebar thread search results for external sessions.
  * Fork add-on.
@@ -7,8 +6,8 @@ import type { SessionSearchSnippet } from "@t3tools/contracts/forkExports";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { Link } from "@tanstack/react-router";
 import { memo, useState } from "react";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
@@ -20,10 +19,10 @@ import { formatProviderDriverKindLabel } from "../providerModels";
 import { failedHostsSummary, type SessionSearchEntry, useSessionSearch } from "./atoms";
 
 const SOURCE_LABEL = {
-  user: "You:",
-  assistant: "Agent:",
-  title: "Title:",
-} as const satisfies Record<SessionSearchSnippet["source"], string>;
+  user: msg("You:"),
+  assistant: msg("Agent:"),
+  title: msg("Title:"),
+} as const satisfies Record<SessionSearchSnippet["source"], string | Msg>;
 
 function folderName(cwd: string | null): string | null {
   if (cwd === null) return null;
@@ -35,19 +34,13 @@ function folderName(cwd: string | null): string | null {
   );
 }
 
-/** Matches the standard thread rows' short relative time: "5m", "now". */
-function compactTimeLabel(iso: string, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(iso, mSource, Date.parse(`${nowMinute}:00Z`));
-  if (label === "just now") return "now";
-  return label.endsWith(" ago") ? label.slice(0, -4) : label;
-}
-
 /**
  * Renders nothing until a search returns sessions, so the thread results
  * above stay the whole view for a query no other agent matches, unless a
  * host failed to answer, since its matches would otherwise vanish silently.
  */
 export function SessionSearchResults(props: { query: string }) {
+  const gt = useGT();
   const search = useSessionSearch(props.query);
   const [expanded, setExpanded] = useState(true);
   const nowMinute = useNowMinute();
@@ -64,19 +57,27 @@ export function SessionSearchResults(props: { query: string }) {
     if (failedHosts === null || search.isPending) return null;
     return (
       <p role="status" className="mx-0.5 mt-2 px-2 text-xs text-sidebar-muted-foreground/60">
-        {search.answeredHosts === 0 ? "Other Agents not searched" : "No matches"} · {failedHosts}
+        {search.answeredHosts === 0 ? (
+          <T>
+            Other Agents not searched · <Var>{failedHosts}</Var>
+          </T>
+        ) : (
+          <T>
+            No matches · <Var>{failedHosts}</Var>
+          </T>
+        )}
       </p>
     );
   }
 
-  const count = `Other Agents (${search.entries.length})`;
+  const count = gt`Other Agents (${{ count: search.entries.length }})`;
   const heading =
     failedHosts === null
       ? count
-      : `${count} · searched ${search.answeredHosts} of ${search.searchedHosts} hosts`;
-  const status = search.isPending ? "Searching…" : search.complete ? null : "Partial";
+      : gt`${{ count }} · searched ${{ answered: search.answeredHosts }} of ${{ total: search.searchedHosts }} hosts`;
+  const status = search.isPending ? gt`Searching…` : search.complete ? null : gt`Partial`;
   return (
-    <section aria-label="Other Agents search results" className="mt-1">
+    <section aria-label={gt`Other Agents search results`} className="mt-1">
       <div className="mx-0.5 h-5">
         <CollapsibleSectionHeader
           expanded={expanded}
@@ -101,7 +102,7 @@ export function SessionSearchResults(props: { query: string }) {
                   }
                 />
                 <TooltipPopup side="top">
-                  The search hit its time limit; older sessions may be missing.
+                  <T>The search hit its time limit; older sessions may be missing.</T>
                 </TooltipPopup>
               </Tooltip>
             )
@@ -127,12 +128,13 @@ export function SessionSearchResults(props: { query: string }) {
 }
 
 function SnippetText(props: { snippet: SessionSearchSnippet }) {
+  const m = useMessages();
   const { text, matchStart, matchEnd, source } = props.snippet;
   const isUser = source === "user";
   return (
     <span className="truncate text-xs text-muted-foreground/85">
       <span className={isUser ? "text-info-foreground" : "text-success-foreground"}>
-        {SOURCE_LABEL[source]}
+        {m(SOURCE_LABEL[source])}
       </span>{" "}
       {text.slice(0, matchStart)}
       <mark className="bg-transparent font-semibold text-foreground">
@@ -149,6 +151,7 @@ const SessionSearchRow = memo(function SessionSearchRow(props: {
   nowMinute: string;
   onNavigate: () => void;
 }) {
+  const m = useMessages();
   const { environmentId, environmentLabel, hit } = props.entry;
   const title = externalSessionTitle(hit);
   const product = PROVIDER_DISPLAY_NAMES[hit.driver] ?? formatProviderDriverKindLabel(hit.driver);
@@ -176,7 +179,7 @@ const SessionSearchRow = memo(function SessionSearchRow(props: {
               {title}
             </span>
             <span className="ml-auto shrink-0 text-xs tabular-nums text-secondary-label">
-              {compactTimeLabel(hit.updatedAt, props.nowMinute)}
+              {formatCompactRelativeTime(hit.updatedAt, m, Date.parse(`${props.nowMinute}:00Z`))}
             </span>
           </span>
           <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-secondary-label">

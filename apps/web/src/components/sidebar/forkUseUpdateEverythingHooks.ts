@@ -18,6 +18,8 @@ import { useServerUpdate } from "../ServerUpdateAction";
 import {
   type ChannelSwitchRelease,
   collectChannelSwitchTargets,
+  describeUpdateEverything,
+  runUpdateEverything,
   type UpdateEverythingMachine,
 } from "./updateEverything.logic";
 
@@ -25,17 +27,17 @@ export { queuedMachineProviderFailure } from "~/maintenance-queue/useQueuedUpdat
 
 type ReportLocalUpdateError = (title: string, description: string) => void;
 
-type HostRetryRun =
-  | { readonly retryOnly: Promise<void> }
-  | { readonly pending: Promise<void> | null };
-
-/** Collects fork host-release targets, wraps server updates, and coordinates host build retries. */
+/** Collects fork host-release targets, builds the update view, and coordinates host build retries. */
 export function useForkUpdateEverything(input: {
   readonly machines: ReadonlyArray<UpdateEverythingMachine>;
   readonly channelSwitch: ChannelSwitchRelease | undefined;
-  readonly localUpdatePending: boolean;
+  readonly localUpdateVersion: string | null;
+  /** Accepted for parity with upstream; the staged host build is the target, not the registry. */
+  readonly lookUpNewest: boolean;
+  readonly providerMachines: Parameters<typeof describeUpdateEverything>[0]["providerMachines"];
   readonly resolve: MessageResolver;
 }) {
+  void input.lookUpNewest;
   const targetVersion = useHostUpdateTarget();
   const hostReleaseCheck = useHostReleaseCheck();
   const updateServer = skippedAsFailed(useServerUpdate());
@@ -51,35 +53,54 @@ export function useForkUpdateEverything(input: {
         targetVersion,
         hostReleaseCheck,
         input.resolve,
-        input.localUpdatePending,
+        input.localUpdateVersion !== null,
       );
 
   const isRetryOnly = (serverCount: number, providerMachineCount: number) =>
     retryBuild && serverCount === 0 && providerMachineCount === 0;
 
+  // Track-only hosts save a setting and restart nothing, so they are neither listed nor counted.
+  const moving = targets.filter((server) => server.trackOnly !== true);
+  const baseView = describeUpdateEverything(
+    {
+      localVersion: input.localUpdateVersion,
+      localMachines: input.machines.filter((machine) => machine.hostedByThisApp),
+      servers: moving,
+      skipped,
+      following,
+      providerMachines: input.providerMachines,
+    },
+    input.resolve,
+  );
+  const view = {
+    ...baseView,
+    hasUpdates: targets.length > 0 || input.providerMachines.length > 0 || retryBuild,
+    summary: isRetryOnly(targets.length, input.providerMachines.length)
+      ? input.resolve(msg("Rebuild and update the fork hosts"))
+      : baseView.summary,
+  };
+
   return {
     targets,
-    skipped,
+    moving,
     hasRefusal,
-    following,
+    view,
     updateServer,
-    returnOverrides: (
-      serverCount: number,
-      providerMachineCount: number,
-      defaultSummary: string,
-    ) => ({
-      hasUpdates: serverCount > 0 || providerMachineCount > 0 || retryBuild,
-      summary: isRetryOnly(serverCount, providerMachineCount)
-        ? input.resolve(msg("Rebuild and update the fork hosts"))
-        : defaultSummary,
-    }),
-    startHostRetry: (
+    runWithHostRetry: async (
       serverCount: number,
       providerMachineCount: number,
       reportLocalError: ReportLocalUpdateError,
-    ): HostRetryRun =>
-      isRetryOnly(serverCount, providerMachineCount)
-        ? { retryOnly: retryHostBuild(toastHostBuildError, input.resolve) }
-        : { pending: retryBuild ? retryHostBuild(reportLocalError, input.resolve) : null },
+      execute: (runUpdate: typeof runUpdateEverything) => Promise<void>,
+    ): Promise<void> => {
+      if (isRetryOnly(serverCount, providerMachineCount)) {
+        return retryHostBuild(toastHostBuildError, input.resolve);
+      }
+      const pending = retryBuild ? retryHostBuild(reportLocalError, input.resolve) : null;
+      await execute(async (args) => {
+        const outcome = await runUpdateEverything(args);
+        await pending;
+        return outcome;
+      });
+    },
   };
 }

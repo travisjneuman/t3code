@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Settings → Threads, Agents: delegation, verification, and instruction rows
  * with scope overrides and presets. Fork add-on: agent instructions.
@@ -24,6 +23,7 @@ import {
 } from "@t3tools/contracts/forkExports";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -59,53 +59,44 @@ import { ProviderInstructionsControl } from "./ProviderInstructionsControl";
 import { WorkerModelControl, type WorkerModelSettingKey } from "./WorkerModelControl";
 
 const SETTING_LABELS: Record<(typeof AGENT_PROJECT_SCOPED_SETTING_KEYS)[number], string> = {
-  agentDelegationMode: "Delegation",
-  agentWorkerModelSelection: "Worker model",
-  agentWorkerModelSelectionFixed: "Fixed worker targets",
-  agentReviewWorkerModelSelection: "Review worker model",
-  agentResearchWorkerModelSelection: "Research worker model",
-  agentWorkerBalanceModels: "Balance workers",
-  agentMainReservePercent: "Main agent reserve",
-  workerQuotaFailoverEnabled: "Quota-aware auto-failover",
-  agentMaxParallelWorkers: "Parallel workers",
-  agentMaxDelegationDepth: "Delegation depth",
-  agentReadOnlyReviewers: "Read-only reviewers",
-  fleetWorkerRoutingEnabled: "Fleet worker routing", // Fork add-on(fleet-worker-routing)
-  fleetWorkerPreferredHosts: "Preferred overflow hosts", // Fork add-on(fleet-worker-routing)
-  fleetWorkerAvoidHosts: "Avoid overflow hosts", // Fork add-on(fleet-worker-routing)
-  agentReviewRounds: "Review rounds",
-  agentOrchestratorOwnsGit: "Orchestrator handles git",
-  agentVerification: "Verification",
-  agentPushPolicy: "Commit and push",
-  agentWorkerWorkspace: "Worker workspace",
-  agentWorkerTimeLimitMinutes: "Worker time limit",
-  agentBlockNativeSubagents: "Block native subagents",
-  agentAutonomy: "Autonomy",
-  agentReportStyle: "Report style",
-  agentInstructions: "Additional instructions",
-  agentProviderInstructions: "Provider instructions",
+  agentDelegationMode: msg("Delegation"),
+  agentWorkerModelSelection: msg("Worker model"),
+  agentWorkerModelSelectionFixed: msg("Fixed worker targets"),
+  agentReviewWorkerModelSelection: msg("Review worker model"),
+  agentResearchWorkerModelSelection: msg("Research worker model"),
+  agentWorkerBalanceModels: msg("Balance workers"),
+  agentMainReservePercent: msg("Main agent reserve"),
+  workerQuotaFailoverEnabled: msg("Quota-aware auto-failover"),
+  agentMaxParallelWorkers: msg("Parallel workers"),
+  agentMaxDelegationDepth: msg("Delegation depth"),
+  agentReadOnlyReviewers: msg("Read-only reviewers"),
+  fleetWorkerRoutingEnabled: msg("Fleet worker routing"), // Fork add-on(fleet-worker-routing)
+  fleetWorkerPreferredHosts: msg("Preferred overflow hosts"), // Fork add-on(fleet-worker-routing)
+  fleetWorkerAvoidHosts: msg("Avoid overflow hosts"), // Fork add-on(fleet-worker-routing)
+  agentReviewRounds: msg("Review rounds"),
+  agentOrchestratorOwnsGit: msg("Orchestrator handles git"),
+  agentVerification: msg("Verification"),
+  agentPushPolicy: msg("Commit and push"),
+  agentWorkerWorkspace: msg("Worker workspace"),
+  agentWorkerTimeLimitMinutes: msg("Worker time limit"),
+  agentBlockNativeSubagents: msg("Block native subagents"),
+  agentAutonomy: msg("Autonomy"),
+  agentReportStyle: msg("Report style"),
+  agentInstructions: msg("Additional instructions"),
+  agentProviderInstructions: msg("Provider instructions"),
 };
 
 const DELEGATION_OPTIONS: ReadonlyArray<readonly [AgentDelegationMode, string]> = [
-  ["off", "Off (work alone)"],
-  ["auto", "When useful"],
-  ["always", "Always"],
+  ["off", msg("Off (work alone)")],
+  ["auto", msg("When useful")],
+  ["always", msg("Always")],
 ];
 
 const NO_LIMIT = "none";
 
-const RESERVE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["0", "Off"],
-  ...[10, 15, 20, 25, 30, 40, 50].map((percent) => [String(percent), `${percent}%`] as const),
-];
-
-const DELEGATION_DEPTH_OPTIONS: ReadonlyArray<readonly [string, string]> = Array.from(
-  { length: MAX_AGENT_DELEGATION_DEPTH - MIN_AGENT_DELEGATION_DEPTH + 1 },
-  (_, index) => {
-    const depth = MIN_AGENT_DELEGATION_DEPTH + index;
-    return [String(depth), depth === 1 ? "1 level" : `${depth} levels`] as const;
-  },
-);
+const RESERVE_PERCENTS = [10, 15, 20, 25, 30, 40, 50] as const;
+const SHORT_TIME_LIMIT_MINUTES = [5, 10, 15, 30, 45] as const;
+const LONG_TIME_LIMIT_MINUTES = [60, 90, 120, 180, 240, 480] as const;
 
 // Rough per-worker memory: each worker is a full provider CLI process.
 const WORKER_MEMORY_GB = { low: 0.3, high: 0.5 };
@@ -125,17 +116,25 @@ function workerModelLabel(
 }
 
 /** The Parallel workers row's note: what the count means and what it costs. */
-function parallelWorkersNote(count: number | null, sharedCheckout: boolean): string {
+function parallelWorkersNote(
+  count: number | null,
+  sharedCheckout: boolean,
+  gt: ReturnType<typeof useGT>,
+): string {
   const parts = [
-    "Most workers running at once under one thread's agent, counting workers that workers start. T3 refuses a delegation past the limit.",
+    gt`Most workers running at once under one thread's agent, counting workers that workers start. T3 refuses a delegation past the limit.`,
   ];
   if (count !== null) {
+    const lowGb = formatGb(count * WORKER_MEMORY_GB.low);
+    const highGb = formatGb(count * WORKER_MEMORY_GB.high);
     parts.push(
-      `${count} at once is roughly ${formatGb(count * WORKER_MEMORY_GB.low)}–${formatGb(count * WORKER_MEMORY_GB.high)} GB of memory, since each worker is a full agent process${count > 1 ? `, and can use your plan's limits up to ${count}× as fast as one agent` : ""}.`,
+      count > 1
+        ? gt`${{ count }} at once is roughly ${{ lowGb }}–${{ highGb }} GB of memory, since each worker is a full agent process, and can use your plan's limits up to ${{ count }}× as fast as one agent.`
+        : gt`${{ count }} at once is roughly ${{ lowGb }}–${{ highGb }} GB of memory, since each worker is a full agent process.`,
     );
     if (sharedCheckout && count > SHARED_CHECKOUT_COMFORT) {
       parts.push(
-        "Workers share one checkout, so more of them means more chance two edit the same file.",
+        gt`Workers share one checkout, so more of them means more chance two edit the same file.`,
       );
     }
   }
@@ -143,50 +142,46 @@ function parallelWorkersNote(count: number | null, sharedCheckout: boolean): str
 }
 
 const WORKER_WORKSPACE_OPTIONS: ReadonlyArray<readonly [AgentWorkerWorkspace, string]> = [
-  ["shared", "Shared checkout"],
-  ["worktree", "Worktree per worker"],
-];
-
-const WORKER_TIME_LIMIT_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  [NO_LIMIT, "No limit"],
-  ...[5, 10, 15, 30, 45].map((minutes) => [String(minutes), `${minutes} min`] as const),
-  ...[60, 90, 120, 180, 240, 480].map((minutes) => [String(minutes), `${minutes / 60} h`] as const),
+  ["shared", msg("Shared checkout")],
+  ["worktree", msg("Worktree per worker")],
 ];
 
 const REVIEW_ROUND_OPTIONS: ReadonlyArray<readonly [AgentReviewRounds, string]> = [
-  ["agent", "Agent decides"],
-  ["once", "One round"],
-  ["until-clean", "Until clean"],
+  ["agent", msg("Agent decides")],
+  ["once", msg("One round")],
+  ["until-clean", msg("Until clean")],
 ];
 
 const VERIFICATION_OPTIONS: ReadonlyArray<readonly [AgentVerification, string]> = [
-  ["project", "Project rules"],
-  ["review", "Review only"],
-  ["targeted", "Targeted checks"],
-  ["full", "Full checks"],
+  ["project", msg("Project rules")],
+  ["review", msg("Review only")],
+  ["targeted", msg("Targeted checks")],
+  ["full", msg("Full checks")],
 ];
 
 const PUSH_POLICY_OPTIONS: ReadonlyArray<readonly [AgentPushPolicy, string]> = [
-  ["project", "Project rules"],
-  ["never", "Never"],
-  ["after-change", "After each change"],
+  ["project", msg("Project rules")],
+  ["never", msg("Never")],
+  ["after-change", msg("After each change")],
 ];
 
 const AUTONOMY_OPTIONS: ReadonlyArray<readonly [AgentAutonomy, string]> = [
-  ["project", "Project rules"],
-  ["autonomous", "Work without asking"],
-  ["ask-risky", "Ask before risky steps"],
-  ["ask-changes", "Ask before any change"],
+  ["project", msg("Project rules")],
+  ["autonomous", msg("Work without asking")],
+  ["ask-risky", msg("Ask before risky steps")],
+  ["ask-changes", msg("Ask before any change")],
 ];
 
 const REPORT_STYLE_OPTIONS: ReadonlyArray<readonly [AgentReportStyle, string]> = [
-  ["project", "Project rules"],
-  ["terse", "Terse"],
-  ["standard", "Standard"],
-  ["detailed", "Detailed"],
+  ["project", msg("Project rules")],
+  ["terse", msg("Terse")],
+  ["standard", msg("Standard")],
+  ["detailed", msg("Detailed")],
 ];
 
 export function AgentInstructionsSettingsSection() {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
@@ -231,6 +226,42 @@ export function AgentInstructionsSettingsSection() {
   const defaultPreset = agentPresetForThread(settings, []);
   const defaultOverrides =
     defaultPreset === undefined ? [] : agentPresetOverriddenKeys(defaultPreset, settings);
+  const resolveOptions = <T extends string>(
+    options: ReadonlyArray<readonly [T, string]>,
+  ): ReadonlyArray<readonly [T, string]> => options.map(([value, label]) => [value, m(label)]);
+
+  const reserveOptions: ReadonlyArray<readonly [string, string]> = [
+    ["0", gt`Off`],
+    ...RESERVE_PERCENTS.map((percent) => [String(percent), `${percent}%`] as const),
+  ];
+
+  const delegationDepthOptions: ReadonlyArray<readonly [string, string]> = Array.from(
+    { length: MAX_AGENT_DELEGATION_DEPTH - MIN_AGENT_DELEGATION_DEPTH + 1 },
+    (_, index) => {
+      const depth = MIN_AGENT_DELEGATION_DEPTH + index;
+      return [
+        String(depth),
+        gt`${plural(
+          { count: depth },
+          {
+            one: part`${{ count: depth }} level`,
+            other: part`${{ count: depth }} levels`,
+          },
+        )}`,
+      ] as const;
+    },
+  );
+
+  const workerTimeLimitOptions: ReadonlyArray<readonly [string, string]> = [
+    [NO_LIMIT, gt`No limit`],
+    ...SHORT_TIME_LIMIT_MINUTES.map(
+      (minutes) => [String(minutes), gt`${{ minutes }} min`] as const,
+    ),
+    ...LONG_TIME_LIMIT_MINUTES.map(
+      (minutes) => [String(minutes), gt`${{ hours: minutes / 60 }} h`] as const,
+    ),
+  ];
+
   // Delegation lays the default preset over these rows, so a row can name a model no worker gets.
   const presetModelNote = (key: WorkerModelSettingKey, offLabel: string) => {
     if (defaultPreset === undefined || !defaultOverrides.includes(key)) return null;
@@ -242,31 +273,42 @@ export function AgentInstructionsSettingsSection() {
         : current !== null &&
             current.instanceId === presetValue.instanceId &&
             current.model === presetValue.model
-          ? `${workerModelLabel(providers, presetValue)} with other options`
+          ? gt`${{ model: workerModelLabel(providers, presetValue) }} with other options`
           : workerModelLabel(providers, presetValue);
     return (
       <span className="mt-1 block text-warning-foreground">
-        Threads without a preset choice use the default preset, {defaultPreset.name}, which sets
-        this to {value}.
+        <T>
+          Threads without a preset choice use the default preset, <Var>{defaultPreset.name}</Var>,
+          which sets this to <Var>{value}</Var>.
+        </T>
       </span>
     );
   };
 
   return (
-    <SettingsSection id="agents" title="Agents">
+    <SettingsSection id="agents" title={gt`Agents`}>
       <SettingsRow
         {...searchableSetting("agent-presets")}
         description={
           <>
-            Applies preset values to this scope. Claude applies next turn; Pi and Codex on new
-            sessions.
+            <T>
+              Applies preset values to this scope. Claude applies next turn; Pi and Codex on new
+              sessions.
+            </T>
             {defaultOverrides.length > 0 ? (
               <span className="mt-1 block text-warning-foreground">
-                Default preset {defaultPreset?.name} overrides:{" "}
-                {defaultOverrides.map((key) => SETTING_LABELS[key]).join(", ")}.
-                {defaultPreset && !isBuiltinAgentPreset(defaultPreset.id)
-                  ? ` Save writes these values to ${defaultPreset.name}.`
-                  : null}
+                <T>
+                  Default preset <Var>{defaultPreset?.name}</Var> overrides:{" "}
+                  <Var>{defaultOverrides.map((key) => m(SETTING_LABELS[key])).join(", ")}</Var>.
+                </T>
+                {defaultPreset && !isBuiltinAgentPreset(defaultPreset.id) ? (
+                  <>
+                    {" "}
+                    <T>
+                      Save writes these values to <Var>{defaultPreset.name}</Var>.
+                    </T>
+                  </>
+                ) : null}
               </span>
             ) : null}
           </>
@@ -278,11 +320,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentDelegationMode"]}
         {...searchableSetting("agent-delegation")}
-        description="How the thread's agent hands work to other agents. Off has it work alone: T3 refuses delegate_task and turns off native subagents. These rules win over conflicting CLAUDE.md or AGENTS.md rules."
+        description={gt`How the thread's agent hands work to other agents. Off has it work alone: T3 refuses delegate_task and turns off native subagents. These rules win over conflicting CLAUDE.md or AGENTS.md rules.`}
         resetAction={
           settings.agentDelegationMode !== "auto" ? (
             <SettingResetButton
-              ariaLabel="Reset delegation to default"
+              ariaLabel={gt`Reset delegation to default`}
               onClick={() => updateSettings({ agentDelegationMode: "auto" })}
             />
           ) : null
@@ -290,8 +332,9 @@ export function AgentInstructionsSettingsSection() {
         control={
           <ChoiceSelect
             value={mixedDelegation ? null : settings.agentDelegationMode}
-            options={DELEGATION_OPTIONS}
-            ariaLabel="Delegation"
+            options={resolveOptions(DELEGATION_OPTIONS)}
+            ariaLabel={gt`Delegation`}
+            emptyLabel={gt`Mixed`}
             onChange={(value) => updateSettings({ agentDelegationMode: value })}
           />
         }
@@ -305,15 +348,17 @@ export function AgentInstructionsSettingsSection() {
             {...searchableSetting("agent-worker-model")}
             description={
               <>
-                Provider and model for delegated workers. Off runs workers on the thread's model. T3
-                uses it whenever the agent leaves out a target.
-                {presetModelNote("agentWorkerModelSelection", "Off (the thread's model)")}
+                <T>
+                  Provider and model for delegated workers. Off runs workers on the thread's model.
+                  T3 uses it whenever the agent leaves out a target.
+                </T>
+                {presetModelNote("agentWorkerModelSelection", gt`Off (the thread's model)`)}
               </>
             }
             control={
               <WorkerModelControl
                 settingKey="agentWorkerModelSelection"
-                label="Worker model"
+                label={gt`Worker model`}
                 seed={resolveDefaultProviderModelSelection(
                   providers,
                   settings.defaultModelSelection,
@@ -327,11 +372,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentWorkerModelSelectionFixed"]}
             {...searchableSetting("agent-fixed-worker-targets")}
-            description="Enforces configured role or Worker models and rejects other targets. Roles without a target are refused. Does not change the main model or native subagents."
+            description={gt`Enforces configured role or Worker models and rejects other targets. Roles without a target are refused. Does not change the main model or native subagents.`}
             resetAction={
               settings.agentWorkerModelSelectionFixed ? (
                 <SettingResetButton
-                  ariaLabel="Reset fixed worker targets to default"
+                  ariaLabel={gt`Reset fixed worker targets to default`}
                   onClick={() => updateSettings({ agentWorkerModelSelectionFixed: false })}
                 />
               ) : null
@@ -343,7 +388,7 @@ export function AgentInstructionsSettingsSection() {
                 onCheckedChange={(checked) =>
                   updateSettings({ agentWorkerModelSelectionFixed: Boolean(checked) })
                 }
-                aria-label="Fixed worker targets"
+                aria-label={gt`Fixed worker targets`}
               />
             }
           />
@@ -354,14 +399,14 @@ export function AgentInstructionsSettingsSection() {
             {...searchableSetting("agent-review-worker-model")}
             description={
               <>
-                Model for review workers. Off uses the worker model.
-                {presetModelNote("agentReviewWorkerModelSelection", "Off (the worker model)")}
+                <T>Model for review workers. Off uses the worker model.</T>
+                {presetModelNote("agentReviewWorkerModelSelection", gt`Off (the worker model)`)}
               </>
             }
             control={
               <WorkerModelControl
                 settingKey="agentReviewWorkerModelSelection"
-                label="Review worker model"
+                label={gt`Review worker model`}
                 seed={workerSeed}
                 {...modelControl}
               />
@@ -374,14 +419,14 @@ export function AgentInstructionsSettingsSection() {
             {...searchableSetting("agent-research-worker-model")}
             description={
               <>
-                Model for research workers. Off uses the worker model.
-                {presetModelNote("agentResearchWorkerModelSelection", "Off (the worker model)")}
+                <T>Model for research workers. Off uses the worker model.</T>
+                {presetModelNote("agentResearchWorkerModelSelection", gt`Off (the worker model)`)}
               </>
             }
             control={
               <WorkerModelControl
                 settingKey="agentResearchWorkerModelSelection"
-                label="Research worker model"
+                label={gt`Research worker model`}
                 seed={workerSeed}
                 {...modelControl}
               />
@@ -392,11 +437,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentWorkerBalanceModels"]}
             {...searchableSetting("agent-worker-balance")}
-            description="With two or more models, each worker goes to the one most ahead of its subscription's weekly pace, never one at a usage limit. Fixed worker targets turns this off."
+            description={gt`With two or more models, each worker goes to the one most ahead of its subscription's weekly pace, never one at a usage limit. Fixed worker targets turns this off.`}
             resetAction={
               settings.agentWorkerBalanceModels.length > 0 ? (
                 <SettingResetButton
-                  ariaLabel="Reset balance workers to default"
+                  ariaLabel={gt`Reset balance workers to default`}
                   onClick={() => updateSettings({ agentWorkerBalanceModels: [] })}
                 />
               ) : null
@@ -420,11 +465,11 @@ export function AgentInstructionsSettingsSection() {
               serverScoped
               settingKeys={["agentMainReservePercent"]}
               {...searchableSetting("agent-main-reserve")}
-              description="When the thread's agent's own subscription has this much of its week left or less, T3 sends no workers to it, even when the agent asks for that model, so the main thread keeps running."
+              description={gt`When the thread's agent's own subscription has this much of its week left or less, T3 sends no workers to it, even when the agent asks for that model, so the main thread keeps running.`}
               resetAction={
                 settings.agentMainReservePercent !== DEFAULT_AGENT_MAIN_RESERVE_PERCENT ? (
                   <SettingResetButton
-                    ariaLabel="Reset main agent reserve to default"
+                    ariaLabel={gt`Reset main agent reserve to default`}
                     onClick={() =>
                       updateSettings({
                         agentMainReservePercent: DEFAULT_AGENT_MAIN_RESERVE_PERCENT,
@@ -436,8 +481,9 @@ export function AgentInstructionsSettingsSection() {
               control={
                 <ChoiceSelect
                   value={mixedReserve ? null : String(settings.agentMainReservePercent)}
-                  options={RESERVE_OPTIONS}
-                  ariaLabel="Main agent reserve"
+                  options={reserveOptions}
+                  ariaLabel={gt`Main agent reserve`}
+                  emptyLabel={gt`Mixed`}
                   onChange={(value) => updateSettings({ agentMainReservePercent: Number(value) })}
                 />
               }
@@ -448,12 +494,12 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["workerQuotaFailoverEnabled"]}
             id="agent-worker-quota-failover"
-            title="Quota-aware auto-failover"
-            description="Automatically spill workers to the next healthy lab or fallback when the target hits 90% session or 95% weekly quota."
+            title={gt`Quota-aware auto-failover`}
+            description={gt`Automatically spill workers to the next healthy lab or fallback when the target hits 90% session or 95% weekly quota.`}
             resetAction={
               !settings.workerQuotaFailoverEnabled ? (
                 <SettingResetButton
-                  ariaLabel="Reset quota-aware auto-failover to default"
+                  ariaLabel={gt`Reset quota-aware auto-failover to default`}
                   onClick={() => updateSettings({ workerQuotaFailoverEnabled: true })}
                 />
               ) : null
@@ -465,7 +511,7 @@ export function AgentInstructionsSettingsSection() {
                 onCheckedChange={(checked) =>
                   updateSettings({ workerQuotaFailoverEnabled: Boolean(checked) })
                 }
-                aria-label="Quota-aware auto-failover"
+                aria-label={gt`Quota-aware auto-failover`}
               />
             }
           />
@@ -477,11 +523,12 @@ export function AgentInstructionsSettingsSection() {
             description={parallelWorkersNote(
               mixedParallel ? null : settings.agentMaxParallelWorkers,
               settings.agentWorkerWorkspace === "shared",
+              gt,
             )}
             resetAction={
               settings.agentMaxParallelWorkers !== DEFAULT_AGENT_PARALLEL_WORKERS ? (
                 <SettingResetButton
-                  ariaLabel="Reset parallel workers to default"
+                  ariaLabel={gt`Reset parallel workers to default`}
                   onClick={() =>
                     updateSettings({ agentMaxParallelWorkers: DEFAULT_AGENT_PARALLEL_WORKERS })
                   }
@@ -500,11 +547,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentMaxDelegationDepth"]}
             {...searchableSetting("agent-delegation-depth")}
-            description="Max worker nesting levels. 1: only the main agent delegates; 2+: workers may delegate further. Parallel workers counts across all levels."
+            description={gt`Max worker nesting levels. 1: only the main agent delegates; 2+: workers may delegate further. Parallel workers counts across all levels.`}
             resetAction={
               settings.agentMaxDelegationDepth !== DEFAULT_AGENT_DELEGATION_DEPTH ? (
                 <SettingResetButton
-                  ariaLabel="Reset delegation depth to default"
+                  ariaLabel={gt`Reset delegation depth to default`}
                   onClick={() =>
                     updateSettings({ agentMaxDelegationDepth: DEFAULT_AGENT_DELEGATION_DEPTH })
                   }
@@ -514,8 +561,9 @@ export function AgentInstructionsSettingsSection() {
             control={
               <ChoiceSelect
                 value={mixedDepth ? null : String(settings.agentMaxDelegationDepth)}
-                options={DELEGATION_DEPTH_OPTIONS}
-                ariaLabel="Delegation depth"
+                options={delegationDepthOptions}
+                ariaLabel={gt`Delegation depth`}
+                emptyLabel={gt`Mixed`}
                 onChange={(value) => updateSettings({ agentMaxDelegationDepth: Number(value) })}
               />
             }
@@ -525,11 +573,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentWorkerWorkspace"]}
             {...searchableSetting("agent-worker-workspace")}
-            description="Shared checkout runs workers in the agent's own checkout. Worktree per worker gives each its own git worktree and branch from the current commit; the agent merges them."
+            description={gt`Shared checkout runs workers in the agent's own checkout. Worktree per worker gives each its own git worktree and branch from the current commit; the agent merges them.`}
             resetAction={
               settings.agentWorkerWorkspace !== "shared" ? (
                 <SettingResetButton
-                  ariaLabel="Reset worker workspace to default"
+                  ariaLabel={gt`Reset worker workspace to default`}
                   onClick={() => updateSettings({ agentWorkerWorkspace: "shared" })}
                 />
               ) : null
@@ -537,8 +585,9 @@ export function AgentInstructionsSettingsSection() {
             control={
               <ChoiceSelect
                 value={mixedWorkspace ? null : settings.agentWorkerWorkspace}
-                options={WORKER_WORKSPACE_OPTIONS}
-                ariaLabel="Worker workspace"
+                options={resolveOptions(WORKER_WORKSPACE_OPTIONS)}
+                ariaLabel={gt`Worker workspace`}
+                emptyLabel={gt`Mixed`}
                 onChange={(value) => updateSettings({ agentWorkerWorkspace: value })}
               />
             }
@@ -548,11 +597,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentWorkerTimeLimitMinutes"]}
             {...searchableSetting("agent-worker-time-limit")}
-            description="T3 stops a worker still running after this long. A server restart forgets running limits."
+            description={gt`T3 stops a worker still running after this long. A server restart forgets running limits.`}
             resetAction={
               settings.agentWorkerTimeLimitMinutes !== null ? (
                 <SettingResetButton
-                  ariaLabel="Reset worker time limit to default"
+                  ariaLabel={gt`Reset worker time limit to default`}
                   onClick={() => updateSettings({ agentWorkerTimeLimitMinutes: null })}
                 />
               ) : null
@@ -562,8 +611,9 @@ export function AgentInstructionsSettingsSection() {
                 value={
                   mixedTimeLimit ? null : String(settings.agentWorkerTimeLimitMinutes ?? NO_LIMIT)
                 }
-                options={WORKER_TIME_LIMIT_OPTIONS}
-                ariaLabel="Worker time limit"
+                options={workerTimeLimitOptions}
+                ariaLabel={gt`Worker time limit`}
+                emptyLabel={gt`Mixed`}
                 onChange={(value) =>
                   updateSettings({
                     agentWorkerTimeLimitMinutes: value === NO_LIMIT ? null : Number(value),
@@ -577,11 +627,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentReviewRounds"]}
             {...searchableSetting("agent-review-rounds")}
-            description="Review passes over the finished work, each by a fresh review worker."
+            description={gt`Review passes over the finished work, each by a fresh review worker.`}
             resetAction={
               settings.agentReviewRounds !== "agent" ? (
                 <SettingResetButton
-                  ariaLabel="Reset review rounds to default"
+                  ariaLabel={gt`Reset review rounds to default`}
                   onClick={() => updateSettings({ agentReviewRounds: "agent" })}
                 />
               ) : null
@@ -589,8 +639,9 @@ export function AgentInstructionsSettingsSection() {
             control={
               <ChoiceSelect
                 value={mixedReviewRounds ? null : settings.agentReviewRounds}
-                options={REVIEW_ROUND_OPTIONS}
-                ariaLabel="Review rounds"
+                options={resolveOptions(REVIEW_ROUND_OPTIONS)}
+                ariaLabel={gt`Review rounds`}
+                emptyLabel={gt`Mixed`}
                 onChange={(value) => updateSettings({ agentReviewRounds: value })}
               />
             }
@@ -600,11 +651,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentReadOnlyReviewers"]}
             {...searchableSetting("agent-read-only-reviewers")}
-            description="Review and research workers are told not to edit files, commit, or push, in their instructions and at the top of their task. An instruction, not a sandbox."
+            description={gt`Review and research workers are told not to edit files, commit, or push, in their instructions and at the top of their task. An instruction, not a sandbox.`}
             resetAction={
               settings.agentReadOnlyReviewers ? (
                 <SettingResetButton
-                  ariaLabel="Reset read-only reviewers to default"
+                  ariaLabel={gt`Reset read-only reviewers to default`}
                   onClick={() => updateSettings({ agentReadOnlyReviewers: false })}
                 />
               ) : null
@@ -616,7 +667,7 @@ export function AgentInstructionsSettingsSection() {
                 onCheckedChange={(checked) =>
                   updateSettings({ agentReadOnlyReviewers: Boolean(checked) })
                 }
-                aria-label="Read-only reviewers"
+                aria-label={gt`Read-only reviewers`}
               />
             }
           />
@@ -626,12 +677,12 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["fleetWorkerRoutingEnabled"]}
             id="agent-fleet-worker-routing"
-            title="Fleet worker routing"
-            description="When this host is busy, check linked environments for the same linked project and recommend an idle peer for read-only or advisory workers. Falls back silently to local when no peer is ready."
+            title={gt`Fleet worker routing`}
+            description={gt`When this host is busy, check linked environments for the same linked project and recommend an idle peer for read-only or advisory workers. Falls back silently to local when no peer is ready.`}
             resetAction={
               settings.fleetWorkerRoutingEnabled ? (
                 <SettingResetButton
-                  ariaLabel="Reset fleet worker routing to default"
+                  ariaLabel={gt`Reset fleet worker routing to default`}
                   onClick={() => updateSettings({ fleetWorkerRoutingEnabled: false })}
                 />
               ) : null
@@ -643,7 +694,7 @@ export function AgentInstructionsSettingsSection() {
                 onCheckedChange={(checked) =>
                   updateSettings({ fleetWorkerRoutingEnabled: Boolean(checked) })
                 }
-                aria-label="Fleet worker routing"
+                aria-label={gt`Fleet worker routing`}
               />
             }
           />
@@ -652,12 +703,12 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["fleetWorkerPreferredHosts"]}
             id="agent-fleet-preferred-hosts"
-            title="Preferred overflow hosts"
-            description="Comma-separated hostnames, labels, or environment IDs in priority order for automatic overflow (idle peers still win over busy ones)."
+            title={gt`Preferred overflow hosts`}
+            description={gt`Comma-separated hostnames, labels, or environment IDs in priority order for automatic overflow (idle peers still win over busy ones).`}
             resetAction={
               mixedPreferredHosts || settings.fleetWorkerPreferredHosts.length > 0 ? (
                 <SettingResetButton
-                  ariaLabel="Reset preferred overflow hosts to default"
+                  ariaLabel={gt`Reset preferred overflow hosts to default`}
                   onClick={() => updateSettings({ fleetWorkerPreferredHosts: [] })}
                 />
               ) : null
@@ -665,10 +716,10 @@ export function AgentInstructionsSettingsSection() {
             control={
               <HostListInput
                 key={`${scopeKey}:preferred`}
-                ariaLabel="Preferred overflow hosts"
+                ariaLabel={gt`Preferred overflow hosts`}
                 savedValue={settings.fleetWorkerPreferredHosts}
                 mixed={mixedPreferredHosts}
-                placeholder="tjn-desk, tjn-yoga, tjn-omarchy"
+                placeholder={gt`workstation-1, gpu-node, linux-dev`}
                 onSave={(next) => updateSettings({ fleetWorkerPreferredHosts: next })}
               />
             }
@@ -678,12 +729,12 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["fleetWorkerAvoidHosts"]}
             id="agent-fleet-avoid-hosts"
-            title="Avoid overflow hosts"
-            description="Comma-separated hostnames, labels, or environment IDs never chosen for automatic overflow; if this host matches, advisory work offloads."
+            title={gt`Avoid overflow hosts`}
+            description={gt`Comma-separated hostnames, labels, or environment IDs never chosen for automatic overflow; if this host matches, advisory work offloads.`}
             resetAction={
               mixedAvoidHosts || settings.fleetWorkerAvoidHosts.length > 0 ? (
                 <SettingResetButton
-                  ariaLabel="Reset avoid overflow hosts to default"
+                  ariaLabel={gt`Reset avoid overflow hosts to default`}
                   onClick={() => updateSettings({ fleetWorkerAvoidHosts: [] })}
                 />
               ) : null
@@ -691,10 +742,10 @@ export function AgentInstructionsSettingsSection() {
             control={
               <HostListInput
                 key={`${scopeKey}:avoid`}
-                ariaLabel="Avoid overflow hosts"
+                ariaLabel={gt`Avoid overflow hosts`}
                 savedValue={settings.fleetWorkerAvoidHosts}
                 mixed={mixedAvoidHosts}
-                placeholder="tjn-serve, tjn.mpm"
+                placeholder={gt`laptop, home-server`}
                 onSave={(next) => updateSettings({ fleetWorkerAvoidHosts: next })}
               />
             }
@@ -704,11 +755,11 @@ export function AgentInstructionsSettingsSection() {
             serverScoped
             settingKeys={["agentOrchestratorOwnsGit"]}
             {...searchableSetting("agent-git-owner")}
-            description="The delegating agent commits and publishes; workers never commit or push."
+            description={gt`The delegating agent commits and publishes; workers never commit or push.`}
             resetAction={
               !settings.agentOrchestratorOwnsGit ? (
                 <SettingResetButton
-                  ariaLabel="Reset git ownership to default"
+                  ariaLabel={gt`Reset git ownership to default`}
                   onClick={() => updateSettings({ agentOrchestratorOwnsGit: true })}
                 />
               ) : null
@@ -720,7 +771,7 @@ export function AgentInstructionsSettingsSection() {
                 onCheckedChange={(checked) =>
                   updateSettings({ agentOrchestratorOwnsGit: Boolean(checked) })
                 }
-                aria-label="Orchestrator handles git"
+                aria-label={gt`Orchestrator handles git`}
               />
             }
           />
@@ -731,11 +782,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentVerification"]}
         {...searchableSetting("agent-verification")}
-        description="How agents check their work. Project rules adds nothing, so CLAUDE.md or AGENTS.md decides."
+        description={gt`How agents check their work. Project rules adds nothing, so CLAUDE.md or AGENTS.md decides.`}
         resetAction={
           settings.agentVerification !== "project" ? (
             <SettingResetButton
-              ariaLabel="Reset verification to default"
+              ariaLabel={gt`Reset verification to default`}
               onClick={() => updateSettings({ agentVerification: "project" })}
             />
           ) : null
@@ -743,8 +794,9 @@ export function AgentInstructionsSettingsSection() {
         control={
           <ChoiceSelect
             value={mixedVerification ? null : settings.agentVerification}
-            options={VERIFICATION_OPTIONS}
-            ariaLabel="Verification"
+            options={resolveOptions(VERIFICATION_OPTIONS)}
+            ariaLabel={gt`Verification`}
+            emptyLabel={gt`Mixed`}
             onChange={(value) => updateSettings({ agentVerification: value })}
           />
         }
@@ -754,11 +806,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentPushPolicy"]}
         {...searchableSetting("agent-push-policy")}
-        description="When agents commit and push. Project rules adds nothing, so CLAUDE.md or AGENTS.md decides."
+        description={gt`When agents commit and push. Project rules adds nothing, so CLAUDE.md or AGENTS.md decides.`}
         resetAction={
           settings.agentPushPolicy !== "project" ? (
             <SettingResetButton
-              ariaLabel="Reset commit and push to default"
+              ariaLabel={gt`Reset commit and push to default`}
               onClick={() => updateSettings({ agentPushPolicy: "project" })}
             />
           ) : null
@@ -766,8 +818,9 @@ export function AgentInstructionsSettingsSection() {
         control={
           <ChoiceSelect
             value={mixedPushPolicy ? null : settings.agentPushPolicy}
-            options={PUSH_POLICY_OPTIONS}
-            ariaLabel="Commit and push"
+            options={resolveOptions(PUSH_POLICY_OPTIONS)}
+            ariaLabel={gt`Commit and push`}
+            emptyLabel={gt`Mixed`}
             onChange={(value) => updateSettings({ agentPushPolicy: value })}
           />
         }
@@ -777,11 +830,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentBlockNativeSubagents"]}
         {...searchableSetting("agent-block-native-subagents")}
-        description="Agents use only T3's delegate_task, never their harness's own subagents. T3 turns those tools off for Claude and Codex; other providers get the rule as an instruction."
+        description={gt`Agents use only T3's delegate_task, never their harness's own subagents. T3 turns those tools off for Claude and Codex; other providers get the rule as an instruction.`}
         resetAction={
           settings.agentBlockNativeSubagents ? (
             <SettingResetButton
-              ariaLabel="Reset block native subagents to default"
+              ariaLabel={gt`Reset block native subagents to default`}
               onClick={() => updateSettings({ agentBlockNativeSubagents: false })}
             />
           ) : null
@@ -793,7 +846,7 @@ export function AgentInstructionsSettingsSection() {
             onCheckedChange={(checked) =>
               updateSettings({ agentBlockNativeSubagents: Boolean(checked) })
             }
-            aria-label="Block native subagents"
+            aria-label={gt`Block native subagents`}
           />
         }
       />
@@ -802,11 +855,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentAutonomy"]}
         {...searchableSetting("agent-autonomy")}
-        description="What agents check with you about first. An instruction; use the composer's access mode for hard approvals."
+        description={gt`What agents check with you about first. An instruction; use the composer's access mode for hard approvals.`}
         resetAction={
           settings.agentAutonomy !== "project" ? (
             <SettingResetButton
-              ariaLabel="Reset autonomy to default"
+              ariaLabel={gt`Reset autonomy to default`}
               onClick={() => updateSettings({ agentAutonomy: "project" })}
             />
           ) : null
@@ -814,8 +867,9 @@ export function AgentInstructionsSettingsSection() {
         control={
           <ChoiceSelect
             value={mixedAutonomy ? null : settings.agentAutonomy}
-            options={AUTONOMY_OPTIONS}
-            ariaLabel="Autonomy"
+            options={resolveOptions(AUTONOMY_OPTIONS)}
+            ariaLabel={gt`Autonomy`}
+            emptyLabel={gt`Mixed`}
             onChange={(value) => updateSettings({ agentAutonomy: value })}
           />
         }
@@ -825,11 +879,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentReportStyle"]}
         {...searchableSetting("agent-report-style")}
-        description="How much agents write when they finish."
+        description={gt`How much agents write when they finish.`}
         resetAction={
           settings.agentReportStyle !== "project" ? (
             <SettingResetButton
-              ariaLabel="Reset report style to default"
+              ariaLabel={gt`Reset report style to default`}
               onClick={() => updateSettings({ agentReportStyle: "project" })}
             />
           ) : null
@@ -837,8 +891,9 @@ export function AgentInstructionsSettingsSection() {
         control={
           <ChoiceSelect
             value={mixedReportStyle ? null : settings.agentReportStyle}
-            options={REPORT_STYLE_OPTIONS}
-            ariaLabel="Report style"
+            options={resolveOptions(REPORT_STYLE_OPTIONS)}
+            ariaLabel={gt`Report style`}
+            emptyLabel={gt`Mixed`}
             onChange={(value) => updateSettings({ agentReportStyle: value })}
           />
         }
@@ -848,11 +903,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentInstructions"]}
         {...searchableSetting("agent-instructions")}
-        description="Anything else every agent should follow, added after the rules above. Claude picks up changes on its next message; running Pi sessions keep the instructions they started with."
+        description={gt`Anything else every agent should follow, added after the rules above. Claude picks up changes on its next message; running Pi sessions keep the instructions they started with.`}
         resetAction={
           mixedInstructions || settings.agentInstructions !== "" ? (
             <SettingResetButton
-              ariaLabel="Reset additional instructions to default"
+              ariaLabel={gt`Reset additional instructions to default`}
               onClick={() => updateSettings({ agentInstructions: "" })}
             />
           ) : null
@@ -872,11 +927,11 @@ export function AgentInstructionsSettingsSection() {
         serverScoped
         settingKeys={["agentProviderInstructions"]}
         {...searchableSetting("agent-provider-instructions")}
-        description="Text only one provider's agents receive, after the additional instructions. A dot marks providers that have some."
+        description={gt`Text only one provider's agents receive, after the additional instructions. A dot marks providers that have some.`}
         resetAction={
           Object.values(settings.agentProviderInstructions).some((text) => text !== "") ? (
             <SettingResetButton
-              ariaLabel="Reset provider instructions to default"
+              ariaLabel={gt`Reset provider instructions to default`}
               onClick={() =>
                 updateSettings({
                   agentProviderInstructions: Object.fromEntries(
@@ -893,7 +948,7 @@ export function AgentInstructionsSettingsSection() {
 
       <SettingsRow
         {...searchableSetting("agent-preview")}
-        description="The instructions these settings give every agent, for the scope picked above."
+        description={gt`The instructions these settings give every agent, for the scope picked above.`}
         control={<AgentInstructionsPreview />}
       />
     </SettingsSection>
@@ -913,6 +968,7 @@ function AgentInstructionsTextarea({
   readonly mixed: boolean;
   readonly onSave: (next: string) => void;
 }) {
+  const gt = useGT();
   const [draft, setDraft] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
   const commit = useStableCallback(() => {
@@ -934,13 +990,13 @@ function AgentInstructionsTextarea({
 
   return (
     <Textarea
-      aria-label="Additional instructions"
+      aria-label={gt`Additional instructions`}
       rows={4}
       value={draft ?? (mixed ? "" : savedValue)}
       placeholder={
         mixed
-          ? "Mixed. Enter instructions to apply to all selected targets."
-          : "Run the project's formatter before reporting back."
+          ? gt`Mixed. Enter instructions to apply to all selected targets.`
+          : gt`Run the project's formatter before reporting back.`
       }
       onChange={(event) => {
         draftRef.current = event.target.value;
@@ -954,8 +1010,8 @@ function AgentInstructionsTextarea({
 function parseHostList(raw: string): ReadonlyArray<string> {
   const seen = new Set<string>();
   const hosts: string[] = [];
-  for (const part of raw.split(",")) {
-    const trimmed = part.trim();
+  for (const segment of raw.split(",")) {
+    const trimmed = segment.trim();
     if (trimmed.length === 0) continue;
     const key = trimmed.toLowerCase();
     if (seen.has(key)) continue;
@@ -982,6 +1038,7 @@ function HostListInput({
   readonly placeholder: string;
   readonly onSave: (next: ReadonlyArray<string>) => void;
 }) {
+  const gt = useGT();
   const [draft, setDraft] = useState<string | null>(null);
   const draftRef = useRef<string | null>(null);
   const commit = useStableCallback(() => {
@@ -1011,7 +1068,7 @@ function HostListInput({
       size="sm"
       className="w-full @min-[32rem]/settings-row:w-64"
       value={draft ?? (mixed ? "" : savedValue.join(", "))}
-      placeholder={mixed ? "Mixed" : placeholder}
+      placeholder={mixed ? gt`Mixed` : placeholder}
       onChange={(event) => {
         draftRef.current = event.target.value;
         setDraft(event.target.value);

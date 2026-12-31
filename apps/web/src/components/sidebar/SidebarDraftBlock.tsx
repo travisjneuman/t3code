@@ -2,25 +2,21 @@ import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { contextMenuSourceOf } from "../../contextMenuSource";
-import { T, useGT, useMessages, plural, part } from "gt-react";
-import { SquarePenIcon, XIcon } from "lucide-react";
+import { useGT, useMessages, plural, part } from "gt-react";
 import {
   memo,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useShallow } from "zustand/react/shallow";
 import { composerDraftPreview } from "~/lib/terminalContext";
-import { cn } from "~/lib/utils";
-import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useTerminalLabelsByThreadKey } from "~/state/terminalSessions";
 import { resolveSidebarRowAccessibility, setFileDragActive } from "../Sidebar.logic";
 import { usePendingKeyOwners } from "../chat/pendingKeys";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
-import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
+import type { ProjectFaviconProject } from "../ProjectFavicon";
 import {
   composerDraftHasUserContent,
   DraftId,
@@ -28,15 +24,8 @@ import {
   type ComposerThreadDraftState,
   type DraftSessionState,
 } from "../../composerDraftStore";
-import {
-  draftPenClassName,
-  draftSurfaceClassName,
-  JUMP_HINT_SLOT_CLASS_NAME,
-  JumpHintBadge,
-  sidebarCardHeightRem,
-} from "./SidebarThreadRow";
-import { THREAD_CARD_LAYOUT } from "../../sidebar-compact/threadCardLayout"; // Fork add-on(compact-cards)
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { sidebarCardHeightRem } from "./SidebarThreadRow";
+import { ForkSidebarDraftRowCard } from "./forkSidebarDraftBlockHooks"; // Fork add-on(compact-cards)
 import { resolveSidebarRowLines, type SidebarRowLayout } from "./sidebarRowLayout";
 
 /**
@@ -212,91 +201,23 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
     onDiscard(draftId);
   };
   return (
-    <li
-      data-fork-thread-card={THREAD_CARD_LAYOUT}
-      className="list-none py-0.5" /* Fork add-on(compact-cards) */
-    >
-      <div
-        role="button"
-        tabIndex={0}
-        data-sidebar-row={`draft:${draftId}`}
-        aria-label={accessibility.label}
-        aria-current={accessibility.current}
-        data-testid="sidebar-draft-row"
-        data-fork-card-part="surface" // Fork add-on(compact-cards)
-        className={cn(
-          "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-md text-left text-sidebar-foreground outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          props.isActive
-            ? "bg-sidebar-row-active forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2"
-            : draftSurfaceClassName,
-          isFileDragOver && "ring-1 ring-inset ring-primary/70",
-        )}
-        {...fileDropHandlers}
-        onClick={handleActivate}
-        onContextMenu={handleContextMenu}
-        onKeyDown={handleKeyDown}
-      >
-        <div
-          data-fork-card-part="box" // Fork add-on(compact-cards)
-          className="relative z-10 h-(--sidebar-card-height) px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)"
-          style={{ "--sidebar-card-height": props.cardHeight } as CSSProperties}
-        >
-          <div
-            data-fork-card-part="head" // Fork add-on(compact-cards)
-            className="flex h-5 min-w-0 items-center gap-1.5"
-          >
-            <SquarePenIcon aria-hidden className={draftPenClassName} />
-            {props.project ? (
-              <ProjectFavicon
-                project={props.project}
-                fallbackProjects={props.projectIconFallbacks}
-                className="size-4 shrink-0"
-              />
-            ) : null}
-            <span
-              data-fork-card-part="project" // Fork add-on(compact-cards)
-              className="min-w-0 flex-1 truncate text-xs font-medium text-secondary-label"
-              dir={props.projectDisplayName ? textDirection(props.projectDisplayName) : undefined}
-            >
-              {props.projectDisplayName}
-            </span>
-            <span
-              data-fork-card-part="status" // Fork add-on(compact-cards)
-              className={cn(
-                "ml-auto flex h-5 min-w-5 shrink-0 items-center justify-end",
-                props.jumpLabel && JUMP_HINT_SLOT_CLASS_NAME,
-              )}
-            >
-              <SharedTooltipTrigger
-                render={
-                  <button
-                    type="button"
-                    aria-label={gt`Discard draft`}
-                    onClick={handleDiscard}
-                    className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                }
-                label={
-                  <>
-                    <T>Discard draft</T>
-                  </>
-                }
-              />
-              {props.jumpLabel ? <JumpHintBadge label={props.jumpLabel} /> : null}
-            </span>
-          </div>
-          <div
-            data-fork-card-part="title" // Fork add-on(compact-cards)
-            className="mt-0.5 truncate text-start text-sm font-medium text-foreground/90"
-            dir={markdownProseDirection(preview)}
-          >
-            {preview}
-          </div>
-        </div>
-      </div>
-    </li>
+    <ForkSidebarDraftRowCard // Fork add-on(compact-cards)
+      draftId={draftId}
+      accessibility={accessibility}
+      isActive={props.isActive}
+      isFileDragOver={isFileDragOver}
+      fileDropHandlers={fileDropHandlers}
+      cardHeight={props.cardHeight}
+      project={props.project}
+      projectIconFallbacks={props.projectIconFallbacks}
+      projectDisplayName={props.projectDisplayName}
+      jumpLabel={props.jumpLabel}
+      preview={preview}
+      onActivate={handleActivate}
+      onContextMenu={handleContextMenu}
+      onKeyDown={handleKeyDown}
+      onDiscard={handleDiscard}
+    />
   );
 });
 

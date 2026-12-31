@@ -1,10 +1,10 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * One sidebar capsule per update waiting for active sessions, with Update now
  * and Cancel. Fork add-on: maintenance queue.
  */
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentPresentationWithProviders } from "@t3tools/client-runtime/state/presentation";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { ClockIcon } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 
@@ -28,12 +28,12 @@ import {
 } from "./queueStore";
 import { runQueuedUpdateNow, waitingLine } from "./runner";
 
-function toastError(title: string, error: unknown): void {
+function toastError(title: string, error: unknown, fallbackDescription: string): void {
   toastManager.add(
     stackedThreadToast({
       type: "error",
       title,
-      description: error instanceof Error ? error.message : "An unexpected error occurred.",
+      description: error instanceof Error ? error.message : fallbackDescription,
     }),
   );
 }
@@ -70,7 +70,9 @@ function WaitingCapsule({
           }
         />
         <TooltipPopup side="top">
-          {title} runs automatically as soon as active sessions finish and go idle.
+          <T>
+            <Var>{title}</Var> runs automatically as soon as active sessions finish and go idle.
+          </T>
         </TooltipPopup>
       </Tooltip>
       <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -80,10 +82,10 @@ function WaitingCapsule({
           disabled={busy}
           onClick={() => act(onUpdateNow)}
         >
-          Update now
+          <T>Update now</T>
         </button>
         <button type="button" className={buttonClass} disabled={busy} onClick={() => act(onCancel)}>
-          Cancel
+          <T>Cancel</T>
         </button>
       </div>
     </div>
@@ -91,6 +93,8 @@ function WaitingCapsule({
 }
 
 function DesktopHoldCapsule() {
+  const gt = useGT();
+  const m = useMessages();
   const { queuedAt } = useDesktopUpdateGateState();
   const busyCount = useSyncExternalStore(
     subscribeActivity,
@@ -99,26 +103,29 @@ function DesktopHoldCapsule() {
   );
   const gate = window.desktopBridge?.updateGate;
   if (queuedAt === null || !gate) return null;
+  const fallbackError = gt`An unexpected error occurred.`;
   return (
     <WaitingCapsule
-      title="The app update"
-      line={waitingLine(busyCount, "this computer")}
+      title={gt`The app update`}
+      line={waitingLine(busyCount, gt`this computer`, m)}
       onUpdateNow={async () => {
         try {
           const result = await gate.installNow();
           const error = result.accepted
-            ? getDesktopUpdateActionError(result)
-            : (result.state.message ?? "The update is no longer ready to install.");
-          if (error !== null) toastError("Could not install update", new Error(error));
+            ? getDesktopUpdateActionError(result, undefined, m)
+            : (result.state.message ?? gt`The update is no longer ready to install.`);
+          if (error !== null) {
+            toastError(gt`Could not install update`, new Error(error), fallbackError);
+          }
         } catch (error) {
-          toastError("Could not install update", error);
+          toastError(gt`Could not install update`, error, fallbackError);
         }
       }}
       onCancel={async () => {
         try {
           await gate.cancel();
         } catch (error) {
-          toastError("Could not cancel the update", error);
+          toastError(gt`Could not cancel the update`, error, fallbackError);
         }
       }}
     />
@@ -132,15 +139,17 @@ function QueuedJobCapsule({
   readonly job: QueuedUpdate;
   readonly presentation: EnvironmentPresentationWithProviders | undefined;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const instanceIds = jobInstanceIds(job, presentation?.serverConfig ?? null);
   const getBusyCount = () => busySessionCount(job.environmentId, instanceIds);
   const busyCount = useSyncExternalStore(subscribeActivity, getBusyCount, getBusyCount);
   const key = queuedUpdateKey(job);
-  const host = presentation?.entry.target.label ?? "a disconnected host";
+  const host = presentation?.entry.target.label ?? gt`a disconnected host`;
   const line =
     presentation?.connection.phase !== "connected"
-      ? `Waiting for ${host} to reconnect`
-      : waitingLine(busyCount, host);
+      ? gt`Waiting for ${{ host }} to reconnect`
+      : waitingLine(busyCount, host, m);
   return (
     <WaitingCapsule
       title={queuedUpdateTitle(job)}

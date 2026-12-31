@@ -112,7 +112,7 @@ export class EnvironmentRegistry extends Context.Service<
     readonly entries: SubscriptionRef.SubscriptionRef<
       ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
     >;
-    readonly relabel?: RelabelEnvironment; // Fork add-on(renamed-hosts): hosts renamed after pairing
+    readonly relabel?: RelabelEnvironment;
     readonly networkStatus: SubscriptionRef.SubscriptionRef<NetworkStatus>;
     readonly start: Effect.Effect<void>;
     /**
@@ -1576,13 +1576,17 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const relabelRefs = { entries, serviceScopes, platformEnvironmentIds }; // Fork add-on(renamed-hosts)
-  const relabelStores = { profiles, registrations, withLeaseLock, persistedRoutes }; // Fork add-on(renamed-hosts)
-  const relabel = makeRelabel({ ...relabelRefs, ...relabelStores }); // Fork add-on(renamed-hosts)
-
   return EnvironmentRegistry.of({
     entries,
-    relabel, // Fork add-on(renamed-hosts)
+    relabel: makeRelabel({
+      entries,
+      serviceScopes,
+      platformEnvironmentIds,
+      profiles,
+      registrations,
+      withLeaseLock,
+      persistedRoutes,
+    }), // Fork add-on(renamed-hosts)
     networkStatus,
     start,
     register,

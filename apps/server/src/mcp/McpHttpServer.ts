@@ -380,9 +380,10 @@ const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
 const makeMcpAuthMiddleware = Effect.gen(function* () {
-  const registry = yield* McpSessionRegistry.McpSessionRegistry;
+  const registry = yield* ForkHooks.withHermesRegistry(
+    yield* McpSessionRegistry.McpSessionRegistry,
+  ); // Fork add-on(hermes)
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
-  const resolveHermesBridge = yield* ForkHooks.makeHermesBridgeResolver; // Fork add-on(hermes)
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -536,9 +537,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
-        : undefined) ?? // Fork add-on(hermes)
-      (yield* resolveHermesBridge(request, token)); // Fork add-on(hermes)
-    if (HttpServerResponse.isHttpServerResponse(invocation)) return invocation; // Fork add-on(hermes)
+        : undefined);
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
@@ -586,7 +585,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
-  });
+  }, ForkHooks.catchHermesRefusal); // Fork add-on(hermes)
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
     const request = yield* HttpServerRequest.HttpServerRequest;

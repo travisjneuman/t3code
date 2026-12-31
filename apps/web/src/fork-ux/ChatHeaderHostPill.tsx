@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI */
 /**
  * Minimal Chat Header Host Identity Pill with quick same-host thread switcher
  * and 1-click host handoff actions. Only renders when >= 2 environments are connected.
@@ -19,12 +18,13 @@ import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
-import { mSource } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { ArrowRightLeftIcon, ChevronDownIcon, SendIcon } from "lucide-react";
 import { useState } from "react";
 
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { sendThreadToBestHost } from "../fork-environments/sendToBestHost";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { readThreadShell } from "../state/entities";
 import {
@@ -44,22 +44,25 @@ interface ChatHeaderHostPillProps {
   readonly threadRef: ScopedThreadRef | null;
 }
 
-function formatShortHostName(label: string): string {
+function formatShortHostName(label: string, m: MessageResolver): string {
   const trimmed = label.trim();
-  if (trimmed.length === 0) return "Host";
+  if (trimmed.length === 0) return m(msg("Host"));
   return trimmed.replace(/(?:\.[^.]+\.ts\.net|\.ts\.net|\.local|\.lan)$/i, "");
 }
 
-function formatRouteSummary(environment: EnvironmentPresentation): string | null {
+function formatRouteSummary(
+  environment: EnvironmentPresentation,
+  m: MessageResolver,
+): string | null {
   switch (environment.entry.target._tag) {
     case "PrimaryConnectionTarget":
-      return "Local";
+      return m(msg("Local"));
     case "RelayConnectionTarget":
-      return "Relay";
+      return m(msg("Relay"));
     case "SshConnectionTarget":
       return "SSH";
     case "BearerConnectionTarget":
-      return "Direct";
+      return m(msg("Direct"));
   }
 }
 
@@ -77,10 +80,10 @@ function threadSortMs(thread: EnvironmentThreadShell): number {
   );
 }
 
-function formatRelativeCompact(timestampMs: number, nowMs: number): string {
+function formatRelativeCompact(timestampMs: number, nowMs: number, m: MessageResolver): string {
   if (timestampMs <= 0) return "";
-  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), mSource, nowMs);
-  if (label === "just now") return "now";
+  const label = formatRelativeTimeLabel(new Date(timestampMs).toISOString(), m, nowMs);
+  if (label === m(msg("just now")) || label === "just now") return m(msg("now"));
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
@@ -99,6 +102,8 @@ function HostPopoverContent({
   readonly threadRef: ScopedThreadRef | null;
   readonly onClose: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const navigate = useNavigate();
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const canMove = useAtomValue(canMoveThreadsAtom(environmentId));
@@ -110,9 +115,9 @@ function HostPopoverContent({
     environment.connection.phase === "connected";
   const statusText =
     environment !== null
-      ? connectionListStatus(environment.connection, environment.entry.enabled)
-      : "Unknown";
-  const routeText = environment !== null ? formatRouteSummary(environment) : null;
+      ? connectionListStatus(environment.connection, environment.entry.enabled, m)
+      : gt`Unknown`;
+  const routeText = environment !== null ? formatRouteSummary(environment, m) : null;
 
   const [openedAtMs] = useState(() => Date.now());
   const sameHostThreads = shells
@@ -193,7 +198,7 @@ function HostPopoverContent({
 
       <div className="space-y-1">
         <div className="px-1 text-3xs font-medium tracking-wide text-muted-foreground/80 uppercase">
-          On this host
+          <T>On this host</T>
         </div>
         {sameHostThreads.length > 0 ? (
           <div className="space-y-0.5">
@@ -211,16 +216,18 @@ function HostPopoverContent({
                     working ? "bg-info-foreground" : "bg-muted-foreground/40",
                   )}
                 />
-                <span className="min-w-0 flex-1 truncate">{thread.title || "Untitled thread"}</span>
+                <span className="min-w-0 flex-1 truncate">
+                  {thread.title || gt`Untitled thread`}
+                </span>
                 <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                  {working ? "Active" : formatRelativeCompact(sortMs, openedAtMs)}
+                  {working ? <T>Active</T> : formatRelativeCompact(sortMs, openedAtMs, m)}
                 </span>
               </button>
             ))}
           </div>
         ) : (
           <p className="px-1.5 py-1 text-2xs text-muted-foreground">
-            No other recent threads on this host.
+            <T>No other recent threads on this host.</T>
           </p>
         )}
       </div>
@@ -234,9 +241,13 @@ function HostPopoverContent({
             className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <SendIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">Send to best host</span>
+            <span className="min-w-0 flex-1 truncate">
+              <T>Send to best host</T>
+            </span>
             {isRunning ? (
-              <span className="shrink-0 text-3xs text-muted-foreground">Running</span>
+              <span className="shrink-0 text-3xs text-muted-foreground">
+                <T>Running</T>
+              </span>
             ) : null}
           </button>
           <button
@@ -246,7 +257,9 @@ function HostPopoverContent({
             className="flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <ArrowRightLeftIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1 truncate">Move to another host…</span>
+            <span className="min-w-0 flex-1 truncate">
+              <T>Move to another host…</T>
+            </span>
           </button>
         </div>
       ) : null}
@@ -255,11 +268,13 @@ function HostPopoverContent({
 }
 
 function ChatHeaderHostPillInner({ environmentId, threadRef }: ChatHeaderHostPillProps) {
+  const gt = useGT();
+  const m = useMessages();
   const [open, setOpen] = useState(false);
   const environment = useEnvironment(environmentId);
 
   const hostLabel = environment?.label ?? environmentId;
-  const shortHostName = formatShortHostName(hostLabel);
+  const shortHostName = formatShortHostName(hostLabel, m);
   const accentColor = hostAccentColor(hostLabel);
   const isConnected =
     environment === null ||
@@ -274,7 +289,7 @@ function ChatHeaderHostPillInner({ environmentId, threadRef }: ChatHeaderHostPil
         render={
           <button
             type="button"
-            aria-label={`Host ${hostLabel}`}
+            aria-label={gt`Host ${{ host: hostLabel }}`}
             data-slot="fork-chat-header-host-pill"
             onContextMenu={(event) => event.stopPropagation()}
             className="inline-flex h-5 max-w-32 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 text-2xs font-medium text-muted-foreground transition-colors [-webkit-app-region:no-drag] hover:border-border hover:bg-muted/80 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

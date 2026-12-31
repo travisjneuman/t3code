@@ -329,8 +329,7 @@ import {
 import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { formatFairDelegatedCompletionNotice } from "../agent-instructions/fairCompletionNotice.ts"; // Fork add-on(agent-instructions)
-import { handoffHistoryOrigin } from "../external-sessions/importedHistory.ts"; // Fork add-on(other-agents)
+import * as ForkHooks from "./forkOrchestratorHooks.ts"; // Fork add-on(core)
 import * as ServerSettings from "../serverSettings.ts";
 import { explicitLimitResume, limitRecoveryCommand } from "./usageLimitRecovery.ts";
 
@@ -1356,7 +1355,11 @@ function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
 ): string {
-  const results = formatFairDelegatedCompletionNotice(taskIds, tasks, DELEGATED_RESULT_INLINE_BYTES); // Fork add-on(agent-instructions)
+  const results = ForkHooks.formatFairDelegatedCompletionNotice(
+    taskIds,
+    tasks,
+    DELEGATED_RESULT_INLINE_BYTES,
+  ); // Fork add-on(agent-instructions)
   return openQuestionsText(tasks.filter((task) => taskIds.includes(task.id))) + results;
 }
 
@@ -3802,7 +3805,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? latestHandoffRun?.providerInstanceId
           : activeProviderThread?.providerInstanceId;
       const legacyImportItems =
-        handoffHistoryOrigin(projection.thread) === "v1_import" && contextBoundary === 0 // Fork add-on(other-agents)
+        ForkHooks.handoffHistoryOrigin(projection.thread) === "v1_import" && contextBoundary === 0 // Fork add-on(other-agents)
           ? yield* readHandoffItems(threadId, [null])
           : [];
       const handoffStrategy = needsFullContext
@@ -10941,7 +10944,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const latestCompletedRun = projection.runs.findLast((run) => run.status === "completed");
     const latestHandoffRun = projection.runs.findLast(isHandoffSourceRun);
     const legacyImportItems =
-      handoffHistoryOrigin(projection.thread) === "v1_import" && contextBoundary === 0 // Fork add-on(other-agents)
+      ForkHooks.handoffHistoryOrigin(projection.thread) === "v1_import" && contextBoundary === 0 // Fork add-on(other-agents)
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
     const isProviderSwitch =
@@ -11653,7 +11656,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .map((run) => run.id),
       ...(sourceRun === null &&
       sourceProjection !== null &&
-      handoffHistoryOrigin(sourceProjection.thread) === "v1_import" // Fork add-on(other-agents)
+      ForkHooks.handoffHistoryOrigin(sourceProjection.thread) === "v1_import" // Fork add-on(other-agents)
         ? [null]
         : []),
     ];

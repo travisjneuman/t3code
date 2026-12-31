@@ -35,7 +35,7 @@ export type BuiltInDriversEnv =
 export const BUILT_IN_DRIVERS: ReadonlyArray<AnyProviderDriver<BuiltInDriversEnv>> = [
   CodexDriver,
   ClaudeDriver,
-  // Fork add-on(no-grok): Grok Build (the cursor driver) is not offered.
+  CursorDriver,
   FxDriver,
   OpenCodeDriver,
   CopilotDriver,
@@ -68,5 +68,6 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   OpenCodeDriver,
   MuseDriver,
   AntigravityDriver,
+  CursorDriver,
   HermesDriver, // Fork add-on(hermes)
 ];

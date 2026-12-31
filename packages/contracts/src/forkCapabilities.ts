@@ -89,7 +89,6 @@ export const FORK_ADDONS = [
   "tjn-fleet",
   "push-safe-git-actions",
   "owner-policy",
-  "no-grok",
   "antigravity-skill-usage",
   "fleet-worker-routing",
   "other-agents-alerts",

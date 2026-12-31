@@ -8,7 +8,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
-import { SERVICE_RUNTIME_VERSION } from "./runtimeVersion.ts"; // Fork add-on(host-releases): service version includes the fork build.
 import packageJson from "../../package.json" with { type: "json" };
 import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
 import {
@@ -36,8 +35,7 @@ import {
   type ServiceUpdateRecord,
   type SupportedLauncherProtocol,
 } from "./serviceProtocol.ts";
-import { forkLauncherProtocolBlocked } from "./bootServiceGuards.ts"; // Fork add-on(host-releases)
-import { checkForkServicePreflight } from "./forkServicePreflight.ts"; // Fork add-on(host-releases)
+import * as ForkPreflight from "./forkServicePreflightHooks.ts"; // Fork add-on(host-releases)
 
 // A staged runtime's cold start can take over a minute on a loaded, swapping host.
 const PREFLIGHT_TIMEOUT = Duration.minutes(3);
@@ -100,150 +98,137 @@ export interface ServicePreflightTrial {
 // refusal costs one command on the host; a wrong acceptance, half an hour down and every session.
 const LARGE_DATABASE_BYTES = 32 * 1024 ** 3;
 
-export function runServicePreflight(input: {
-  readonly databasePath: string;
-  readonly launcherProtocol: number;
-  readonly trial?: ServicePreflightTrial | undefined;
-  readonly version?: string;
-  readonly rejectPendingMigrations?: boolean | undefined; // Fork add-on(host-releases)
-}): ServicePreflightResult {
-  const version = input.version ?? SERVICE_RUNTIME_VERSION; // Fork add-on(host-releases): fork build suffix.
-  const { launcherProtocol } = input;
-  if (!isSupportedLauncherProtocol(launcherProtocol)) {
-    const forkBlocked = forkLauncherProtocolBlocked(launcherProtocol, version); // Fork add-on(host-releases)
-    if (forkBlocked) return forkBlocked; // Fork add-on(host-releases)
-    return {
-      status: "blocked",
-      version,
-      // A stale `t3` earlier on PATH (an old npm/nvm global) makes `t3 service install`
-      // reinstall itself and report success, so name the exact install and the path check.
-      reason: [
-        `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
-        `On the server machine, install this exact CLI: \`curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=${version} sh\`.`,
-        `Check that \`t3 --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
-        "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
-      ].join(" "),
-      untilRestart: true,
-    };
-  }
-
-  const { trial } = input;
-  const running = trial?.runningLauncherVersion;
-  if (
-    trial !== undefined &&
-    running !== undefined &&
-    (running === null || !rollsBackSafely(running))
-  ) {
-    // A launcher probe that timed out can succeed on the next try.
-    const untilRestart = running !== null;
-    const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
-    // A committed remote update already repointed the service; only its old launcher still runs.
-    // The command comes first because web cuts long errors short.
-    if (trial.restartCommand && rollsBackSafely(trial.nextLauncherVersion ?? "")) {
+export const runServicePreflight = ForkPreflight.withForkServicePreflight(
+  // Fork add-on(host-releases)
+  (input, checkForkMigrations): ServicePreflightResult => {
+    const { version, launcherProtocol } = input;
+    if (!isSupportedLauncherProtocol(launcherProtocol)) {
       return {
         status: "blocked",
         version,
-        reason: `Run \`${trial.restartCommand}\` on the server, then update again. The service still runs an old launcher; nothing was changed. ${moreInfo}`,
+        // A stale `t3` earlier on PATH (an old npm/nvm global) makes `t3 service install`
+        // reinstall itself and report success, so name the exact install and the path check.
+        reason: [
+          `The installed service launcher speaks protocol ${launcherProtocol}, but t3@${version} requires protocol ${SERVICE_LAUNCHER_PROTOCOL}.`,
+          `On the server machine, install this exact CLI: \`curl -fsSL https://t3.codes/install.sh | T3CODE_VERSION=${version} sh\`.`,
+          `Check that \`t3 --version\` prints ${version} and that \`which -a t3\` lists no older t3 (such as an npm or nvm install) first, then run \`~/.local/bin/t3 service install\` (the installer's default path).`,
+          "Updating the desktop app does not update this CLI, and `t3 service update` only repairs the service with whichever CLI runs it.",
+        ].join(" "),
+        untilRestart: true,
+      };
+    }
+
+    const { trial } = input;
+    const running = trial?.runningLauncherVersion;
+    if (
+      trial !== undefined &&
+      running !== undefined &&
+      (running === null || !rollsBackSafely(running))
+    ) {
+      // A launcher probe that timed out can succeed on the next try.
+      const untilRestart = running !== null;
+      const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
+      // A committed remote update already repointed the service; only its old launcher still runs.
+      // The command comes first because web cuts long errors short.
+      if (trial.restartCommand && rollsBackSafely(trial.nextLauncherVersion ?? "")) {
+        return {
+          status: "blocked",
+          version,
+          reason: `Run \`${trial.restartCommand}\` on the server, then update again. The service still runs an old launcher; nothing was changed. ${moreInfo}`,
+          untilRestart,
+        };
+      }
+      return {
+        status: "blocked",
+        version,
+        reason: [
+          running === null
+            ? "Could not verify that the running service launcher can update safely."
+            : `The running t3@${running} service launcher cannot update safely.`,
+          "Update manually on the server; nothing was changed.",
+          moreInfo,
+        ].join(" "),
         untilRestart,
       };
     }
-    return {
-      status: "blocked",
-      version,
-      reason: [
-        running === null
-          ? "Could not verify that the running service launcher can update safely."
-          : `The running t3@${running} service launcher cannot update safely.`,
-        "Update manually on the server; nothing was changed.",
-        moreInfo,
-      ].join(" "),
-      untilRestart,
-    };
-  }
 
-  const recorded = recordedMigrations(input.databasePath);
-  if (recorded === null) {
-    return {
-      status: "blocked",
-      version,
-      reason: `Could not read this database to confirm t3@${version} supports it.`,
-      untilRestart: false,
-    };
-  }
-  if ("message" in recorded) {
-    return { status: "blocked", version, reason: recorded.message, untilRestart: false };
-  }
-  const { reason, latest = 0, preview = false } = checkMigrationHistory(recorded); // Fork add-on(host-releases)
-  if (reason) return { status: "blocked", version, reason, untilRestart: true };
-  const forkBlocked = checkForkServicePreflight({
-    // Fork add-on(host-releases)
-    databasePath: input.databasePath, // Fork add-on(host-releases)
-    version, // Fork add-on(host-releases)
-    upstreamLatest: latest, // Fork add-on(host-releases)
-    upstreamPreview: preview, // Fork add-on(host-releases)
-    rejectPendingMigrations: input.rejectPendingMigrations, // Fork add-on(host-releases)
-  }); // Fork add-on(host-releases)
-  if (forkBlocked) return forkBlocked; // Fork add-on(host-releases)
+    const recorded = recordedMigrations(input.databasePath);
+    if (recorded === null) {
+      return {
+        status: "blocked",
+        version,
+        reason: `Could not read this database to confirm t3@${version} supports it.`,
+        untilRestart: false,
+      };
+    }
+    if ("message" in recorded) {
+      return { status: "blocked", version, reason: recorded.message, untilRestart: false };
+    }
+    const migrationCheck = checkMigrationHistory(recorded);
+    const { latest = 0 } = migrationCheck;
+    const migrationBlocked = checkForkMigrations(migrationCheck); // Fork add-on(host-releases)
+    if (migrationBlocked) return migrationBlocked;
 
-  if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
+    if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
+      return { status: "ready", version, launcherProtocol };
+    }
+    const { launcherVersion, lastUpdate, liveBytes } = trial;
+    const runLocally = [
+      "Nothing was stopped or changed.",
+      `On the server machine, in a terminal outside T3 Code, stop the service, copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup), then run \`${trial.updateCommand}\`.`,
+      "It has no time limit, and the server is down until the upgrade ends.",
+      "It also starts a current launcher, which waits while the database upgrades, so later updates can run from the app.",
+    ];
+    if (
+      launcherProtocol === 3 &&
+      launcherVersion !== undefined &&
+      isExactServiceVersion(launcherVersion) &&
+      compareExactServiceVersions(launcherVersion, FIRST_LAUNCHER_WITH_LONG_TRIAL_DEADLINE) < 0
+    ) {
+      return {
+        status: "blocked",
+        version,
+        reason: [
+          `The background service still runs the service launcher from t3@${launcherVersion}, which rolls an update back if it is not ready within 2 minutes.`,
+          `t3@${version} has database migrations to run, and they can take longer than that.`,
+          ...runLocally,
+        ].join(" "),
+        untilRestart: true,
+      };
+    }
+    if (lastUpdate?.status === "rolled-back" && lastUpdate.reason === "prepared-timeout") {
+      return {
+        status: "blocked",
+        version,
+        reason: [
+          "The last update from the app was rolled back because the server was not ready in time.",
+          `The background service's launcher does not confirm that it waits for a long database upgrade, so t3@${version} could be rolled back the same way.`,
+          ...runLocally,
+        ].join(" "),
+        untilRestart: true,
+      };
+    }
+    if (
+      latest < LATEST_DEADLINE_BREAKING_MIGRATION_ID &&
+      liveBytes !== undefined &&
+      liveBytes > LARGE_DATABASE_BYTES &&
+      liveBytes > trial.cacheBytes
+    ) {
+      return {
+        status: "blocked",
+        version,
+        reason: [
+          `Upgrading this ${Math.round(liveBytes / 1024 ** 3)} GiB database to t3@${version} is likely to take more than 30 minutes.`,
+          "The background service's launcher does not confirm that it waits that long, so the update could be rolled back.",
+          ...runLocally,
+        ].join(" "),
+        untilRestart: false,
+      };
+    }
+
     return { status: "ready", version, launcherProtocol };
-  }
-  const { launcherVersion, lastUpdate, liveBytes } = trial;
-  const runLocally = [
-    "Nothing was stopped or changed.",
-    `On the server machine, in a terminal outside T3 Code, stop the service, copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup), then run \`${trial.updateCommand}\`.`,
-    "It has no time limit, and the server is down until the upgrade ends.",
-    "It also starts a current launcher, which waits while the database upgrades, so later updates can run from the app.",
-  ];
-  if (
-    launcherProtocol === 3 &&
-    launcherVersion !== undefined &&
-    isExactServiceVersion(launcherVersion) &&
-    compareExactServiceVersions(launcherVersion, FIRST_LAUNCHER_WITH_LONG_TRIAL_DEADLINE) < 0
-  ) {
-    return {
-      status: "blocked",
-      version,
-      reason: [
-        `The background service still runs the service launcher from t3@${launcherVersion}, which rolls an update back if it is not ready within 2 minutes.`,
-        `t3@${version} has database migrations to run, and they can take longer than that.`,
-        ...runLocally,
-      ].join(" "),
-      untilRestart: true,
-    };
-  }
-  if (lastUpdate?.status === "rolled-back" && lastUpdate.reason === "prepared-timeout") {
-    return {
-      status: "blocked",
-      version,
-      reason: [
-        "The last update from the app was rolled back because the server was not ready in time.",
-        `The background service's launcher does not confirm that it waits for a long database upgrade, so t3@${version} could be rolled back the same way.`,
-        ...runLocally,
-      ].join(" "),
-      untilRestart: true,
-    };
-  }
-  if (
-    latest < LATEST_DEADLINE_BREAKING_MIGRATION_ID &&
-    liveBytes !== undefined &&
-    liveBytes > LARGE_DATABASE_BYTES &&
-    liveBytes > trial.cacheBytes
-  ) {
-    return {
-      status: "blocked",
-      version,
-      reason: [
-        `Upgrading this ${Math.round(liveBytes / 1024 ** 3)} GiB database to t3@${version} is likely to take more than 30 minutes.`,
-        "The background service's launcher does not confirm that it waits that long, so the update could be rolled back.",
-        ...runLocally,
-      ].join(" "),
-      untilRestart: false,
-    };
-  }
-
-  return { status: "ready", version, launcherProtocol };
-}
+  },
+);
 
 /** The version of the launcher process whose server runs this command: undefined when the caller is
     not a server, as for a local `t3 update`, and null when it is one whose launcher cannot be told.

@@ -8,10 +8,7 @@ import {
   type SidebarListMarker,
   type SidebarSection,
 } from "./Sidebar.logic";
-/* Fork add-on(compact-cards) */ import {
-  THREAD_CARD_ROW_HEIGHT as CARD, // Fork add-on(compact-cards)
-  THREAD_SLIM_ROW_HEIGHT as SLIM, // Fork add-on(compact-cards)
-} from "../sidebar-compact/threadCardLayout"; // Fork add-on(compact-cards)
+import { resolveForkDragRowHeights } from "./forkSidebarDragHooks"; // Fork add-on(compact-cards)
 
 const stationary = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
 const hidden = { ...stationary, scaleY: 0 };
@@ -229,8 +226,8 @@ export function createSidebarSortingStrategy(input: {
       snoozed: [],
       settled: [],
     };
-    let cardHeight = input.cardHeight;
-    let slimHeight = input.slimHeight;
+    let measuredCardHeight = input.cardHeight;
+    let measuredSlimHeight = input.slimHeight;
     let headerScale: number | undefined;
     for (const [index, item] of items.entries()) {
       if (item.kind === "marker") {
@@ -244,8 +241,8 @@ export function createSidebarSortingStrategy(input: {
       // Rows under a group heading have their own height.
       if (item.kind === "thread" && item.group === undefined) {
         if (item.section === "pinned" || item.section === "active" || item.section === "working")
-          cardHeight ??= rects[index]?.height;
-        else slimHeight ??= rects[index]?.height;
+          measuredCardHeight ??= rects[index]?.height;
+        else measuredSlimHeight ??= rects[index]?.height;
       }
       // A heading whose last listed member is leaving has no row after the drop.
       const emptied =
@@ -263,10 +260,11 @@ export function createSidebarSortingStrategy(input: {
         );
       if (!block.includes(item) && !emptied) groups[item.section].push(item);
     }
-    const scale =
-      slimHeight !== undefined ? slimHeight / SLIM : (headerScale ?? (cardHeight ?? CARD) / CARD); // Fork add-on(compact-cards)
-    cardHeight ??= CARD * scale; // Fork add-on(compact-cards)
-    slimHeight ??= SLIM * scale; // Fork add-on(compact-cards)
+    const { cardHeight, slimHeight } = resolveForkDragRowHeights({
+      cardHeight: measuredCardHeight,
+      slimHeight: measuredSlimHeight,
+      headerScale,
+    }); // Fork add-on(compact-cards)
     const group = groups[target.section];
     const order = target.section === "settled" ? input.settledOrder : target.rows;
     const ranks = new Map(order.map((key, index) => [key, index]));

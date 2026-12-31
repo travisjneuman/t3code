@@ -1,7 +1,6 @@
 import {
   machineUnavailableReason,
   managedMachineUpdateDenial,
-  serverUpdateSkipReason,
   UPDATE_ON_THAT_MACHINE,
   type UpdatableMachine,
 } from "@t3tools/client-runtime/update-servers";
@@ -19,7 +18,6 @@ import { getLocale, type M, mSource, msg, plural, part } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
-  resolveRuntimeVersionMismatch, // Fork add-on(host-releases): fork builds.
   resolveServerSelfUpdateCapability,
   resolveVersionMismatch,
   supportsDesktopAppUpdate,
@@ -29,7 +27,13 @@ import {
   type ProviderUpdateRunOutcome,
 } from "@t3tools/client-runtime/provider-update-all";
 import type { ServerUpdateOutcome, ServerUpdateTarget } from "../ServerUpdateAction";
-import { hostReleaseSourceOf, nonForkBulkSkipReason } from "~/host-release/hostReleaseSource"; // Fork add-on(host-releases): release source.
+import {
+  applyForkFollowingRows,
+  forkPrecheckServerUpdateTarget,
+  forkUpdateRunProgressPill,
+  type ForkFollowingMachines,
+  type ForkUpdateRowApp,
+} from "./forkUpdateEverythingLogicHooks"; // Fork add-on(core)
 
 export interface UpdateEverythingMachine extends UpdatableMachine {
   readonly serverConfig: {
@@ -106,27 +110,12 @@ export function collectServerUpdateTargets(
   const skipped: SkippedMachine[] = [];
   let hasRefusal = false;
   for (const machine of machines) {
-    const config = machine.serverConfig;
     if (machine.hostedByThisApp) continue;
-    if (
-      config !== null &&
-      resolveRuntimeVersionMismatch(config.environment, targetVersion) === null // Fork add-on(host-releases): fork builds.
-    ) {
-      continue;
-    }
     const skip = (reason: string) =>
       skipped.push({ environmentId: machine.environmentId, label: machine.label, reason });
-    const reason = serverUpdateSkipReason(machine, targetVersion, resolve);
-    const selfUpdate = resolveServerSelfUpdateCapability(config);
-    if (config === null || selfUpdate === null || reason !== null) {
-      skip(reason ?? resolve(msg("not connected")));
-      continue;
-    }
-    const sourceSkip = nonForkBulkSkipReason(hostReleaseSourceOf(config.environment)); // Fork add-on(host-releases): release source.
-    if (sourceSkip !== undefined /* Fork add-on(host-releases) */) {
-      skip(sourceSkip); // Fork add-on(host-releases)
-      continue; // Fork add-on(host-releases)
-    } // Fork add-on(host-releases)
+    const checked = forkPrecheckServerUpdateTarget(machine, targetVersion, resolve, skip); // Fork add-on(host-releases)
+    if (checked === null) continue;
+    const { config, selfUpdate } = checked;
     const serverChannel = cliReleaseChannelOf(config.environment.serverVersion);
     // A desktop app installs its own track's newest release. Nightly builds run ahead of Stable, so a
     // Nightly host behind a Stable target has something newer; a Stable host may not.
@@ -677,15 +666,9 @@ export function describeUpdateCapsule(
     };
   }
   const done = machines.filter(({ status }) => status === "done").length;
-  // Fork add-on(maintenance-queue): "This app" is a row in the run too, so it counts toward the total.
-  const total = machines.length + (local === null ? 0 : 1); // Fork add-on(maintenance-queue)
+  const progressPill = forkUpdateRunProgressPill(done, machines.length, local, resolve); // Fork add-on(maintenance-queue)
   if (machines.some(({ status }) => isActive(status))) {
-    // Fork add-on(maintenance-queue): count This app.
-    return {
-      tone: "default",
-      label: resolve(msg`${{ done }} of ${{ total }} updated`), // Fork add-on(maintenance-queue)
-      action: null,
-    };
+    return progressPill;
   }
   if (local?.status === "downloading") {
     return {
@@ -722,12 +705,7 @@ export function describeUpdateCapsule(
           : "dismiss",
     };
   }
-  // Fork add-on(maintenance-queue): count This app.
-  return {
-    tone: "default",
-    label: resolve(msg`${{ done }} of ${{ total }} updated`), // Fork add-on(maintenance-queue)
-    action: null,
-  };
+  return progressPill;
 }
 
 /** `msg()` strings: resolve them with `m` or `useMessages()` where they show. */
@@ -839,14 +817,13 @@ export interface UpdateEverythingPlan {
     readonly candidates: ReadonlyArray<{ readonly driver: ProviderDriverKind }>;
   }>;
   readonly skipped: ReadonlyArray<SkippedMachine>;
-  /** Fork add-on(host-releases): hosts that update once this app's Update has staged their build. */
-  readonly following?: ReadonlyArray<Pick<SkippedMachine, "environmentId" | "label">>;
+  readonly following?: ForkFollowingMachines; // Fork add-on(host-releases)
 }
 
 export interface UpdateEverythingRow {
   readonly environmentId: EnvironmentId | null;
   readonly label: string;
-  readonly app: "this-app" | "server" | "desktop-app" | "after-this-app" | null; // Fork add-on(host-releases): after-this-app
+  readonly app: "this-app" | "server" | "desktop-app" | ForkUpdateRowApp | null; // Fork add-on(host-releases)
   readonly skipped: string | null;
   readonly providers: ReadonlyArray<string>;
 }
@@ -1074,9 +1051,7 @@ export function describeUpdateEverything(
       app: server.selfUpdate === "desktop-managed" ? "desktop-app" : "server",
     });
   }
-  for (const machine of plan.following ?? []) {
-    update(machine.environmentId, machine.label, { app: "after-this-app" }); // Fork add-on(host-releases)
-  }
+  applyForkFollowingRows(plan.following, update); // Fork add-on(host-releases)
   const drivers = new Set<ProviderDriverKind>();
   for (const machine of plan.providerMachines) {
     const providers = machine.candidates.map(({ driver }) => {

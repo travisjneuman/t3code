@@ -923,15 +923,17 @@ export const layer: Layer.Layer<
             Effect.ignore,
           );
 
+          const previousExists = yield* forkHooks.resolveCapturePrevious({
+            cwd: input.scope.cwd,
+            scopeId: input.scope.id,
+            ordinalWithinScope: input.ordinalWithinScope,
+            checkpointId,
+            previousCheckpointRef,
+            captured,
+            noteRefusedStart,
+          }); // Fork add-on(serve-efficiency)
+
           if (captured.status !== "ready") {
-            yield* forkHooks.noteMissingStartIfRefused({
-              cwd: input.scope.cwd,
-              scopeId: input.scope.id,
-              ordinalWithinScope: input.ordinalWithinScope,
-              checkpointId,
-              previousCheckpointRef,
-              noteRefusedStart,
-            }); // Fork add-on(serve-efficiency)
             return {
               checkpoint: makeCheckpoint({
                 id: checkpointId,
@@ -951,15 +953,6 @@ export const layer: Layer.Layer<
           }
 
           const { range } = captured;
-          const previousExists = yield* forkHooks.checkPreviousCheckpointExists({
-            cwd: input.scope.cwd,
-            scopeId: input.scope.id,
-            ordinalWithinScope: input.ordinalWithinScope,
-            checkpointId,
-            previousCheckpointRef,
-            range,
-            noteRefusedStart,
-          }); // Fork add-on(serve-efficiency)
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,
@@ -1431,42 +1424,18 @@ export const layer: Layer.Layer<
           ) {
             return unchanged;
           }
-          const { baselineExists, isRefusedStart } =
-            yield* forkHooks.checkRepositoryBaselineAndRefused({
-              cwd,
-              scopeId: id,
-              ordinalWithinScope: input.ordinalWithinScope,
-              baselineRef,
-              shouldBatch:
-                cleanHead !== null &&
-                !wasOversized &&
-                !(input.baselineRecorded && cleanAtStart === null) &&
-                !(known !== undefined && cleanAtStart !== null),
-            }); // Fork add-on(serve-efficiency)
-          // The turn before this one was recorded without its snapshot, or this one started without
-          // one. Such a turn is always recorded: a rewind reads no record as no change, and would
-          // restore a later turn's files. The record outlives a restart and a retry; the set doesn't.
-          let unknownStart =
-            wasOversized || (input.baselineRecorded && !baselineExists && cleanAtStart === null);
-          if (!baselineExists) {
-            // The turn started on a clean folder; its snapshot was left until one was needed.
-            if (known !== undefined && cleanAtStart !== null) {
-              yield* checkpointStore
-                .captureHeadCheckpoint({
-                  cwd,
-                  checkpointRef: baselineRef,
-                  head: cleanAtStart,
-                  seenAt: known.seenAt,
-                })
-                .pipe(Effect.ignore);
-            } else if (cleanHead !== null && !unknownStart) {
-              // How the turn started is unknown and nothing is uncommitted: nothing to show,
-              // unless its start was refused before a restart or an earlier try at this capture.
-              unknownStart = yield* isRefusedStart; // Fork add-on(serve-efficiency)
-              if (!unknownStart) return unchanged;
-            }
-          }
-          return { changed: true as const, cleanHead, unknownStart };
+          return yield* forkHooks.resolveRepositoryStart({
+            cwd,
+            scopeId: id,
+            ordinalWithinScope: input.ordinalWithinScope,
+            baselineRef,
+            baselineRecorded: input.baselineRecorded,
+            wasOversized,
+            cleanHead,
+            cleanAtStart,
+            known,
+            unchanged,
+          }); // Fork add-on(serve-efficiency)
         }),
       );
       const settled = { ordinal: input.ordinalWithinScope, cleanHead: start.cleanHead };

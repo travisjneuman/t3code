@@ -100,14 +100,7 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { rememberForkAgentThread } from "@t3tools/provider-core/server/forkAgentInstructions"; // Fork add-on(agent-instructions)
-import {
-  isNvidiaModelSlug,
-  recordNvidiaModelFailure,
-  recordNvidiaModelSuccess,
-} from "../agent-instructions/NvidiaNimHealth.ts"; // Fork add-on(agent-instructions)
-import { archivesDeliveredChildren } from "./forkDelegatedChildArchive.ts"; // Fork add-on(codex-child-archive)
-import { makeToolLoopGuardWatch } from "../tool-loop-guard/ToolLoopGuard.ts"; // Fork add-on(tool-loop-guard)
+import * as ForkSessionHooks from "./forkProviderSessionManagerHooks.ts"; // Fork add-on(agent-instructions,codex-child-archive,tool-loop-guard)
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -2857,7 +2850,7 @@ export const layerWithOptions = (
       // terminal one is archived once its delivery is settled or disposed.
       const delegatedChildArchive = Effect.fn("ProviderSessionManager.delegatedChildArchive")(
         function* (threadId: ThreadId) {
-          if (!archivesDeliveredChildren) return undefined; // Fork add-on(codex-child-archive)
+          if (!ForkSessionHooks.archivesDeliveredChildren) return undefined; // Fork add-on(codex-child-archive)
           const { thread, runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
             runStatuses: [],
             includeLatestRun: true,
@@ -3291,27 +3284,19 @@ export const layerWithOptions = (
                 run,
                 (_, exit) =>
                   Exit.isFailure(exit)
-                    ? Effect.sync(() => {
-                        if (
-                          runtime.providerSession.model !== null &&
-                          isNvidiaModelSlug(runtime.providerSession.model)
-                        )
-                          recordNvidiaModelFailure(
-                            runtime.providerSession.model,
-                            makeProviderFailure({ cause: exit.cause }).message,
-                          ); // Fork add-on(agent-instructions)
-                      }).pipe(
-                        Effect.andThen(
-                          observeActivity(
-                            providerSessionId,
-                            markIdle(
-                              providerSessionId,
-                              input.providerThread.id,
-                              input.runOrdinal,
-                              runtime,
-                            ),
-                          ),
+                    ? observeActivity(
+                        providerSessionId,
+                        markIdle(
+                          providerSessionId,
+                          input.providerThread.id,
+                          input.runOrdinal,
+                          runtime,
                         ),
+                      ).pipe(
+                        ForkSessionHooks.tapTurnStartFailure(
+                          runtime.providerSession.model,
+                          exit.cause,
+                        ), // Fork add-on(agent-instructions)
                         // A failed start can leave its native thread gone (Claude rejecting a
                         // resume), so the next start must ask the adapter to resume it again.
                         Effect.andThen(
@@ -3875,7 +3860,7 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
-      const startEventPump = Effect.fn("ProviderSessionManager.startEventPump")((
+      const startEventPump = (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
         initialPersisted: OrchestrationV2ProviderSession,
@@ -3883,21 +3868,6 @@ export const layerWithOptions = (
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
-        const toolLoopGuard = makeToolLoopGuardWatch({
-          providerSessionId: entry.runtime.providerSessionId,
-          driver: entry.runtime.driver,
-          interruptTurn: entry.exposedRuntime.interruptTurn,
-          projectionStore,
-          serverSettings,
-          isSessionCurrent: () =>
-            Ref.get(sessions).pipe(
-              Effect.map(
-                (current) =>
-                  current.get(sessionKey(entry.runtime.providerSessionId))?.runtime ===
-                  entry.runtime,
-              ),
-            ),
-        }); // Fork add-on(tool-loop-guard)
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
         return entry.runtime.events.pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
@@ -4038,24 +4008,15 @@ export const layerWithOptions = (
                     yield* publishToSubscribers(entry.eventSubscribers, event);
                   }
                   yield* releaseLiveOutput;
-                  yield* toolLoopGuard.observe(event); // Fork add-on(tool-loop-guard)
                   if (nativeEvent.type === "turn_item.updated") {
                     entry.runtime.onTurnItemDelivered?.(nativeEvent.turnItem);
                   }
-                  if (
-                    event.type === "turn.terminal" &&
-                    entry.runtime.providerSession.model !== null &&
-                    isNvidiaModelSlug(entry.runtime.providerSession.model)
-                  ) {
-                    // Fork add-on(agent-instructions)
-                    if (event.status === "failed")
-                      recordNvidiaModelFailure(
-                        entry.runtime.providerSession.model,
-                        `${event.failure.message}${event.failure.code ? ` (${event.failure.code})` : ""}`,
-                      ); // Fork add-on(agent-instructions)
-                    else if (event.status === "completed")
-                      recordNvidiaModelSuccess(entry.runtime.providerSession.model); // Fork add-on(agent-instructions)
-                  } // Fork add-on(agent-instructions)
+                  yield* ForkSessionHooks.observePumpEvent(entry, event, {
+                    projectionStore,
+                    serverSettings,
+                    sessions,
+                    sessionKey,
+                  }); // Fork add-on(agent-instructions,tool-loop-guard)
                 }),
               ),
               // A waiting update can release the session immediately when activity reschedules it.
@@ -4113,23 +4074,20 @@ export const layerWithOptions = (
                 providerSessionId: entry.runtime.providerSessionId,
                 cause,
               });
-              const runtimeFailureDetail = makeProviderFailure({ cause }).message;
-              if (
-                entry.runtime.providerSession.model !== null &&
-                isNvidiaModelSlug(entry.runtime.providerSession.model)
-              )
-                recordNvidiaModelFailure(entry.runtime.providerSession.model, runtimeFailureDetail); // Fork add-on(agent-instructions)
               yield* releaseEntry({
                 providerSessionId: entry.runtime.providerSessionId,
                 reason: "runtime_error",
-                detail: runtimeFailureDetail,
+                detail: ForkSessionHooks.recordRuntimeFailure(
+                  entry.runtime.providerSession.model,
+                  makeProviderFailure({ cause }).message,
+                ), // Fork add-on(agent-instructions)
                 eventStreamCause: cause,
               }).pipe(logReleaseFailure(entry.runtime.providerSessionId));
             }),
           ),
           Effect.forkIn(layerScope),
         );
-      });
+      };
 
       // A reconfigured instance stops its processes; a cached session on it would fail every turn.
       const releaseWhenRetired = Effect.fn("ProviderSessionManager.releaseWhenRetired")(function* (
@@ -4368,15 +4326,6 @@ export const layerWithOptions = (
               const sessionClosed = yield* Deferred.make<void>();
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
-              const forkProjectId /* Fork add-on(agent-instructions) */ = yield* (
-                projectionStore
-                  .getThread(input.threadId) // Fork add-on(agent-instructions)
-                  /* Fork add-on(agent-instructions) */ .pipe(
-                    Effect.tap((thread) => Effect.sync(() => rememberForkAgentThread(thread))), // Fork add-on(agent-instructions)
-                    Effect.map((thread) => thread.projectId), // Fork add-on(agent-instructions)
-                    Effect.orElseSucceed(() => undefined), // Fork add-on(agent-instructions)
-                  )
-              ); // Fork add-on(agent-instructions)
               const viewedIdlePolicy = adapter.viewedIdlePolicy?.();
               const requestIdleRelease =
                 adapter.requiresInstallationWhileRunning || adapter.superseded !== undefined
@@ -4397,7 +4346,10 @@ export const layerWithOptions = (
                   input.modelSelection.instanceId,
                   adapter.openSession({
                     threadId: input.threadId,
-                    ...(forkProjectId === undefined ? {} : { projectId: forkProjectId }), // Fork add-on(agent-instructions)
+                    ...(yield* ForkSessionHooks.openSessionOptions(
+                      projectionStore,
+                      input.threadId,
+                    )), // Fork add-on(agent-instructions)
                     providerSessionId: input.providerSessionId,
                     modelSelection: input.modelSelection,
                     runtimePolicy: input.runtimePolicy,

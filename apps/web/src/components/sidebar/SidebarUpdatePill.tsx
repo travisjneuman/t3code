@@ -34,11 +34,7 @@ import {
   shouldShowArm64IntelBuildWarning,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import {
-  queueDesktopInstallWhileBusy,
-  useForkHostUpdateRun,
-  useForkHostUpdateState,
-} from "./forkSidebarUpdatePillHooks"; // Fork add-on(core)
+import { queueDesktopInstallWhileBusy, useForkHostUpdate } from "./forkSidebarUpdatePillHooks"; // Fork add-on(core)
 import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -345,14 +341,6 @@ function SidebarUpdateControl() {
   const showsRefusalOnly =
     everything.hasRefusedServer && !everything.hasUpdates && action === "none";
   const runsEverything = (everything.hasUpdates || showsRefusalOnly) && !isDownloading;
-  const forkHostUpdate = useForkHostUpdateState({
-    // Fork add-on(host-releases)
-    messages,
-    runsEverything,
-    isSourceUpdate: state?.sourceUpdate === true,
-    setProviderCheck,
-    checkProviderUpdates,
-  });
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -377,7 +365,7 @@ function SidebarUpdateControl() {
     !showUpdateDetails && !showCheckIcon
       ? getDesktopUpdateIdleTooltip(state, updatesDenial, messages)
       : null;
-  const tooltip = runsEverything
+  const baseTooltip = runsEverything
     ? showsRefusalOnly
       ? gt`Update available`
       : everything.summary
@@ -387,7 +375,7 @@ function SidebarUpdateControl() {
         : gt`Update available`
       : showCheckIcon
         ? gt`Checking for updates…`
-        : (forkHostUpdate.hostCheckNotice ?? idleTooltip?.title ?? gt`Check for updates`); // Fork add-on(host-releases): release check states.
+        : (idleTooltip?.title ?? gt`Check for updates`);
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -412,7 +400,6 @@ function SidebarUpdateControl() {
   const handleAction = async () => {
     const bridge = window.desktopBridge;
     if (isInteractionDisabled) return;
-    if (forkHostUpdate.handleBeforeAction()) return; // Fork add-on(host-releases)
     if (confirmsEverything) {
       // A screen reader's press can move focus to the dialog without Base UI closing the popover.
       setReleaseNotesOpen(false);
@@ -513,7 +500,19 @@ function SidebarUpdateControl() {
     setIsActionPending(false);
   };
 
-  useForkHostUpdateRun(forkHostUpdate.runRequest, runsEverything, runEverything); // Fork add-on(host-releases)
+  const { tooltip, onAction: handleUpdateAction } = useForkHostUpdate({
+    // Fork add-on(host-releases)
+    messages,
+    runsEverything,
+    isSourceUpdate: state?.sourceUpdate === true,
+    isInteractionDisabled,
+    isIdleTooltip: !runsEverything && !showUpdateDetails && !showCheckIcon,
+    baseTooltip,
+    setProviderCheck,
+    checkProviderUpdates,
+    runEverything,
+    baseAction: handleAction,
+  });
 
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(
@@ -632,7 +631,7 @@ function SidebarUpdateControl() {
                 ),
             disabled && !showUpdateIconState && "opacity-60",
           )}
-          onClick={handleAction}
+          onClick={handleUpdateAction}
           onBlur={() => {
             suppressReleaseNotesFocusOpen.current = false;
             setReleaseNotesTriggerFocusVisible(false);

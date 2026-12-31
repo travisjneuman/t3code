@@ -115,8 +115,6 @@ import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresen
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import {
-  applyAcpAgentTerminalUpdate,
-  decodeAcpAgentTerminalChunk,
   MAX_AGENT_TERMINAL_OUTPUT_CHARS,
   acpContentBlockDisplayText,
   acpContentBlockFullText,
@@ -168,11 +166,7 @@ import {
   flattenSelectChoices,
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
-import { makeAcpSessionInsights } from "./acpSessionInsights.ts"; // Fork add-on(session-details)
-import {
-  makeAcpAdapterEfficiencyHooks,
-  type AcpAdapterEfficiencyHooks,
-} from "./acpAdapterEfficiencyHooks.ts"; // Fork add-on(serve-efficiency)
+import { makeAcpForkHooks } from "./forkAdapterHooks.ts"; // Fork add-on(serve-efficiency,session-details)
 import {
   mayContainT3PromptInstructions,
   stripT3PromptInstructions,
@@ -3241,7 +3235,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const contextUsageBySessionId = yield* Ref.make(
           new Map<string, ThreadTokenUsageSnapshot>(),
         );
-        const acpInsights = makeAcpSessionInsights(readSessionMcpContext, contextUsageBySessionId); // Fork add-on(session-details)
         const nativeMetadataBySessionId = yield* Ref.make(
           new Map<string, OrchestrationV2ProviderThreadNativeMetadata>(),
         );
@@ -7169,7 +7162,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             return;
           }
           context.heldOutput.delete(toolCall.toolCallId);
-          agentTerminalEfficiency.clearPendingTool(context, toolCall.toolCallId); // Fork add-on(serve-efficiency)
+          acpForkHooks.clearPendingTool(context, toolCall.toolCallId); // Fork add-on(serve-efficiency)
           const status =
             stoppedStatus ??
             (flavor.isCancelledToolCall === undefined
@@ -8116,9 +8109,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           notification: EffectAcpSchema.SessionNotification,
         ) => Effect.Effect<boolean> = () => Effect.succeed(false);
 
-        // Later readers need only the command and exit status of an ended terminal.
-        const agentTerminalEfficiency: AcpAdapterEfficiencyHooks<ActiveAcpTurn> =
-          makeAcpAdapterEfficiencyHooks({
+        const { acpForkHooks, releaseAgentTerminalOutput, projectAgentTerminalUpdate } =
+          makeAcpForkHooks<ActiveAcpTurn>({
+            // Fork add-on(serve-efficiency,session-details)
             agentTerminalsById,
             toolCallIdsByAgentTerminalId,
             sessionScope,
@@ -8128,80 +8121,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             rearmDeferredFinalize,
             shouldTerminalizeTool: (existing) =>
               acpCompletedTurnShouldTerminalizeTool(existing, { extractSubagentUpdate }),
-          }); // Fork add-on(serve-efficiency)
-        const releaseAgentTerminalOutput = agentTerminalEfficiency.releaseOutput; // Fork add-on(serve-efficiency)
-
-        const projectAgentTerminalUpdate = Effect.fnUntraced(function* (
-          notification: EffectAcpSchema.SessionNotification,
-          context: ActiveAcpTurn | null,
-        ) {
-          const update = notification.update;
-          if (
-            update.sessionUpdate !== "terminal_update" &&
-            update.sessionUpdate !== "terminal_output_chunk"
-          ) {
-            return false;
-          }
-          const terminalKey = sessionScopedId(notification.sessionId, update.terminalId);
-          const before = agentTerminalsById.get(terminalKey);
-          const next = applyAcpAgentTerminalUpdate(before, update);
-          if (agentTerminalEfficiency.dropIfReleasedAfterExit(terminalKey, before, next))
-            return true; // Fork add-on(serve-efficiency)
-          agentTerminalsById.set(terminalKey, next);
-          if (next.exitStatus !== undefined && agentBackgroundWork !== null) {
-            yield* refreshSettledBackgroundRoster(notification.sessionId);
-          }
-          if (context === null || notification.sessionId !== context.nativeThreadId) {
-            if (next.exitStatus !== undefined) releaseAgentTerminalOutput(terminalKey);
-            return true;
-          }
-          const embeddedToolCallIds = toolCallIdsByAgentTerminalId.get(terminalKey);
-          const linked = embeddedToolCallIds !== undefined && embeddedToolCallIds.size > 0;
-          const projectedToolCallIds = linked
-            ? [...embeddedToolCallIds]
-            : [`acp-agent-terminal:${update.terminalId}`];
-          const chunk =
-            update.sessionUpdate === "terminal_output_chunk" && next.exitStatus === undefined
-              ? decodeAcpAgentTerminalChunk(before, update)
-              : undefined;
-          const batch = yield* agentTerminalEfficiency.beginUpdate(
-            context,
-            terminalKey,
-            update.terminalId,
-            update.sessionUpdate,
-            next.exitStatus !== undefined,
-          ); // Fork add-on(serve-efficiency)
-          for (const toolCallId of projectedToolCallIds) {
-            const existing = context.tools.get(toolCallId);
-            // It ended in an earlier turn, which has its row; its output is no longer held.
-            if (existing === undefined && before?.exitStatus !== undefined) continue;
-            if (
-              !context.finalized &&
-              chunk !== undefined &&
-              existing !== undefined &&
-              (yield* streamCommandOutput(context, setToolOutputText(existing, next.output), chunk))
-            ) {
-              continue;
-            }
-            // A tool can end while the terminal it started keeps printing.
-            if (
-              !context.finalized &&
-              chunk !== undefined &&
-              existing !== undefined &&
-              holdsOutput(context, toolCallId, chunk.length, next.output.length)
-            ) {
-              context.tools.set(
-                toolCallId,
-                setToolOutputText(existing, next.output.slice(-MAX_AGENT_TERMINAL_OUTPUT_CHARS)),
-              );
-              yield* rearmDeferredFinalize(context);
-              continue;
-            }
-            yield* batch.emitOrCoalesce(next, toolCallId, linked); // Fork add-on(serve-efficiency)
-          }
-          batch.finish(); // Fork add-on(serve-efficiency)
-          return true;
-        });
+            readSessionMcpContext,
+            contextUsageBySessionId,
+            sessionScopedId,
+            onSettledTerminalExit: (sessionId) =>
+              agentBackgroundWork !== null
+                ? refreshSettledBackgroundRoster(sessionId)
+                : Effect.void,
+            streamCommandOutput,
+            holdsOutput,
+          });
 
         const idleErrorFailure = (error: EffectAcpSchema.PromptResponse["error"]) =>
           flavor.promptFailure?.(
@@ -9676,7 +9605,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       rawNotification,
                       clientTerminals.readOutputSnapshot,
                     );
-              acpInsights.remember(notification); // Fork add-on(session-details)
+              acpForkHooks.rememberNotification(notification); // Fork add-on(session-details)
               if (notification.update.sessionUpdate === "available_commands_update") {
                 const sessionId = rawNotification.sessionId;
                 const advertisedCommands = notification.update.availableCommands;
@@ -11422,7 +11351,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             });
           }
           for (const subagent of context.subagents.values()) yield* flushSubagentTools(subagent);
-          yield* agentTerminalEfficiency.flushAll(context); // Fork add-on(serve-efficiency)
+          yield* acpForkHooks.flushAllTerminals(context); // Fork add-on(serve-efficiency)
           // A failed turn's commands, and ones that outlive the turn, get no later update here.
           const streaming = [...context.liveCommandRows].flatMap(([toolCallId, row]) =>
             row === "streaming" ? [toolCallId] : [],
@@ -14153,7 +14082,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ),
           ),
           startTurn,
-          sessionInsights: acpInsights.insights, // Fork add-on(session-details)
+          sessionInsights: acpForkHooks.sessionInsights, // Fork add-on(session-details)
           ...(compactsContext
             ? {
                 compactThread: Effect.fn("AcpAdapter.compactThread")(function* (

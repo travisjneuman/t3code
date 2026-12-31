@@ -1,4 +1,5 @@
 import type { ServerSelfUpdateOutcome } from "@t3tools/contracts/server";
+import { makeIsServiceUpdateTarget } from "./serviceProtocolHooks.ts"; // Fork add-on(host-releases)
 
 // Protocol 4 launchers coordinate selection writes and reconcile the unit. A remote update
 // replaces only the child, so an installed protocol-3 launcher stays until a local update or
@@ -279,11 +280,7 @@ export function compareExactServiceVersions(left: string, right: string): number
   return 0;
 }
 
-// Fork add-on(host-releases): another fork build of the same nightly (`<version>+<build>`) is an update too.
-export const isServiceUpdateTarget = (target: string, from: string): boolean => { // Fork add-on(host-releases)
-  const order = compareExactServiceVersions(target, from); // Fork add-on(host-releases)
-  return order > 0 || (order === 0 && target !== from); // Fork add-on(host-releases)
-}; // Fork add-on(host-releases)
+export const isServiceUpdateTarget = makeIsServiceUpdateTarget(compareExactServiceVersions); // Fork add-on(host-releases)
 
 function decodeServiceState(value: unknown): ServiceState | undefined {
   if (!isRecord(value)) return undefined;

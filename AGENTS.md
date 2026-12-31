@@ -96,6 +96,7 @@ Consult the [internal docs](docs/README.md#internals) for unfamiliar constraints
 - T3 updates may create the installer's temporary database recovery copy during a version switch; remove it after success or rollback. <!-- Fork add-on(owner-policy) -->
 - For requested browser review, use the browser built into the agent's app, managed `agent-browser`, or computer use. Never install or invoke Playwright, Puppeteer, Selenium, or WebDriver. <!-- Fork add-on(owner-policy) -->
 - Follow the repository owner's commit and publication rules: commit all pending work in owned repos (`git add -A`), exclude secrets/build artifacts, push via `repo-sync push-safe`, and never push to or open PRs against upstream. <!-- Fork add-on(owner-policy) -->
+- Follow [`docs/internals/fork-agent-standards.md`](docs/internals/fork-agent-standards.md) for fork plug-in architecture, manifest discipline, public portability, provider and i18n parity, SQLite/performance standards, and upstream safety across every coding agent and harness (`CLAUDE.md` imports `@AGENTS.md`). <!-- Fork add-on(owner-policy) -->
 
 ## Verifying
 

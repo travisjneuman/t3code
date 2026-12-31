@@ -1,10 +1,10 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Watches active sessions, runs queued updates once idle, and updates the desktop
  * app's update gate on an interval and window wake/focus/online events. Fork add-on.
  */
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
@@ -54,14 +54,18 @@ function notifyLongDesktopHold(now: number): void {
     return;
   }
   notifiedDesktopHoldAt = queuedAt;
-  toastManager.add(
-    stackedThreadToast({
-      type: "warning",
-      title: "App update has waited 4 hours",
-      description: `${waitingLine(thisMachineBusySessionCount(), "this computer")}. Use Update now in the sidebar to install it anyway.`,
-      timeout: 0,
-    }),
-  );
+  const busyCount = thisMachineBusySessionCount();
+  void getMessages().then((m) => {
+    const waiting = waitingLine(busyCount, m(msg("this computer")), m);
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg("App update has waited 4 hours")),
+        description: m(msg`${{ waiting }}. Use Update now in the sidebar to install it anyway.`),
+        timeout: 0,
+      }),
+    );
+  });
 }
 
 function useMaintenanceQueueChecks(): void {

@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Nested subagent rows under each top-level sidebar thread row; running-only by
  * default, with a parent toggle that loads omitted idle subagents. Fork add-on.
@@ -29,7 +28,7 @@ import {
 } from "lucide-react";
 import { memo, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import { getMessages, msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../components/ThreadHoverCard";
@@ -42,6 +41,7 @@ import { useNowMinute } from "../hooks/useNowMinute";
 import { useClientSettings } from "../hooks/useSettings";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { useStableCallback } from "../hooks/useStableCallback";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { readLocalApi } from "../localApi";
 import type { ProviderInstanceEntry } from "../providerInstances";
@@ -145,6 +145,7 @@ export function useSidebarSubagents(input: {
   readonly count: (parentKey: string) => number;
   readonly render: (parentKey: string) => ReactNode[];
 } {
+  const gt = useGT();
   const { threads } = input;
   const groups = groupSubagents(threads);
   const [expandedKeys] = useLocalStorage(EXPANDED_STORAGE_KEY, NO_KEYS, ExpandedKeysSchema);
@@ -157,16 +158,20 @@ export function useSidebarSubagents(input: {
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const { copyToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
-    onCopy: () => toastManager.add({ type: "success", title: "Thread ID copied" }),
+    onCopy: () => toastManager.add({ type: "success", title: gt`Thread ID copied` }),
   });
 
-  const fail = (title: string, result: AtomCommandResult<unknown, unknown>) => {
+  const fail = (
+    title: string,
+    result: AtomCommandResult<unknown, unknown>,
+    fallbackDescription: string,
+  ) => {
     if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
     const error = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
       title,
-      description: error instanceof Error ? error.message : "An error occurred.",
+      description: error instanceof Error ? error.message : fallbackDescription,
     });
   };
 
@@ -179,17 +184,18 @@ export function useSidebarSubagents(input: {
       void (async () => {
         const api = readLocalApi();
         if (!api) return;
+        const m = await getMessages();
         const threadRef = scopeThreadRef(thread.environmentId, thread.id);
         const items: ContextMenuItem<MenuAction>[] = [
-          { id: "open", label: "Open" },
-          { id: "copy-thread-id", label: "Copy thread ID" },
+          { id: "open", label: m(msg("Open")) },
+          { id: "copy-thread-id", label: m(msg("Copy thread ID")) },
           {
             id: "archive",
-            label: "Archive",
+            label: m(msg("Archive")),
             separatorBefore: true,
             disabled: !threadRuntimeCanArchive(thread.runtime),
           },
-          { id: "delete", label: "Delete", destructive: true },
+          { id: "delete", label: m(msg("Delete")), destructive: true },
         ];
         const clicked = await settlePromise(() => api.contextMenu.show(items, position));
         if (clicked._tag === "Failure" || clicked.value === null) return;
@@ -203,11 +209,15 @@ export function useSidebarSubagents(input: {
           case "archive": {
             if (confirmThreadArchive) {
               const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(`Archive subagent "${thread.title}"?`),
+                api.dialogs.confirm(m(msg`Archive subagent "${{ title: thread.title }}"?`)),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
-            fail("Failed to archive subagent", await archiveThread(threadRef));
+            fail(
+              m(msg("Failed to archive subagent")),
+              await archiveThread(threadRef),
+              m(msg("An error occurred.")),
+            );
             return;
           }
           case "delete": {
@@ -215,15 +225,19 @@ export function useSidebarSubagents(input: {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
                   [
-                    `Delete subagent "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
+                    m(msg`Delete subagent "${{ title: thread.title }}"?`),
+                    m(msg("This permanently clears conversation history for this thread.")),
                   ].join("\n"),
                   { variant: "destructive" },
                 ),
               );
               if (confirmed._tag === "Failure" || !confirmed.value) return;
             }
-            fail("Failed to delete subagent", await deleteThread(threadRef));
+            fail(
+              m(msg("Failed to delete subagent")),
+              await deleteThread(threadRef),
+              m(msg("An error occurred.")),
+            );
             return;
           }
         }
@@ -270,15 +284,28 @@ export function SubagentToggle(props: { threadKey: string; count: number }) {
 }
 
 function SubagentToggleButton(props: { threadKey: string; count: number }) {
+  const gt = useGT();
   const [expandedKeys, setExpandedKeys] = useLocalStorage(
     EXPANDED_STORAGE_KEY,
     NO_KEYS,
     ExpandedKeysSchema,
   );
   const expanded = expandedKeys.includes(props.threadKey);
-  const label = `${expanded ? "Hide" : "Show"} ${props.count} ${
-    props.count === 1 ? "subagent" : "subagents"
-  }`;
+  const label = expanded
+    ? gt`${plural(
+        { count: props.count },
+        {
+          one: part`Hide ${{ count: props.count }} subagent`,
+          other: part`Hide ${{ count: props.count }} subagents`,
+        },
+      )}`
+    : gt`${plural(
+        { count: props.count },
+        {
+          one: part`Show ${{ count: props.count }} subagent`,
+          other: part`Show ${{ count: props.count }} subagents`,
+        },
+      )}`;
   // The row underneath opens, renames and drags on these; the toggle is not part of that.
   const stop = (event: SyntheticEvent) => event.stopPropagation();
   return (
@@ -317,25 +344,25 @@ function SubagentToggleButton(props: { threadKey: string; count: number }) {
 }
 
 /** Matches the thread rows' short relative time: "5m", "now". */
-function compactTimeLabel(iso: string, now: number): string {
-  const label = formatRelativeTimeLabel(iso, mSource, now);
-  if (label === "just now") return "now";
+function compactTimeLabel(iso: string, now: number, m: MessageResolver): string {
+  const label = formatRelativeTimeLabel(iso, m, now);
+  if (label === m(msg("just now")) || label === "just now") return m(msg("now"));
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
-function statusLabel(thread: EnvironmentThreadShell): string {
-  if (threadRuntimeIsActive(thread.runtime)) return "Working";
+function statusLabel(thread: EnvironmentThreadShell, m: MessageResolver): string {
+  if (threadRuntimeIsActive(thread.runtime)) return m(msg("Working"));
   switch (thread.latestRun?.status) {
     case "failed":
-      return "Failed";
+      return m(msg("Failed"));
     case "interrupted":
     case "cancelled":
     case "rolled_back":
-      return "Stopped";
+      return m(msg("Stopped"));
     case "completed":
-      return "Done";
+      return m(msg("Done"));
     default:
-      return "Idle";
+      return m(msg("Idle"));
   }
 }
 
@@ -415,7 +442,9 @@ function SidebarSubagentRows(props: {
                 className={AGENT_MORE_BUTTON_CLASS}
               >
                 <AgentMoreIcon />
-                {`Show ${hiddenCount} more`}
+                <T>
+                  Show <Var>{hiddenCount}</Var> more
+                </T>
               </button>
             </li>
           ) : showAll && cappedList.length < props.subagents.length ? (
@@ -426,7 +455,7 @@ function SidebarSubagentRows(props: {
                 className={AGENT_MORE_BUTTON_CLASS}
               >
                 <AgentMoreIcon less />
-                Show less
+                <T>Show less</T>
               </button>
             </li>
           ) : null}
@@ -437,20 +466,25 @@ function SidebarSubagentRows(props: {
 }
 
 function SubagentAgeLabel(props: { updatedAt: string }) {
+  const m = useMessages();
   const nowMinute = useNowMinute();
   return (
     <span className="shrink-0 tabular-nums text-secondary-label">
-      {compactTimeLabel(props.updatedAt, Date.parse(`${nowMinute}:00Z`))}
+      {compactTimeLabel(props.updatedAt, Date.parse(`${nowMinute}:00Z`), m)}
     </span>
   );
 }
 
 function SubagentHoverStatus(props: { status: string; updatedAt: string }) {
+  const m = useMessages();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   return (
     <div className="min-w-0 truncate text-foreground/75">
-      {`${props.status} · last active ${formatRelativeTimeLabel(props.updatedAt, mSource, now)}`}
+      <T>
+        <Var>{props.status}</Var> · last active{" "}
+        <Var>{formatRelativeTimeLabel(props.updatedAt, m, now)}</Var>
+      </T>
     </div>
   );
 }
@@ -472,10 +506,12 @@ const SubagentLine = memo(function SubagentLine(props: {
     open: (threadRef: ScopedThreadRef) => void,
   ) => void;
 }) {
+  const m = useMessages();
   const { thread, depth } = props;
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const running = threadRuntimeIsActive(thread.runtime);
-  const status = statusLabel(thread);
+  const isFailed = !running && thread.latestRun?.status === "failed";
+  const status = statusLabel(thread, m);
   const model = shortModelLabel(thread.modelSelection.model);
   const providerName = props.providerEntry?.displayName ?? thread.runtime?.providerName ?? null;
   const details = [providerName, model].filter((part): part is string => part !== null);
@@ -539,7 +575,7 @@ const SubagentLine = memo(function SubagentLine(props: {
             />
           ) : (
             <>
-              {status === "Failed" ? (
+              {isFailed ? (
                 <CircleAlertIcon aria-hidden className={cn(AGENT_LINE_ICON_CLASS, "text-error")} />
               ) : null}
               <SubagentAgeLabel updatedAt={thread.updatedAt} />

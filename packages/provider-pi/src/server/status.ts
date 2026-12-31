@@ -11,7 +11,7 @@ import {
   type ProviderCompatibilityLookup,
 } from "@t3tools/provider-core/server/compatibility";
 import * as Cause from "effect/Cause";
-import { brandPiModelName, brandProviderName } from "@t3tools/shared/modelBrandNames"; // Fork add-on(model-brand-names)
+import * as ForkStatusHooks from "./forkStatusHooks.ts"; // Fork add-on(model-brand-names)
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -127,8 +127,7 @@ function parseDiscoveredModels(
     seen.add(slug);
     parsed.push({
       slug,
-      name: brandPiModelName(provider, id, recordString(model, "name")), // Fork add-on(model-brand-names)
-      subProvider: brandProviderName(provider), // Fork add-on(model-brand-names)
+      ...ForkStatusHooks.brandedPiModelMetadata(provider, id, recordString(model, "name")),
       ...(provider === "openai" ? { supersedes: [`openai-codex/${id}`] } : {}), // Fork add-on(retired-models): Pi's ChatGPT login replaced openai-codex.
       isCustom: false,
       capabilities: piModelCapabilities(
@@ -301,8 +300,7 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
     unavailableActiveModel:
       activeProvider !== undefined &&
       activeModelId !== undefined &&
-      // Fork add-on(model-brand-names): subProvider holds the branded display name, so match the raw provider id in the slug.
-      !discoveredModels.some((model) => model.slug.startsWith(`${activeProvider}/`)) // Fork add-on(model-brand-names)
+      !ForkStatusHooks.hasDiscoveredPiProviderModels(discoveredModels, activeProvider) // Fork add-on(model-brand-names)
         ? { provider: activeProvider, id: activeModelId }
         : undefined,
     textGenerationUnavailable: textGenerationModelSlugs?.size === 0,

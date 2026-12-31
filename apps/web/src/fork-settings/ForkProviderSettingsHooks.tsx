@@ -6,6 +6,7 @@
  */
 import type { ProviderInstanceRow } from "@t3tools/client-runtime/provider-instance-settings";
 import { canUpdateProvider, isProviderUpdateActive } from "@t3tools/client-runtime/provider-update";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
@@ -13,8 +14,11 @@ import type { useGT } from "gt-react";
 
 import {
   AllEnvironmentsProviderSummary,
+  ProviderMirrorProvider,
   type ProviderMirror,
 } from "../components/settings/AllEnvironmentsProviders";
+import { ProviderSettingsPanel } from "../components/settings/ProviderSettingsPanel";
+import { useSettingsScope } from "../components/settings/SettingsScopeContext";
 
 /** Names the other environments a confirmed removal or reset also changes. */
 export function mirroredRemovalNote(
@@ -75,5 +79,45 @@ export function ForkProviderMirrorSummary({
       readOnly={readOnly}
       onUpdateLead={onUpdateLead}
     />
+  );
+}
+
+/** Wraps ProviderSettingsPanel with All-environments provider mirroring when no single machine is scoped. */
+export function ForkSettingsProvidersPanel({
+  environment,
+  instanceId,
+}: {
+  readonly environment: { readonly environmentId: EnvironmentId; readonly label: string };
+  readonly instanceId: ProviderInstanceId | undefined;
+}) {
+  const { scope, connectedEnvironments } = useSettingsScope();
+  const projectIdsOn = (environmentId: EnvironmentId) =>
+    scope.kind === "project" || scope.kind === "checkout"
+      ? scope.members
+          .filter((member) => member.environmentId === environmentId)
+          .map((member) => member.id)
+      : [];
+  const mirrorTargets =
+    scope.kind === "environment"
+      ? []
+      : connectedEnvironments
+          .filter((candidate) => candidate.environmentId !== environment.environmentId)
+          .map(({ environmentId, label }) => ({
+            environmentId,
+            label,
+            projectIds: projectIdsOn(environmentId),
+          }));
+  return (
+    <ProviderMirrorProvider
+      leadId={environment.environmentId}
+      leadLabel={environment.label}
+      targets={mirrorTargets}
+    >
+      <ProviderSettingsPanel
+        environmentId={environment.environmentId}
+        instanceId={instanceId}
+        projectIds={projectIdsOn(environment.environmentId)}
+      />
+    </ProviderMirrorProvider>
   );
 }

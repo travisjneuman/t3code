@@ -33,11 +33,7 @@ import {
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-/* Fork add-on(core) */ import {
-  isForkThreadMenuId, // Fork add-on(core)
-  runForkThreadMenuItem, // Fork add-on(core)
-  withForkThreadMenuItems, // Fork add-on(core)
-} from "../forkThreadMenu"; // Fork add-on(core)
+import { showForkThreadActionMenu } from "../forkThreadMenu"; // Fork add-on(core)
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { popOutThread } from "../threadPopoutActions";
 import { closeThreadPopout, isThreadPoppedOut, threadPopoutsSupported } from "../threadPopoutStore";
@@ -486,13 +482,16 @@ export function useThreadActionMenu(input: {
         );
         return;
       }
-      const forkThread = readThreadShell(threadRef); // Fork add-on(core)
-      const menuItems = forkThread ? withForkThreadMenuItems(menu.items, forkThread) : menu.items; // Fork add-on(core)
-      const clicked = await settlePromise(() => api.contextMenu.show(menuItems, position, source)); // Fork add-on(core)
-      if (clicked._tag === "Failure" || clicked.value === null) return;
-      if (isForkThreadMenuId(clicked.value) /* Fork add-on(core) */)
-        return runForkThreadMenuItem(threadRef, clicked.value, router); // Fork add-on(core)
-      await menu.run(clicked.value);
+      const clicked = await showForkThreadActionMenu({
+        // Fork add-on(core)
+        thread: readThreadShell(threadRef),
+        threadRef,
+        router,
+        items: menu.items,
+        show: (items) => api.contextMenu.show(items, position, source),
+      });
+      if (clicked === null) return;
+      await menu.run(clicked);
     })();
   };
 

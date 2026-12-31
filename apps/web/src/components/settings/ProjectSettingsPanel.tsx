@@ -43,8 +43,7 @@ import {
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
-import { CheckoutUnlinkButton, ProjectMachineLinks } from "./ProjectMachineLinks"; // Fork add-on(project-links)
-import { DefaultProjectRow } from "../../default-project/defaultProject"; // Fork add-on(default-project)
+import { resolveForkProjectDetail } from "./forkProjectSettingsPanelHooks"; // Fork add-on(core)
 import { ProjectWorktreeLayoutSettings } from "./ProjectWorktreeLayoutSettings";
 import {
   defaultProjectIcon,
@@ -274,6 +273,12 @@ function ProjectDetail({
   const canEditGroup = group.memberProjects.every((member) =>
     editableIds.has(member.environmentId),
   );
+  const fork = resolveForkProjectDetail({
+    group,
+    canEditGroup,
+    hasOtherMembers,
+    editableIds,
+  }); // Fork add-on(project-links, default-project, no-project-start)
   // `group` is also its preferred checkout; its members can start with another machine.
   const filePickerProject =
     [group, ...group.memberProjects].find((checkout) => {
@@ -371,12 +376,7 @@ function ProjectDetail({
       <div className="min-w-0 flex-1 @min-[32rem]/settings-row:w-72 @min-[32rem]/settings-row:flex-none">
         <CheckoutGroupingSelect member={member} />
       </div>
-      <CheckoutUnlinkButton
-        group={group}
-        member={member}
-        canEdit={editableIds.has(member.environmentId)}
-      />
-      {/* Fork add-on(project-links) */}
+      {fork.renderUnlinkButton(member)}
       {hasMultipleCheckouts ? (
         <Button
           size="sm"
@@ -391,7 +391,6 @@ function ProjectDetail({
     </div>
   );
   const checkoutRows = (
-    // Fork add-on(project-links): The rows also render inside ProjectMachineLinks' section.
     <>
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
         <T>
@@ -468,7 +467,6 @@ function ProjectDetail({
       })}
     </>
   );
-  const checkoutChoices = <SettingsSection title={gt`Checkouts`}>{checkoutRows}</SettingsSection>; // Fork add-on(project-links)
 
   return (
     <>
@@ -630,20 +628,14 @@ function ProjectDetail({
               />
             </>
           ) : null}
-          {group.isScratch ? null : <DefaultProjectRow projectKey={group.projectKey} />}
-          {/* Fork add-on(default-project) */}
+          {fork.defaultProjectRow}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
         <ProjectActionsSettings />
         <ProjectRepositoriesSettings members={group.memberProjects} />
         <ProjectWorktreeLayoutSettings members={group.memberProjects} />
-        {hasOtherMembers ? (
-          checkoutChoices
-        ) : (
-          <ProjectMachineLinks group={group} canEdit={canEditGroup} checkoutRows={checkoutRows} />
-        )}
-        {/* Fork add-on(project-links): One Checkouts section with the link and add rows. */}
-        {group.isScratch ? null /* Fork add-on(no-project-start): each server keeps one No project. */ : (
+        {fork.renderCheckoutsSection(gt`Checkouts`, checkoutRows)}
+        {fork.renderDangerSection(
           <SettingsSection title={gt`Danger`}>
             <SettingsRow
               title={
@@ -681,9 +673,8 @@ function ProjectDetail({
                 </Button>
               }
             />
-          </SettingsSection>
-        )}{" "}
-        {/* Fork add-on(no-project-start): each server keeps one No project. */}
+          </SettingsSection>,
+        )}
       </SettingsPageContainer>
 
       <ProjectFaviconPickerDialog

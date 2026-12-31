@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * One-click "Send to best host" thread menu action using fleet routing preferences,
  * matching project/checkout, and lowest active thread load. Fork add-on: fleet-worker-routing.
@@ -20,8 +19,10 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/base
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import type { ThreadHandoffOption } from "@t3tools/contracts/rpc";
+import { getMessages, mSource, msg } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProjects, readThreadShell, readThreadShells } from "../state/entities";
 import { readPrimaryEnvironmentId } from "../state/environments";
@@ -364,6 +365,7 @@ interface ThreadMenuInput {
 export const withSendToBestHostMenuItem = <T extends string>(
   items: ReadonlyArray<ContextMenuItem<T>>,
   thread: ThreadMenuInput,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<ContextMenuItem<T | SendToBestHostMenuId>> => {
   const connectedIds = appAtomRegistry.get(environmentSummaries.connectedEnvironmentIdsAtom);
   if (connectedIds.length < 2) return items;
@@ -380,7 +382,7 @@ export const withSendToBestHostMenuItem = <T extends string>(
   const isRunning = !threadRuntimeCanArchive(shell.runtime);
   const item: ContextMenuItem<SendToBestHostMenuId> = {
     id: "send-to-best-host",
-    label: `Send to best host (${bestCandidate.label})`,
+    label: resolve(msg`Send to best host (${{ host: bestCandidate.label }})`),
     icon: "monitor-up",
     disabled: isRunning,
   };
@@ -419,10 +421,11 @@ export const sendThreadToBestHost = async (threadRef: ScopedThreadRef): Promise<
   if (optionsResult._tag === "Failure") {
     if (isAtomCommandInterrupted(optionsResult)) return;
     const error = squashAtomCommandFailure(optionsResult);
+    const m = await getMessages();
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: "Could not check linked hosts",
+        title: m(msg("Could not check linked hosts")),
         ...(error instanceof Error ? { description: error.message } : {}),
       }),
     );
@@ -437,11 +440,15 @@ export const sendThreadToBestHost = async (threadRef: ScopedThreadRef): Promise<
   );
 
   if (bestOption === null) {
+    const m = await getMessages();
     toastManager.add({
       type: "info",
-      title: "Select a destination host",
-      description:
-        "No linked host could accept this thread automatically; pick or link a destination below.",
+      title: m(msg("Select a destination host")),
+      description: m(
+        msg(
+          "No linked host could accept this thread automatically; pick or link a destination below.",
+        ),
+      ),
     });
     openThreadHandoffDialog(threadRef);
     return;
@@ -464,19 +471,21 @@ export const sendThreadToBestHost = async (threadRef: ScopedThreadRef): Promise<
   if (startResult._tag === "Failure") {
     if (isAtomCommandInterrupted(startResult)) return;
     const error = squashAtomCommandFailure(startResult);
+    const m = await getMessages();
     toastManager.add(
       stackedThreadToast({
         type: "error",
-        title: `Could not move thread to ${bestOption.label}`,
+        title: m(msg`Could not move thread to ${{ host: bestOption.label }}`),
         ...(error instanceof Error ? { description: error.message } : {}),
       }),
     );
     return;
   }
 
+  const m = await getMessages();
   toastManager.add({
     type: "success",
-    title: `Moving thread to ${bestOption.label}`,
-    description: "Conversation and workspace changes are transferring now.",
+    title: m(msg`Moving thread to ${{ host: bestOption.label }}`),
+    description: m(msg("Conversation and workspace changes are transferring now.")),
   });
 };

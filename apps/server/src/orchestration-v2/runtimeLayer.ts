@@ -9,7 +9,6 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
-import * as SessionInsights from "../sessionInsights/SessionInsights.ts"; // Fork add-on(session-details)
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
@@ -35,7 +34,7 @@ import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as EventStore from "./EventStore.ts";
-import * as ForkRuntimeLayers from "./forkRuntimeLayers.ts"; // Fork add-on(core)
+import * as ForkLayers from "./forkRuntimeLayerHooks.ts"; // Fork add-on(core,session-details)
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -398,12 +397,6 @@ const layerMcpAppRequestsProvided = McpAppRequests.layer.pipe(
   ),
 );
 
-const layerSessionInsightsProvided /* Fork add-on(session-details) */ = SessionInsights.layer.pipe(
-  /* Fork add-on(session-details) */ Layer.provide(
-    Layer.mergeAll(layerThreadManagementProvided, layerProviderSessionManagerProvided), // Fork add-on(session-details)
-  ), // Fork add-on(session-details)
-); // Fork add-on(session-details)
-
 const layerMcpSignInProvided = McpSignIn.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -426,7 +419,7 @@ export const layerCore = Layer.mergeAll(
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
-  layerSessionInsightsProvided, // Fork add-on(session-details)
+  ForkLayers.core(layerThreadManagementProvided, layerProviderSessionManagerProvided), // Fork add-on(session-details)
   layerThreadManagementProvided,
   layerEffectWorkerProvided,
   layerProviderSessionManagerProvided,
@@ -473,14 +466,12 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
-  /* Fork add-on(core) */ ForkRuntimeLayers.make(
-    /* Fork add-on(core) */ Layer.mergeAll(
-      layerProjectService, // Fork add-on(core)
-      layerOrchestratorProvided, // Fork add-on(core)
-      layerEventSink, // Fork add-on(core)
-      layerEventStoreProvided, // Fork add-on(core)
-      layerManagedProjectFoldersProvided, // Fork add-on(core)
-    ), // Fork add-on(core)
+  ForkLayers.production(
+    layerProjectService,
+    layerOrchestratorProvided,
+    layerEventSink,
+    layerEventStoreProvided,
+    layerManagedProjectFoldersProvided,
   ), // Fork add-on(core)
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),

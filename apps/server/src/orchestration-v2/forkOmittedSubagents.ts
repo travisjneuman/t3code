@@ -5,13 +5,17 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
+type ShellSubagentRow = Pick<OrchestrationV2ThreadShell, "id" | "lineage">;
+
+const shellIndexByFacts = new WeakMap<object, ReadonlyArray<ShellSubagentRow>>();
+
 /**
  * Names the subagents among `rows` that the trimmed `snapshot` leaves out, under the parent it
  * sends. Idle children of an omitted parent (an older settled thread) are not named.
  */
 function withOmittedSubagents(
   snapshot: OrchestrationV2ShellSnapshot,
-  rows: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "lineage">>,
+  rows: ReadonlyArray<ShellSubagentRow>,
   omitIdleSubagents: boolean,
 ): OrchestrationV2ShellSnapshot {
   if (!omitIdleSubagents) return snapshot;
@@ -33,13 +37,25 @@ function withOmittedSubagents(
   return { ...snapshot, omittedSubagents };
 }
 
-/** The one hook in `loadSubscriberShellSnapshot`: names the omitted children in its result. */
-export function forkOmittedSubagents(
-  rows: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id" | "lineage">>,
+/** Records the full shell index beside `selection.facts` without changing `selectSubscriberThreads`'s shape. */
+export function withCapturedShellIndex<T extends { readonly facts: object }>(
+  selection: T,
+  index: ReadonlyArray<ShellSubagentRow>,
+): T {
+  shellIndexByFacts.set(selection.facts, index);
+  return selection;
+}
+
+/** Attaches `omittedSubagents` to `snapshot` using the captured index for `facts` (or `fallbackRows`). */
+export function withOmittedSubagentsForFacts(
+  snapshot: OrchestrationV2ShellSnapshot,
+  facts: object,
+  fallbackRows: ReadonlyArray<ShellSubagentRow>,
   options: { readonly omitIdleSubagents: boolean },
-) {
-  return <T extends { readonly snapshot: OrchestrationV2ShellSnapshot }>(result: T): T => ({
-    ...result,
-    snapshot: withOmittedSubagents(result.snapshot, rows, options.omitIdleSubagents),
-  });
+): OrchestrationV2ShellSnapshot {
+  return withOmittedSubagents(
+    snapshot,
+    shellIndexByFacts.get(facts) ?? fallbackRows,
+    options.omitIdleSubagents,
+  );
 }

@@ -2,10 +2,7 @@ import { T, useGT, useLocale, Var, plural, part } from "gt-react";
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
 
-import {
-  mergeAnsweredUsage,
-  type EnvironmentUsageStatus,
-} from "@t3tools/client-runtime/state/usage-selection";
+import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import { Button } from "../ui/button";
 import {
@@ -27,13 +24,7 @@ import {
   tokenTypeSegments,
 } from "./usageBreakdown";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
-import { UsageModelRouteTable } from "./UsageModelBreakdown"; // Fork add-on(usage-by-model)
-import {
-  usageModelBucketFilter, // Fork add-on(usage-by-model)
-  usageModelChartProviders, // Fork add-on(usage-by-model)
-  usageModelRouteSummary, // Fork add-on(usage-by-model)
-  usageModelTitle, // Fork add-on(usage-by-model)
-} from "./usageModelRows"; // Fork add-on(usage-by-model)
+import { resolveForkUsageModelDialog } from "./forkUsageModelDialogHooks"; // Fork add-on(usage-by-model)
 
 export interface UsageChartWindow {
   readonly days: readonly string[];
@@ -61,8 +52,10 @@ export function UsageModelDialog({
 }) {
   const gt = useGT();
   const locale = useLocale();
-  const usage = mergeAnsweredUsage(environments, usageModelBucketFilter(model)); // Fork add-on(usage-by-model)
-  const providers = usageModelChartProviders(model); // Fork add-on(usage-by-model)
+  const { usage, providers, title, routeSummary, routeTable } = resolveForkUsageModelDialog(
+    model,
+    environments,
+  ); // Fork add-on(usage-by-model)
   const presentation = PROVIDER_PRESENTATION[model.provider];
   const costUnknown = isModelCostUnknown(model);
   const hitRate = cacheHitRate(model);
@@ -91,10 +84,10 @@ export function UsageModelDialog({
               displayName={presentation.label}
               iconClassName="size-5"
             />
-            <DialogTitle>{usageModelTitle(model) /* Fork add-on(usage-by-model) */}</DialogTitle>
+            <DialogTitle>{title}</DialogTitle>
           </div>
           <DialogDescription>
-            {usageModelRouteSummary(model) /* Fork add-on(usage-by-model) */}
+            {routeSummary}
             {costUnknown
               ? ""
               : ` · ${gt`${{ share: formatPercent(model.costShare, undefined, locale) }} of cost`}`}
@@ -111,7 +104,7 @@ export function UsageModelDialog({
               ))}
             </dl>
 
-            <UsageModelRouteTable model={model} /* Fork add-on(usage-by-model) */ />
+            {routeTable}
 
             {/* Unpriced cost is unknown, not zero, so its trend shows tokens. */}
             <UsageProviderChart

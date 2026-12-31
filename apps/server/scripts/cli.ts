@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Fork add-on(host-releases): fast content-aware web client sync with APFS CoW / hardlink fallback.
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs constants for COPYFILE_FICLONE / COPYFILE_FICLONE_FORCE.
-import * as NodeFS from "node:fs";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs/promises for CoW/hardlink sync and mtime comparison.
-import * as NodeFSP from "node:fs/promises";
-
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -12,7 +6,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -31,6 +24,7 @@ import {
   ServerCliDevelopmentIconTargetMissingError,
   ServerCliExecutableImportError,
 } from "./cliErrors.ts";
+import { syncWebClientToServer } from "./forkClientSync.ts"; // Fork add-on(host-releases)
 
 const RepoRoot = Effect.service(Path.Path).pipe(
   Effect.flatMap((path) => path.fromFileUrl(new URL("../../..", import.meta.url))),
@@ -50,137 +44,6 @@ const runCommand = Effect.fn("runCommand")(function* (command: ChildProcess.Stan
     });
   }
 });
-
-// Fork add-on(host-releases): content-aware client sync avoiding 163 MB full rewrites on every build.
-class ServerCliClientSyncError extends Schema.TaggedError<ServerCliClientSyncError>()(
-  "ServerCliClientSyncError",
-  { sourceDir: Schema.String, targetDir: Schema.String, cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `Failed to sync web client from ${this.sourceDir} to ${this.targetDir}: ${String(this.cause)}`;
-  }
-}
-
-const CONTENT_HASHED_ASSET_PATTERN = /^assets\/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)+$/u;
-const CLIENT_SYNC_CONCURRENCY = 32;
-
-async function copyOrLinkClientFile(
-  sourcePath: string,
-  targetPath: string,
-  sourceStat: NodeFS.Stats,
-  allowHardlink: boolean,
-): Promise<void> {
-  if (!allowHardlink) {
-    // Icon override targets are overwritten in place later; never share an inode with webDist.
-    await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE);
-    await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
-    return;
-  }
-  try {
-    await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
-    await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
-    return;
-  } catch {
-    // Reflink/CoW unavailable (ext4, NTFS, cross-device); fall through to hardlink.
-  }
-  try {
-    await NodeFSP.link(sourcePath, targetPath);
-    return;
-  } catch {
-    // Cross-device or unsupported hardlink; fall through to standard copy.
-  }
-  await NodeFSP.copyFile(sourcePath, targetPath);
-  await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
-}
-
-async function syncClientDirectory(
-  sourceRoot: string,
-  targetRoot: string,
-  path: Path.Path,
-  nonHardlinkTargets: ReadonlySet<string>,
-): Promise<void> {
-  const fileTasks: Array<() => Promise<void>> = [];
-
-  async function walk(sourceDir: string, targetDir: string, relPrefix: string): Promise<void> {
-    try {
-      const existingTargetStat = await NodeFSP.lstat(targetDir);
-      if (!existingTargetStat.isDirectory()) {
-        await NodeFSP.rm(targetDir, { recursive: true, force: true });
-      }
-    } catch {
-      // Target directory does not exist yet.
-    }
-    await NodeFSP.mkdir(targetDir, { recursive: true });
-
-    const sourceEntries = await NodeFSP.readdir(sourceDir, { withFileTypes: true });
-    const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
-
-    const targetEntries = await NodeFSP.readdir(targetDir, { withFileTypes: true });
-    for (const targetEntry of targetEntries) {
-      if (!sourceNames.has(targetEntry.name)) {
-        await NodeFSP.rm(path.join(targetDir, targetEntry.name), {
-          recursive: true,
-          force: true,
-        });
-      }
-    }
-
-    for (const entry of sourceEntries) {
-      const sourcePath = path.join(sourceDir, entry.name);
-      const targetPath = path.join(targetDir, entry.name);
-      const relPosix = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
-      const sourceStat = await NodeFSP.lstat(sourcePath);
-
-      if (sourceStat.isDirectory()) {
-        await walk(sourcePath, targetPath, relPosix);
-      } else if (sourceStat.isSymbolicLink()) {
-        fileTasks.push(async () => {
-          await NodeFSP.rm(targetPath, { recursive: true, force: true });
-          const linkTarget = await NodeFSP.readlink(sourcePath);
-          await NodeFSP.symlink(linkTarget, targetPath);
-        });
-      } else if (sourceStat.isFile()) {
-        const isIconOverride = nonHardlinkTargets.has(path.resolve(targetPath));
-        fileTasks.push(async () => {
-          let targetStat: NodeFS.Stats | undefined;
-          try {
-            targetStat = await NodeFSP.lstat(targetPath);
-          } catch {
-            targetStat = undefined;
-          }
-          if (
-            !isIconOverride &&
-            targetStat !== undefined &&
-            targetStat.isFile() &&
-            CONTENT_HASHED_ASSET_PATTERN.test(relPosix) &&
-            targetStat.size === sourceStat.size &&
-            Math.trunc(targetStat.mtimeMs) === Math.trunc(sourceStat.mtimeMs)
-          ) {
-            return;
-          }
-          if (targetStat !== undefined) {
-            await NodeFSP.rm(targetPath, { recursive: true, force: true });
-          }
-          await copyOrLinkClientFile(sourcePath, targetPath, sourceStat, !isIconOverride);
-        });
-      }
-    }
-  }
-
-  await walk(sourceRoot, targetRoot, "");
-
-  let index = 0;
-  const workerCount = Math.min(CLIENT_SYNC_CONCURRENCY, fileTasks.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (index < fileTasks.length) {
-        const task = fileTasks[index]!;
-        index += 1;
-        await task();
-      }
-    }),
-  );
-}
 
 const applyDevelopmentIconOverrides = Effect.fn("applyDevelopmentIconOverrides")(function* (
   repoRoot: string,
@@ -235,19 +98,11 @@ const buildCmd = Command.make(
 
       if (yield* fs.exists(webDist)) {
         // Fork add-on(host-releases): sync webDist -> clientTarget with CoW/hardlink and stale cleanup.
-        const nonHardlinkTargets = new Set(
-          DEVELOPMENT_ICON_OVERRIDES.map((override) =>
-            path.resolve(serverDir, override.targetRelativePath),
-          ),
-        );
-        yield* Effect.tryPromise({
-          try: () => syncClientDirectory(webDist, clientTarget, path, nonHardlinkTargets),
-          catch: (cause) =>
-            new ServerCliClientSyncError({
-              sourceDir: webDist,
-              targetDir: clientTarget,
-              cause,
-            }),
+        yield* syncWebClientToServer({
+          webDist,
+          clientTarget,
+          serverDir,
+          iconOverrides: DEVELOPMENT_ICON_OVERRIDES,
         });
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");

@@ -9,7 +9,6 @@ import {
 import { AuthClientPresentationMetadata, ServerAuthDescriptor } from "./auth.ts";
 import {
   ForwardCompatibleArray,
-  ForwardCompatibleOptional, // Fork add-on(fleet-sign-in)
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -18,6 +17,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import * as ForkServerHooks from "./forkServerHooks.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import {
   KeybindingCommand,
@@ -98,7 +98,7 @@ export const ServerProviderAuth = Schema.Struct({
   workspaceId: Schema.optional(TrimmedNonEmptyString),
   /** Origin of the custom endpoint the instance sends its requests to. */
   endpoint: Schema.optional(TrimmedNonEmptyString),
-  loginExpiresAt: ForwardCompatibleOptional(IsoDateTime), // Fork add-on(fleet-sign-in): when the sign-in itself ends; refreshing can't extend it.
+  ...ForkServerHooks.ForkServerProviderAuthFields, // Fork add-on(fleet-sign-in)
   /** The instance's routing could not be read, so it may send its requests to a custom endpoint. */
   endpointUnknown: Schema.optional(Schema.Boolean),
 });
@@ -110,7 +110,7 @@ export const ServerProviderModel = Schema.Struct({
   shortName: Schema.optional(TrimmedNonEmptyString),
   subProvider: Schema.optional(TrimmedNonEmptyString),
   aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-  supersedes: Schema.optional(Schema.Array(TrimmedNonEmptyString)), // Fork add-on(retired-models)
+  ...ForkServerHooks.ForkServerProviderModelFields, // Fork add-on(retired-models)
   badge: Schema.optional(Schema.Literal("new")),
   isCustom: Schema.Boolean,
   isDefault: Schema.optional(Schema.Boolean),
@@ -1211,17 +1211,7 @@ export const ServerEventLoopStall = Schema.Struct({
   /** One-minute load average when the stall was seen. Absent on Windows, which has none. */
   loadAverage: Schema.optionalKey(Schema.Number),
   cpuCount: PositiveInt,
-  /**
-   * Fork add-on(serve-efficiency): CPU time the T3 Code server process used over
-   * the sample interval that included the stall. Sent only where there is no load
-   * average (Windows); older servers omit it. It describes this process, not the whole host.
-   */
-  processCpu: /* Fork add-on(serve-efficiency) */ Schema.optionalKey(
-    /* Fork add-on(serve-efficiency) */ Schema.Struct({
-      cpuMs: NonNegativeInt, // Fork add-on(serve-efficiency)
-      intervalMs: PositiveInt, // Fork add-on(serve-efficiency)
-    }), // Fork add-on(serve-efficiency)
-  ), // Fork add-on(serve-efficiency)
+  ...ForkServerHooks.ForkServerEventLoopStallFields, // Fork add-on(serve-efficiency)
 });
 export type ServerEventLoopStall = typeof ServerEventLoopStall.Type;
 

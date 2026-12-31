@@ -3,7 +3,6 @@
  * "Move back to Other Agents") for continued external sessions. Fork add-on.
  * @module external-sessions/handBack
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { continuedThreadOriginInstanceId } from "@t3tools/contracts/forkExports";
@@ -14,9 +13,11 @@ import {
   runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { getMessages, mSource, msg, T, Var } from "gt-react";
 import { ImportIcon } from "lucide-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import type { MessageResolver } from "../i18n/messages";
 import { getProviderInstanceEntry } from "../providerInstances";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "../state/server";
@@ -47,10 +48,11 @@ const originName = (environmentId: EnvironmentId, threadId: ThreadId): string | 
  * thread is set to another agent, and "Move back to Other Agents", each where
  * this connection may run it.
  */
-export const withHandBackMenuItem = <T extends string>(
-  items: ReadonlyArray<ContextMenuItem<T>>,
+export const withHandBackMenuItem = <MenuId extends string>(
+  items: ReadonlyArray<ContextMenuItem<MenuId>>,
   thread: ContinuedThread,
-): ReadonlyArray<ContextMenuItem<T | HandBackMenuId>> => {
+  resolve: MessageResolver = mSource,
+): ReadonlyArray<ContextMenuItem<MenuId | HandBackMenuId>> => {
   const origin = continuedThreadOriginInstanceId(thread.id);
   if (origin === null) return items;
   const added: Array<ContextMenuItem<HandBackMenuId>> = [];
@@ -60,10 +62,14 @@ export const withHandBackMenuItem = <T extends string>(
     appAtomRegistry.get(externalSessionHandBack.permissionAtom(thread.environmentId))
   ) {
     const name = originName(thread.environmentId, thread.id) ?? origin;
-    added.push({ id: "hand-back", label: `Hand back to ${name}`, icon: "undo-2" });
+    added.push({ id: "hand-back", label: resolve(msg`Hand back to ${{ name }}`), icon: "undo-2" });
   }
   if (appAtomRegistry.get(externalSessionRelease.permissionAtom(thread.environmentId))) {
-    added.push({ id: "move-back", label: "Move back to Other Agents", icon: "archive" });
+    added.push({
+      id: "move-back",
+      label: resolve(msg("Move back to Other Agents")),
+      icon: "archive",
+    });
   }
   if (added.length === 0) return items;
   const [first, ...rest] = items;
@@ -88,11 +94,12 @@ export const handBackThread = async (
         });
   if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
+  const m = await getMessages();
   toastManager.add(
     stackedThreadToast({
       type: "error",
-      title: action === "hand-back" ? "Failed to hand back" : "Failed to move back",
-      description: error instanceof Error ? error.message : "An error occurred.",
+      title: action === "hand-back" ? m(msg("Failed to hand back")) : m(msg("Failed to move back")),
+      description: error instanceof Error ? error.message : m(msg("An error occurred.")),
     }),
   );
 };
@@ -117,7 +124,11 @@ export function ContinuedFromLine(props: {
   return (
     <div className="flex min-w-0 items-center gap-2">
       <ImportIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
-      <div className="min-w-0 truncate text-foreground/75">Continued from {name}</div>
+      <div className="min-w-0 truncate text-foreground/75">
+        <T>
+          Continued from <Var>{name}</Var>
+        </T>
+      </div>
     </div>
   );
 }

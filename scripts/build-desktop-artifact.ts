@@ -32,8 +32,7 @@ import {
   updateReleasePackageVersions,
 } from "./update-release-package-versions.ts";
 import { applyWebBrandAssets } from "./apply-web-brand-assets.ts";
-import { resolveWebAssetBrandForChannel, type WebAssetBrand } from "./lib/brand-assets.ts"; // Fork add-on(ndev-icons)
-import { FORK_BRAND_ASSET_PATHS } from "./lib/fork-brand-assets.mjs"; // Fork add-on(ndev-icons)
+import { resolveWebAssetBrandForChannel, type WebAssetBrand } from "./lib/brand-assets.ts";
 import { getDefaultBuildArch } from "./lib/build-target-arch.ts";
 import {
   findInlinedExternalPackages,
@@ -63,10 +62,9 @@ import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as Fork from "./lib/fork-desktop-artifact.ts"; // Fork add-on(core)
+import Fork, { DESKTOP_APP_ID } from "./lib/fork-desktop-artifact.ts"; // Fork add-on(core,identity)
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
-const DESKTOP_APP_ID = Fork.REMOTE_APP_DISTRIBUTION.appId; // Fork add-on(identity)
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -997,8 +995,6 @@ interface StagePackageJson {
   readonly version: string;
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
-  readonly t3codeDatabaseMigrations?: Fork.DatabaseMigrationManifest; // Fork add-on(upstream-sync)
-  readonly t3codeOverlayBaseHash?: string; // Fork add-on(upstream-sync)
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
   readonly private: true;
   readonly packageManager: string;
@@ -2419,22 +2415,12 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     const probeRoot = yield* fs.makeTempDirectoryScoped({
       prefix: "t3code-bundle-selfcheck-",
     });
+    const extractedApp = path.join(probeRoot, "extracted");
     const probeApp = path.join(probeRoot, "app");
-    const usedFastExtract = yield* Fork.tryExtractAsarForFastSelfCheck(
-      input.asarPath,
-      probeApp,
-    ).pipe(
+    if (
+      !(yield* Fork.extractForFastSelfCheck(input.asarPath, probeApp, BundleNotSelfContainedError))
+    ) {
       // Fork add-on(upstream-sync)
-      Effect.catchTags({
-        // Fork add-on(upstream-sync)
-        ForkSelfCheckExtractError: (error) =>
-          // Fork add-on(upstream-sync)
-          Effect.fail(new BundleNotSelfContainedError({ exitCode: -1, output: error.message })), // Fork add-on(upstream-sync)
-      }), // Fork add-on(upstream-sync)
-    ); // Fork add-on(upstream-sync)
-    if (!usedFastExtract) {
-      // Fork add-on(upstream-sync)
-      const extractedApp = path.join(probeRoot, "extracted");
       yield* Effect.try({
         try: () => extractAll(input.asarPath, extractedApp),
         catch: (cause) =>
@@ -2994,16 +2980,7 @@ export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
   return resolveWebAssetBrandForChannel(resolveDesktopUpdateChannel(version));
 }
 
-// Fork add-on(ndev-icons): latest and nightly packages use the same fork-owned artwork.
-export function resolveDesktopBuildIconAssets(
-  _version: string, // Fork add-on(ndev-icons)
-): DesktopBuildIconAssets {
-  return {
-    macIconPng: FORK_BRAND_ASSET_PATHS.macIconPng, // Fork add-on(ndev-icons)
-    linuxIconPng: FORK_BRAND_ASSET_PATHS.universalIconPng, // Fork add-on(ndev-icons)
-    windowsIconIco: FORK_BRAND_ASSET_PATHS.windowsIconIco, // Fork add-on(ndev-icons)
-  };
-}
+export const { resolveDesktopBuildIconAssets, resolveDesktopProductName } = Fork; // Fork add-on(identity,ndev-icons)
 
 export function resolveMockUpdateServerUrl(mockUpdateServerPort: number | undefined): string {
   return `http://localhost:${mockUpdateServerPort ?? 3000}`;
@@ -3018,11 +2995,6 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
   }
 
   return `${trimmed.slice(0, versionSeparator)}/${trimmed.slice(versionSeparator + 1)}`;
-}
-
-// Fork add-on(identity): one app name for every channel, without a stage label.
-export function resolveDesktopProductName(_version: string): string /* Fork add-on(identity) */ {
-  return Fork.REMOTE_APP_DISTRIBUTION.baseName; // Fork add-on(identity)
 }
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
@@ -3109,9 +3081,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
     buildConfig.afterPack = path.join(repoRoot, "scripts/macos-after-pack.ts");
-    // Fork add-on(upstream-sync): seal unsigned builds after upstream's afterPack, and record the checkout for local source updates.
-    if (!signed) buildConfig.afterPack = path.join(repoRoot, "scripts/sign-macos-ad-hoc.cjs"); // Fork add-on(upstream-sync)
-    buildConfig.extraMetadata = { t3codeSourceRepositoryPath: repoRoot }; // Fork add-on(upstream-sync)
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
@@ -3164,7 +3133,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: "T3 Code",
-          schemes: [Fork.forkAppScheme(false), Fork.forkAppScheme(true)], // Fork add-on(identity)
+          schemes: ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -3209,7 +3178,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
       target: target === "AppImage" ? [target, "deb"] : [target],
-      executableName: Fork.forkAppScheme(false), // Fork add-on(identity)
+      executableName: "t3code",
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
@@ -3217,13 +3186,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: "T3 Code",
-          schemes: [Fork.forkAppScheme(false), Fork.forkAppScheme(true)], // Fork add-on(identity)
+          schemes: ["t3code", "t3code-dev"],
         },
       ],
       desktop: {
         entry: {
           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
-          StartupWMClass: Fork.forkAppScheme(false), // Fork add-on(identity)
+          StartupWMClass: "com.t3tools.T3Code",
         },
       },
     };
@@ -3289,7 +3258,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.win = winConfig;
   }
 
-  return buildConfig;
+  return yield* Fork.applyBuildConfigOverrides(buildConfig, platform, signed); // Fork add-on(identity,upstream-sync)
 });
 
 const assertPlatformBuildResources = Effect.fn("assertPlatformBuildResources")(function* (
@@ -4242,12 +4211,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
-  const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
-  yield* fs.makeDirectory(options.outputDir, { recursive: true }); // Fork add-on(upstream-sync): no builds in OS temp.
-  const stageRoot = yield* mkdir({
-    directory: options.outputDir, // Fork add-on(upstream-sync): scoped staging is cleaned after packaging.
-    prefix: `t3code-desktop-${options.platform}-stage-`,
-  });
+  const stageRoot = yield* Fork.makeStageRoot(options); // Fork add-on(upstream-sync)
 
   const stageAppDir = path.join(stageRoot, "app");
   const stageResourcesDir = path.join(stageAppDir, "apps/desktop/resources");
@@ -4257,8 +4221,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     serverDist: path.join(repoRoot, "apps/server/dist"),
   };
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
-
-  const databaseMigrations = yield* Fork.loadMacMigrations(options); // Fork add-on(upstream-sync)
 
   if (!options.skipBuild) {
     yield* Effect.log("[desktop-artifact] Building desktop/server/web artifacts...");
@@ -4325,7 +4287,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       });
     }
   }
-  if (options.platform === "mac") yield* Fork.verifyCliExecutableImports(distDirs.serverDist); // Fork add-on(upstream-sync)
 
   if (!(yield* fs.exists(bundledClientEntry))) {
     return yield* new MissingDesktopBuildInputError({
@@ -4340,22 +4301,19 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
 
-  const macOverlay = yield* Fork.prepareOrRunMacOverlayFastPath({
+  const macFork = yield* Fork.prepareMacPackaging({
     // Fork add-on(upstream-sync)
-    repoRoot, // Fork add-on(upstream-sync)
-    stageRoot, // Fork add-on(upstream-sync)
-    options, // Fork add-on(upstream-sync)
-    workspaceConfig, // Fork add-on(upstream-sync)
-    distDirs, // Fork add-on(upstream-sync)
-    appVersion, // Fork add-on(upstream-sync)
-    productName: resolveDesktopProductName(appVersion), // Fork add-on(upstream-sync)
-    commitHash, // Fork add-on(upstream-sync)
-    distribution: Fork.REMOTE_APP_DISTRIBUTION, // Fork add-on(upstream-sync)
-    databaseMigrations, // Fork add-on(upstream-sync)
-    runCommand, // Fork add-on(upstream-sync)
-    verifyPackagedBundleIsSelfContained, // Fork add-on(upstream-sync)
-  }); // Fork add-on(upstream-sync)
-  if (macOverlay.completed) return; // Fork add-on(upstream-sync)
+    repoRoot,
+    stageRoot,
+    options,
+    workspaceConfig,
+    distDirs,
+    appVersion,
+    commitHash,
+    runCommand,
+    verifyPackagedBundleIsSelfContained,
+  });
+  if (macFork.completed) return; // Fork add-on(upstream-sync)
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {
@@ -4497,11 +4455,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: Fork.REMOTE_APP_DISTRIBUTION.packageName, // Fork add-on(identity): its own ShipIt cache.
+    name: "t3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
-    ...Fork.macStagePackageMetadata(databaseMigrations, macOverlay.overlayBaseHash), // Fork add-on(upstream-sync)
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),
     private: true,
@@ -4535,7 +4492,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     },
   };
 
-  const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
+  const stagePackageJsonString = yield* encodeJsonString(
+    Fork.withStagePackageOverrides(stagePackageJson, macFork),
+  ); // Fork add-on(identity,upstream-sync)
   yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${stagePackageJsonString}\n`);
   const stageWorkspaceConfig = createStageWorkspaceConfig({
     platform: options.platform,

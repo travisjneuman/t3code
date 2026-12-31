@@ -46,6 +46,11 @@ import {
 import { MAX_CUSTOM_MODEL_LENGTH } from "@t3tools/client-runtime/custom-model-editor";
 import { sortModelsForProviderInstance } from "@t3tools/client-runtime/model-ordering";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import {
+  appendForkUnavailableModelOption,
+  type ForkAppModelOptionFields,
+  withForkModelOptionFields,
+} from "./forkModelSelectionHooks"; // Fork add-on(retired-models)
 
 const DEFAULT_TEXT_GENERATION_INSTANCE_ID = ProviderInstanceId.make("codex");
 
@@ -67,13 +72,12 @@ export function readInstanceCustomModels(
   return [];
 }
 
-export interface AppModelOption {
+export interface AppModelOption extends ForkAppModelOptionFields {
   slug: string;
   name: string;
   shortName?: string;
   subProvider?: string;
   aliases?: ReadonlyArray<string>;
-  supersedes?: ReadonlyArray<string>; // Fork add-on(retired-models)
   badge?: "new";
   isCustom: boolean;
   isDefault?: boolean;
@@ -88,9 +92,8 @@ function appendUnavailableDynamicModelSelection(
   provider: ProviderDriverKind,
   selectedModel: string | null | undefined,
   hiddenModels: ReadonlyArray<string>,
-  anyDriver: boolean, // Fork add-on(retired-models)
 ): AppModelOption[] {
-  if (!anyDriver && !hasRuntimeModelCatalog(provider)) return options; // Fork add-on(retired-models)
+  if (!hasRuntimeModelCatalog(provider)) return options;
   const slug = normalizeCustomModelSlug(selectedModel);
   if (!slug) return options;
   if (isRuntimeModelDefaultAlias(provider, slug)) return options;
@@ -115,12 +118,11 @@ function toAppModelOption(
   if (shortName) option.shortName = shortName;
   if (model.subProvider) option.subProvider = model.subProvider;
   if (model.aliases) option.aliases = model.aliases;
-  if (model.supersedes) option.supersedes = model.supersedes; // Fork add-on(retired-models)
   if (model.badge) option.badge = model.badge;
   if (model.isDefault) option.isDefault = true;
   if (model.isLegacy) option.isLegacy = true;
   if (model.notice) option.notice = model.notice;
-  return option;
+  return withForkModelOptionFields(option, model); // Fork add-on(retired-models)
 }
 
 function readInstanceModelPreferences(
@@ -213,7 +215,6 @@ function getAppModelOptions(
     provider,
     selectedModel,
     preferences.hiddenModels,
-    false, // Fork add-on(retired-models)
   );
 }
 
@@ -223,7 +224,6 @@ export function getAppModelOptionsForInstance(
   selectedModel?: string | null,
   // Started threads and saved tasks keep a model the user hid later; hiding only affects new choices.
   listOptions?: { readonly keepHiddenSelection?: boolean },
-  anyDriver = false, // Fork add-on(retired-models): settings pickers show a missing saved model as unavailable.
 ): AppModelOption[] {
   const options: AppModelOption[] = entry.models
     .filter((model) => !model.isCustom)
@@ -262,7 +262,6 @@ export function getAppModelOptionsForInstance(
     entry.driverKind,
     selectedModel,
     preferences.hiddenModels,
-    anyDriver, // Fork add-on(retired-models)
   );
 }
 
@@ -378,14 +377,15 @@ export function getCustomModelOptionsByInstance(
 ): ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>> {
   const out = new Map<ProviderInstanceId, ReadonlyArray<ModelEsque>>();
   for (const entry of deriveProviderInstanceEntries(providers)) {
+    const selected = entry.instanceId === selectedInstanceId ? selectedModel : null;
     out.set(
       entry.instanceId,
-      getAppModelOptionsForInstance(
+      appendForkUnavailableModelOption(
+        // Fork add-on(retired-models)
+        getAppModelOptionsForInstance(settings, entry, selected, listOptions),
         settings,
         entry,
-        entry.instanceId === selectedInstanceId ? selectedModel : null,
-        listOptions,
-        true, // Fork add-on(retired-models): pickers show a saved model the catalog dropped.
+        selected,
       ),
     );
   }
@@ -403,9 +403,13 @@ function getTextGenerationModelOptionsForInstance(
       .map((model) => model.slug),
   );
   // Filter after custom entries are rebuilt so a display-name override cannot restore a model.
-  return getAppModelOptionsForInstance(settings, entry, selectedModel, undefined, true).filter( // Fork add-on(retired-models): preserve missing saved models while filtering unsupported text-generation models.
-    (option) => !unsupported.has(option.slug),
-  );
+  return appendForkUnavailableModelOption(
+    // Fork add-on(retired-models)
+    getAppModelOptionsForInstance(settings, entry, selectedModel),
+    settings,
+    entry,
+    selectedModel,
+  ).filter((option) => !unsupported.has(option.slug));
 }
 
 export function getTextGenerationModelOptionsByInstance(

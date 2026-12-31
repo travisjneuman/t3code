@@ -19,8 +19,7 @@ import {
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentsWithScope } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { useQueuedProviderUpdate } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
-import { useRuntimeInstalls } from "./providerRuntimeUpdates"; // Fork add-on(provider-runtime-updates)
+import { useForkProviderUpdates } from "./forkProviderUpdatesActionHooks"; // Fork add-on(core)
 import {
   getProviderUpdateRunToastView,
   type ProviderUpdateRun,
@@ -107,9 +106,11 @@ export function useProviderUpdates() {
   const m = useMessages();
   const { environments } = useEnvironments();
   const manageableIds = useEnvironmentsWithScope(environments, AuthProvidersManageScope);
-  const candidatesByEnvironment = useProviderUpdateCandidates();
-  const updateProvider = useQueuedProviderUpdate(serverEnvironment.updateProvider); // Fork add-on(maintenance-queue)
-  const runtimeInstalls = useRuntimeInstalls(environments.map((e) => e.environmentId)); // Fork add-on(provider-runtime-updates): missing managed runtimes install too.
+  const baseCandidatesByEnvironment = useProviderUpdateCandidates();
+  const { updateProvider, candidatesByEnvironment } = useForkProviderUpdates(
+    environments.map((e) => e.environmentId),
+    baseCandidatesByEnvironment,
+  ); // Fork add-on(maintenance-queue, provider-runtime-updates)
   const machines = environments.flatMap((environment) => {
     if (
       environment.connection.phase !== "connected" ||
@@ -117,10 +118,7 @@ export function useProviderUpdates() {
     ) {
       return [];
     }
-    const candidates = [ // Fork add-on(provider-runtime-updates)
-      ...(candidatesByEnvironment.get(environment.environmentId) ?? []),
-      ...runtimeInstalls.candidates(environment.environmentId), // Fork add-on(provider-runtime-updates)
-    ]; // Fork add-on(provider-runtime-updates)
+    const candidates = candidatesByEnvironment.get(environment.environmentId) ?? [];
     return candidates.length > 0
       ? [{ environmentId: environment.environmentId, label: environment.label, candidates }]
       : [];
@@ -136,8 +134,7 @@ export function useProviderUpdates() {
       runs: readonly ProviderUpdateRun[],
     ) => void;
   } = {}) => {
-    const update = runtimeInstalls.withInstalls(updateProvider); // Fork add-on(provider-runtime-updates)
-    const runs = await updateProvidersOn(machines, update, onMachineFinished); // Fork add-on(provider-runtime-updates)
+    const runs = await updateProvidersOn(machines, updateProvider, onMachineFinished);
     const view = quiet ? null : getProviderUpdateRunToastView(runs, m);
     if (view) {
       toastManager.add(

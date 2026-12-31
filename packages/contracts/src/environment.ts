@@ -5,7 +5,6 @@ import {
   EnvironmentId,
   ForwardCompatibleOptional,
   GitRefName,
-  IsoDateTime, // Fork add-on(host-releases): server start time.
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -13,6 +12,11 @@ import {
 } from "./baseSchemas.ts";
 import { SourceControlProviderKind } from "./sourceControl.ts";
 import { ForkCapabilityFields } from "./forkCapabilities.ts"; // Fork add-on(core)
+import {
+  ForkEnvironmentDescriptorFields,
+  ServerReleaseSource,
+  environmentRuntimeVersion,
+} from "./forkEnvironmentHooks.ts"; // Fork add-on(host-releases)
 
 export const ORCHESTRATION_PROTOCOL_VERSION = 2;
 export const ORCHESTRATION_PROTOCOL_VERSION_TEXT = "2";
@@ -301,18 +305,13 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 
-export const ServerReleaseSource = Schema.Literals(["fork", "upstream", "custom"]); // Fork add-on(host-releases): update source.
-export type ServerReleaseSource = typeof ServerReleaseSource.Type; // Fork add-on(host-releases): update source.
-
 export const ExecutionEnvironmentDescriptor = Schema.Struct({
   environmentId: EnvironmentId,
   label: TrimmedNonEmptyString,
   platform: ExecutionEnvironmentPlatform,
   serverVersion: TrimmedNonEmptyString,
   orchestrationProtocolVersion: Schema.optionalKey(Schema.Int),
-  releaseSource: ForwardCompatibleOptional(ServerReleaseSource), // Fork add-on(host-releases): absent means unknown.
-  startedAt: Schema.optionalKey(IsoDateTime), // Fork add-on(host-releases): server start time.
-  forkBuild: Schema.optionalKey(TrimmedNonEmptyString), // Fork add-on(host-releases): fork commit of a host build.
+  ...ForkEnvironmentDescriptorFields, // Fork add-on(host-releases)
   /** Highest migration this server's database holds; absent on older servers. */
   databaseMigration: Schema.optionalKey(Schema.Int),
   /**
@@ -325,14 +324,7 @@ export const ExecutionEnvironmentDescriptor = Schema.Struct({
 });
 export type ExecutionEnvironmentDescriptor = typeof ExecutionEnvironmentDescriptor.Type;
 
-// Fork add-on(host-releases): the version a server's launcher selects and update targets name. Two fork builds
-// of one upstream nightly differ only here.
-export const environmentRuntimeVersion = (
-  environment: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "forkBuild">,
-): string =>
-  environment.forkBuild === undefined
-    ? environment.serverVersion
-    : `${environment.serverVersion}+${environment.forkBuild}`;
+export { ServerReleaseSource, environmentRuntimeVersion };
 
 export const RepositoryIdentityLocator = Schema.Struct({
   source: Schema.Literal("git-remote"),

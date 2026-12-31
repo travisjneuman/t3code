@@ -49,7 +49,6 @@ import {
   type OrchestrationV2UserInputQuestion,
   TOOL_STOPPED_AWAITING_APPROVAL,
 } from "@t3tools/contracts/orchestrationV2";
-import type { SessionMcpServer } from "@t3tools/contracts/forkExports"; // Fork add-on(session-details)
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy";
 import type * as Cause from "effect/Cause";
@@ -123,7 +122,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
-import { sessionMcpServer } from "@t3tools/provider-core/server/sessionInsights"; // Fork add-on(session-details)
+import { makeOpenCodeSessionInsights } from "./forkAdapterHooks.ts"; // Fork add-on(session-details)
 import { OPENCODE_PROVIDER, openCodePermissionRequestKind } from "../adapter.ts";
 import {
   appNotesText,
@@ -690,19 +689,6 @@ const sessionIdOf = (providerThread: OrchestrationV2ProviderThread) => {
       )
     : Effect.succeed(nativeId);
 };
-
-const sessionMcpServers /* Fork add-on(session-details) */ = (
-  servers: ReadonlyArray<Mcp.Server> /* Fork add-on(session-details) */,
-): ReadonlyArray<SessionMcpServer> /* Fork add-on(session-details) */ =>
-  /* Fork add-on(session-details) */ servers.flatMap((server) => {
-    const status = server.status; // Fork add-on(session-details)
-    const mapped /* Fork add-on(session-details) */ = sessionMcpServer({
-      name: server.name, // Fork add-on(session-details)
-      status: status.status === "needs_auth" ? "needs-auth" : status.status, // Fork add-on(session-details)
-      error: "error" in status ? status.error : undefined, // Fork add-on(session-details)
-    }); // Fork add-on(session-details)
-    return mapped === undefined ? [] : [mapped]; // Fork add-on(session-details)
-  }); // Fork add-on(session-details)
 
 const textOf = (content: ReadonlyArray<{ readonly type: string; readonly text?: string }>) =>
   content.flatMap((part) => (part.type === "text" && part.text ? [part.text] : [])).join("\n");
@@ -6830,34 +6816,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             (hasBackground(state) || state.leftovers.size > 0 || state.lostTasks.length > 0)
           );
         }),
-      // Fork add-on(session-details): MCP servers are configured per location, so a thread lists those of
-      // the directory its session runs in.
-      sessionInsights: /* Fork add-on(session-details) */ {
-        // Fork add-on(session-details)
-        mcpServers: Effect.fn("OpenCode2Adapter.sessionMcpServers")(function* ({ providerThread }) {
-          const sessionId = yield* sessionIdOf(providerThread);
-          const state = threads.get(sessionId);
-          if (state === undefined) {
-            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver: OPENCODE_PROVIDER,
-              detail: `OpenCode session ${sessionId} is not open in this provider session`,
-            });
-          }
-          const response = yield* client.mcp
-            .list({ location: { directory: state.directory } })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterProtocolError({
-                    driver: OPENCODE_PROVIDER,
-                    detail: "OpenCode MCP server list failed",
-                    cause,
-                  }),
-              ),
-            );
-          return sessionMcpServers(response.data);
-        }),
-      }, // Fork add-on(session-details)
+      sessionInsights: makeOpenCodeSessionInsights({
+        driver: OPENCODE_PROVIDER,
+        sessionIdOf,
+        threads,
+        listMcpServers: (directory) => client.mcp.list({ location: { directory } }),
+      }), // Fork add-on(session-details)
       backgroundTaskProbeAfterStop: (providerThread) =>
         Effect.sync(() => {
           const nativeId = providerThread.nativeThreadRef?.nativeId;

@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Busy provider/server updates are queued and return interruption so callers skip them.
  * Desktop restarts are held in the main process; see ./desktopGate. Fork add-on.
@@ -14,6 +13,7 @@ import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts/forkExports";
 import type { ServerProviderUpdateInput, ServerSelfUpdateInput } from "@t3tools/contracts/server";
 import * as Cause from "effect/Cause";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { msg } from "gt-react";
 
 import { machineProviderFailure } from "../components/sidebar/updateEverything.logic";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -143,12 +143,15 @@ export function useQueuedServerUpdate<W extends ServerUpdateRequest, A, E>(
 }
 
 /** The Update everything line for a machine whose provider updates did not run. */
-function interruptedProviderUpdateLine(environmentId: EnvironmentId): string {
+function interruptedProviderUpdateLine(
+  environmentId: EnvironmentId,
+  resolve: MessageResolver,
+): string {
   return getQueuedUpdates().some(
     (job) => job.kind === "provider" && job.environmentId === environmentId,
   )
-    ? "Provider update waits for active sessions"
-    : "Provider update interrupted";
+    ? resolve(msg("Provider update waits for active sessions"))
+    : resolve(msg("Provider update interrupted"));
 }
 
 /** A machine's Update everything provider failure; one with a queued provider update waits. */
@@ -159,6 +162,6 @@ export function queuedMachineProviderFailure(
 ): string | null {
   const failure = machineProviderFailure(outcomes, resolve);
   return failure !== null && !outcomes.some((outcome) => outcome.status === "failed")
-    ? interruptedProviderUpdateLine(environmentId)
+    ? interruptedProviderUpdateLine(environmentId, resolve)
     : failure;
 }

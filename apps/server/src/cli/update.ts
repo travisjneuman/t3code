@@ -2,7 +2,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
   CLI_RELEASE_CHANNELS,
-  cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
   releaseAssetUrl,
@@ -32,7 +31,6 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import {
-  ensurePinnedRuntimeInstalled,
   findPosixLaunchers,
   generatedWindowsShimTarget,
   launcherOwnsVersionsDir,
@@ -60,7 +58,11 @@ import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntim
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { followLauncherSymlinks, hostShellWord } from "./invocation.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
-import * as UpdateHooks from "./updateHooks.ts"; // Fork add-on(host-releases)
+import {
+  bindReleaseIndexPageUrl,
+  ensurePinnedRuntimeInstalled,
+  validateReleaseConfig,
+} from "./updateHooks.ts"; // Fork add-on(host-releases)
 import * as CliService from "./service.ts";
 
 export class CliUpdateError extends Schema.TaggedError<CliUpdateError>()("CliUpdateError", {
@@ -116,25 +118,19 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   channel: CliReleaseChannel,
   explicitGithubToken?: string | undefined,
   retryCommand?: string | undefined,
-  repository?: string, // Fork add-on(host-releases)
 ) {
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
   const githubToken = resolveGithubToken(explicitGithubToken, environment);
-  // Fork add-on(host-releases)
-  const releaseRepository = yield* UpdateHooks.resolveReleaseRepository({
+  const cliReleaseIndexPageUrl = yield* bindReleaseIndexPageUrl({
     environment,
-    repository,
     makeError: (reason) => new CliUpdateError({ reason }),
-  });
+  }); // Fork add-on(host-releases)
   // GitHub includes every asset and release note. Try a short first page for frequent
   // background checks, then restart at page one at full size to avoid skipping releases.
   const recentCount = channel === "nightly" ? 5 : 20;
   for (let page = channel === "preview" ? 1 : 0; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-    const url =
-      page === 0
-        ? cliReleaseIndexPageUrl(1, recentCount, releaseRepository) // Fork add-on(host-releases)
-        : cliReleaseIndexPageUrl(page, undefined, releaseRepository); // Fork add-on(host-releases)
+    const url = page === 0 ? cliReleaseIndexPageUrl(1, recentCount) : cliReleaseIndexPageUrl(page);
     const request = HttpClientRequest.get(url).pipe(
       HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
     );
@@ -503,12 +499,10 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const mirror = managedUpdateMirror(policy.document);
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
-  // Fork add-on(host-releases)
-  const releaseRepository = yield* UpdateHooks.resolveReleaseRepository({
+  yield* validateReleaseConfig({
     environment,
-    validateBaseUrl: true,
     makeError: (reason) => new CliUpdateError({ reason }),
-  });
+  }); // Fork add-on(host-releases)
 
   const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
@@ -536,7 +530,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     input.requestedVersion !== undefined
       ? Effect.succeed(input.requestedVersion)
       : mirror === undefined
-        ? resolveNewestVersion(channel, githubToken, retryCommand, releaseRepository) // Fork add-on(host-releases)
+        ? resolveNewestVersion(channel, githubToken, retryCommand)
         : resolveMirrorVersion(mirror, channel)
   ).pipe(Effect.ensuring(Effect.sync(progress.finish)));
   const targetChannel = cliReleaseChannelOf(targetVersion);
@@ -654,7 +648,6 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
     arch,
     releaseBaseUrl,
     githubToken: releaseBaseUrl === undefined ? githubToken : undefined,
-    releaseRepository, // Fork add-on(host-releases)
     requirePublishedRelease: mirror !== undefined,
     validate: (runtime) =>
       runStagedServicePreflight({

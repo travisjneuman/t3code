@@ -96,7 +96,6 @@ import {
 } from "./Schedule.ts";
 import { redactHeaders, redactQuery, type WebhookRequest } from "./webhookTemplate.ts";
 import { releaseWebhookReplay, dedupeError } from "./webhookDedupe.ts";
-import { constantTimeEquals } from "./webhookVerification.ts";
 import * as ScheduledTaskHooks from "./scheduledTaskHooks.ts"; // Fork add-on(serve-efficiency)
 import { routineSpan } from "@t3tools/shared/observability";
 
@@ -296,13 +295,6 @@ interface WebhookDeliverySummaryRow {
   readonly missing_fields_json: string;
   readonly pending_window: number;
   readonly error: string | null;
-}
-
-interface WebhookDeliveryRow extends WebhookDeliverySummaryRow {
-  readonly query: string;
-  readonly body: string;
-  readonly body_truncated: number;
-  readonly rendered_prompt: string | null;
 }
 
 export class ScheduledTaskService extends Context.Service<
@@ -2890,65 +2882,6 @@ export const layer = Layer.effect(
       error: row.error,
     });
 
-    const listWebhookDeliveries: ScheduledTaskService["Service"]["listWebhookDeliveries"] = (
-      input,
-    ) =>
-      sql<WebhookDeliverySummaryRow>`
-        SELECT
-          d.delivery_id, d.task_id, d.received_at, d.method, d.headers_json,
-          d.body_bytes, d.outcome, d.signature_verified, d.missing_fields_json, d.error,
-          EXISTS (SELECT 1 FROM scheduled_task_webhook_pending p
-            -- Fork add-on(serve-efficiency): exclude immediate deliveries (empty coalesce_key) from being labeled coalesced.
-            WHERE p.delivery_id = d.delivery_id AND p.coalesce_key <> '' AND p.state IN ('pending', 'dispatching')) AS pending_window
-        FROM scheduled_task_webhook_deliveries d WHERE task_id = ${input.id}
-        ORDER BY received_at DESC, rowid DESC
-      `.pipe(
-        NodeSqliteClient.readOnly,
-        Effect.map((rows) => ({
-          deliveries: rows
-            .filter(
-              (row) => input.acceptAnyOutcome === true || LEGACY_DELIVERY_OUTCOMES.has(row.outcome),
-            )
-            .map(decodeDeliverySummary),
-        })),
-        Effect.mapError((cause) =>
-          taskError("Could not list webhook deliveries.", { taskId: input.id, cause }),
-        ),
-      );
-
-    const getWebhookDelivery: ScheduledTaskService["Service"]["getWebhookDelivery"] = Effect.fn(
-      "ScheduledTaskService.getWebhookDelivery",
-    )(function* (input) {
-      const rows = yield* sql<WebhookDeliveryRow>`
-          SELECT d.*, EXISTS (SELECT 1 FROM scheduled_task_webhook_pending p
-            -- Fork add-on(serve-efficiency): exclude immediate deliveries (empty coalesce_key) from being labeled coalesced.
-            WHERE p.delivery_id = d.delivery_id AND p.coalesce_key <> '' AND p.state IN ('pending', 'dispatching')) AS pending_window
-          FROM scheduled_task_webhook_deliveries d WHERE task_id = ${input.id} AND delivery_id = ${input.deliveryId}
-        `.pipe(
-        NodeSqliteClient.readOnly,
-        Effect.mapError((cause) =>
-          taskError("Could not load webhook delivery.", { taskId: input.id, cause }),
-        ),
-      );
-      const row = rows[0];
-      if (
-        row === undefined ||
-        (input.acceptAnyOutcome !== true && !LEGACY_DELIVERY_OUTCOMES.has(row.outcome))
-      ) {
-        return yield* taskError("Webhook delivery not found.", { taskId: input.id });
-      }
-      return {
-        delivery: {
-          ...decodeDeliverySummary(row),
-          query: row.query,
-          headers: deliveryHeaders(row),
-          body: row.body,
-          bodyTruncated: row.body_truncated === 1,
-          renderedPrompt: row.rendered_prompt,
-        },
-      };
-    });
-
     const deliveryRequestBody = (request: WebhookTriggerRequest) => {
       const truncated = request.body.byteLength > WEBHOOK_DELIVERY_LOG_BODY_LIMIT;
       return {
@@ -3136,84 +3069,6 @@ export const layer = Layer.effect(
       });
     });
 
-    const releaseFailedDelivery = Effect.fn("ScheduledTaskService.releaseFailedDelivery")(
-      function* (deliveryId: string) {
-        yield* releaseReplay(deliveryId);
-        yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id IN (
-          SELECT substr(value, ${"delivery:relay:".length + 1}) FROM scheduled_task_webhook_pending, json_each(delivery_ids_json)
-          WHERE delivery_id = ${deliveryId} AND value LIKE 'delivery:relay:%'
-        )`.pipe(Effect.mapError(dedupeError));
-        if (deliveryId.startsWith("delivery:relay:"))
-          yield* sql`DELETE FROM scheduled_task_webhook_relay_deliveries WHERE relay_delivery_id = ${deliveryId.slice("delivery:relay:".length)}`.pipe(
-            Effect.mapError(dedupeError),
-          );
-        yield* ScheduledTaskHooks.deleteFailedPendingRow(sql, deliveryId); // Fork add-on(serve-efficiency)
-      },
-      (effect) => sql.withTransaction(effect).pipe(Effect.mapError(dedupeError)),
-    );
-
-    const runWebhookDelivery = Effect.fn("ScheduledTaskService.runWebhookDelivery")(function* (
-      task: ScheduledTask,
-      deliveryId: string,
-      prompt: string,
-    ) {
-      const runOutcome = (outcome: "started" | "skipped" | "failed") =>
-        Effect.all([
-          Effect.annotateCurrentSpan({ "scheduled_task.webhook.run_outcome": outcome }),
-          Metrics.increment(Metrics.webhookRunsTotal, { outcome }),
-        ]);
-      const dispatched = yield* Ref.make(false);
-      return yield* runTask(task, "webhook", { deliveryId, prompt, dispatched }).pipe(
-        Effect.flatMap(({ dispatchFailed }) =>
-          dispatchFailed
-            ? runOutcome("failed").pipe(
-                Effect.andThen(markDeliveryFailed(deliveryId, "The run failed to start.")),
-                Effect.andThen(releaseFailedDelivery(deliveryId)),
-              )
-            : runOutcome("started"),
-        ),
-        Effect.catchTags({
-          WebhookDeliverySkipped: (skipped) =>
-            runOutcome("skipped").pipe(
-              Effect.andThen(markDeliveryFailed(deliveryId, skipped.reason)),
-              Effect.andThen(releaseFailedDelivery(deliveryId)),
-            ),
-        }),
-        Effect.as(true),
-        // Dispatch success owns the replay key even if later bookkeeping fails.
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const started = yield* Ref.get(dispatched);
-            yield* Effect.logWarning("Webhook dispatch failed", { taskId: task.id, cause });
-            yield* runOutcome(started ? "started" : "failed");
-            yield* markDeliveryFailed(
-              deliveryId,
-              started
-                ? "The run started, but completion could not be recorded."
-                : "The run failed to start.",
-            );
-            if (!started) {
-              yield* sql
-                .withTransaction(
-                  Effect.gen(function* () {
-                    const counted =
-                      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'failed'
-                WHERE delivery_id = ${deliveryId} AND state = 'running' RETURNING delivery_id`;
-                    if (counted.length > 0)
-                      yield* sql`UPDATE scheduled_tasks SET run_count = run_count + 1
-                WHERE task_id = ${task.id} AND created_at = ${task.createdAt}`;
-                  }),
-                )
-                .pipe(Effect.mapError(dedupeError));
-              yield* releaseFailedDelivery(deliveryId);
-            }
-            // Pending windows retry the same command id to finish bookkeeping.
-            return !started;
-          }),
-        ),
-      );
-    });
-
     // Delivery attributes belong to the enclosing triggerWebhook span.
     const observeDelivery = Effect.fnUntraced(function* (
       request: WebhookTriggerRequest,
@@ -3237,145 +3092,6 @@ export const layer = Layer.effect(
       }
     });
 
-    const forkHooks = yield* ScheduledTaskHooks.make({
-      sql,
-      random,
-      mac,
-      serviceScope,
-      webhookPermit,
-      taskError,
-      webhookQueued,
-      webhookRateWindows,
-      webhookRejectedRateWindows,
-      takeRateSlot,
-      takeDedupeLogSlot,
-      takeFilteredLogSlot,
-      recordDelivery,
-      replaceDeliveryRequest,
-      releaseReplay,
-      findTask,
-      markDeliveryFailed,
-      releaseFailedDelivery,
-      runWebhookDelivery,
-      notifyChanged,
-      watchRunOutcome,
-      recoveredWebhookThread,
-      loggedWebhookPrompt,
-      encodeMissingFieldsJson,
-      promptTooLong: PROMPT_TOO_LONG,
-      webhookRateLimitPerMinute: WEBHOOK_RATE_LIMIT_PER_MINUTE,
-    }); // Fork add-on(serve-efficiency)
-
-    const triggerWebhook: ScheduledTaskService["Service"]["triggerWebhook"] = (request) =>
-      triggerWebhookUnobserved(request).pipe(
-        // Accepted deliveries may have queued a coalescing window.
-        Effect.ensuring(pendingWebhooks.invalidate),
-        Effect.tapError(() => observeDelivery(request, "error", undefined, undefined)),
-        Metrics.withMetrics({ timer: Metrics.webhookDeliveryDuration }),
-        Effect.withSpan("ScheduledTaskService.triggerWebhook", {
-          attributes: {
-            "scheduled_task.webhook.method": request.method,
-            "scheduled_task.webhook.body_bytes": request.body.byteLength,
-            "scheduled_task.webhook.source":
-              request.relayDeliveryId === undefined ? "direct" : "relay",
-          },
-        }),
-      );
-
-    // triggerWebhook owns the operation span and its task-id annotation.
-    const triggerWebhookUnobserved = Effect.fnUntraced(function* (request: WebhookTriggerRequest) {
-      // Refused before any lookup or log, so a blocked hook neither runs nor records a delivery.
-      if (webhookPolicyBlock !== undefined) {
-        return yield* observeDelivery(request, "blocked_by_policy", undefined, undefined).pipe(
-          Effect.as({ _tag: "blocked_by_policy" as const }),
-        );
-      }
-      const taskId = decodeTaskId(request.hookId);
-      const notFound = observeDelivery(request, "not_found", undefined, undefined).pipe(
-        Effect.as({ _tag: "not_found" as const }),
-      );
-      if (Option.isNone(taskId)) return yield* notFound;
-      const rows = yield* getRows(taskId.value).pipe(
-        Effect.mapError((cause) =>
-          taskError("Could not load schedule task.", { taskId: taskId.value, cause }),
-        ),
-      );
-      const row = rows[0];
-      // A wrong token is indistinguishable from an unknown hook, so the URL
-      // does not reveal which hooks exist.
-      if (
-        row === undefined ||
-        row.webhook_token === null ||
-        !(yield* constantTimeEquals(request.token, row.webhook_token).pipe(
-          Effect.provideService(Digest.Digest, digest),
-        ))
-      ) {
-        return yield* notFound;
-      }
-      const task = yield* decodeRow(row);
-      yield* Effect.annotateCurrentSpan({ "scheduled_task.id": task.id });
-      const schedule = task.schedule;
-      if (schedule.type !== "webhook") return yield* notFound;
-
-      const now = yield* localNow;
-      // Anyone can reach the tunnel directly and set the relay's header, so
-      // a receive time is never later than now: a future one would pin the
-      // delivery in the log and slip past the task's max age.
-      const receivedAt =
-        request.receivedAt === undefined
-          ? now
-          : DateTime.min(
-              Option.getOrElse(DateTime.make(request.receivedAt), () => now),
-              now,
-            );
-      const observe = (outcome: WebhookDeliveryOutcome) =>
-        observeDelivery(request, outcome, receivedAt, now);
-      const deliveryId = ScheduledTaskWebhookDeliveryId.make(
-        request.relayDeliveryId === undefined
-          ? `delivery:${yield* random
-              .uuidV4()
-              .pipe(
-                Effect.mapError((cause) => taskError("Could not generate delivery id.", { cause })),
-              )}`
-          : `delivery:relay:${request.relayDeliveryId}`,
-      );
-      return yield* forkHooks.admitWebhook({
-        task,
-        schedule,
-        webhookSecret: row.webhook_secret,
-        request,
-        now,
-        receivedAt,
-        deliveryId,
-        observe,
-      }); // Fork add-on(serve-efficiency)
-    });
-
-    const dispatchPending = Effect.fn("ScheduledTaskService.dispatchPendingWebhooks", {
-      attributes: routineSpan,
-    })(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      if (yield* pendingWebhooks.isIdle(now)) return;
-      const readVersion = yield* pendingWebhooks.version;
-      yield* sql`UPDATE scheduled_task_webhook_pending SET state = 'dispatching' WHERE state = 'pending' AND due_at <= ${now}`;
-      const tasks = yield* sql<{ task_id: ScheduledTaskId }>`
-        SELECT DISTINCT task_id FROM scheduled_task_webhook_pending WHERE state IN ('dispatching', 'running', 'completed', 'failed')
-      `.pipe(NodeSqliteClient.readOnly);
-      // Workers can leave rows behind to retry, so keep polling while any are claimed.
-      if (tasks.length === 0) {
-        const [next] = yield* sql<{ due_at: number | null }>`
-          SELECT MIN(due_at) AS due_at FROM scheduled_task_webhook_pending WHERE state = 'pending'
-        `.pipe(NodeSqliteClient.readOnly);
-        yield* pendingWebhooks.record(readVersion, next?.due_at ?? Infinity, now);
-      }
-      yield* Effect.forEach(
-        tasks,
-        ({ task_id: taskId }) => forkHooks.startPendingWorker(taskId), // Fork add-on(serve-efficiency)
-        { discard: true },
-      );
-    });
-    yield* scheduler.register("webhook-coalescing", dispatchPending());
-
     return ScheduledTaskService.of({
       list,
       find: findTask,
@@ -3388,9 +3104,44 @@ export const layer = Layer.effect(
       moveThreadTasks,
       runNow,
       rotateWebhookToken,
-      listWebhookDeliveries,
-      getWebhookDelivery,
-      triggerWebhook,
+      ...(yield* ScheduledTaskHooks.make({
+        sql,
+        random,
+        digest,
+        mac,
+        serviceScope,
+        scheduler,
+        pendingWebhooks,
+        webhookPolicyBlock,
+        webhookPermit,
+        taskError,
+        webhookQueued,
+        webhookRateWindows,
+        webhookRejectedRateWindows,
+        takeRateSlot,
+        takeDedupeLogSlot,
+        takeFilteredLogSlot,
+        recordDelivery,
+        replaceDeliveryRequest,
+        releaseReplay,
+        getRows,
+        decodeRow,
+        findTask,
+        markDeliveryFailed,
+        runWebhookTask: (task, webhook) => runTask(task, "webhook", webhook),
+        observeDelivery,
+        notifyChanged,
+        watchRunOutcome,
+        recoveredWebhookThread,
+        deliveryHeaders,
+        decodeDeliverySummary,
+        legacyDeliveryOutcomes: LEGACY_DELIVERY_OUTCOMES,
+        localNow,
+        loggedWebhookPrompt,
+        encodeMissingFieldsJson,
+        promptTooLong: PROMPT_TOO_LONG,
+        webhookRateLimitPerMinute: WEBHOOK_RATE_LIMIT_PER_MINUTE,
+      })), // Fork add-on(serve-efficiency)
     });
   }),
 );

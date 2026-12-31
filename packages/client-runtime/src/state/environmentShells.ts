@@ -53,6 +53,7 @@ import {
   sameThreadPullRequests,
 } from "./shellReducer.ts";
 import { followStreamInEnvironment } from "./runtime.ts";
+import * as ForkShellHooks from "./forkEnvironmentShellsHooks.ts"; // Fork add-on(serve-efficiency)
 
 export type EnvironmentShellStatus = "empty" | "cached" | "synchronizing" | "live";
 
@@ -374,7 +375,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   // those fibers first and this flush sees a stable latestLiveSnapshot.
   yield* Effect.addFinalizer(() => flushLiveShellSnapshot);
 
-  yield* runCachePersistence(persistence, persist, "60 seconds").pipe(Effect.forkScoped); // Fork add-on(serve-efficiency)
+  yield* runCachePersistence(
+    persistence,
+    persist,
+    ForkShellHooks.SHELL_CACHE_PERSISTENCE_DEBOUNCE,
+  ).pipe(Effect.forkScoped);
 
   // Server items and deferred link fills both read the snapshot and write it back; one at a
   // time, so neither can overwrite what the other wrote in between.
@@ -1047,11 +1052,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       onSome: (service) =>
         service.changes.pipe(
           Stream.filter(ConnectionWakeups.shouldResubscribeAfterWakeup),
-          Stream.filterEffect(() => // Fork add-on(serve-efficiency)
-            SubscriptionRef.get(state).pipe( // Fork add-on(serve-efficiency)
-              Effect.map((current) => current.status !== "live" || Option.isSome(current.error)), // Fork add-on(serve-efficiency)
-            ), // Fork add-on(serve-efficiency)
-          ), // Fork add-on(serve-efficiency)
+          Stream.filterEffect(() => ForkShellHooks.shouldResubscribeShellOnWakeup(state)), // Fork add-on(serve-efficiency)
         ),
     }),
   );

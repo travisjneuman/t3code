@@ -3,8 +3,6 @@ import type {
   ServerInstallation,
   ServerSelfUpdateCapability,
 } from "@t3tools/contracts/environment";
-import { environmentRuntimeVersion } from "@t3tools/contracts/environment"; // Fork add-on(host-releases): same-nightly fork builds.
-import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment"; // Fork add-on(host-releases)
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerUpdateState } from "@t3tools/client-runtime/state/server";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
@@ -84,32 +82,7 @@ export function resolveVersionMismatch(
   };
 }
 
-// Fork add-on(host-releases): a fork host release targets `<nightly>+<fork build>`. A host on that nightly from
-// another fork build is behind too, which semver alone cannot see.
-export function resolveRuntimeVersionMismatch(
-  environment:
-    | Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "forkBuild">
-    | null
-    | undefined,
-  target: string,
-  resolve: MessageResolver = mSource, // Fork add-on(host-releases)
-): VersionMismatch | null {
-  if (!environment) return null;
-  const [targetVersion = target, targetBuild] = target.split("+", 2);
-  const nightly = resolveVersionMismatch(environment.serverVersion, targetVersion, resolve); // Fork add-on(host-releases)
-  const otherBuild =
-    targetBuild !== undefined &&
-    environment.serverVersion === targetVersion &&
-    environment.forkBuild !== targetBuild;
-  if (nightly === null && !otherBuild) return null;
-  return {
-    clientVersion: target,
-    serverVersion: environmentRuntimeVersion(environment),
-    hint: resolve(
-      msg("Version mismatch. Try syncing the client and server to the same T3 Code version."),
-    ), // Fork add-on(host-releases)
-  };
-}
+export { resolveRuntimeVersionMismatch } from "./forkVersionSkewHooks"; // Fork add-on(host-releases)
 
 export function resolveServerConfigVersionMismatch(
   serverConfig: Pick<ServerConfig, "environment"> | null | undefined,

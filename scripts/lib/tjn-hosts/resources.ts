@@ -1551,10 +1551,9 @@ if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments -or !$task.Actions
   throw 'Task action does not name the configured service file'
 }
 $descendants = @($seen.Keys | ForEach-Object { [int]$_ })
-& taskkill.exe /PID $console.ProcessId /T /F
-if ($LASTEXITCODE -ne 0) { throw 'taskkill failed' }
 $prevErrorAction = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
+& taskkill.exe /PID $console.ProcessId /T /F 2>&1 | Out-Null
 & schtasks.exe /end /tn \${psQuote(host.service.name)} 2>&1 | Out-Null
 $schtasksExit = $LASTEXITCODE
 $ErrorActionPreference = $prevErrorAction
@@ -1571,18 +1570,29 @@ if ($schtasksExit -ne 0) {
     }
   }
 }
+$forceAfter = [DateTime]::UtcNow.AddSeconds(1)
 $drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
 while ($true) {
-  $stillAlive = $false
+  $surviving = @()
   foreach ($processId in $descendants) {
     if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-      $stillAlive = $true
-      break
+      $surviving += $processId
     }
   }
-  if (-not $stillAlive) { break }
+  if ($surviving.Count -eq 0) { break }
   if ([DateTime]::UtcNow -ge $drainDeadline) {
     throw 'Service process remains alive'
+  }
+  if ([DateTime]::UtcNow -ge $forceAfter) {
+    $prevErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    foreach ($processId in $surviving) {
+      Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+      if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+        & taskkill.exe /PID $processId /F 2>&1 | Out-Null
+      }
+    }
+    $ErrorActionPreference = $prevErrorAction
   }
   Start-Sleep -Milliseconds 200
 }

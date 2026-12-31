@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Watches live external sessions via the atom registry and notifies when a
  * running session settles without re-rendering. Fork add-on(other-agents-alerts).
@@ -6,6 +5,7 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ExternalSessionLiveness } from "@t3tools/contracts/forkExports";
 import { useNavigate } from "@tanstack/react-router";
+import { useGT, useMessages } from "gt-react";
 import { useEffect } from "react";
 
 import { toastManager } from "../components/ui/toast";
@@ -47,12 +47,64 @@ function sessionMapKey(environmentId: EnvironmentId, sessionKey: string): string
 
 export function ExternalSessionAlertsHost() {
   const navigate = useNavigate();
+  const gt = useGT();
+  const m = useMessages();
 
   const openSession = useStableCallback((environmentId: EnvironmentId, sessionKey: string) => {
     void navigate({
       to: "/external/$environmentId/$sessionKey",
       params: { environmentId, sessionKey },
     });
+  });
+
+  const notifyFinished = useStableCallback((entry: ExternalSessionEntry) => {
+    if (isSubagentEntry(entry)) return;
+    const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
+      getClientSettings();
+    if (notificationsOnlyWhenNeeded) return;
+    const allowInAppToast = inAppNotificationsEnabled && !document.hidden;
+    const allowSystemNotification =
+      (notificationMode === "notifications" || notificationMode === "notifications-and-sound") &&
+      document.hidden &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted";
+    if (!allowInAppToast && !allowSystemNotification) return;
+
+    const agent = externalSessionOriginLabel(entry.session);
+    const title = externalSessionTitle(entry.session, m);
+    const heading = entry.environmentLabel
+      ? gt`${{ agent }} finished · ${{ host: entry.environmentLabel }}`
+      : gt`${{ agent }} finished`;
+    if (allowInAppToast) {
+      const toastId = toastManager.add({
+        type: "info",
+        title: heading,
+        description: title,
+        actionProps: {
+          children: gt`Open`,
+          onClick: () => {
+            toastManager.close(toastId);
+            openSession(entry.environmentId, entry.session.key);
+          },
+        },
+      });
+    }
+
+    if (allowSystemNotification) {
+      try {
+        const notification = new Notification(heading, {
+          body: title,
+          tag: sessionMapKey(entry.environmentId, entry.session.key),
+        });
+        notification.onclick = () => {
+          window.focus();
+          openSession(entry.environmentId, entry.session.key);
+          notification.close();
+        };
+      } catch {
+        // Ignore browser Notification failures in restricted contexts.
+      }
+    }
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to external atom registry for session completion toasts.
@@ -67,54 +119,6 @@ export function ExternalSessionAlertsHost() {
       const prefix = `${environmentId}:`;
       for (const key of previousLiveness.keys()) {
         if (key.startsWith(prefix)) previousLiveness.delete(key);
-      }
-    };
-
-    const notifyFinished = (entry: ExternalSessionEntry) => {
-      if (isSubagentEntry(entry)) return;
-      const { notificationMode, inAppNotificationsEnabled, notificationsOnlyWhenNeeded } =
-        getClientSettings();
-      if (notificationsOnlyWhenNeeded) return;
-      const allowInAppToast = inAppNotificationsEnabled && !document.hidden;
-      const allowSystemNotification =
-        (notificationMode === "notifications" || notificationMode === "notifications-and-sound") &&
-        document.hidden &&
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted";
-      if (!allowInAppToast && !allowSystemNotification) return;
-
-      const agent = externalSessionOriginLabel(entry.session);
-      const title = externalSessionTitle(entry.session);
-      const hostSuffix = entry.environmentLabel ? ` · ${entry.environmentLabel}` : "";
-      if (allowInAppToast) {
-        const toastId = toastManager.add({
-          type: "info",
-          title: `${agent} finished${hostSuffix}`,
-          description: title,
-          actionProps: {
-            children: "Open",
-            onClick: () => {
-              toastManager.close(toastId);
-              openSession(entry.environmentId, entry.session.key);
-            },
-          },
-        });
-      }
-
-      if (allowSystemNotification) {
-        try {
-          const notification = new Notification(`${agent} finished${hostSuffix}`, {
-            body: title,
-            tag: sessionMapKey(entry.environmentId, entry.session.key),
-          });
-          notification.onclick = () => {
-            window.focus();
-            openSession(entry.environmentId, entry.session.key);
-            notification.close();
-          };
-        } catch {
-          // Ignore browser Notification failures in restricted contexts.
-        }
       }
     };
 
@@ -164,7 +168,7 @@ export function ExternalSessionAlertsHost() {
       unsubscribeEntries();
       unsubscribeConnected();
     };
-  }, [openSession]);
+  }, [notifyFinished]);
 
   return null;
 }

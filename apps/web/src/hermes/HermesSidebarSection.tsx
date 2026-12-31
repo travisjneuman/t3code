@@ -2,7 +2,6 @@
  * Hermes sidebar shelf merging T3 Hermes threads with unopened Hermes sessions
  * and nested subagents, supporting multi-select context actions. Fork add-on.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import {
@@ -25,8 +24,8 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { CircleDashedIcon, PinIcon, PlusIcon } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
@@ -63,6 +62,7 @@ import {
   type HermesSessionDetailsTarget,
 } from "./HermesSessionDetailsCard";
 import {
+  HERMES_DEFAULT_AGENT_NAME,
   HERMES_DRIVER,
   hermesAgentName,
   hermesInstanceIds,
@@ -323,6 +323,7 @@ function nestRows(rows: ReadonlyArray<HermesRow>): HermesRow[] {
 }
 
 export function HermesSidebarSection() {
+  const gt = useGT();
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const { environments } = useEnvironments();
   const [expanded, setExpanded] = useLocalStorage(EXPANDED_STORAGE_KEY, true, Schema.Boolean);
@@ -362,8 +363,8 @@ export function HermesSidebarSection() {
     onError: (error) =>
       toastManager.add({
         type: "error",
-        title: "Failed to copy",
-        description: error instanceof Error ? error.message : "An error occurred.",
+        title: gt`Failed to copy`,
+        description: error instanceof Error ? error.message : gt`An error occurred.`,
       }),
   });
 
@@ -393,7 +394,9 @@ export function HermesSidebarSection() {
         hermesAgentName(serverConfigs.get(target.environmentId)?.settings, target.instanceId),
       ),
     );
-    return names.size === 1 ? ([...names][0] ?? "Hermes") : "Hermes";
+    return names.size === 1
+      ? ([...names][0] ?? HERMES_DEFAULT_AGENT_NAME)
+      : HERMES_DEFAULT_AGENT_NAME;
   })();
 
   const threadsByTarget = (() => {
@@ -421,6 +424,10 @@ export function HermesSidebarSection() {
       return `${key}${SIGNATURE_SEPARATOR}${threads}`;
     })
     .join("\n");
+
+  const getListFailureTitle = useStableCallback(
+    () => gt`Could not list ${{ product: HERMES_DEFAULT_AGENT_NAME }} sessions`,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs Hermes session listings over RPC whenever connected targets or thread run states change.
   useEffect(() => {
@@ -453,12 +460,7 @@ export function HermesSidebarSection() {
         const input = { instanceId: target.instanceId, extra };
         const result = listFailingRef.current.has(key)
           ? await runHermesQuietly(hermesSessionsList, target.environmentId, input)
-          : await runHermes(
-              hermesSessionsList,
-              target.environmentId,
-              input,
-              "Could not list Hermes sessions",
-            );
+          : await runHermes(hermesSessionsList, target.environmentId, input, getListFailureTitle());
         if (result === null) listFailingRef.current.add(key);
         else listFailingRef.current.delete(key);
         return [key, result] as const;
@@ -504,6 +506,7 @@ export function HermesSidebarSection() {
     threadsSignature,
     lastListingRef,
     listFailingRef,
+    getListFailureTitle,
   ]);
 
   const refreshIfStale = useStableCallback(() => {
@@ -548,8 +551,8 @@ export function HermesSidebarSection() {
     if (!(await waitForThreadShell(threadRef))) {
       toastManager.add({
         type: "info",
-        title: "Thread created",
-        description: "It has not reached this client yet. Open it from the sidebar.",
+        title: gt`Thread created`,
+        description: gt`It has not reached this client yet. Open it from the sidebar.`,
       });
       return;
     }
@@ -584,8 +587,8 @@ export function HermesSidebarSection() {
     if (permittedRows([row], hermesSessionsContinue).length === 0) {
       toastManager.add({
         type: "info",
-        title: "Cannot open this Hermes session",
-        description: "Needs operate access on this connection.",
+        title: gt`Cannot open this ${{ product: HERMES_DEFAULT_AGENT_NAME }} session`,
+        description: gt`Needs operate access on this connection.`,
       });
       return;
     }
@@ -596,7 +599,7 @@ export function HermesSidebarSection() {
         hermesSessionsContinue,
         row.environmentId,
         { instanceId: row.instanceId, sessionId: row.session.id },
-        "Could not open this Hermes session",
+        gt`Could not open this ${{ product: HERMES_DEFAULT_AGENT_NAME }} session`,
       );
       if (result !== null) await openThread(row.environmentId, result.threadId);
     } finally {
@@ -610,7 +613,7 @@ export function HermesSidebarSection() {
     if (target === undefined) return;
     const project = await openScratchProject(
       target.environmentId,
-      "Could not start a Hermes session",
+      gt`Could not start a ${{ product: HERMES_DEFAULT_AGENT_NAME }} session`,
     );
     if (project === null) return;
     const draft = await handleNewThread(scopeProjectRef(project.environmentId, project.id));
@@ -637,11 +640,51 @@ export function HermesSidebarSection() {
     return [...groups.values()];
   };
 
-  const reportRefused = (verb: string, refused: ReadonlyArray<{ message: string }>) => {
+  const reportRefused = (
+    action: "pin" | "unpin" | "archive" | "delete",
+    refused: ReadonlyArray<{ message: string }>,
+  ) => {
     if (refused.length === 0) return;
+    const count = refused.length;
+    const title = (() => {
+      switch (action) {
+        case "pin":
+          return gt`${plural(
+            { count },
+            {
+              one: part`Could not pin ${{ count }} session`,
+              other: part`Could not pin ${{ count }} sessions`,
+            },
+          )}`;
+        case "unpin":
+          return gt`${plural(
+            { count },
+            {
+              one: part`Could not unpin ${{ count }} session`,
+              other: part`Could not unpin ${{ count }} sessions`,
+            },
+          )}`;
+        case "archive":
+          return gt`${plural(
+            { count },
+            {
+              one: part`Could not archive ${{ count }} session`,
+              other: part`Could not archive ${{ count }} sessions`,
+            },
+          )}`;
+        case "delete":
+          return gt`${plural(
+            { count },
+            {
+              one: part`Could not delete ${{ count }} session`,
+              other: part`Could not delete ${{ count }} sessions`,
+            },
+          )}`;
+      }
+    })();
     toastManager.add({
       type: "error",
-      title: `Could not ${verb} ${refused.length} session${refused.length === 1 ? "" : "s"}`,
+      title,
       description: refused[0]?.message,
     });
   };
@@ -649,8 +692,14 @@ export function HermesSidebarSection() {
   const updateSessions = async (
     subject: ReadonlyArray<HermesRow>,
     patch: { pinned?: boolean; archived?: true },
-    verb: string,
+    action: "pin" | "unpin" | "archive",
   ) => {
+    const failureTitle =
+      action === "pin"
+        ? gt`Could not pin`
+        : action === "unpin"
+          ? gt`Could not unpin`
+          : gt`Could not archive`;
     for (const { target, rows: group } of byInstance(subject)) {
       const sessions = group.flatMap((row) =>
         row.session === null ? [] : [{ id: row.session.id, title: row.title }],
@@ -661,9 +710,9 @@ export function HermesSidebarSection() {
         hermesSessionsUpdate,
         target.environmentId,
         { instanceId: target.instanceId, sessions: [first!, ...rest], ...patch },
-        `Could not ${verb}`,
+        failureTitle,
       );
-      if (result !== null) reportRefused(verb, result.refused);
+      if (result !== null) reportRefused(action, result.refused);
     }
   };
 
@@ -685,9 +734,17 @@ export function HermesSidebarSection() {
       .confirm(
         [
           count === 1
-            ? `Delete "${subject[0]?.title ?? "this session"}"?`
-            : `Delete ${count} Hermes sessions?`,
-          "This deletes the session in Hermes and its T3 thread. It cannot be undone.",
+            ? subject[0] !== undefined
+              ? gt`Delete "${{ title: subject[0].title }}"?`
+              : gt`Delete this session?`
+            : gt`${plural(
+                { count },
+                {
+                  one: part`Delete ${{ count }} ${{ product: HERMES_DEFAULT_AGENT_NAME }} session?`,
+                  other: part`Delete ${{ count }} ${{ product: HERMES_DEFAULT_AGENT_NAME }} sessions?`,
+                },
+              )}`,
+          gt`This deletes the session in ${{ product: HERMES_DEFAULT_AGENT_NAME }} and its T3 thread. It cannot be undone.`,
         ].join("\n"),
         { variant: "destructive" },
       )
@@ -701,7 +758,7 @@ export function HermesSidebarSection() {
           hermesSessionsDelete,
           target.environmentId,
           { instanceId: target.instanceId, sessionIds: [first, ...rest] },
-          "Could not delete",
+          gt`Could not delete`,
         );
         if (result !== null) reportRefused("delete", result.refused);
       }
@@ -726,7 +783,6 @@ export function HermesSidebarSection() {
       : [row];
     const withSession = subject.filter((candidate) => candidate.session !== null);
     const count = subject.length;
-    const suffix = count > 1 ? ` (${count})` : "";
     const anyRunning = subject.some((candidate) => candidate.running);
     const items: Array<ContextMenuItem<MenuAction>> = [];
     // Hermes calls show only where the connection may make them; Open and Copy need none.
@@ -748,36 +804,50 @@ export function HermesSidebarSection() {
     if ((count === 1 && row.thread !== null) || unopened.length > 0) {
       items.push({
         id: "continue",
-        label: count === 1 && row.thread !== null ? "Open" : `Continue in T3${suffix}`,
+        label:
+          count === 1 && row.thread !== null
+            ? gt`Open`
+            : count > 1
+              ? gt`Continue in T3 (${{ count }})`
+              : gt`Continue in T3`,
         icon: "message-square-plus",
       });
     }
     // An unopened session's details, without importing it.
     if (count === 1 && row.thread === null && row.session !== null) {
-      items.push({ id: "details", label: "Details" });
+      items.push({ id: "details", label: gt`Details` });
     }
     // A mixed selection gets both, each counting the sessions it changes.
     const pinnable = updatable.filter((candidate) => !candidate.pinned);
     const unpinnable = updatable.filter((candidate) => candidate.pinned);
-    const countOf = (rows: ReadonlyArray<HermesRow>) => (count > 1 ? ` (${rows.length})` : "");
     if (pinnable.length > 0) {
-      items.push({ id: "pin", label: `Pin${countOf(pinnable)}`, icon: "pin" });
+      items.push({
+        id: "pin",
+        label: count > 1 ? gt`Pin (${{ count: pinnable.length }})` : gt`Pin`,
+        icon: "pin",
+      });
     }
     if (unpinnable.length > 0) {
-      items.push({ id: "unpin", label: `Unpin${countOf(unpinnable)}`, icon: "pin-off" });
+      items.push({
+        id: "unpin",
+        label: count > 1 ? gt`Unpin (${{ count: unpinnable.length }})` : gt`Unpin`,
+        icon: "pin-off",
+      });
     }
     if (withSession.length > 0) {
       items.push({
         id: "copy-session-id",
         label:
-          withSession.length > 1 ? `Copy session IDs (${withSession.length})` : "Copy session ID",
+          withSession.length > 1
+            ? gt`Copy session IDs (${{ count: withSession.length }})`
+            : gt`Copy session ID`,
         icon: "hash",
       });
     }
     if (archivable.length > 0) {
       items.push({
         id: "archive",
-        label: `Archive${suffix}`,
+        label: count > 1 ? gt`Archive (${{ count }})` : gt`Archive`,
         icon: "archive",
         separatorBefore: true,
         disabled: anyRunning,
@@ -786,7 +856,7 @@ export function HermesSidebarSection() {
     if (removable.length > 0) {
       items.push({
         id: "delete",
-        label: `Delete${suffix}`,
+        label: count > 1 ? gt`Delete (${{ count }})` : gt`Delete`,
         icon: "trash",
         destructive: true,
         disabled: anyRunning,
@@ -794,7 +864,7 @@ export function HermesSidebarSection() {
       });
     }
     if (count > 1) {
-      items.push({ id: "clear-selection", label: "Clear selection", separatorBefore: true });
+      items.push({ id: "clear-selection", label: gt`Clear selection`, separatorBefore: true });
     }
 
     const clicked = await api.contextMenu.show(items, position);
@@ -833,7 +903,7 @@ export function HermesSidebarSection() {
         break;
       case "copy-session-id":
         copyToClipboard(withSession.map((candidate) => candidate.session!.id).join("\n"), {
-          title: withSession.length === 1 ? "Session ID copied" : "Session IDs copied",
+          title: withSession.length === 1 ? gt`Session ID copied` : gt`Session IDs copied`,
         });
         return;
       case "clear-selection":
@@ -891,8 +961,8 @@ export function HermesSidebarSection() {
     event.preventDefault();
     const clicked = await api.contextMenu.show<MenuAction>(
       [
-        { id: "refresh", label: "Refresh", icon: "refresh-cw" },
-        { id: "show-archived", label: "Show archived sessions", icon: "archive" },
+        { id: "refresh", label: gt`Refresh`, icon: "refresh-cw" },
+        { id: "show-archived", label: gt`Show archived sessions`, icon: "archive" },
       ],
       { x: event.clientX, y: event.clientY },
     );
@@ -929,7 +999,7 @@ export function HermesSidebarSection() {
             render={
               <button
                 type="button"
-                aria-label={`New ${sectionName} session`}
+                aria-label={gt`New ${{ agent: sectionName }} session`}
                 onMouseDown={preventMouseFocus}
                 onClick={() => void startNew()}
                 className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
@@ -938,7 +1008,7 @@ export function HermesSidebarSection() {
               </button>
             }
           />
-          <TooltipPopup side="top">{`New ${sectionName} session`}</TooltipPopup>
+          <TooltipPopup side="top">{gt`New ${{ agent: sectionName }} session`}</TooltipPopup>
         </Tooltip>
       </div>
       {expanded || visibleRows.length > 0 ? (
@@ -966,7 +1036,7 @@ export function HermesSidebarSection() {
                 className={AGENT_MORE_BUTTON_CLASS}
               >
                 <AgentMoreIcon />
-                Load more
+                <T>Load more</T>
               </button>
             </li>
           ) : null}
@@ -974,7 +1044,7 @@ export function HermesSidebarSection() {
             <li className="list-none">
               <button type="button" onClick={() => setExtra(0)} className={AGENT_MORE_BUTTON_CLASS}>
                 <AgentMoreIcon less />
-                Show less
+                <T>Show less</T>
               </button>
             </li>
           ) : null}
@@ -987,22 +1057,16 @@ export function HermesSidebarSection() {
   );
 }
 
-/** Matches the thread rows' short relative time: "5m", "now". */
-function compactTimeLabel(ms: number, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(
-    new Date(ms).toISOString(),
-    mSource,
-    Date.parse(`${nowMinute}:00Z`),
-  );
-  if (label === "just now") return "now";
-  return label.endsWith(" ago") ? label.slice(0, -4) : label;
-}
-
 function HermesAgeLabel(props: { lastActiveAt: number }) {
   const nowMinute = useNowMinute();
+  const m = useMessages();
   return (
     <span className="shrink-0 tabular-nums text-secondary-label">
-      {compactTimeLabel(props.lastActiveAt, nowMinute)}
+      {formatCompactRelativeTime(
+        new Date(props.lastActiveAt).toISOString(),
+        m,
+        Date.parse(`${nowMinute}:00Z`),
+      )}
     </span>
   );
 }
@@ -1023,8 +1087,9 @@ const HermesLine = memo(function HermesLine(props: {
   onContextMenu: (row: HermesRow, position: MenuPosition, anchor: Element) => void;
 }) {
   const { row } = props;
+  const gt = useGT();
   const source = row.session?.source;
-  const status = row.running ? "Running" : props.isOpening ? "Opening" : null;
+  const status = row.running ? gt`Running` : props.isOpening ? gt`Opening` : null;
   const className = cn(
     AGENT_LINE_CLASS,
     "px-(--sidebar-row-content-inset)",
@@ -1040,7 +1105,7 @@ const HermesLine = memo(function HermesLine(props: {
     <>
       <ProviderInstanceIcon
         driverKind={HERMES_DRIVER}
-        displayName="Hermes"
+        displayName={HERMES_DEFAULT_AGENT_NAME}
         className={AGENT_LINE_ICON_CLASS}
         iconClassName="size-3"
       />
@@ -1058,7 +1123,7 @@ const HermesLine = memo(function HermesLine(props: {
         </Tooltip>
       ) : (
         <>
-          {row.pinned ? <PinIcon aria-label="Pinned" className="size-3 shrink-0" /> : null}
+          {row.pinned ? <PinIcon aria-label={gt`Pinned`} className="size-3 shrink-0" /> : null}
           <HermesAgeLabel lastActiveAt={row.lastActiveAt} />
         </>
       )}
@@ -1067,7 +1132,11 @@ const HermesLine = memo(function HermesLine(props: {
   const common = {
     title: source && source !== "api_server" ? `${row.title} · ${source}` : row.title,
     // The status glyph is aria-hidden, so the row's name carries it instead.
-    "aria-label": status !== null ? `${row.title}, ${status.toLowerCase()}` : undefined,
+    "aria-label": row.running
+      ? gt`${{ title: row.title }}, running`
+      : props.isOpening
+        ? gt`${{ title: row.title }}, opening`
+        : undefined,
     "aria-current": props.isActive ? ("page" as const) : undefined,
     "aria-selected": props.isSelected || undefined,
     "aria-busy": props.isOpening || undefined,

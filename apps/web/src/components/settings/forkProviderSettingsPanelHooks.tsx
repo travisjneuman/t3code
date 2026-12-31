@@ -18,7 +18,6 @@ import {
   providerInstanceRemovalPrompt,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import type * as Duration from "effect/Duration";
 import { getMessages, useGT } from "gt-react";
 import type { ReactNode } from "react";
 
@@ -28,6 +27,10 @@ import {
   mirrorProjectOverride,
 } from "../../fork-settings/ForkProviderSettingsHooks";
 import { resetsOnProviderRemove } from "../../fork-settings/removableProviders";
+import type {
+  usePersistEnvironmentProviderInstanceMutation,
+  useUpdateEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { ensureLocalApi } from "../../localApi";
 import { useQueuedProviderUpdate } from "../../maintenance-queue/useQueuedUpdate";
 import { serverEnvironment } from "../../state/server";
@@ -69,28 +72,63 @@ async function confirmProviderInstanceRemoval(
 }
 
 /** Wires All-environments mirroring and queued provider updates for EnvironmentProviderSettings. */
-export function useForkProviderSettings(
-  environmentId: EnvironmentId,
-  settings: Pick<ServerSettings, "providerInstances">,
-  serverProviders: readonly ServerProvider[],
-) {
+export function useForkProviderSettings<
+  TRefreshArgs extends readonly unknown[],
+  TRefreshResult,
+>(input: {
+  readonly environmentId: EnvironmentId;
+  readonly settings: Pick<ServerSettings, "providerInstances">;
+  readonly serverProviders: readonly ServerProvider[];
+  readonly updateSettings: ReturnType<typeof useUpdateEnvironmentSettings>;
+  readonly persistProviderInstance: ReturnType<
+    typeof usePersistEnvironmentProviderInstanceMutation
+  >;
+  readonly refreshServerProviders: (...args: TRefreshArgs) => TRefreshResult;
+}) {
+  const {
+    environmentId,
+    settings,
+    serverProviders,
+    updateSettings: rawUpdateSettings,
+    persistProviderInstance: rawPersistProviderInstance,
+    refreshServerProviders: rawRefreshServerProviders,
+  } = input;
   const gt = useGT();
   const mirror = useProviderMirror(environmentId);
   const updateProvider = useQueuedProviderUpdate(serverEnvironment.updateProvider);
 
+  const updateSettings: ReturnType<typeof useUpdateEnvironmentSettings> = (patch, options) => {
+    if ("backgroundActivity" in patch && patch.backgroundActivity !== undefined) {
+      mirror?.healthInterval(patch.backgroundActivity.overrides?.providerHealthRefreshInterval);
+    }
+    rawUpdateSettings(patch, options);
+  };
+
+  const persistProviderInstance: ReturnType<
+    typeof usePersistEnvironmentProviderInstanceMutation
+  > = async (mutation, patch) => {
+    const result = await rawPersistProviderInstance(mutation, patch);
+    if (mutation.operation === "remove" && result._tag !== "Failure") {
+      const driver =
+        settings.providerInstances?.[mutation.instanceId]?.driver ??
+        serverProviders.find((candidate) => candidate.instanceId === mutation.instanceId)?.driver;
+      if (driver !== undefined) mirror?.remove(mutation.instanceId, driver);
+    }
+    return result;
+  };
+
+  const refreshServerProviders = (...args: TRefreshArgs): TRefreshResult => {
+    mirror?.refresh();
+    return rawRefreshServerProviders(...args);
+  };
+
   return {
+    updateSettings,
+    persistProviderInstance,
+    refreshServerProviders,
     updateProvider,
-    onRefresh: () => {
-      mirror?.refresh();
-    },
     confirmRemoval: (row: ProviderInstanceRowModel): Promise<boolean> =>
       confirmProviderInstanceRemoval(row, mirroredRemovalNote(mirror, row, gt)),
-    onRemove: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => {
-      mirror?.remove(instanceId, driver);
-    },
-    onHealthInterval: (interval: Duration.Duration | undefined) => {
-      mirror?.healthInterval(interval);
-    },
     wrapActions: <T extends ForkProviderInstanceActions>(actions: T): T => ({
       ...actions,
       runProviderUpdate: (candidate, targetVersion) => {

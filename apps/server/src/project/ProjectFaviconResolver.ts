@@ -8,7 +8,6 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -565,26 +564,6 @@ const make = Effect.gen(function* () {
     return yield* findExistingFile(projectCwd, candidates, "workspace");
   });
 
-  // Probe concurrently but join in list order so lower-ranked probes cannot delay a hit.
-  // A failure surfaces only if no earlier probe found a file. Probes are short file checks, so the
-  // rest finish on their own after a hit rather than being interrupted into failed trace spans.
-  const firstInOrder = Effect.fnUntraced(function* <A>(
-    // Fork add-on(serve-efficiency)
-    items: ReadonlyArray<A>,
-    probe: (item: A) => Effect.Effect<string | null, ProjectFaviconResolutionError>,
-  ) {
-    if (items.length === 0) return null; // Fork add-on(serve-efficiency)
-    if (items.length === 1) return yield* probe(items[0]!); // Fork add-on(serve-efficiency)
-    const fibers = yield* Effect.forEach(items, (item) => Effect.forkDetach(probe(item)));
-    for (const fiber of fibers) {
-      const found = yield* Fiber.join(fiber);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
-  });
-
   const resolvePathUncached = Effect.fn("ProjectFaviconResolver.resolvePathUncached")(function* (
     cwd: string,
     faviconPath?: string,
@@ -628,35 +607,15 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // Fork add-on(serve-efficiency)
-    const topLevelNames = yield* ForkFaviconCacheHooks.readTopLevelEntryNames(
+    return yield* ForkFaviconCacheHooks.resolveFromProjectFiles({
       fileSystem,
       projectCwd,
-    );
-
-    const wellKnown = yield* firstInOrder(
-      ForkFaviconCacheHooks.filterCandidatesByTopLevel(FAVICON_CANDIDATES, topLevelNames), // Fork add-on(serve-efficiency)
-      (candidate) => findExistingFile(projectCwd, [candidate], "workspace"),
-    );
-    if (wellKnown) {
-      return wellKnown;
-    }
-
-    const sourceDeclared = yield* firstInOrder(
-      ForkFaviconCacheHooks.filterCandidatesByTopLevel(ICON_SOURCE_FILES, topLevelNames), // Fork add-on(serve-efficiency)
-      (sourceFile) => findIconFromSource(projectCwd, sourceFile),
-    );
-    if (sourceDeclared) {
-      return sourceDeclared;
-    }
-
-    const fallbackCandidates = ForkFaviconCacheHooks.filterCandidatesByTopLevel(
-      FALLBACK_FAVICON_CANDIDATES,
-      topLevelNames,
-    ); // Fork add-on(serve-efficiency)
-    return fallbackCandidates.length === 0
-      ? null
-      : yield* findExistingFile(projectCwd, fallbackCandidates, "workspace");
+      faviconCandidates: FAVICON_CANDIDATES,
+      iconSourceFiles: ICON_SOURCE_FILES,
+      fallbackCandidates: FALLBACK_FAVICON_CANDIDATES,
+      findExistingFile,
+      findIconFromSource,
+    }); // Fork add-on(serve-efficiency)
   });
 
   const faviconCache = yield* Cache.makeWith<string, string | null, ProjectFaviconResolutionError>(
@@ -677,62 +636,22 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const forkFaviconCache = ForkFaviconCacheHooks.makeForkFaviconCache(); // Fork add-on(serve-efficiency)
-
-  const resolvePath: ProjectFaviconResolver["Service"]["resolvePath"] = Effect.fn(
-    "ProjectFaviconResolver.resolvePath",
-  )(function* (cwd, faviconPath) {
-    const key = faviconCacheKey(cwd, faviconPath);
-    // Fork add-on(serve-efficiency)
-    const fastCached = yield* forkFaviconCache.get(key);
-    const cached = Option.isSome(fastCached)
-      ? fastCached.value
-      : yield* Cache.get(faviconCache, key).pipe(
-          Effect.tap((resolved) => forkFaviconCache.set(key, cwd, resolved)),
-        );
-    if (cached === null) {
-      return null;
-    }
-
-    const stats = yield* optionOnMissing(fileSystem.stat(cached)).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProjectFaviconResolutionError({
-            operation: "stat-candidate",
-            workspaceRoot: cwd,
-            absolutePath: cached,
-            cause,
-          }),
-      ),
-    );
-    if (Option.isSome(stats) && stats.value.type === "File") {
-      return cached;
-    }
-
-    yield* forkFaviconCache.deleteKey(key); // Fork add-on(serve-efficiency)
-    yield* Cache.invalidate(faviconCache, key);
-    return yield* Cache.get(faviconCache, key).pipe(
-      Effect.tap((resolved) => forkFaviconCache.set(key, cwd, resolved)), // Fork add-on(serve-efficiency)
-    );
-  });
-
-  const invalidate: ProjectFaviconResolver["Service"]["invalidate"] = (cwd) =>
-    forkFaviconCache.invalidateCwd(cwd).pipe(
-      // Fork add-on(serve-efficiency)
-      Effect.andThen(
-        Cache.keys(faviconCache).pipe(
-          Effect.flatMap((keys) =>
-            Effect.forEach(
-              Array.from(keys).filter((key) => parseFaviconCacheKey(key).cwd === cwd),
-              (key) => Cache.invalidate(faviconCache, key),
-              { discard: true },
-            ),
-          ),
-        ),
-      ),
-    );
-
-  return ProjectFaviconResolver.of({ resolvePath, invalidate });
+  return ProjectFaviconResolver.of(
+    ForkFaviconCacheHooks.makeCachedResolver({
+      faviconCache,
+      fileSystem,
+      faviconCacheKey,
+      parseFaviconCacheKey,
+      optionOnMissing,
+      makeStatError: (cwd, absolutePath, cause) =>
+        new ProjectFaviconResolutionError({
+          operation: "stat-candidate",
+          workspaceRoot: cwd,
+          absolutePath,
+          cause,
+        }),
+    }),
+  ); // Fork add-on(serve-efficiency)
 });
 
 export const layer = Layer.effect(ProjectFaviconResolver, make);

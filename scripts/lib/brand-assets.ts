@@ -1,4 +1,7 @@
-import { FORK_BRAND_ASSET_PATHS } from "./fork-brand-assets.mjs"; // Fork add-on(ndev-icons)
+import {
+  resolveForkWebIconOverrides,
+  resolveWebIconOverridesFromSources,
+} from "./fork-brand-assets.ts"; // Fork add-on(ndev-icons)
 
 export const BRAND_ASSET_PATHS = {
   developmentIconComposerProject: "assets/dev/app-icon.icon",
@@ -63,78 +66,44 @@ const WEB_ICON_TARGET_FILENAMES = {
   icon512Png: "icon-512x512.png",
 } as const;
 
-// Fork add-on(ndev-icons): every brand serves the fork's web icons.
-const FORK_WEB_ICON_SOURCE_PATHS = /* Fork add-on(ndev-icons) */ {
-  faviconIco: FORK_BRAND_ASSET_PATHS.faviconIco, // Fork add-on(ndev-icons)
-  favicon16Png: FORK_BRAND_ASSET_PATHS.favicon16Png, // Fork add-on(ndev-icons)
-  favicon32Png: FORK_BRAND_ASSET_PATHS.favicon32Png, // Fork add-on(ndev-icons)
-  appleTouchIconPng: FORK_BRAND_ASSET_PATHS.appleTouchIconPng, // Fork add-on(ndev-icons)
-  icon192Png: FORK_BRAND_ASSET_PATHS.webIcon192Png, // Fork add-on(ndev-icons)
-  icon512Png: FORK_BRAND_ASSET_PATHS.webIcon512Png, // Fork add-on(ndev-icons)
-} as const; // Fork add-on(ndev-icons)
-
 const WEB_ICON_SOURCE_PATHS_BY_BRAND = {
-  development: FORK_WEB_ICON_SOURCE_PATHS, // Fork add-on(ndev-icons)
-  nightly: FORK_WEB_ICON_SOURCE_PATHS, // Fork add-on(ndev-icons)
-  production: FORK_WEB_ICON_SOURCE_PATHS, // Fork add-on(ndev-icons)
+  development: {
+    faviconIco: BRAND_ASSET_PATHS.developmentWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.developmentWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.developmentWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.developmentWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.developmentWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.developmentWebIcon512Png,
+  },
+  nightly: {
+    faviconIco: BRAND_ASSET_PATHS.nightlyWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.nightlyWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.nightlyWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.nightlyWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.nightlyWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.nightlyWebIcon512Png,
+  },
+  production: {
+    faviconIco: BRAND_ASSET_PATHS.productionWebFaviconIco,
+    favicon16Png: BRAND_ASSET_PATHS.productionWebFavicon16Png,
+    favicon32Png: BRAND_ASSET_PATHS.productionWebFavicon32Png,
+    appleTouchIconPng: BRAND_ASSET_PATHS.productionWebAppleTouchIconPng,
+    icon192Png: BRAND_ASSET_PATHS.productionWebIcon192Png,
+    icon512Png: BRAND_ASSET_PATHS.productionWebIcon512Png,
+  },
 } as const satisfies Record<WebAssetBrand, Record<keyof typeof WEB_ICON_TARGET_FILENAMES, string>>;
-
-// Fork add-on(ndev-icons): Icon Composer's export still refreshes upstream's development icons.
-const UPSTREAM_DEVELOPMENT_PUBLIC_ICON_SOURCE_PATHS = /* Fork add-on(ndev-icons) */ {
-  faviconIco: BRAND_ASSET_PATHS.developmentWebFaviconIco,
-  favicon16Png: BRAND_ASSET_PATHS.developmentWebFavicon16Png,
-  favicon32Png: BRAND_ASSET_PATHS.developmentWebFavicon32Png,
-  appleTouchIconPng: BRAND_ASSET_PATHS.developmentWebAppleTouchIconPng,
-  icon192Png: BRAND_ASSET_PATHS.developmentWebIcon192Png,
-  icon512Png: BRAND_ASSET_PATHS.developmentWebIcon512Png,
-} as const; // Fork add-on(ndev-icons)
-
-// Fork add-on(ndev-icons): shared by the fork and upstream source maps.
-function resolveIconOverridesFromSources /* Fork add-on(ndev-icons) */(
-  sourcePaths: Record<keyof typeof WEB_ICON_TARGET_FILENAMES, string>, // Fork add-on(ndev-icons)
-  targetDirectory: string,
-): ReadonlyArray<IconOverride> {
-  return [
-    {
-      sourceRelativePath: sourcePaths.faviconIco,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.faviconIco}`,
-    },
-    {
-      sourceRelativePath: sourcePaths.favicon16Png,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.favicon16Png}`,
-    },
-    {
-      sourceRelativePath: sourcePaths.favicon32Png,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.favicon32Png}`,
-    },
-    {
-      sourceRelativePath: sourcePaths.appleTouchIconPng,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.appleTouchIconPng}`,
-    },
-    {
-      sourceRelativePath: sourcePaths.icon192Png,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.icon192Png}`,
-    },
-    {
-      sourceRelativePath: sourcePaths.icon512Png,
-      targetRelativePath: `${targetDirectory}/${WEB_ICON_TARGET_FILENAMES.icon512Png}`,
-    },
-  ];
-}
 
 export function resolveWebIconOverrides(
   brand: WebAssetBrand,
   targetDirectory: string,
 ): ReadonlyArray<IconOverride> {
-  const sourcePaths = WEB_ICON_SOURCE_PATHS_BY_BRAND[brand];
-  return resolveIconOverridesFromSources(sourcePaths, targetDirectory); // Fork add-on(ndev-icons)
+  return resolveForkWebIconOverrides(brand, targetDirectory); // Fork add-on(ndev-icons)
 }
 
 export const DEVELOPMENT_ICON_OVERRIDES = resolveWebIconOverrides("development", "dist/client");
 
-// Fork add-on(ndev-icons): keep Icon Composer's upstream development exports intact. The fork's own
-// artwork is wired by resolveWebIconOverrides and supplied in assets/ndev.
-export const DEVELOPMENT_PUBLIC_ICON_OVERRIDES = /* Fork add-on(ndev-icons) */ resolveIconOverridesFromSources(
-  UPSTREAM_DEVELOPMENT_PUBLIC_ICON_SOURCE_PATHS, // Fork add-on(ndev-icons)
+export const DEVELOPMENT_PUBLIC_ICON_OVERRIDES = resolveWebIconOverridesFromSources(
+  WEB_ICON_SOURCE_PATHS_BY_BRAND.development,
+  WEB_ICON_TARGET_FILENAMES,
   "apps/web/public",
-);
+); // Fork add-on(ndev-icons)

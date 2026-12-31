@@ -5,7 +5,7 @@ import { shortcutLabelForCommand } from "../keybindings";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PlusIcon, ScaleIcon } from "lucide-react";
-import { Fragment, memo, useState } from "react";
+import { Fragment, useState } from "react";
 import { T, useGT } from "gt-react";
 
 import {
@@ -15,7 +15,7 @@ import {
 } from "../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { ADD_TO_MACHINE_LABEL_CLASS, type EnvironmentOption } from "./BranchToolbar.logic";
-import type { FixedRunLocation } from "../hermes/hermesSessions"; // Fork add-on(hermes)
+import { withForkFixedLocation } from "./forkBranchToolbarEnvironmentSelectorHooks"; // Fork add-on(hermes)
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { useComposerMenuProps } from "./chat/composerEventScope";
@@ -31,7 +31,7 @@ import {
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { textDirection } from "~/textDirection";
 
-interface BranchToolbarEnvironmentSelectorProps {
+export interface BranchToolbarEnvironmentSelectorProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
@@ -39,7 +39,6 @@ interface BranchToolbarEnvironmentSelectorProps {
   availableEnvironments: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
   onAddToMachine?: (() => void) | undefined;
-  fixedLocation?: FixedRunLocation | undefined; // Fork add-on(hermes)
 }
 
 // Action values cannot collide with server-minted environment IDs.
@@ -47,7 +46,7 @@ const AUTO_VALUE = "action:auto";
 const ADD_MACHINE_VALUE = "action:add-machine";
 const environmentValue = (id: EnvironmentId) => `env:${id}`;
 
-export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvironmentSelector({
+function BaseBranchToolbarEnvironmentSelector({
   autoEnvironmentLabel,
   onAutoEnvironment,
   envLocked,
@@ -55,7 +54,6 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   availableEnvironments,
   onEnvironmentChange,
   onAddToMachine,
-  fixedLocation, // Fork add-on(hermes)
 }: BranchToolbarEnvironmentSelectorProps) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -85,36 +83,25 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
 
   // Match the xs control's height and padding: the composer strip has no min-height,
   // and its glass seam assumes that height even when this label is the only control.
-  if (
-    fixedLocation /* Fork add-on(hermes) */ ||
-    envLocked ||
-    (onEnvironmentChange === undefined && onAddToMachine === undefined)
-  ) {
+  if (envLocked || (onEnvironmentChange === undefined && onAddToMachine === undefined)) {
     const lockedRow = (
       <span
         className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-sm sm:h-6 sm:text-xs"
         data-composer-context-control
       >
         <EnvironmentMachineIcon
-          kind={fixedLocation?.machine ?? activeEnvironment?.machine ?? "server"} // Fork add-on(hermes)
+          kind={activeEnvironment?.machine ?? "server"}
           className="size-3 shrink-0"
         />
         <ComposerContextLabel>
           <span dir={activeEnvironment ? textDirection(activeEnvironment.label) : undefined}>
-            {fixedLocation?.label /* Fork add-on(hermes) */ ?? activeEnvironment?.label ?? gt`Run on`}
+            {activeEnvironment?.label ?? gt`Run on`}
           </span>
         </ComposerContextLabel>
       </span>
     );
     return (
-      <SharedTooltipTrigger
-        render={lockedRow}
-        label={
-          fixedLocation?.tooltip /* Fork add-on(hermes) */ ??
-          activeEnvironment?.label ??
-          gt`Run on`
-        }
-      />
+      <SharedTooltipTrigger render={lockedRow} label={activeEnvironment?.label ?? gt`Run on`} />
     );
   }
 
@@ -241,4 +228,8 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
       </SelectPopup>
     </Select>
   );
-});
+}
+
+export const BranchToolbarEnvironmentSelector = withForkFixedLocation(
+  BaseBranchToolbarEnvironmentSelector,
+); // Fork add-on(hermes)

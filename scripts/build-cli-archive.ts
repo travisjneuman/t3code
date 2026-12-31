@@ -1,17 +1,7 @@
 #!/usr/bin/env node
 /** Runtime archives must run without host Node, npm, or compilers. */
-// Fork add-on(host-releases): fast filesystem copy/hardlink and persistent externals cache.
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node crypto/fs/os APIs for hardlink/CoW staging and cache hashing.
-import * as NodeCrypto from "node:crypto";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs constants for COPYFILE_FICLONE_FORCE.
-import * as NodeFS from "node:fs";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs/promises for hardlink/CoW tree copies and atomic cache rename.
-import * as NodeFSP from "node:fs/promises";
-import * as NodeOS from "node:os";
-
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -48,6 +38,17 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
+// Fork add-on(host-releases): fast staging, externals cache, and archive compression hooks.
+import {
+  CliArchiveStageError,
+  exportStagedRuntimeDir,
+  populateCliExternalsCache,
+  resolveFastCompression,
+  stageWebClientFast,
+  tryRestoreCliExternalsCache,
+  writeFastWindowsZipArchive,
+} from "./lib/fork-cli-archive-hooks.ts";
+export { CliArchiveStageError };
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64"]);
@@ -104,241 +105,6 @@ export class CliArchiveInputMissingError extends Schema.TaggedError<CliArchiveIn
 ) {
   override get message(): string {
     return `Missing ${this.inputPath}. ${this.hint}`;
-  }
-}
-
-// Fork add-on(host-releases): fast staging & externals cache errors and filesystem helpers.
-export class CliArchiveStageError extends Schema.TaggedError<CliArchiveStageError>()(
-  "CliArchiveStageError",
-  { operation: Schema.String, cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return `CLI archive staging failed during ${this.operation}: ${String(this.cause)}`;
-  }
-}
-
-const STAGE_COPY_CONCURRENCY = 32;
-const CLI_EXTERNALS_CACHE_KEEP_COUNT = 2;
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJson(entryValue)}`).join(",")}}`;
-  }
-  return JSON.stringify(value);
-}
-
-async function runWithConcurrency<T>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  if (items.length === 0) return;
-  let index = 0;
-  const workerCount = Math.min(concurrency, items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (index < items.length) {
-        const current = items[index]!;
-        index += 1;
-        await worker(current);
-      }
-    }),
-  );
-}
-
-const REFLINK_UNSUPPORTED_ERRNOS: ReadonlySet<string> = new Set([
-  // Fork add-on(host-releases)
-  "ENOSYS", // Fork add-on(host-releases)
-  "ENOTSUP", // Fork add-on(host-releases)
-  "EOPNOTSUPP", // Fork add-on(host-releases)
-  "EINVAL", // Fork add-on(host-releases)
-  "EXDEV", // Fork add-on(host-releases)
-]); // Fork add-on(host-releases)
-// oxlint-disable-next-line t3code/no-global-process-runtime -- Skip failing FICLONE syscalls on Windows NTFS. // Fork add-on(host-releases)
-let reflinkSupported = process.platform !== "win32"; // Fork add-on(host-releases)
-
-async function copyFileFast(
-  sourcePath: string,
-  targetPath: string,
-  allowHardlink: boolean,
-): Promise<void> {
-  if (reflinkSupported) {
-    // Fork add-on(host-releases)
-    try {
-      await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
-      return;
-    } catch (error) {
-      // Fork add-on(host-releases)
-      const code = (error as NodeJS.ErrnoException).code; // Fork add-on(host-releases)
-      if (code !== undefined && REFLINK_UNSUPPORTED_ERRNOS.has(code)) {
-        // Fork add-on(host-releases)
-        reflinkSupported = false; // Fork add-on(host-releases)
-      } // Fork add-on(host-releases)
-      // Reflink/CoW is unsupported on ext4, NTFS, or across filesystems; fall through.
-    }
-  } // Fork add-on(host-releases)
-  if (allowHardlink) {
-    try {
-      await NodeFSP.link(sourcePath, targetPath);
-      return;
-    } catch {
-      // Cross-device or unsupported hardlink; fall through to standard copy.
-    }
-  }
-  await NodeFSP.copyFile(sourcePath, targetPath);
-}
-
-function isMacSignableFileName(name: string): boolean {
-  return (
-    name.endsWith(".node") ||
-    name.endsWith(".dylib") ||
-    name === "spawn-helper" ||
-    name === "t3-resource-monitor"
-  );
-}
-
-async function copyTreeFast(
-  sourceRoot: string,
-  targetRoot: string,
-  path: Path.Path,
-  options?: {
-    readonly skipEntry?: (name: string) => boolean;
-    readonly allowHardlinkForFile?: (name: string) => boolean;
-  },
-): Promise<void> {
-  const dirsToCreate: string[] = [targetRoot];
-  const filesToCopy: Array<{
-    readonly sourcePath: string;
-    readonly targetPath: string;
-    readonly allowHardlink: boolean;
-  }> = [];
-  const symlinksToCreate: Array<{ readonly sourcePath: string; readonly targetPath: string }> = [];
-
-  const pending: Array<{ readonly src: string; readonly dst: string }> = [
-    { src: sourceRoot, dst: targetRoot },
-  ];
-  while (pending.length > 0) {
-    const current = pending.pop()!;
-    const entries = await NodeFSP.readdir(current.src, { withFileTypes: true });
-    for (const entry of entries) {
-      if (options?.skipEntry?.(entry.name)) continue;
-      const sourcePath = path.join(current.src, entry.name);
-      const targetPath = path.join(current.dst, entry.name);
-      if (entry.isDirectory()) {
-        dirsToCreate.push(targetPath);
-        pending.push({ src: sourcePath, dst: targetPath });
-      } else if (entry.isSymbolicLink()) {
-        symlinksToCreate.push({ sourcePath, targetPath });
-      } else if (entry.isFile()) {
-        filesToCopy.push({
-          sourcePath,
-          targetPath,
-          allowHardlink: options?.allowHardlinkForFile?.(entry.name) ?? true,
-        });
-      } else {
-        const stat = await NodeFSP.lstat(sourcePath);
-        if (stat.isDirectory()) {
-          dirsToCreate.push(targetPath);
-          pending.push({ src: sourcePath, dst: targetPath });
-        } else if (stat.isSymbolicLink()) {
-          symlinksToCreate.push({ sourcePath, targetPath });
-        } else if (stat.isFile()) {
-          filesToCopy.push({
-            sourcePath,
-            targetPath,
-            allowHardlink: options?.allowHardlinkForFile?.(entry.name) ?? true,
-          });
-        }
-      }
-    }
-  }
-
-  for (const dirPath of dirsToCreate) {
-    await NodeFSP.mkdir(dirPath, { recursive: true });
-  }
-  await runWithConcurrency(
-    filesToCopy,
-    STAGE_COPY_CONCURRENCY,
-    ({ sourcePath, targetPath, allowHardlink }) =>
-      copyFileFast(sourcePath, targetPath, allowHardlink),
-  );
-  for (const { sourcePath, targetPath } of symlinksToCreate) {
-    const linkTarget = await NodeFSP.readlink(sourcePath);
-    try {
-      await NodeFSP.symlink(linkTarget, targetPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EPERM") {
-        await NodeFSP.symlink(
-          path.resolve(path.dirname(targetPath), linkTarget),
-          targetPath,
-          "junction",
-        );
-      } else {
-        throw error;
-      }
-    }
-  }
-}
-
-async function moveOrCopyStagedDir(
-  contentDir: string,
-  stagedDirOut: string,
-  path: Path.Path,
-): Promise<void> {
-  await NodeFSP.mkdir(path.dirname(stagedDirOut), { recursive: true });
-  try {
-    await NodeFSP.rename(contentDir, stagedDirOut);
-    return;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EXDEV" && code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
-      throw error;
-    }
-  }
-  try {
-    await copyTreeFast(contentDir, stagedDirOut, path, {
-      allowHardlinkForFile: () => false,
-    });
-  } catch (error) {
-    await NodeFSP.rm(stagedDirOut, { recursive: true, force: true }).catch(() => {});
-    throw error;
-  }
-}
-
-async function evictOldCliExternalsCaches(
-  cacheBaseDir: string,
-  prefix: string,
-  path: Path.Path,
-  keepCount = CLI_EXTERNALS_CACHE_KEEP_COUNT,
-): Promise<void> {
-  let entries: string[];
-  try {
-    entries = await NodeFSP.readdir(cacheBaseDir);
-  } catch {
-    return;
-  }
-  const matching: Array<{ readonly dirPath: string; readonly mtimeMs: number }> = [];
-  for (const name of entries) {
-    if (!name.startsWith(prefix)) continue;
-    const dirPath = path.join(cacheBaseDir, name);
-    try {
-      const stat = await NodeFSP.lstat(dirPath);
-      if (stat.isDirectory()) {
-        matching.push({ dirPath, mtimeMs: stat.mtimeMs });
-      }
-    } catch {
-      // Ignore races with concurrent cleanups.
-    }
-  }
-  matching.sort((left, right) => right.mtimeMs - left.mtimeMs);
-  for (const stale of matching.slice(keepCount)) {
-    await NodeFSP.rm(stale.dirPath, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -437,75 +203,20 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     "apps/server",
   );
 
-  // Fork add-on(host-releases): cache the installed and pruned runtime externals tree under
-  // ~/.cache/t3code-build/cli-externals/<platform>-<arch>-<hash16>/node_modules (never under /tmp).
-  const externalsCacheEnabled =
-    (yield* Config.String("T3CODE_CLI_EXTERNALS_CACHE").pipe(Config.withDefault(""))) !== "0";
-  const patchFileHashes: Record<string, string> = {};
-  for (const [pkg, patchRelPath] of Object.entries(patchedDependencies).sort(([left], [right]) =>
-    left < right ? -1 : left > right ? 1 : 0,
-  )) {
-    const patchBytes = yield* fs.readFile(path.resolve(input.repoRoot, patchRelPath));
-    patchFileHashes[pkg] = NodeCrypto.createHash("sha256").update(patchBytes).digest("hex");
-  }
-  const cacheHash16 = NodeCrypto.createHash("sha256")
-    .update(
-      canonicalJson({
-        platform: input.platform,
-        arch: input.arch,
-        packageManager: rootPackageJson.packageManager,
-        dependencies,
-        allowBuilds: workspace.allowBuilds ?? {},
-        patchedDependencies,
-        overrides: resolvedOverrides,
-        patchFileHashes,
-      }),
-    )
-    .digest("hex")
-    .slice(0, 16);
-  const cacheBaseDir = path.join(NodeOS.homedir(), ".cache", "t3code-build", "cli-externals");
-  const cachePrefix = `${input.platform}-${input.arch}-`;
-  const cacheEntryDir = path.join(cacheBaseDir, `${cachePrefix}${cacheHash16}`);
-  const cachedNodeModules = path.join(cacheEntryDir, "node_modules");
   const stageNodeModules = path.join(input.stageDir, "node_modules");
-
-  if (externalsCacheEnabled) {
-    const cacheHit = yield* Effect.tryPromise({
-      try: async () => {
-        try {
-          return (await NodeFSP.lstat(cachedNodeModules)).isDirectory();
-        } catch {
-          return false;
-        }
-      },
-      catch: (cause) => new CliArchiveStageError({ operation: "check cli-externals cache", cause }),
-    });
-    if (cacheHit) {
-      yield* Effect.log(
-        `[cli-archive] Reusing cached runtime externals (${cachePrefix}${cacheHash16}).`,
-      );
-      yield* Effect.tryPromise({
-        try: () =>
-          copyTreeFast(cachedNodeModules, stageNodeModules, path, {
-            // macOS codesign --force modifies Mach-O binaries in place; avoid hardlinking signable files.
-            allowHardlinkForFile: (name) =>
-              !(input.platform === "mac" && isMacSignableFileName(name)),
-          }),
-        catch: (cause) =>
-          new CliArchiveStageError({ operation: "copy cached runtime externals", cause }),
-      });
-      const nowSec = Math.floor((yield* Clock.currentTimeMillis) / 1000);
-      yield* Effect.tryPromise({
-        try: async () => {
-          await NodeFSP.utimes(cacheEntryDir, nowSec, nowSec).catch(() => {});
-          await evictOldCliExternalsCaches(cacheBaseDir, cachePrefix, path);
-        },
-        catch: (cause) =>
-          new CliArchiveStageError({ operation: "touch cli-externals cache", cause }),
-      }).pipe(Effect.ignore);
-      return;
-    }
-  }
+  // Fork add-on(host-releases): reuse cached pruned externals when inputs match.
+  const externalsCache = yield* tryRestoreCliExternalsCache({
+    repoRoot: input.repoRoot,
+    stageNodeModules,
+    platform: input.platform,
+    arch: input.arch,
+    packageManager: rootPackageJson.packageManager,
+    dependencies,
+    allowBuilds: workspace.allowBuilds ?? {},
+    patchedDependencies,
+    overrides: resolvedOverrides,
+  });
+  if (externalsCache.hit) return;
 
   yield* fs.writeFileString(
     path.join(input.stageDir, "package.json"),
@@ -574,46 +285,11 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   yield* removeNestedBinDirectories(fs, path, stageNodeModules);
 
   // Fork add-on(host-releases): atomically populate the pruned externals cache for future builds.
-  if (externalsCacheEnabled) {
-    yield* Effect.tryPromise({
-      try: async () => {
-        await NodeFSP.mkdir(cacheBaseDir, { recursive: true });
-        const tmpDir = path.join(
-          cacheBaseDir,
-          `.tmp-${cachePrefix}${cacheHash16}-${String(process.pid)}-${NodeCrypto.randomBytes(6).toString("hex")}`,
-        );
-        let moved = false;
-        try {
-          await copyTreeFast(stageNodeModules, path.join(tmpDir, "node_modules"), path, {
-            allowHardlinkForFile: (name) =>
-              !(input.platform === "mac" && isMacSignableFileName(name)),
-          });
-          try {
-            await NodeFSP.rename(tmpDir, cacheEntryDir);
-            moved = true;
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-            if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM") {
-              throw error;
-            }
-          }
-        } finally {
-          if (!moved) {
-            await NodeFSP.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-          }
-        }
-        await evictOldCliExternalsCaches(cacheBaseDir, cachePrefix, path);
-      },
-      catch: (cause) =>
-        new CliArchiveStageError({ operation: "populate cli-externals cache", cause }),
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning(
-          `[cli-archive] Could not populate runtime externals cache (${cachePrefix}${cacheHash16}): ${error.message}`,
-        ),
-      ),
-    );
-  }
+  yield* populateCliExternalsCache({
+    handle: externalsCache.handle,
+    stageNodeModules,
+    platform: input.platform,
+  });
 });
 
 const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinDirectories")(
@@ -642,23 +318,6 @@ const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinD
     }
   },
 );
-
-// Fork add-on(host-releases): skip .map files during traversal and use CoW/hardlink fallback.
-const stageWebClient = Effect.fn("stageWebClient")(function* (
-  source: string,
-  target: string,
-  allowHardlink = true,
-) {
-  const path = yield* Path.Path;
-  yield* Effect.tryPromise({
-    try: () =>
-      copyTreeFast(source, target, path, {
-        skipEntry: (name) => name.endsWith(".map"),
-        allowHardlinkForFile: () => allowHardlink,
-      }),
-    catch: (cause) => new CliArchiveStageError({ operation: "stage web client", cause }),
-  });
-});
 
 /** Node links libatomic.so.1, which Ubuntu server and container images lack, so t3 carries its own. */
 const bundleLinuxLibatomic = Effect.fn("bundleLinuxLibatomic")(function* (input: {
@@ -994,21 +653,7 @@ const changesEveryRelease = (name: string) =>
 const changesOften = (name: string) => /^node_modules\/@cursor(\/|$)/.test(name);
 
 const MaxCompressionConfig = Config.String("T3CODE_MAX_COMPRESSION").pipe(Config.option);
-const FastArchiveConfig = Config.String("T3CODE_FAST_ARCHIVE").pipe(Config.option); // Fork add-on(host-releases)
-
-const isFastArchiveExplicit = Effect.fn("isFastArchiveExplicit")(function* () {
-  // Fork add-on(host-releases)
-  const raw = yield* FastArchiveConfig.pipe(Effect.orElseSucceed(() => Option.none<string>())); // Fork add-on(host-releases)
-  return Option.getOrUndefined(raw)?.trim(); // Fork add-on(host-releases)
-}); // Fork add-on(host-releases)
-
-const isFastCompression = Effect.fn("isFastCompression")(function* () {
-  const fastArchive = yield* isFastArchiveExplicit(); // Fork add-on(host-releases)
-  if (fastArchive === "1") return true; // Fork add-on(host-releases)
-  if (fastArchive === "0") return false; // Fork add-on(host-releases)
-  const raw = yield* MaxCompressionConfig.pipe(Effect.orElseSucceed(() => Option.none<string>()));
-  return Option.getOrUndefined(raw)?.trim() !== "1";
-});
+const isFastCompression = () => resolveFastCompression(MaxCompressionConfig); // Fork add-on(host-releases)
 
 const hasPigz = Effect.fn("hasPigz")(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1146,8 +791,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
-  // Direct local staging moves contentDir into versions/<v>, so avoid hardlinking mutable web dist files.
-  yield* stageWebClient(
+  // Fork add-on(host-releases): skip .map files and avoid hardlinking mutable web dist files when moving contentDir.
+  yield* stageWebClientFast(
     webClient,
     path.join(contentDir, "client"),
     Option.isNone(input.stagedDirOut),
@@ -1208,48 +853,16 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     // Windows ships bsdtar, which writes zip natively. Name it by path: under
     // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
     // writes zip nor accepts a drive-letter path.
-    const tarPath = windowsSystemTar();
-    let fastOk = fastCompression // Fork add-on(host-releases)
-      ? yield* tryCommand(
-          ChildProcess.make(tarPath, [
-            "-a",
-            "-c",
-            "--options",
-            "zip:compression-level=1",
-            "-f",
-            archivePath,
-            "-C",
-            stageRoot,
-            stem,
-          ]),
-        )
-      : false;
-    if (!fastOk && fastCompression && (yield* isFastArchiveExplicit()) === "1") {
-      // Fork add-on(host-releases)
-      yield* fs.remove(archivePath, { force: true }); // Fork add-on(host-releases)
-      fastOk = yield* tryCommand(
-        // Fork add-on(host-releases)
-        ChildProcess.make(tarPath, [
-          // Fork add-on(host-releases)
-          "-a", // Fork add-on(host-releases)
-          "-c", // Fork add-on(host-releases)
-          "--options", // Fork add-on(host-releases)
-          "zip:compression=store", // Fork add-on(host-releases)
-          "-f", // Fork add-on(host-releases)
-          archivePath, // Fork add-on(host-releases)
-          "-C", // Fork add-on(host-releases)
-          stageRoot, // Fork add-on(host-releases)
-          stem, // Fork add-on(host-releases)
-        ]), // Fork add-on(host-releases)
-      ); // Fork add-on(host-releases)
-    } // Fork add-on(host-releases)
-    if (!fastOk) {
-      yield* fs.remove(archivePath, { force: true });
-      yield* runCommand(
-        ChildProcess.make(tarPath, ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
-        "tar (zip)",
-      );
-    }
+    // Fork add-on(host-releases): prefer store-mode zip for LAN host builds before falling back.
+    yield* writeFastWindowsZipArchive({
+      tarPath: windowsSystemTar(),
+      archivePath,
+      stageRoot,
+      stem,
+      fastCompression,
+      tryCommand,
+      runCommand,
+    });
   } else if (input.platform === "linux") {
     yield* writeLinuxCliArchive({ stageRoot, stem, archivePath });
   } else if (fastCompression) {
@@ -1279,41 +892,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
   const stat = yield* fs.stat(archivePath);
   yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
-  const rawStagedDirOut = Option.getOrUndefined(input.stagedDirOut);
-  if (rawStagedDirOut !== undefined) {
-    const trimmedStagedDirOut = rawStagedDirOut.trim();
-    if (trimmedStagedDirOut.length === 0) {
-      return yield* new CliArchiveStageError({
-        operation: "export staged runtime directory",
-        cause: "--staged-dir-out must not be empty.",
-      });
-    }
-    const resolvedStagedDirOut = path.resolve(trimmedStagedDirOut);
-    const relToStage = path.relative(stageRoot, resolvedStagedDirOut);
-    if (
-      relToStage === "" ||
-      (!path.isAbsolute(relToStage) &&
-        relToStage !== ".." &&
-        !relToStage.startsWith(`..${path.sep}`))
-    ) {
-      return yield* new CliArchiveStageError({
-        operation: "export staged runtime directory",
-        cause: `--staged-dir-out (${resolvedStagedDirOut}) must be outside temporary stageRoot.`,
-      });
-    }
-    if (yield* fs.exists(resolvedStagedDirOut)) {
-      return yield* new CliArchiveStageError({
-        operation: "export staged runtime directory",
-        cause: `Staged output directory already exists: ${resolvedStagedDirOut}`,
-      });
-    }
-    yield* Effect.tryPromise({
-      try: () => moveOrCopyStagedDir(contentDir, resolvedStagedDirOut, path),
-      catch: (cause) =>
-        new CliArchiveStageError({ operation: "export staged runtime directory", cause }),
-    });
-    yield* Effect.log(`[cli-archive] Exported staged runtime to ${resolvedStagedDirOut}.`);
-  }
+  // Fork add-on(host-releases): export assembled runtime directory for direct local staging.
+  yield* exportStagedRuntimeDir({ stagedDirOut: input.stagedDirOut, stageRoot, contentDir });
   return archivePath;
 });
 

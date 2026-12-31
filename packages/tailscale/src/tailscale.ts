@@ -13,6 +13,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { forkTailscaleAdaptiveRepairLoop } from "./forkTailscaleHooks.ts"; // Fork add-on(serve-efficiency)
 
 export const DEFAULT_TAILSCALE_SERVE_PORT = 443;
 /**
@@ -846,7 +847,6 @@ export const disableOwnedTailscaleServe = Effect.fn("tailscale.disableOwnedTails
 );
 
 const TAILSCALE_SERVE_REPAIR_INTERVAL = Duration.seconds(30);
-const TAILSCALE_SERVE_HEALTHY_REPAIR_INTERVAL = Duration.minutes(2); // Fork add-on(serve-efficiency)
 
 /**
  * Publishes `localHost:localPort` on Tailscale Serve's HTTPS `servePort` for the lifetime of the
@@ -947,15 +947,12 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
 
   // Startup can fail to publish and the route can go stale later, so whoever finds the port
   // empty or holding only dead routes takes it.
-  let repairDelay = TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
-  yield* Effect.suspend(() => Effect.sleep(repairDelay)).pipe( // Fork add-on(serve-efficiency)
-    Effect.andThen(readHolder),
-    Effect.flatMap((holder) => { // Fork add-on(serve-efficiency)
-      repairDelay = // Fork add-on(serve-efficiency)
-        holder === "ours" // Fork add-on(serve-efficiency)
-          ? TAILSCALE_SERVE_HEALTHY_REPAIR_INTERVAL // Fork add-on(serve-efficiency)
-          : TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
-      return holder === "none" || holder === "dead" // Fork add-on(serve-efficiency)
+  yield* forkTailscaleAdaptiveRepairLoop({
+    // Fork add-on(serve-efficiency)
+    baseInterval: TAILSCALE_SERVE_REPAIR_INTERVAL,
+    readHolder,
+    onHolder: (holder) =>
+      holder === "none" || holder === "dead"
         ? ensureTailscaleServe({
             localPort: configured.route.localPort,
             servePort: configured.route.servePort,
@@ -968,17 +965,8 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
               }),
             ),
           )
-        : Effect.void; // Fork add-on(serve-efficiency)
-    }), // Fork add-on(serve-efficiency)
-    Effect.tapError(() => // Fork add-on(serve-efficiency)
-      Effect.sync(() => { // Fork add-on(serve-efficiency)
-        repairDelay = TAILSCALE_SERVE_REPAIR_INTERVAL; // Fork add-on(serve-efficiency)
-      }), // Fork add-on(serve-efficiency)
-    ), // Fork add-on(serve-efficiency)
-    Effect.ignore,
-    Effect.forever,
-    Effect.forkScoped,
-  );
+        : Effect.void,
+  }).pipe(Effect.forkScoped);
   return configured.published;
 });
 

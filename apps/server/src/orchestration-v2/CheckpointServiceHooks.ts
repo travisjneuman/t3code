@@ -221,10 +221,96 @@ export const make = Effect.fnUntraced(function* (deps: CheckpointServiceHooksDep
     return { baselineExists, isRefusedStart };
   });
 
+  /** Resolve previous-checkpoint existence and refused-start notes for both ready and non-ready captures. */
+  const resolveCapturePrevious = Effect.fnUntraced(function* (input: {
+    readonly cwd: string;
+    readonly scopeId: CheckpointScopeId;
+    readonly ordinalWithinScope: number;
+    readonly checkpointId: CheckpointId;
+    readonly previousCheckpointRef: CheckpointRef;
+    readonly captured: {
+      readonly status: "ready" | "missing" | "error";
+      readonly range?: CheckpointStore.CheckpointRange | null | undefined;
+    };
+    readonly noteRefusedStart: Effect.Effect<void>;
+  }) {
+    if (input.captured.status !== "ready") {
+      yield* noteMissingStartIfRefused({
+        cwd: input.cwd,
+        scopeId: input.scopeId,
+        ordinalWithinScope: input.ordinalWithinScope,
+        checkpointId: input.checkpointId,
+        previousCheckpointRef: input.previousCheckpointRef,
+        noteRefusedStart: input.noteRefusedStart,
+      });
+      return false;
+    }
+    return yield* checkPreviousCheckpointExists({
+      cwd: input.cwd,
+      scopeId: input.scopeId,
+      ordinalWithinScope: input.ordinalWithinScope,
+      checkpointId: input.checkpointId,
+      previousCheckpointRef: input.previousCheckpointRef,
+      range: input.captured.range,
+      noteRefusedStart: input.noteRefusedStart,
+    });
+  });
+
+  /** Resolve repository start state, batching baseline and refused-start ref checks when needed. */
+  const resolveRepositoryStart = Effect.fnUntraced(function* (input: {
+    readonly cwd: string;
+    readonly scopeId: CheckpointScopeId;
+    readonly ordinalWithinScope: number;
+    readonly baselineRef: CheckpointRef;
+    readonly baselineRecorded: boolean;
+    readonly wasOversized: boolean;
+    readonly cleanHead: string | null;
+    readonly cleanAtStart: string | null;
+    readonly known: { readonly seenAt: number } | undefined;
+    readonly unchanged: {
+      readonly changed: false;
+      readonly cleanHead: string | null;
+      readonly unknownStart: boolean;
+    };
+  }) {
+    const { baselineExists, isRefusedStart } = yield* checkRepositoryBaselineAndRefused({
+      cwd: input.cwd,
+      scopeId: input.scopeId,
+      ordinalWithinScope: input.ordinalWithinScope,
+      baselineRef: input.baselineRef,
+      shouldBatch:
+        input.cleanHead !== null &&
+        !input.wasOversized &&
+        !(input.baselineRecorded && input.cleanAtStart === null) &&
+        !(input.known !== undefined && input.cleanAtStart !== null),
+    });
+    let unknownStart =
+      input.wasOversized ||
+      (input.baselineRecorded && !baselineExists && input.cleanAtStart === null);
+    if (!baselineExists) {
+      if (input.known !== undefined && input.cleanAtStart !== null) {
+        yield* checkpointStore
+          .captureHeadCheckpoint({
+            cwd: input.cwd,
+            checkpointRef: input.baselineRef,
+            head: input.cleanAtStart,
+            seenAt: input.known.seenAt,
+          })
+          .pipe(Effect.ignore);
+      } else if (input.cleanHead !== null && !unknownStart) {
+        unknownStart = yield* isRefusedStart;
+        if (!unknownStart) return input.unchanged;
+      }
+    }
+    return { changed: true as const, cleanHead: input.cleanHead, unknownStart };
+  });
+
   return {
     hasOrCopyBaseline,
     noteMissingStartIfRefused,
     checkPreviousCheckpointExists,
     checkRepositoryBaselineAndRefused,
+    resolveCapturePrevious,
+    resolveRepositoryStart,
   };
 });

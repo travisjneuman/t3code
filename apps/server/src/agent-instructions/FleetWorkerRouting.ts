@@ -110,7 +110,7 @@ function normalizeHostInfo(raw: string): NormalizedHostInfo | null {
   const compact = base.replace(/[^a-z0-9]/g, "");
   if (compact.length === 0) return null;
   const tokens = base.split(/[^a-z0-9]+/).filter((part) => part.length > 0);
-  // Strip trailing parenthetical or space-separated qualifiers (e.g. "TJN-DESK (Windows)" -> "tjn-desk").
+  // Strip trailing parenthetical or space-separated qualifiers (e.g. "WORKSTATION-1 (Windows)" -> "workstation-1").
   const primarySegment = base.split(/[\s(]/)[0] ?? base;
   const primaryTokens = primarySegment.split(/[^a-z0-9]+/).filter((part) => part.length > 0);
   return { base, compact, tokens, primaryTokens };
@@ -120,13 +120,13 @@ function singleTokenMatchesMulti(single: string, multi: NormalizedHostInfo): boo
   if (single.length < 3) return false;
   const trailing = multi.primaryTokens[multi.primaryTokens.length - 1];
   if (trailing === single) return true;
-  // Matches labels like "DESK (Windows)" where the primary segment itself is the single token.
+  // Matches labels like "WORKSTATION (Windows)" where the primary segment itself is the single token.
   return multi.primaryTokens.length === 1 && multi.primaryTokens[0] === single;
 }
 
 /**
  * Case-insensitive host matcher across environmentId, label, and hostname forms
- * (e.g. `tjn-desk` <-> `DESK` / `TJN-DESK`, `tjn.mpm` <-> `TJNMPM`, `tjn-serve` <-> `SERVE`).
+ * (e.g. `workstation-1` <-> `WORKSTATION-1`, `dev.laptop` <-> `LAPTOP`, `home-server` <-> `SERVER`).
  */
 export function matchesHostPattern(candidate: string, pattern: string): boolean {
   const left = normalizeHostInfo(candidate);
@@ -367,7 +367,7 @@ export function isLocalHostBusyForFleetRouting(
  * Ranks eligible peer candidates for read-only auto-dispatch, honoring
  * `fleetWorkerRoutingEnabled`, `fleetWorkerPreferredHosts`, and `fleetWorkerAvoidHosts`,
  * excluding avoided hosts and peers on failure cooldown, and sorting preferred -> least-busy ->
- * preferred order (`DESK -> YOGA -> OMARCHY`) -> healthiest recent reachability.
+ * preferred order (`WORKSTATION-1 -> GPU-NODE -> LINUX-DEV`) -> healthiest recent reachability.
  */
 export function rankAutoDispatchPeers(input: {
   readonly settings: Pick<

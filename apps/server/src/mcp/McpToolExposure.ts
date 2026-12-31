@@ -2,6 +2,8 @@ import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSessi
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
+import { loadAndAnnounceIfChanged } from "./forkMcpToolExposureHooks.ts"; // Fork add-on(serve-efficiency)
+
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
 
@@ -102,21 +104,6 @@ export const make = (
   announceListChanged: () => Effect.Effect<void>,
 ) => {
   const loaded = new Map<string, Set<string>>();
-  const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
-    const listed = loaded.get(providerSessionId) ?? new Set<string>();
-    loaded.delete(providerSessionId);
-    loaded.set(providerSessionId, listed);
-    let changed = false; // Fork add-on(serve-efficiency)
-    for (const name of names) { // Fork add-on(serve-efficiency)
-      if (!DIRECT_TOOLS.has(name) && !listed.has(name)) changed = true; // Fork add-on(serve-efficiency)
-      listed.add(name); // Fork add-on(serve-efficiency)
-    } // Fork add-on(serve-efficiency)
-    for (const oldest of loaded.keys()) {
-      if (loaded.size <= MAX_SESSIONS) break;
-      loaded.delete(oldest);
-    }
-    return changed; // Fork add-on(serve-efficiency)
-  };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
       const terms = query
@@ -171,15 +158,14 @@ export const make = (
         }
         return searchResult(results, matches.length);
       }
-      if ( // Fork add-on(serve-efficiency)
-        found.length > 0 && // Fork add-on(serve-efficiency)
-        load( // Fork add-on(serve-efficiency)
-          providerSessionId,
-          found.map((tool) => tool.name),
-        ) // Fork add-on(serve-efficiency)
-      ) { // Fork add-on(serve-efficiency)
-        yield* announceListChanged();
-      }
+      yield* loadAndAnnounceIfChanged(
+        loaded,
+        providerSessionId,
+        found,
+        DIRECT_TOOLS,
+        MAX_SESSIONS,
+        announceListChanged,
+      ); // Fork add-on(serve-efficiency)
       return searchResult(
         found.map(({ name, description }) => ({ name, description })),
         matches.length,

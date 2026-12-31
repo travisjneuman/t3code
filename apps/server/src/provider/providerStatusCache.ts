@@ -142,15 +142,6 @@ export const readProviderStatusCache = Effect.fn("providerStatusCache.readProvid
   },
 );
 
-export const providerStatusCacheFingerprint = (provider: ServerProvider): string => { // Fork add-on(serve-efficiency)
-  const { updateState: _updateState, checkedAt: _checkedAt, usageLimits, versionAdvisory, ...rest } = provider; // Fork add-on(serve-efficiency)
-  return JSON.stringify({ // Fork add-on(serve-efficiency)
-    ...rest, // Fork add-on(serve-efficiency)
-    ...(usageLimits === undefined ? {} : { usageLimits: { ...usageLimits, checkedAt: undefined } }), // Fork add-on(serve-efficiency)
-    ...(versionAdvisory === undefined ? {} : { versionAdvisory: { ...versionAdvisory, checkedAt: undefined } }), // Fork add-on(serve-efficiency)
-  }); // Fork add-on(serve-efficiency)
-}; // Fork add-on(serve-efficiency)
-
 export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;

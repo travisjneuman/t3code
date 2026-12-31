@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI */
 /**
  * API Credit Budgets cards for the Usage page (`ApiCreditBudgetsSection`) and the
  * `Cmd+Shift+A` Command Center (`CompactApiCreditBudgets`).
@@ -9,6 +8,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { UsageProviderKind } from "@t3tools/contracts/usage";
 import { formatDayShort, formatUsd } from "@t3tools/shared/usageFormat";
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
+import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -31,6 +31,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../components/ui/select";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { environmentPresentations } from "../state/presentation";
 import {
@@ -52,22 +53,31 @@ import {
 
 const MATCH_KEY_OPTIONS: ReadonlyArray<{
   readonly value: ApiCreditMatchKey;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { value: "google", label: "Google Gemini API (google/*)" },
-  { value: "openai", label: "OpenAI API (openai/*)" },
-  { value: "anthropic", label: "Anthropic API (anthropic/*)" },
-  { value: "openrouter", label: "OpenRouter (openrouter/*)" },
-  { value: "custom", label: "Custom route / model match" },
+  {
+    value: "google",
+    label: msg`${{ provider: "Google Gemini API" }} (${{ pattern: "google/*" }})`,
+  },
+  { value: "openai", label: msg`${{ provider: "OpenAI API" }} (${{ pattern: "openai/*" }})` },
+  {
+    value: "anthropic",
+    label: msg`${{ provider: "Anthropic API" }} (${{ pattern: "anthropic/*" }})`,
+  },
+  {
+    value: "openrouter",
+    label: msg`${{ provider: "OpenRouter" }} (${{ pattern: "openrouter/*" }})`,
+  },
+  { value: "custom", label: msg("Custom route / model match") },
 ];
 
 const CYCLE_MODE_OPTIONS: ReadonlyArray<{
   readonly value: ApiCreditCycleMode;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { value: "calendar-month", label: "Calendar month (1st)" },
-  { value: "monthly-day", label: "Monthly reset day" },
-  { value: "rolling-pool", label: "Rolling credit pool" },
+  { value: "calendar-month", label: msg("Calendar month (1st)") },
+  { value: "monthly-day", label: msg("Monthly reset day") },
+  { value: "rolling-pool", label: msg("Rolling credit pool") },
 ];
 
 function paceBarClass(status: ApiCreditPaceStatus): string {
@@ -96,14 +106,26 @@ function paceTextClass(status: ApiCreditPaceStatus): string {
   }
 }
 
-function formatResetCountdown(daysRemaining: number | null, cycleMode: ApiCreditCycleMode): string {
-  if (cycleMode === "rolling-pool" || daysRemaining === null) return "Rolling pool";
-  return `Resets in ${daysRemaining}d`;
+function formatResetCountdown(
+  daysRemaining: number | null,
+  cycleMode: ApiCreditCycleMode,
+  resolve: MessageResolver,
+): string {
+  if (cycleMode === "rolling-pool" || daysRemaining === null) {
+    return resolve(msg("Rolling pool"));
+  }
+  return resolve(msg`Resets in ${{ days: daysRemaining }}d`);
 }
 
-function formatCompactReset(daysRemaining: number | null, cycleMode: ApiCreditCycleMode): string {
-  if (cycleMode === "rolling-pool" || daysRemaining === null) return "rolling";
-  return `↻ ${daysRemaining}d`;
+function formatCompactReset(
+  daysRemaining: number | null,
+  cycleMode: ApiCreditCycleMode,
+  resolve: MessageResolver,
+): string {
+  if (cycleMode === "rolling-pool" || daysRemaining === null) {
+    return resolve(msg({ context: "short label for rolling credit pool" })`rolling`);
+  }
+  return resolve(msg`↻ ${{ days: daysRemaining }}d`);
 }
 
 interface BudgetDraft {
@@ -176,6 +198,8 @@ function BudgetEditorForm({
   readonly onCancel: () => void;
   readonly onDelete?: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [draft, setDraft] = useState<BudgetDraft>(initialDraft);
 
   const parsedPool = parseOptionalNonNegative(draft.creditPoolUsd);
@@ -214,10 +238,10 @@ function BudgetEditorForm({
     onSave(budget);
   };
 
-  const matchLabel =
-    MATCH_KEY_OPTIONS.find((option) => option.value === draft.matchKey)?.label ?? draft.matchKey;
-  const cycleLabel =
-    CYCLE_MODE_OPTIONS.find((option) => option.value === draft.cycleMode)?.label ?? draft.cycleMode;
+  const matchOption = MATCH_KEY_OPTIONS.find((option) => option.value === draft.matchKey);
+  const matchLabel = matchOption ? m(matchOption.label) : draft.matchKey;
+  const cycleOption = CYCLE_MODE_OPTIONS.find((option) => option.value === draft.cycleMode);
+  const cycleLabel = cycleOption ? m(cycleOption.label) : draft.cycleMode;
 
   return (
     <form
@@ -226,13 +250,19 @@ function BudgetEditorForm({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">
-          {isNew ? "Add API Credit Budget" : `Edit ${initialDraft.label}`}
+          {isNew ? (
+            <T>Add API Credit Budget</T>
+          ) : (
+            <T>
+              Edit <Var>{initialDraft.label}</Var>
+            </T>
+          )}
         </span>
         <Button
           type="button"
           size="icon-xs"
           variant="ghost"
-          aria-label="Cancel editing"
+          aria-label={gt`Cancel editing`}
           onClick={onCancel}
         >
           <XIcon aria-hidden />
@@ -241,10 +271,12 @@ function BudgetEditorForm({
 
       <div className="grid gap-2.5 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-          <span>Label</span>
+          <span>
+            <T>Label</T>
+          </span>
           <Input
             size="compact"
-            placeholder="e.g. Google Gemini API"
+            placeholder={gt`e.g. ${{ example: "Google Gemini API" }}`}
             value={draft.label}
             onChange={(event) => setDraft((prev) => ({ ...prev, label: event.target.value }))}
             required
@@ -252,7 +284,9 @@ function BudgetEditorForm({
         </label>
 
         <div className="flex flex-col gap-1 text-2xs text-muted-foreground">
-          <span>API Route Matcher</span>
+          <span>
+            <T>API Route Matcher</T>
+          </span>
           <Select
             value={draft.matchKey}
             onValueChange={(value) => {
@@ -267,13 +301,13 @@ function BudgetEditorForm({
               }
             }}
           >
-            <SelectTrigger size="compact" aria-label="API Route Matcher">
+            <SelectTrigger size="compact" aria-label={gt`API Route Matcher`}>
               <SelectValue>{matchLabel}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start">
               {MATCH_KEY_OPTIONS.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
-                  {option.label}
+                  {m(option.label)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -282,10 +316,12 @@ function BudgetEditorForm({
 
         {draft.matchKey === "custom" ? (
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground sm:col-span-2">
-            <span>Custom match (comma-separated route, provider, or model substrings)</span>
+            <span>
+              <T>Custom match (comma-separated route, provider, or model substrings)</T>
+            </span>
             <Input
               size="compact"
-              placeholder="e.g. vertex, deepseek"
+              placeholder={gt`e.g. ${{ example: "vertex, deepseek" }}`}
               value={draft.customMatch}
               onChange={(event) =>
                 setDraft((prev) => ({ ...prev, customMatch: event.target.value }))
@@ -296,7 +332,9 @@ function BudgetEditorForm({
         ) : null}
 
         <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-          <span>Credit Pool (USD)</span>
+          <span>
+            <T>Credit Pool (USD)</T>
+          </span>
           <Input
             size="compact"
             font="mono"
@@ -313,21 +351,25 @@ function BudgetEditorForm({
         </label>
 
         <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-          <span>Spend Cap (USD, optional)</span>
+          <span>
+            <T>Spend Cap (USD, optional)</T>
+          </span>
           <Input
             size="compact"
             font="mono"
             type="number"
             min="0"
             step="0.01"
-            placeholder="No hard cap"
+            placeholder={gt`No hard cap`}
             value={draft.spendCapUsd}
             onChange={(event) => setDraft((prev) => ({ ...prev, spendCapUsd: event.target.value }))}
           />
         </label>
 
         <div className="flex flex-col gap-1 text-2xs text-muted-foreground">
-          <span>Billing Cycle</span>
+          <span>
+            <T>Billing Cycle</T>
+          </span>
           <Select
             value={draft.cycleMode}
             onValueChange={(value) => {
@@ -340,13 +382,13 @@ function BudgetEditorForm({
               }
             }}
           >
-            <SelectTrigger size="compact" aria-label="Billing Cycle">
+            <SelectTrigger size="compact" aria-label={gt`Billing Cycle`}>
               <SelectValue>{cycleLabel}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="start">
               {CYCLE_MODE_OPTIONS.map((option) => (
                 <SelectItem key={option.value} value={option.value}>
-                  {option.label}
+                  {m(option.label)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -355,7 +397,9 @@ function BudgetEditorForm({
 
         {draft.cycleMode === "monthly-day" ? (
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-            <span>Reset Day of Month (1–28)</span>
+            <span>
+              <T>Reset Day of Month (1–28)</T>
+            </span>
             <Input
               size="compact"
               font="mono"
@@ -369,7 +413,9 @@ function BudgetEditorForm({
           </label>
         ) : (
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-            <span>Billing Console URL (optional)</span>
+            <span>
+              <T>Billing Console URL (optional)</T>
+            </span>
             <Input
               size="compact"
               type="url"
@@ -384,7 +430,9 @@ function BudgetEditorForm({
 
         {draft.cycleMode === "monthly-day" ? (
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground sm:col-span-2">
-            <span>Billing Console URL (optional)</span>
+            <span>
+              <T>Billing Console URL (optional)</T>
+            </span>
             <Input
               size="compact"
               type="url"
@@ -402,7 +450,7 @@ function BudgetEditorForm({
       <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/25 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-2xs font-medium text-foreground">
-            Balance as of today (optional console anchor)
+            <T>Balance as of today (optional console anchor)</T>
           </span>
           {draft.anchorBalanceUsd.trim() !== "" ? (
             <Button
@@ -411,20 +459,22 @@ function BudgetEditorForm({
               variant="ghost-muted"
               onClick={() => setDraft((prev) => ({ ...prev, anchorBalanceUsd: "" }))}
             >
-              Clear anchor
+              <T>Clear anchor</T>
             </Button>
           ) : null}
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-            <span>Remaining Balance (USD)</span>
+            <span>
+              <T>Remaining Balance (USD)</T>
+            </span>
             <Input
               size="compact"
               font="mono"
               type="number"
               min="0"
               step="0.01"
-              placeholder="Leave blank to use cycle pool"
+              placeholder={gt`Leave blank to use cycle pool`}
               value={draft.anchorBalanceUsd}
               onChange={(event) =>
                 setDraft((prev) => ({ ...prev, anchorBalanceUsd: event.target.value }))
@@ -432,7 +482,9 @@ function BudgetEditorForm({
             />
           </label>
           <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-            <span>As of Date</span>
+            <span>
+              <T>As of Date</T>
+            </span>
             <Input
               size="compact"
               font="mono"
@@ -445,8 +497,10 @@ function BudgetEditorForm({
           </label>
         </div>
         <p className="text-3xs leading-relaxed text-muted-foreground">
-          When set, T3 subtracts only fleet-scanned API spend on or after this date from your
-          anchored console balance.
+          <T>
+            When set, <Var>T3</Var> subtracts only fleet-scanned API spend on or after this date
+            from your anchored console balance.
+          </T>
         </p>
       </div>
 
@@ -455,17 +509,17 @@ function BudgetEditorForm({
           {!isNew && onDelete ? (
             <Button type="button" size="xs" variant="ghost-destructive" onClick={onDelete}>
               <Trash2Icon aria-hidden />
-              Delete
+              <T>Delete</T>
             </Button>
           ) : null}
         </div>
         <div className="flex items-center gap-1.5">
           <Button type="button" size="xs" variant="ghost" onClick={onCancel}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button type="submit" size="xs" variant="default" disabled={!canSave}>
             <CheckIcon aria-hidden />
-            Save
+            <T>Save</T>
           </Button>
         </div>
       </div>
@@ -488,6 +542,8 @@ function BudgetCard({
   readonly onCancelEdit: () => void;
   readonly onDelete: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { budget, cycle } = evaluation;
 
   if (editing) {
@@ -510,8 +566,8 @@ function BudgetCard({
   const hasDistinctCap = budget.spendCapUsd !== null && budget.spendCapUsd !== budget.creditPoolUsd;
   const limitLabel =
     budget.spendCapUsd !== null && budget.spendCapUsd > 0
-      ? `${formatUsd(budget.spendCapUsd)} cap`
-      : `${formatUsd(budget.creditPoolUsd)} pool`;
+      ? gt`${{ amount: formatUsd(budget.spendCapUsd) }} cap`
+      : gt`${{ amount: formatUsd(budget.creditPoolUsd) }} pool`;
 
   return (
     <div className="flex flex-col gap-2.5 rounded-lg border border-border/70 bg-background/45 px-3.5 py-3">
@@ -520,7 +576,7 @@ function BudgetCard({
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-sm font-medium text-foreground">{budget.label}</span>
           <span className="hidden shrink-0 rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground sm:inline">
-            {describeBudgetMatcher(budget)}
+            {describeBudgetMatcher(budget, m)}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -529,7 +585,7 @@ function BudgetCard({
               href={budget.consoleUrl}
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`Open ${budget.label} billing console`}
+              aria-label={gt`Open ${{ label: budget.label }} billing console`}
               className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <ArrowUpRightIcon aria-hidden className="size-3.5" />
@@ -539,7 +595,7 @@ function BudgetCard({
             type="button"
             size="icon-xs"
             variant="ghost-muted"
-            aria-label={`Edit ${budget.label} budget`}
+            aria-label={gt`Edit ${{ label: budget.label }} budget`}
             onClick={onStartEdit}
           >
             <PencilIcon aria-hidden />
@@ -555,14 +611,19 @@ function BudgetCard({
           {hasDistinctCap ? (
             <span className="text-2xs text-muted-foreground">
               {" "}
-              · {formatUsd(budget.creditPoolUsd)} pool
+              ·{" "}
+              <T>
+                <Var>{formatUsd(budget.creditPoolUsd)}</Var> pool
+              </T>
             </span>
           ) : null}
         </span>
         <span className={cn("font-medium", paceTextClass(evaluation.paceStatus))}>
-          {evaluation.paceStatus === "over"
-            ? "Limit reached"
-            : `${Math.round(evaluation.utilizationPct)}%`}
+          {evaluation.paceStatus === "over" ? (
+            <T>Limit reached</T>
+          ) : (
+            `${Math.round(evaluation.utilizationPct)}%`
+          )}
         </span>
       </div>
 
@@ -589,22 +650,30 @@ function BudgetCard({
       {/* Row 4: Remaining estimate + cap headroom + reset countdown */}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-2xs text-muted-foreground tabular-nums">
         <span>
-          Est.{" "}
-          <span className="font-medium text-foreground">
-            ~{formatUsd(evaluation.remainingPoolUsd)}
-          </span>{" "}
-          remaining
+          <T>
+            Est.{" "}
+            <span className="font-medium text-foreground">
+              ~<Var>{formatUsd(evaluation.remainingPoolUsd)}</Var>
+            </span>{" "}
+            remaining
+          </T>
           {hasDistinctCap && evaluation.capHeadroomUsd !== null ? (
             <span>
               {" "}
               ·{" "}
-              {evaluation.capHeadroomUsd >= 0
-                ? `${formatUsd(evaluation.capHeadroomUsd)} cap headroom`
-                : `${formatUsd(Math.abs(evaluation.capHeadroomUsd))} over cap`}
+              {evaluation.capHeadroomUsd >= 0 ? (
+                <T>
+                  <Var>{formatUsd(evaluation.capHeadroomUsd)}</Var> cap headroom
+                </T>
+              ) : (
+                <T>
+                  <Var>{formatUsd(Math.abs(evaluation.capHeadroomUsd))}</Var> over cap
+                </T>
+              )}
             </span>
           ) : null}
         </span>
-        <span>{formatResetCountdown(cycle.daysRemaining, budget.cycleMode)}</span>
+        <span>{formatResetCountdown(cycle.daysRemaining, budget.cycleMode, m)}</span>
       </div>
 
       {/* Row 5: Subtle sync/coverage hints when relevant */}
@@ -612,19 +681,26 @@ function BudgetCard({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-t border-border/40 pt-1.5 text-3xs text-muted-foreground">
           {evaluation.anchorActive && budget.anchorDate ? (
             <span>
-              Anchored {formatUsd(budget.anchorBalanceUsd ?? 0)} on{" "}
-              {formatDayShort(budget.anchorDate)}
+              <T>
+                Anchored <Var>{formatUsd(budget.anchorBalanceUsd ?? 0)}</Var> on{" "}
+                <Var>{formatDayShort(budget.anchorDate)}</Var>
+              </T>
             </span>
           ) : null}
           {evaluation.anchorStale && budget.anchorDate ? (
             <span>
-              Prior anchor ({formatDayShort(budget.anchorDate)}) superseded by cycle reset
+              <T>
+                Prior anchor (<Var>{formatDayShort(budget.anchorDate)}</Var>) superseded by cycle
+                reset
+              </T>
             </span>
           ) : null}
           {evaluation.partialWindowCoverage && evaluation.windowSinceDay ? (
             <span>
-              Scanned since {formatDayShort(evaluation.windowSinceDay)} (select 30d/All for full
-              cycle)
+              <T>
+                Scanned since <Var>{formatDayShort(evaluation.windowSinceDay)}</Var> (select 30d/All
+                for full cycle)
+              </T>
             </span>
           ) : null}
         </div>
@@ -640,6 +716,7 @@ export function ApiCreditBudgetsSection({
   readonly models: readonly ModelTotals[];
   readonly loadingProviders: ReadonlySet<UsageProviderKind>;
 }) {
+  const gt = useGT();
   const budgets = useAtomValue(apiCreditBudgetsAtom);
   // Already mounted by UsagePage; re-evaluates cleanly when connected environments settle.
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
@@ -657,7 +734,7 @@ export function ApiCreditBudgetsSection({
 
   return (
     <section
-      aria-label="API Credit Budgets"
+      aria-label={gt`API Credit Budgets`}
       className="mt-6 rounded-lg border border-border bg-card/40"
     >
       <div className="flex items-center justify-between gap-3 px-4 py-2.5">
@@ -668,13 +745,19 @@ export function ApiCreditBudgetsSection({
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-0.5 text-left"
         >
           <WalletIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="text-sm font-medium text-foreground">API Credit Budgets</span>
+          <span className="text-sm font-medium text-foreground">
+            <T>API Credit Budgets</T>
+          </span>
           <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-            · Fleet-tracked API spend
+            · <T>Fleet-tracked API spend</T>
           </span>
           {evaluations.length > 0 ? (
             <span className="hidden truncate text-xs text-muted-foreground tabular-nums md:inline">
-              · {formatUsd(totalSpent)} spent · ~{formatUsd(totalRemaining)} left
+              ·{" "}
+              <T>
+                <Var>{formatUsd(totalSpent)}</Var> spent · ~<Var>{formatUsd(totalRemaining)}</Var>{" "}
+                left
+              </T>
             </span>
           ) : null}
         </button>
@@ -691,11 +774,11 @@ export function ApiCreditBudgetsSection({
             }}
           >
             <PlusIcon aria-hidden />
-            Add
+            <T>Add</T>
           </Button>
           <button
             type="button"
-            aria-label={expanded ? "Collapse API Credit Budgets" : "Expand API Credit Budgets"}
+            aria-label={expanded ? gt`Collapse API Credit Budgets` : gt`Expand API Credit Budgets`}
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
             className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
@@ -724,7 +807,9 @@ export function ApiCreditBudgetsSection({
 
           {evaluations.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border/60 px-3.5 py-3 text-xs text-muted-foreground">
-              <span>No API credit budgets configured.</span>
+              <span>
+                <T>No API credit budgets configured.</T>
+              </span>
               <Button
                 type="button"
                 size="xs"
@@ -736,7 +821,7 @@ export function ApiCreditBudgetsSection({
                 }}
               >
                 <RotateCcwIcon aria-hidden />
-                Restore defaults
+                <T>Restore defaults</T>
               </Button>
             </div>
           ) : (
@@ -767,8 +852,10 @@ export function ApiCreditBudgetsSection({
           {evaluations.length > 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-3xs text-muted-foreground">
               <span>
-                Excludes subscription harnesses (Antigravity, Codex CLI, Claude Code) to prevent
-                double-counting.
+                <T>
+                  Excludes subscription harnesses (<Var>Antigravity</Var>, <Var>Codex CLI</Var>,{" "}
+                  <Var>Claude Code</Var>) to prevent double-counting.
+                </T>
               </span>
               <button
                 type="button"
@@ -780,7 +867,7 @@ export function ApiCreditBudgetsSection({
                 className="inline-flex cursor-pointer items-center gap-1 text-muted-foreground transition-colors hover:text-foreground"
               >
                 <RotateCcwIcon aria-hidden className="size-3" />
-                Reset defaults
+                <T>Reset defaults</T>
               </button>
             </div>
           ) : null}
@@ -799,6 +886,8 @@ export function CompactApiCreditBudgets({
 }: {
   readonly onNavigateUsage?: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const budgets = useAtomValue(apiCreditBudgetsAtom);
   if (budgets.length === 0) return null;
 
@@ -810,9 +899,9 @@ export function CompactApiCreditBudgets({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-3xs font-medium tracking-wide text-muted-foreground uppercase">
           <WalletIcon aria-hidden className="size-3" />
-          API Credit Budgets
+          <T>API Credit Budgets</T>
           <span className="font-normal tracking-normal normal-case opacity-80">
-            · {anyScanned ? "Fleet-tracked API spend" : "Cached on Usage visit"}
+            · {anyScanned ? <T>Fleet-tracked API spend</T> : <T>Cached on Usage visit</T>}
           </span>
         </span>
         {onNavigateUsage ? (
@@ -821,7 +910,7 @@ export function CompactApiCreditBudgets({
             onClick={onNavigateUsage}
             className="inline-flex cursor-pointer items-center gap-0.5 text-3xs font-medium text-muted-foreground transition-colors hover:text-foreground"
           >
-            Usage
+            <T>Usage</T>
             <ArrowUpRightIcon aria-hidden className="size-3" />
           </button>
         ) : null}
@@ -840,8 +929,8 @@ export function CompactApiCreditBudgets({
               : null;
           const limitAmount =
             budget.spendCapUsd !== null && budget.spendCapUsd > 0
-              ? `${formatUsd(budget.spendCapUsd)} cap`
-              : `${formatUsd(budget.creditPoolUsd)} pool`;
+              ? gt`${{ amount: formatUsd(budget.spendCapUsd) }} cap`
+              : gt`${{ amount: formatUsd(budget.creditPoolUsd) }} pool`;
 
           return (
             <div
@@ -853,13 +942,13 @@ export function CompactApiCreditBudgets({
                   {budget.label}
                 </span>
                 <span className="ms-auto flex shrink-0 items-center gap-1.5 text-3xs text-muted-foreground tabular-nums">
-                  <span>{formatCompactReset(cycle.daysRemaining, budget.cycleMode)}</span>
+                  <span>{formatCompactReset(cycle.daysRemaining, budget.cycleMode, m)}</span>
                   {budget.consoleUrl ? (
                     <a
                       href={budget.consoleUrl}
                       target="_blank"
                       rel="noopener noreferrer"
-                      aria-label={`Open ${budget.label} billing console`}
+                      aria-label={gt`Open ${{ label: budget.label }} billing console`}
                       className="inline-flex items-center text-muted-foreground transition-colors hover:text-foreground"
                     >
                       <ArrowUpRightIcon aria-hidden className="size-3" />
@@ -880,7 +969,9 @@ export function CompactApiCreditBudgets({
                     <span
                       className={cn("shrink-0 font-medium", paceTextClass(evaluation.paceStatus))}
                     >
-                      ~{formatUsd(evaluation.remainingPoolUsd)} left
+                      <T>
+                        ~<Var>{formatUsd(evaluation.remainingPoolUsd)}</Var> left
+                      </T>
                     </span>
                   </>
                 ) : (
@@ -892,10 +983,12 @@ export function CompactApiCreditBudgets({
                         onClick={onNavigateUsage}
                         className="shrink-0 cursor-pointer font-medium text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
                       >
-                        Open Usage to scan
+                        <T>Open Usage to scan</T>
                       </button>
                     ) : (
-                      <span className="shrink-0 text-muted-foreground">Not yet scanned</span>
+                      <span className="shrink-0 text-muted-foreground">
+                        <T>Not yet scanned</T>
+                      </span>
                     )}
                   </>
                 )}

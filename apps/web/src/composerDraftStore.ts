@@ -127,6 +127,10 @@ import { getMessages, msg } from "gt-react";
 import { draftModelSelectionApplies } from "./lib/chatThreadActions";
 import { createComposerDraftImageStorage } from "./lib/composerDraftImageStorage";
 import { createDeferredStorage, createMemoryStorage, mergeTabRecord } from "./lib/storage";
+import {
+  registerComposerStorageFlushListeners,
+  scheduleDesktopLocalStorageFlush,
+} from "./forkComposerDraftStorageHooks"; // Fork add-on(serve-efficiency)
 import { getDefaultServerModel } from "./providerModels";
 import {
   replaceComposerContextReferences,
@@ -155,48 +159,6 @@ export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
 export type DraftId = typeof DraftId.Type;
 
 const COMPOSER_PERSIST_DEBOUNCE_MS = 300;
-// Fork add-on(serve-efficiency)
-const COMPOSER_FLUSH_LOCAL_STORAGE_THROTTLE_MS = 8_000;
-let lastDesktopStorageFlushAt = -Infinity;
-let desktopStorageFlushTimer: ReturnType<typeof setTimeout> | undefined;
-let desktopStorageFlushPending = false;
-
-// Fork add-on(serve-efficiency)
-function flushDesktopLocalStorageNow(): void {
-  if (desktopStorageFlushTimer !== undefined) {
-    clearTimeout(desktopStorageFlushTimer);
-    desktopStorageFlushTimer = undefined;
-  }
-  desktopStorageFlushPending = false;
-  if (typeof window === "undefined") return;
-  const flush = window.desktopBridge?.flushLocalStorage;
-  if (typeof flush !== "function") return;
-  lastDesktopStorageFlushAt = Date.now();
-  void flush().catch(() => undefined);
-}
-
-// Fork add-on(serve-efficiency)
-function scheduleDesktopLocalStorageFlush(): void {
-  if (
-    typeof window === "undefined" ||
-    typeof window.desktopBridge?.flushLocalStorage !== "function"
-  ) {
-    return;
-  }
-  const elapsed = Date.now() - lastDesktopStorageFlushAt;
-  if (elapsed >= COMPOSER_FLUSH_LOCAL_STORAGE_THROTTLE_MS) {
-    flushDesktopLocalStorageNow();
-    return;
-  }
-  desktopStorageFlushPending = true;
-  if (desktopStorageFlushTimer !== undefined) return;
-  desktopStorageFlushTimer = setTimeout(() => {
-    desktopStorageFlushTimer = undefined;
-    if (desktopStorageFlushPending) {
-      flushDesktopLocalStorageNow();
-    }
-  }, COMPOSER_FLUSH_LOCAL_STORAGE_THROTTLE_MS - elapsed);
-}
 
 type ComposerPersistState =
   | { capturedState: ComposerDraftStoreState }
@@ -347,8 +309,7 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
-        // Fork add-on(serve-efficiency)
-        scheduleDesktopLocalStorageFlush();
+        scheduleDesktopLocalStorageFlush(); // Fork add-on(serve-efficiency)
         reportDraftSave(true);
         return true;
       } catch {
@@ -392,28 +353,7 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
   removeItem: (name) => composerDebouncedStorage.removeItem(name),
 };
 
-if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  // Fork add-on(serve-efficiency)
-  const flushComposerStorageNow = () => {
-    composerDebouncedStorage.flush();
-    if (desktopStorageFlushPending) {
-      flushDesktopLocalStorageNow();
-    }
-  };
-  window.addEventListener("beforeunload", flushComposerStorageNow);
-  // Fork add-on(serve-efficiency)
-  window.addEventListener("blur", flushComposerStorageNow);
-}
-if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-  // Fork add-on(serve-efficiency)
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "hidden") return;
-    composerDebouncedStorage.flush();
-    if (desktopStorageFlushPending) {
-      flushDesktopLocalStorageNow();
-    }
-  });
-}
+registerComposerStorageFlushListeners(() => composerDebouncedStorage.flush()); // Fork add-on(serve-efficiency)
 
 export const PersistedComposerImageAttachment = Schema.Struct({
   id: Schema.String,

@@ -13,20 +13,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
+import type * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
-import { makeStepRetention } from "../orchestration-v2/StepRetention.ts"; // Fork add-on(serve-efficiency)
 import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
+import { makeDatabaseStorageHooks } from "./forkDatabaseStorageHooks.ts"; // Fork add-on(serve-efficiency)
 import { WAL_SIZE_LIMIT_BYTES } from "./Sqlite.ts";
-import { forkParked } from "../serverActivation.ts";
 
 // Without a backlog, new writes soon reuse free pages, so return only a few each minute.
 const RECLAIM_PAGES_PER_PASS = 1024;
@@ -72,7 +70,6 @@ const formatGiB = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-  const stepRetention = makeStepRetention(sql); // Fork add-on(serve-efficiency)
   const settings = yield* ServerSettings.ServerSettingsService;
   const config = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -155,40 +152,12 @@ const make = Effect.gen(function* () {
     Effect.map((wal) => Number(wal.size) > WAL_SIZE_LIMIT_BYTES),
     Effect.orElseSucceed(() => false),
   );
-  // Fork add-on(serve-efficiency) — track Settings storage subscribers and DB file activity so
-  // the 60s maintenance tick skips PRAGMA page_count/freelist_count polls while completely idle.
-  let activeStatusSubscribers = 0;
-  let hasPendingFreePages = true;
-  let lastDbFingerprint: string | null | undefined;
-  const readDbFingerprint = Effect.gen(function* () {
-    const dbInfo = yield* fs.stat(config.dbPath).pipe(Effect.orElseSucceed(() => null));
-    if (dbInfo === null) return null;
-    const walInfo = yield* fs.stat(walPath).pipe(Effect.orElseSucceed(() => null));
-    const dbMtime = Option.getOrElse(
-      Option.map(dbInfo.mtime, (date) => date.getTime()),
-      () => -1,
-    );
-    const walSize = walInfo === null ? -1 : Number(walInfo.size);
-    const walMtime =
-      walInfo === null
-        ? -1
-        : Option.getOrElse(
-            Option.map(walInfo.mtime, (date) => date.getTime()),
-            () => -1,
-          );
-    return `${Number(dbInfo.size)}:${dbMtime}:${walSize}:${walMtime}`;
-  });
-  const checkDbChanged = Effect.gen(function* () {
-    const next = yield* readDbFingerprint;
-    if (next === null) return true;
-    const changed = lastDbFingerprint !== next;
-    lastDbFingerprint = next;
-    return changed;
-  });
+  const forkHooks = makeDatabaseStorageHooks({ sql, fs, dbPath: config.dbPath, walPath }); // Fork add-on(serve-efficiency)
 
   // Succeeds with whether the pass stopped at the page limit.
   const reclaimPass = Effect.suspend(() => {
     let reclaimed = 0;
+    let free = 0;
     let heldMs = 0;
     let batchSize = RECLAIM_MIN_BATCH_SIZE;
     // Untraced like the rest of the pass, which owns the span.
@@ -234,12 +203,9 @@ const make = Effect.gen(function* () {
     }, Effect.scoped);
     return Effect.gen(function* () {
       const { incrementalVacuum, pageSize } = yield* readLayout;
-      if (!incrementalVacuum) {
-        hasPendingFreePages = false; // Fork add-on(serve-efficiency)
-        return false;
-      }
+      if (!incrementalVacuum) return false;
       const pages = yield* sql<{ readonly freelist_count: number }>`PRAGMA freelist_count`;
-      const free = pages[0]?.freelist_count ?? 0;
+      free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
       if (backlog) yield* growWriterCache(pageSize);
       const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
@@ -273,11 +239,9 @@ const make = Effect.gen(function* () {
           if (yield* walOverLimit) break;
         }
       }
-      // Fork add-on(serve-efficiency) — track whether free pages remain and refresh fingerprint after our own writes.
-      hasPendingFreePages = free > reclaimed;
-      if (reclaimed > 0) lastDbFingerprint = yield* readDbFingerprint;
       return !backlog && reclaimed >= RECLAIM_PAGES_PER_PASS;
     }).pipe(
+      Effect.tap(() => forkHooks.afterReclaimPass(free, reclaimed)), // Fork add-on(serve-efficiency)
       Effect.scoped,
       Effect.ensuring(
         Effect.suspend(() => Effect.annotateCurrentSpan("db.reclaimed_pages", reclaimed)),
@@ -308,71 +272,6 @@ const make = Effect.gen(function* () {
   // so restarting does not trigger another scan before the six-hour interval.
   // Versioned: a stamp from before passes purged deleted threads must not delay the first purge.
   const compactedAtPath = path.join(path.dirname(config.dbPath), "compacted-at-v2");
-  const compact = Effect.gen(function* () {
-    let sliceStarted = yield* Clock.monotonicTimeNanos;
-    const betweenPages = Effect.gen(function* () {
-      const elapsed = (yield* Clock.monotonicTimeNanos) - sliceStarted;
-      if (elapsed < 25_000_000n) return;
-      // Keep background maintenance at 10% duty, including pages that exceed the budget.
-      yield* Effect.sleep((Number(elapsed) / 1_000_000) * 9);
-      sliceStarted = yield* Clock.monotonicTimeNanos;
-    });
-    const events = yield* maintenance.pruneEventStore(betweenPages);
-    const { databaseBytes, reclaimableBytes } = yield* readPages;
-    // Fork add-on(serve-efficiency) — prune lossless finished step nodes unconditionally,
-    // independent of deleteOldToolCalls and the 1 GiB threshold.
-    let prunedAllSteps = false;
-    const prunedSteps = yield* Effect.scoped(
-      Effect.gen(function* () {
-        // Subscribed before the read, so a change between the two is not missed.
-        const changes = yield* settings.subscribeChanges;
-        const { deleteOldToolCalls } = yield* settings.getSettings;
-        if (!deleteOldToolCalls || databaseBytes - reclaimableBytes < MIN_BYTES_TO_PRUNE_STEPS)
-          return NO_STEPS_PRUNED;
-        // A pass can take hours at this pace, so turning the setting off ends it.
-        return yield* maintenance.pruneSteps({ betweenPages }).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              prunedAllSteps = true;
-            }),
-          ),
-          Effect.raceFirst(
-            changes.pipe(
-              Stream.filter((next) => !next.deleteOldToolCalls),
-              Stream.concat(Stream.never),
-              Stream.runHead,
-              Effect.as(NO_STEPS_PRUNED),
-            ),
-          ),
-        );
-      }),
-    );
-    const steps = prunedAllSteps
-      ? prunedSteps
-      : {
-          ...prunedSteps,
-          deletedNodeCount:
-            prunedSteps.deletedNodeCount + (yield* stepRetention.deleteStepNodes(betweenPages)),
-        };
-    hasPendingFreePages = true; // Fork add-on(serve-efficiency)
-    const result = { ...events, ...steps };
-    const completedAt = yield* Clock.currentTimeMillis;
-    yield* fs.writeFileString(compactedAtPath, String(completedAt)).pipe(Effect.ignore);
-    if (
-      result.deletedEventCount > 0 ||
-      result.deletedReceiptCount > 0 ||
-      result.purgedRowCount > 0 ||
-      result.deletedStepCount > 0 ||
-      result.expiredOutputCount > 0 ||
-      result.deletedNodeCount > 0
-    ) {
-      yield* Effect.logInfo("Compacted orchestration history", result);
-    }
-  }).pipe(
-    Effect.catch((cause) =>
-      Effect.logWarning("Orchestration history compaction failed", { cause }),
-    ),
-  );
   const lastCompactedAt = yield* fs.readFileString(compactedAtPath).pipe(
     Effect.map(Number),
     Effect.orElseSucceed(() => Number.NaN),
@@ -385,32 +284,19 @@ const make = Effect.gen(function* () {
     Math.min(intervalMs, Math.max(Duration.toMillis(Duration.minutes(1)), untilDueMs)),
   );
 
-  // Fork add-on(serve-efficiency) — skip idle 60s PRAGMA polls when no writes occurred and no Settings storage subscriber is active.
-  const pollTick = Effect.gen(function* () {
-    const dbChanged = yield* checkDbChanged;
-    if (!dbChanged && !hasPendingFreePages && activeStatusSubscribers === 0) return;
-    if (dbChanged || hasPendingFreePages) yield* reclaimWhenDue;
-    if (activeStatusSubscribers > 0) yield* publishStatus;
-  });
-
-  yield* forkParked(
-    Effect.sleep(firstCompactionDelay).pipe(
-      Effect.andThen(
-        compact.pipe(
-          Effect.andThen(
-            Effect.suspend(() => (activeStatusSubscribers > 0 ? publishStatus : Effect.void)),
-          ),
-          Effect.repeat(Schedule.spaced(COMPACTION_INTERVAL)),
-        ),
-      ),
-    ),
-  );
-  yield* forkParked(
-    publishStatus.pipe(
-      Effect.andThen(Effect.sleep("1 minute")),
-      Effect.andThen(pollTick.pipe(Effect.repeat(Schedule.spaced("1 minute")))),
-    ),
-  );
+  const status = yield* forkHooks.startMaintenanceAndStatus({
+    maintenance,
+    settings,
+    readPages,
+    compactedAtPath,
+    firstCompactionDelay,
+    compactionInterval: COMPACTION_INTERVAL,
+    minBytesToPruneSteps: MIN_BYTES_TO_PRUNE_STEPS,
+    noStepsPruned: NO_STEPS_PRUNED,
+    reclaimWhenDue,
+    publishStatus,
+    statusRef,
+  }); // Fork add-on(serve-efficiency)
 
   const requestReclaim = Effect.gen(function* () {
     if (restart === null || pending === null || openedFile === null) {
@@ -458,19 +344,6 @@ const make = Effect.gen(function* () {
       return new DatabaseReclaimError({ reason: "Could not prepare the repair. Try again." });
     }),
     Effect.withSpan("DatabaseStorage.requestReclaim"),
-  );
-
-  // Fork add-on(serve-efficiency) — refresh status on subscribe and track active Settings storage subscribers.
-  const status: Stream.Stream<DatabaseStorageStatus | null> = Stream.unwrap(
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        activeStatusSubscribers += 1;
-      }),
-      () =>
-        Effect.sync(() => {
-          activeStatusSubscribers = Math.max(0, activeStatusSubscribers - 1);
-        }),
-    ).pipe(Effect.andThen(publishStatus), Effect.as(SubscriptionRef.changes(statusRef))),
   );
 
   return DatabaseStorage.of({

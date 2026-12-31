@@ -1,0 +1,27 @@
+{
+  "defaultLocale": "en",
+  "locales": ["de", "es", "fr", "ja", "ko", "pl", "pt-BR", "ru", "sv", "zh"],
+  "src": [
+    "src/agent-instructions/**/*.{ts,tsx}",
+    "src/command-center/**/*.{ts,tsx}",
+    "src/external-sessions/**/*.{ts,tsx}",
+    "src/fork-*/**/*.{ts,tsx}",
+    "src/hermes/**/*.{ts,tsx}",
+    "src/maintenance-queue/**/*.{ts,tsx}",
+    "src/save-to-notes/**/*.{ts,tsx}",
+    "src/session-search/**/*.{ts,tsx}",
+    "src/sidebar-compact/**/*.{ts,tsx}",
+    "src/subagents/**/*.{ts,tsx}",
+    "src/thread-export/**/*.{ts,tsx}",
+    "src/thread-retention/**/*.{ts,tsx}",
+    "src/usage/**/*.{ts,tsx}",
+    "src/**/fork*Hooks.{ts,tsx}",
+    "src/**/Fork*Extensions.{ts,tsx}",
+    "!**/*.test.{ts,tsx}"
+  ],
+  "files": {
+    "gt": {
+      "output": "src/i18n/fork-translations/[locale].json"
+    }
+  }
+}

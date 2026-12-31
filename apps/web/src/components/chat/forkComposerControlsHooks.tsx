@@ -5,17 +5,51 @@
  * @module forkComposerControlsHooks
  */
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { ReactNode } from "react";
 
 import {
   AgentThreadPresetControl,
   AgentThreadPresetMenuItems,
 } from "../../agent-instructions/AgentThreadPresetControl";
+import { hermesComposerTriggerLabel } from "../../hermes/hermesModelGroups";
+import { HERMES_DRIVER, hermesAgentName } from "../../hermes/hermesSessions";
 import type { ComposerControlSize } from "./ComposerControl";
 
 export interface ForkComposerControlsProps {
   modelPickerTriggerLabel?: string;
   activeThreadId: ThreadId | null;
+}
+
+/** Computes fork-owned ComposerControlsBar props (agent-instructions thread id & Hermes trigger label). */
+export function forkComposerControlBarProps(input: {
+  readonly activeThreadId: ThreadId | null;
+  readonly selectedProviderEntry: { readonly driverKind: ProviderDriverKind } | undefined;
+  readonly multipleModelSelections: unknown;
+  readonly settings: Pick<ServerSettings, "providerInstances">;
+  readonly selectedInstanceId: ProviderInstanceId;
+  readonly selectedModelForPicker: string;
+  readonly modelOptionsByInstance: ReadonlyMap<
+    ProviderInstanceId,
+    ReadonlyArray<{ readonly slug: string; readonly name: string }>
+  >;
+}): ForkComposerControlsProps {
+  const selectedIsHermes =
+    input.selectedProviderEntry?.driverKind === HERMES_DRIVER &&
+    input.multipleModelSelections === null;
+  return {
+    ...(selectedIsHermes
+      ? {
+          modelPickerTriggerLabel: hermesComposerTriggerLabel(
+            hermesAgentName(input.settings, input.selectedInstanceId),
+            input.selectedModelForPicker,
+            input.modelOptionsByInstance.get(input.selectedInstanceId) ?? [],
+          ),
+        }
+      : {}),
+    activeThreadId: input.activeThreadId,
+  };
 }
 
 export interface RestingBlockDef {

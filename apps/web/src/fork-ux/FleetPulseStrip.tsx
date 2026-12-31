@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI */
 /**
  * Compact 24px Fleet Pulse Strip for the sidebar with 1-click host filtering.
  * Uses only already-mounted sidebar atoms — zero new RPCs, zero polling, zero continuous animations.
@@ -11,10 +10,12 @@ import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { useEffect } from "react";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { externalSessionEntriesAtom } from "../external-sessions/atoms";
+import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { type EnvironmentPresentation, useEnvironments } from "../state/environments";
 import { environmentThreadShells } from "../state/threads";
@@ -89,18 +90,21 @@ function formatCompactHostTag(label: string): string {
   return compact.slice(0, 3) || "HST";
 }
 
-function formatRouteSummary(environment: EnvironmentPresentation): string | null {
+function formatRouteSummary(
+  environment: EnvironmentPresentation,
+  m: MessageResolver,
+): string | null {
   switch (environment.entry.target._tag) {
     case "PrimaryConnectionTarget":
-      return "Local";
+      return m(msg("Local"));
     case "RelayConnectionTarget":
-      return "Relay";
+      return m(msg("Relay"));
     case "SshConnectionTarget":
       return environment.displayUrl ? `SSH · ${environment.displayUrl}` : "SSH";
     case "BearerConnectionTarget": {
-      if (!environment.displayUrl) return "Direct";
+      if (!environment.displayUrl) return m(msg("Direct"));
       try {
-        return new URL(environment.displayUrl).hostname || "Direct";
+        return new URL(environment.displayUrl).hostname || m(msg("Direct"));
       } catch {
         return environment.displayUrl;
       }
@@ -108,14 +112,17 @@ function formatRouteSummary(environment: EnvironmentPresentation): string | null
   }
 }
 
-function formatActivitySummary(counts: HostActivityCounts | undefined): string {
+function formatActivitySummary(counts: HostActivityCounts | undefined, m: MessageResolver): string {
   const t3 = counts?.t3 ?? 0;
   const external = counts?.external ?? 0;
-  if (t3 === 0 && external === 0) return "Idle";
-  const parts: Array<string> = [];
-  if (t3 > 0) parts.push(`${t3} T3`);
-  if (external > 0) parts.push(`${external} external`);
-  return `${parts.join(" · ")} active`;
+  if (t3 === 0 && external === 0) return m(msg("Idle"));
+  if (t3 > 0 && external > 0) {
+    return m(msg`${{ t3 }} T3 · ${{ external }} external active`);
+  }
+  if (t3 > 0) {
+    return m(msg`${{ t3 }} T3 active`);
+  }
+  return m(msg`${{ external }} external active`);
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -127,6 +134,8 @@ function isEditableElement(target: EventTarget | null): boolean {
 
 /** Compact 24px fleet host strip with 1-click host filtering. */
 export function FleetPulseStrip() {
+  const gt = useGT();
+  const m = useMessages();
   const { environments } = useEnvironments();
   const [selectedHostId, setSelectedHostId] = useAtom(fleetHostFilterAtom);
   const activityByEnvironment = useAtomValue(fleetHostActivityAtom);
@@ -156,7 +165,7 @@ export function FleetPulseStrip() {
     <div
       className="mt-1 px-0.5"
       role="group"
-      aria-label="Fleet hosts"
+      aria-label={gt`Fleet hosts`}
       data-slot="fork-fleet-pulse-strip"
     >
       <div className="flex h-6 items-center gap-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -174,8 +183,9 @@ export function FleetPulseStrip() {
           const statusText = connectionListStatus(
             environment.connection,
             environment.entry.enabled,
+            m,
           );
-          const routeText = formatRouteSummary(environment);
+          const routeText = formatRouteSummary(environment, m);
 
           return (
             <Tooltip key={environment.environmentId}>
@@ -186,8 +196,8 @@ export function FleetPulseStrip() {
                     aria-pressed={isSelected}
                     aria-label={
                       isSelected
-                        ? `Clear host filter for ${environment.label}`
-                        : `Filter sidebar to ${environment.label}`
+                        ? gt`Clear host filter for ${{ host: environment.label }}`
+                        : gt`Filter sidebar to ${{ host: environment.label }}`
                     }
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() =>
@@ -245,12 +255,14 @@ export function FleetPulseStrip() {
                     {routeText ? `${statusText} · ${routeText}` : statusText}
                   </div>
                   <div className="text-2xs text-muted-foreground tabular-nums">
-                    {formatActivitySummary(counts)}
+                    {formatActivitySummary(counts, m)}
                   </div>
                   <div className="pt-0.5 text-3xs text-muted-foreground/75">
-                    {isSelected
-                      ? "Filtered · Click or press Esc to clear"
-                      : "Click to filter sidebar"}
+                    {isSelected ? (
+                      <T>Filtered · Click or press Esc to clear</T>
+                    ) : (
+                      <T>Click to filter sidebar</T>
+                    )}
                   </div>
                 </div>
               </TooltipPopup>

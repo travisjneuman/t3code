@@ -6,7 +6,6 @@ import { FILL_PREVIEW_VIEWPORT } from "@t3tools/contracts/preview";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { type ComponentProps, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
 
 import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 
@@ -26,9 +25,11 @@ import { useEnvironmentScope } from "~/state/session";
 import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
 import { useBrowserPointerStore } from "./browserPointerStore";
-// Fork add-on(serve-efficiency)
-import { useActiveBrowserRecordingTabIds } from "./browserRecording";
-import { useBrowserSurfaceStore } from "./browserSurfaceStore";
+import {
+  forkHostedSessionFields,
+  observeForkAnnotationTheme,
+  useForkMountedBrowserSessions,
+} from "./forkElectronBrowserHostHooks"; // Fork add-on(serve-efficiency)
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 import { openUrlInPreview } from "./openFileInPreview";
 import { rendersServerTabNatively } from "./previewRuntime";
@@ -54,10 +55,7 @@ function hostedBrowserSessions(
             runtimeTabId: previewRuntimeTabId(threadRef, previewState.serverEpoch, snapshot.tabId),
             pictureInPicture:
               previewState.desktopByTabId[snapshot.tabId]?.pictureInPicture ?? false,
-            // Fork add-on(serve-efficiency)
-            controller: previewState.desktopByTabId[snapshot.tabId]?.controller ?? "none",
-            // Fork add-on(serve-efficiency)
-            desktopNavStatus: previewState.desktopByTabId[snapshot.tabId]?.navStatus ?? null,
+            ...forkHostedSessionFields(previewState.desktopByTabId[snapshot.tabId]), // Fork add-on(serve-efficiency)
             zoomFactor: previewState.desktopByTabId[snapshot.tabId]?.zoomFactor ?? 1,
           }))
       : [];
@@ -67,117 +65,6 @@ function hostedBrowserSessions(
   return activeSessions.toSorted((left, right) =>
     left.runtimeTabId < right.runtimeTabId ? -1 : left.runtimeTabId > right.runtimeTabId ? 1 : 0,
   );
-}
-
-// Fork add-on(serve-efficiency)
-const MAX_HIDDEN_WEBVIEW_PROCESSES = 3;
-const webviewLastActiveAt = new Map<string, number>();
-let lastWebviewActivityStamp = 0;
-
-// Fork add-on(serve-efficiency)
-function nextWebviewActivityStamp(): number {
-  const now = Date.now();
-  lastWebviewActivityStamp = now > lastWebviewActivityStamp ? now : lastWebviewActivityStamp + 1;
-  return lastWebviewActivityStamp;
-}
-
-// Fork add-on(serve-efficiency)
-function selectMountedBrowserSessions<
-  TSession extends ReturnType<typeof hostedBrowserSessions>[number],
->(
-  sessions: ReadonlyArray<TSession>,
-  shownTabIds: ReadonlyArray<string>,
-  backgroundActivityTabIds: ReadonlyArray<string>,
-  recordingTabIds: ReadonlySet<string>,
-): ReadonlyArray<TSession> {
-  const shownTabIdSet = new Set(shownTabIds);
-  const backgroundActivityTabIdSet = new Set(backgroundActivityTabIds);
-  const currentIds = new Set<string>();
-  const exemptIds = new Set<string>();
-  const hiddenSessions: TSession[] = [];
-
-  for (const session of sessions) {
-    const id = session.runtimeTabId;
-    currentIds.add(id);
-    const isExempt =
-      shownTabIdSet.has(id) ||
-      session.pictureInPicture ||
-      recordingTabIds.has(id) ||
-      backgroundActivityTabIdSet.has(id) ||
-      session.controller === "agent";
-    if (isExempt) {
-      exemptIds.add(id);
-      webviewLastActiveAt.set(id, nextWebviewActivityStamp());
-    } else {
-      if (!webviewLastActiveAt.has(id)) {
-        const parsedUpdatedAt = Date.parse(session.snapshot.updatedAt);
-        webviewLastActiveAt.set(
-          id,
-          Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : nextWebviewActivityStamp(),
-        );
-      }
-      hiddenSessions.push(session);
-    }
-  }
-
-  for (const id of webviewLastActiveAt.keys()) {
-    if (!currentIds.has(id)) {
-      webviewLastActiveAt.delete(id);
-    }
-  }
-
-  if (hiddenSessions.length <= MAX_HIDDEN_WEBVIEW_PROCESSES) {
-    return sessions;
-  }
-
-  const keptHiddenIds = new Set(
-    hiddenSessions
-      .toSorted(
-        (left, right) =>
-          (webviewLastActiveAt.get(right.runtimeTabId) ?? 0) -
-          (webviewLastActiveAt.get(left.runtimeTabId) ?? 0),
-      )
-      .slice(0, MAX_HIDDEN_WEBVIEW_PROCESSES)
-      .map((session) => session.runtimeTabId),
-  );
-
-  return sessions.filter(
-    (session) => exemptIds.has(session.runtimeTabId) || keptHiddenIds.has(session.runtimeTabId),
-  );
-}
-
-// Fork add-on(serve-efficiency)
-function isAnnotationThemeStyleNode(node: Node): boolean {
-  if (node.nodeType !== Node.ELEMENT_NODE) return false;
-  const element = node as Element;
-  if (element.tagName === "STYLE") return true;
-  if (element.tagName === "LINK") {
-    const rel = element.getAttribute("rel");
-    return rel !== null && rel.toLowerCase().split(/\s+/).includes("stylesheet");
-  }
-  return false;
-}
-
-// Fork add-on(serve-efficiency)
-function isAnnotationThemeHeadMutation(mutation: MutationRecord): boolean {
-  if (mutation.type === "characterData") {
-    return (
-      mutation.target.parentNode !== null && isAnnotationThemeStyleNode(mutation.target.parentNode)
-    );
-  }
-  if (mutation.type === "attributes") {
-    return isAnnotationThemeStyleNode(mutation.target);
-  }
-  if (mutation.type === "childList") {
-    if (isAnnotationThemeStyleNode(mutation.target)) return true;
-    for (const node of mutation.addedNodes) {
-      if (isAnnotationThemeStyleNode(node)) return true;
-    }
-    for (const node of mutation.removedNodes) {
-      if (isAnnotationThemeStyleNode(node)) return true;
-    }
-  }
-  return false;
 }
 
 function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
@@ -191,41 +78,7 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
       lastSerializedTheme = "";
     });
   };
-  // Fork add-on(serve-efficiency)
-  let frameId: number | null = null;
-  const scheduleSyncTheme = () => {
-    if (frameId !== null) return;
-    frameId = window.requestAnimationFrame(() => {
-      frameId = null;
-      syncTheme();
-    });
-  };
-  // App services start before the first paint, when the theme styles may not be applied yet.
-  scheduleSyncTheme();
-  const observer = new MutationObserver(scheduleSyncTheme);
-  observer.observe(document.documentElement, {
-    attributes: true,
-    attributeFilter: ["class", "style"],
-  });
-  // Fork add-on(serve-efficiency)
-  const headObserver = new MutationObserver((mutations) => {
-    if (mutations.some(isAnnotationThemeHeadMutation)) {
-      scheduleSyncTheme();
-    }
-  });
-  headObserver.observe(document.head, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
-  return () => {
-    if (frameId !== null) {
-      window.cancelAnimationFrame(frameId);
-      frameId = null;
-    }
-    observer.disconnect();
-    headObserver.disconnect();
-  };
+  return observeForkAnnotationTheme(syncTheme); // Fork add-on(serve-efficiency)
 }
 
 function openLinkInPreview({ tabId, url, background }: DesktopPreviewOpenLinkEvent): void {
@@ -267,30 +120,9 @@ export function startElectronBrowserHost(): () => void {
 export function ElectronBrowserHost() {
   const previewByThreadKey = useActivePreviewSessions();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
-  // Fork add-on(serve-efficiency)
-  const shownTabIds = useBrowserSurfaceStore(
-    useShallow((state) =>
-      Object.entries(state.byTabId)
-        .filter(([, surface]) => surface.visible && surface.rect !== null)
-        .map(([tabId]) => tabId),
-    ),
-  );
-  const backgroundActivityTabIds = useBrowserSurfaceStore(
-    useShallow((state) =>
-      Object.entries(state.activityByTabId)
-        .filter(([, count]) => count > 0)
-        .map(([tabId]) => tabId),
-    ),
-  );
-  const recordingTabIds = useActiveBrowserRecordingTabIds();
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
   const allSessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
-  const sessions = selectMountedBrowserSessions(
-    allSessions,
-    shownTabIds,
-    backgroundActivityTabIds,
-    recordingTabIds,
-  );
+  const sessions = useForkMountedBrowserSessions(allSessions); // Fork add-on(serve-efficiency)
 
   if (!isElectron) return null;
   return (

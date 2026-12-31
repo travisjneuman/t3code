@@ -2,7 +2,6 @@
  * External sessions: agent sessions running outside T3, streamed live from each environment,
  * with the commands that continue, archive and hand back one. Fork add-on.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import {
@@ -22,8 +21,10 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as Stream from "effect/Stream";
+import { mSource, msg, type Msg } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
+import type { MessageResolver } from "../i18n/messages";
 import { formatProviderDriverKindLabel } from "../providerModels";
 import { resolveRemoteOpenState } from "../remoteOpen";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -513,15 +514,31 @@ export function cwdBasename(cwd: string | null): string | null {
 }
 
 /** The session's title, or "Untitled session" when it has none. */
-export function externalSessionTitle(session: { readonly title: string }): string {
+export function externalSessionTitle(
+  session: { readonly title: string },
+  resolve: MessageResolver = mSource,
+): string {
   const title = session.title.trim();
-  return title.length > 0 ? title : "Untitled session";
+  return title.length > 0 ? title : resolve(msg("Untitled session"));
+}
+
+export const LIVENESS_LABEL_MESSAGES = {
+  running: msg("Running"),
+  idle: msg("Idle"),
+  recent: msg("Inactive"),
+} as const satisfies Record<ExternalSessionSummary["liveness"], string | Msg>;
+
+export function livenessLabel(
+  liveness: ExternalSessionSummary["liveness"],
+  resolve: MessageResolver = mSource,
+): string {
+  return resolve(LIVENESS_LABEL_MESSAGES[liveness]);
 }
 
 export const LIVENESS_LABEL = {
-  running: "Running",
-  idle: "Idle",
-  recent: "Inactive",
+  running: mSource(LIVENESS_LABEL_MESSAGES.running),
+  idle: mSource(LIVENESS_LABEL_MESSAGES.idle),
+  recent: mSource(LIVENESS_LABEL_MESSAGES.recent),
 } as const satisfies Record<ExternalSessionSummary["liveness"], string>;
 
 /** Product name of the agent, e.g. "Claude" or "Codex". */

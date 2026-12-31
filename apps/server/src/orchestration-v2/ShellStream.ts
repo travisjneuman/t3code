@@ -34,7 +34,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import { forkOmittedSubagents } from "./forkOmittedSubagents.ts"; // Fork add-on(subagent-tree)
+import { withCapturedShellIndex, withOmittedSubagentsForFacts } from "./forkOmittedSubagents.ts"; // Fork add-on(subagent-tree)
 import type * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { bufferLatestLiveStream } from "./LiveStreamBudget.ts";
 import type { ActiveShellIndexEntry } from "./ProjectionStore.ts";
@@ -501,7 +501,7 @@ function selectSubscriberThreads(
         ? [entry.id]
         : [],
   );
-  return { facts, ids, index }; // Fork add-on(subagent-tree): omitted subagents are named from every row
+  return withCapturedShellIndex({ facts, ids }, index); // Fork add-on(subagent-tree)
 }
 
 /**
@@ -528,7 +528,6 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
             : undefined;
           return {
             facts: selection?.facts,
-            index: selection?.index, // Fork add-on(subagent-tree)
             decodeThreads: yield* input.readThreads(selection?.ids),
             projects: yield* input.listProjects,
             snapshotSequence: yield* input.latestSequence,
@@ -542,12 +541,15 @@ export const loadSubscriberShellSnapshot = Effect.fn("ShellStream.loadSubscriber
       snapshotSequence: read.snapshotSequence,
     });
     const facts = read.facts ?? shellTrimFacts(base.threads);
-    const named = forkOmittedSubagents(read.index ?? base.threads, input.options); // Fork add-on(subagent-tree)
-    return named({
-      // Fork add-on(subagent-tree)
-      snapshot: trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
+    return {
+      snapshot: withOmittedSubagentsForFacts(
+        trimShellSnapshot(base, facts, { ...input.options, now: yield* DateTime.now }),
+        facts,
+        base.threads,
+        input.options,
+      ), // Fork add-on(subagent-tree)
       subagentThreadIds: facts.subagentThreadIds,
-    }); // Fork add-on(subagent-tree)
+    };
   },
 );
 

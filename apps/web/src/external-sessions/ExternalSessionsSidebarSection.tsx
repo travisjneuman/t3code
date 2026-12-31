@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -26,8 +25,11 @@ import {
   MonitorIcon,
 } from "lucide-react";
 import { memo, useEffect, useRef, useState, type MouseEvent } from "react";
-import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import {
+  formatCompactRelativeTime,
+  formatRelativeTimeLabel,
+} from "@t3tools/client-runtime/relative-time";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { ThreadHoverCard, ThreadHoverCardPopup } from "../components/ThreadHoverCard";
@@ -44,6 +46,7 @@ import {
 } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useStableCallback } from "../hooks/useStableCallback";
+import type { MessageResolver } from "../i18n/messages";
 import { cn, isMacPlatform } from "../lib/utils";
 import {
   AGENT_LINE_ACTIVE_CLASS,
@@ -76,7 +79,7 @@ import {
   externalSessionProductName,
   externalSessionTitle,
   externalSessionTotalAtom,
-  LIVENESS_LABEL,
+  livenessLabel,
   shortModelLabel,
   type ExternalSessionEntry,
 } from "./atoms";
@@ -124,11 +127,62 @@ function isReportedFailure(result: Parameters<typeof isAtomCommandInterrupted>[0
   return result._tag === "Failure" && !isAtomCommandInterrupted(result);
 }
 
-function reportBulkFailures(verb: string, failed: number) {
+type BulkFailureAction = "archive" | "delete" | "continue" | "open";
+
+function bulkFailureTitle(
+  action: BulkFailureAction,
+  failed: number,
+  resolve: MessageResolver,
+): string {
+  switch (action) {
+    case "archive":
+      return resolve(
+        msg`${plural(
+          { count: failed },
+          {
+            one: part`Could not archive ${{ count: failed }} session`,
+            other: part`Could not archive ${{ count: failed }} sessions`,
+          },
+        )}`,
+      );
+    case "delete":
+      return resolve(
+        msg`${plural(
+          { count: failed },
+          {
+            one: part`Could not delete ${{ count: failed }} session`,
+            other: part`Could not delete ${{ count: failed }} sessions`,
+          },
+        )}`,
+      );
+    case "continue":
+      return resolve(
+        msg`${plural(
+          { count: failed },
+          {
+            one: part`Could not continue ${{ count: failed }} session`,
+            other: part`Could not continue ${{ count: failed }} sessions`,
+          },
+        )}`,
+      );
+    case "open":
+      return resolve(
+        msg`${plural(
+          { count: failed },
+          {
+            one: part`Could not open ${{ count: failed }} session`,
+            other: part`Could not open ${{ count: failed }} sessions`,
+          },
+        )}`,
+      );
+  }
+}
+
+function reportBulkFailures(action: BulkFailureAction, failed: number, resolve: MessageResolver) {
   if (failed === 0) return;
   toastManager.add({
     type: "error",
-    title: `Could not ${verb} ${failed} session${failed === 1 ? "" : "s"}`,
+    title: bulkFailureTitle(action, failed, resolve),
   });
 }
 
@@ -341,6 +395,8 @@ function isSyncRepairSession(entry: ExternalSessionEntry): boolean {
  * connected environments, with Load more paging and bulk context actions.
  */
 export function ExternalSessionsSidebarSection() {
+  const gt = useGT();
+  const m = useMessages();
   const liveEntries = useAtomValue(externalSessionEntriesAtom);
   const cuts = useAtomValue(externalSessionListCutsAtom);
   const total = useAtomValue(externalSessionTotalAtom);
@@ -377,8 +433,8 @@ export function ExternalSessionsSidebarSection() {
     onError: (error) =>
       toastManager.add({
         type: "error",
-        title: "Failed to copy",
-        description: error instanceof Error ? error.message : "An error occurred.",
+        title: gt`Failed to copy`,
+        description: error instanceof Error ? error.message : gt`An error occurred.`,
       }),
   });
 
@@ -591,8 +647,8 @@ export function ExternalSessionsSidebarSection() {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Could not load older sessions",
-        description: failure instanceof Error ? failure.message : "An error occurred.",
+        title: gt`Could not load older sessions`,
+        description: failure instanceof Error ? failure.message : gt`An error occurred.`,
       });
     }
   };
@@ -646,9 +702,9 @@ export function ExternalSessionsSidebarSection() {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Could not continue in T3",
+        title: gt`Could not continue in T3`,
         description:
-          failure instanceof Error ? failure.message : "Could not continue this session in T3.",
+          failure instanceof Error ? failure.message : gt`Could not continue this session in T3.`,
       });
       return;
     }
@@ -658,8 +714,8 @@ export function ExternalSessionsSidebarSection() {
     if (!(await waitForThreadShell(threadRef))) {
       toastManager.add({
         type: "info",
-        title: "Thread created",
-        description: "It has not reached this client yet. Open it from the sidebar.",
+        title: gt`Thread created`,
+        description: gt`It has not reached this client yet. Open it from the sidebar.`,
       });
       return;
     }
@@ -678,8 +734,8 @@ export function ExternalSessionsSidebarSection() {
       type: "error",
       title:
         editor === "file-manager"
-          ? "Could not open folder"
-          : `Could not open in ${EDITOR_LABEL_BY_ID.get(editor) ?? editor}`,
+          ? gt`Could not open folder`
+          : gt`Could not open in ${{ editor: EDITOR_LABEL_BY_ID.get(editor) ?? editor }}`,
       description: entry.session.cwd,
     });
   };
@@ -697,8 +753,8 @@ export function ExternalSessionsSidebarSection() {
     const failure = squashAtomCommandFailure(result);
     toastManager.add({
       type: "error",
-      title: `Could not open ${externalSessionOriginLabel(entry.session)}`,
-      description: failure instanceof Error ? failure.message : "An error occurred.",
+      title: gt`Could not open ${{ origin: externalSessionOriginLabel(entry.session) }}`,
+      description: failure instanceof Error ? failure.message : gt`An error occurred.`,
     });
   };
 
@@ -714,8 +770,8 @@ export function ExternalSessionsSidebarSection() {
       const failure = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: "Could not archive session",
-        description: failure instanceof Error ? failure.message : "An error occurred.",
+        title: gt`Could not archive session`,
+        description: failure instanceof Error ? failure.message : gt`An error occurred.`,
       });
       return;
     }
@@ -733,7 +789,7 @@ export function ExternalSessionsSidebarSection() {
         return result;
       }),
     );
-    reportBulkFailures("archive", results.filter(isReportedFailure).length);
+    reportBulkFailures("archive", results.filter(isReportedFailure).length, m);
   };
 
   // Gone from the agent's own app too, so it always asks first. One at a time, and an
@@ -746,11 +802,17 @@ export function ExternalSessionsSidebarSection() {
       .confirm(
         [
           targets.length === 1
-            ? `Delete "${externalSessionTitle(first.session)}"?`
-            : `Delete ${targets.length} sessions?`,
+            ? gt`Delete "${{ title: externalSessionTitle(first.session, m) }}"?`
+            : gt`${plural(
+                { count: targets.length },
+                {
+                  one: part`Delete ${{ count: targets.length }} session?`,
+                  other: part`Delete ${{ count: targets.length }} sessions?`,
+                },
+              )}`,
           targets.length === 1
-            ? `This deletes the session in ${externalSessionProductName(first.session)} too. It cannot be undone.`
-            : "This deletes each session in its agent's own app too. It cannot be undone.",
+            ? gt`This deletes the session in ${{ product: externalSessionProductName(first.session) }} too. It cannot be undone.`
+            : gt`This deletes each session in its agent's own app too. It cannot be undone.`,
         ].join("\n"),
         { variant: "destructive" },
       )
@@ -776,11 +838,11 @@ export function ExternalSessionsSidebarSection() {
     if (targets.length === 1 && failed === 1) {
       toastManager.add({
         type: "error",
-        title: "Could not delete session",
-        description: lastFailure instanceof Error ? lastFailure.message : "An error occurred.",
+        title: gt`Could not delete session`,
+        description: lastFailure instanceof Error ? lastFailure.message : gt`An error occurred.`,
       });
     } else {
-      reportBulkFailures("delete", failed);
+      reportBulkFailures("delete", failed, m);
     }
     if (leftActive) await navigate({ to: "/" });
   };
@@ -802,7 +864,7 @@ export function ExternalSessionsSidebarSection() {
       dropOlder(entry);
       firstThread ??= scopeThreadRef(entry.environmentId, result.value.threadId);
     }
-    reportBulkFailures("continue", failed);
+    reportBulkFailures("continue", failed, m);
     if (firstThread === null || !(await waitForThreadShell(firstThread))) return;
     closeMobileSidebar();
     await navigate({
@@ -820,7 +882,7 @@ export function ExternalSessionsSidebarSection() {
       });
       if (isReportedFailure(result)) failed += 1;
     }
-    reportBulkFailures("open", failed);
+    reportBulkFailures("open", failed, m);
   };
 
   const openFolders = async (
@@ -835,7 +897,13 @@ export function ExternalSessionsSidebarSection() {
     if (failed === 0) return;
     toastManager.add({
       type: "error",
-      title: `Could not open ${failed} folder${failed === 1 ? "" : "s"}`,
+      title: gt`${plural(
+        { count: failed },
+        {
+          one: part`Could not open ${{ count: failed }} folder`,
+          other: part`Could not open ${{ count: failed }} folders`,
+        },
+      )}`,
     });
   };
 
@@ -892,38 +960,41 @@ export function ExternalSessionsSidebarSection() {
     if (continuable.length > 0) {
       items.push({
         id: "continue",
-        label: `Continue in T3 (${continueTargets.length})`,
+        label: gt`Continue in T3 (${{ count: continueTargets.length }})`,
         icon: "message-square-plus",
         disabled: continueTargets.length === 0,
       });
     }
     for (const [label, group] of byOrigin) {
-      items.push({ id: `open-origin:${label}`, label: `Open in ${label} (${group.length})` });
+      items.push({
+        id: `open-origin:${label}`,
+        label: gt`Open in ${{ origin: label }} (${{ count: group.length }})`,
+      });
     }
     items.push({
       id: "copy-session-ids",
-      label: `Copy session IDs (${count})`,
+      label: gt`Copy session IDs (${{ count }})`,
       icon: "hash",
       separatorBefore: items.length > 0,
     });
     if (paths.length > 0) {
       items.push({
         id: "copy-paths",
-        label: `Copy folder paths (${paths.length})`,
+        label: gt`Copy folder paths (${{ count: paths.length }})`,
         icon: "copy",
       });
     }
     if (fileManagerFolders.length > 0) {
       items.push({
         id: "open-folders",
-        label: `Open folders (${fileManagerFolders.length})`,
+        label: gt`Open folders (${{ count: fileManagerFolders.length }})`,
         icon: "folder",
       });
     }
     if (otherEditors.length > 0) {
       items.push({
         id: "open-with",
-        label: "Open folders in",
+        label: gt`Open folders in`,
         children: otherEditors.map((editorId) => ({
           id: `editor:${editorId}` as const,
           label: EDITOR_LABEL_BY_ID.get(editorId) ?? editorId,
@@ -933,7 +1004,7 @@ export function ExternalSessionsSidebarSection() {
     if (permitted.length > 0) {
       items.push({
         id: "archive",
-        label: `Archive (${archivable.length})`,
+        label: gt`Archive (${{ count: archivable.length }})`,
         icon: "archive",
         separatorBefore: true,
         disabled: archivable.length === 0,
@@ -942,26 +1013,41 @@ export function ExternalSessionsSidebarSection() {
     if (deletePermitted.length > 0) {
       items.push({
         id: "delete",
-        label: `Delete (${deletable.length})`,
+        label: gt`Delete (${{ count: deletable.length }})`,
         icon: "trash",
         destructive: true,
         separatorBefore: permitted.length === 0,
         disabled: deletable.length === 0,
       });
     }
-    items.push({ id: "clear-selection", label: "Clear selection", separatorBefore: true });
+    items.push({ id: "clear-selection", label: gt`Clear selection`, separatorBefore: true });
 
     const clicked = await api.contextMenu.show(items, position);
     if (clicked === null || clicked === "open-with") return;
     if (clicked === "copy-session-ids") {
       copyToClipboard(selected.map(({ session }) => nativeSessionId(session.key)).join("\n"), {
-        title: `${count} session IDs copied`,
+        title: gt`${plural(
+          { count },
+          {
+            one: part`${{ count }} session ID copied`,
+            other: part`${{ count }} session IDs copied`,
+          },
+        )}`,
       });
       return;
     }
     if (clicked === "copy-paths") {
       copyToClipboard(paths.join("\n"), {
-        title: paths.length === 1 ? "Path copied" : `${paths.length} paths copied`,
+        title:
+          paths.length === 1
+            ? gt`Path copied`
+            : gt`${plural(
+                { count: paths.length },
+                {
+                  one: part`${{ count: paths.length }} path copied`,
+                  other: part`${{ count: paths.length }} paths copied`,
+                },
+              )}`,
       });
       return;
     }
@@ -1014,7 +1100,7 @@ export function ExternalSessionsSidebarSection() {
     if (externalSessionUnsupportedReason(session) === null && canContinue) {
       items.push({
         id: "continue",
-        label: "Continue in T3",
+        label: gt`Continue in T3`,
         icon: "message-square-plus",
         // Two writers on one native session would interleave its transcript.
         disabled: session.liveness === "running",
@@ -1025,23 +1111,26 @@ export function ExternalSessionsSidebarSection() {
       externalSessionOpensInOrigin(session) &&
       appAtomRegistry.get(externalSessionOriginIsLocalAtom(environmentId))
     ) {
-      items.push({ id: "open-origin", label: `Open in ${externalSessionOriginLabel(session)}` });
+      items.push({
+        id: "open-origin",
+        label: gt`Open in ${{ origin: externalSessionOriginLabel(session) }}`,
+      });
     }
     items.push({
       id: "copy-session-id",
-      label: "Copy session ID",
+      label: gt`Copy session ID`,
       icon: "hash",
       separatorBefore: items.length > 0,
     });
     if (session.cwd !== null) {
-      items.push({ id: "copy-path", label: "Copy folder path", icon: "copy" });
+      items.push({ id: "copy-path", label: gt`Copy folder path`, icon: "copy" });
       if (editors.includes("file-manager")) {
-        items.push({ id: "open-folder", label: "Open folder", icon: "folder" });
+        items.push({ id: "open-folder", label: gt`Open folder`, icon: "folder" });
       }
       if (otherEditors.length > 0) {
         items.push({
           id: "open-with",
-          label: "Open folder in",
+          label: gt`Open folder in`,
           children: otherEditors.map((editorId) => ({
             id: `editor:${editorId}` as const,
             label: EDITOR_LABEL_BY_ID.get(editorId) ?? editorId,
@@ -1052,7 +1141,7 @@ export function ExternalSessionsSidebarSection() {
     if (canArchive) {
       items.push({
         id: "archive",
-        label: "Archive",
+        label: gt`Archive`,
         icon: "archive",
         separatorBefore: true,
         // It may be in use in the other app right now.
@@ -1062,7 +1151,7 @@ export function ExternalSessionsSidebarSection() {
     if (canDelete) {
       items.push({
         id: "delete",
-        label: "Delete",
+        label: gt`Delete`,
         icon: "trash",
         destructive: true,
         separatorBefore: !canArchive,
@@ -1082,10 +1171,10 @@ export function ExternalSessionsSidebarSection() {
         await openInOrigin(entry);
         return;
       case "copy-session-id":
-        copyToClipboard(nativeSessionId(session.key), { title: "Session ID copied" });
+        copyToClipboard(nativeSessionId(session.key), { title: gt`Session ID copied` });
         return;
       case "copy-path":
-        if (session.cwd !== null) copyToClipboard(session.cwd, { title: "Path copied" });
+        if (session.cwd !== null) copyToClipboard(session.cwd, { title: gt`Path copied` });
         return;
       case "open-folder":
         await openFolder(entry, "file-manager");
@@ -1143,7 +1232,7 @@ export function ExternalSessionsSidebarSection() {
     if (api === undefined) return;
     event.preventDefault();
     const clicked = await api.contextMenu.show<RowMenuAction>(
-      [{ id: "show-archived", label: "Show archived sessions", icon: "archive" }],
+      [{ id: "show-archived", label: gt`Show archived sessions`, icon: "archive" }],
       { x: event.clientX, y: event.clientY },
     );
     if (clicked === "show-archived") await showArchived();
@@ -1163,7 +1252,7 @@ export function ExternalSessionsSidebarSection() {
   };
 
   return (
-    <section aria-label="Other Agents" className="mt-1">
+    <section aria-label={gt`Other Agents`} className="mt-1">
       <div
         className="@container/other-agents mx-0.5 h-5"
         onContextMenu={(event) => void handleHeaderContextMenu(event)}
@@ -1179,12 +1268,15 @@ export function ExternalSessionsSidebarSection() {
               running={activeCount}
               // At the narrowest sidebar the word drops out, so the chevron stays in view.
               runningSuffix={
-                <span className="sr-only @min-[14.5rem]/other-agents:not-sr-only">{" active"}</span>
+                <span className="sr-only @min-[14.5rem]/other-agents:not-sr-only">
+                  {" "}
+                  <T>active</T>
+                </span>
               }
             />
           }
         >
-          Other Agents
+          <T>Other Agents</T>
         </CollapsibleSectionHeader>
       </div>
       {/* Same hover timing as the thread list's cards. */}
@@ -1211,7 +1303,7 @@ export function ExternalSessionsSidebarSection() {
                     <ChevronRightIcon aria-hidden className={AGENT_LINE_ICON_CLASS} />
                   )}
                   <span className="min-w-0 truncate tabular-nums">
-                    Sync repairs
+                    <T>Sync repairs</T>
                     <span className="text-secondary-label">{` · ${syncRepairGroups.length}`}</span>
                   </span>
                 </button>
@@ -1231,7 +1323,9 @@ export function ExternalSessionsSidebarSection() {
                 className={AGENT_MORE_BUTTON_CLASS}
               >
                 <AgentMoreIcon />
-                <span className="min-w-0 truncate">{loadingOlder ? "Loading…" : "Load more"}</span>
+                <span className="min-w-0 truncate">
+                  {loadingOlder ? <T>Loading…</T> : <T>Load more</T>}
+                </span>
               </button>
             ) : null}
           </>
@@ -1250,6 +1344,7 @@ function ExternalSessionRows(props: {
   onClick: (entry: ExternalSessionEntry, event: MouseEvent) => void;
   onContextMenu: (entry: ExternalSessionEntry, position: MenuPosition) => void;
 }) {
+  const gt = useGT();
   if (props.groups.length === 0) return null;
   return (
     <ul className="flex flex-col">
@@ -1284,11 +1379,17 @@ function ExternalSessionRows(props: {
                     <ChevronRightIcon aria-hidden className="size-2.5 shrink-0" />
                   )}
                   <span className="min-w-0 truncate tabular-nums">
-                    {children.length === 1 ? "1 subagent" : `${children.length} subagents`}
+                    {gt`${plural(
+                      { count: children.length },
+                      {
+                        one: part`${{ count: children.length }} subagent`,
+                        other: part`${{ count: children.length }} subagents`,
+                      },
+                    )}`}
                   </span>
                   {runningChildren > 0 ? (
                     <span
-                      aria-label={`${runningChildren} active`}
+                      aria-label={gt`${{ count: runningChildren }} active`}
                       className="ml-auto inline-flex shrink-0 items-center gap-1 text-info-foreground tabular-nums"
                     >
                       <CircleDashedIcon aria-hidden className="size-2.5 shrink-0" />
@@ -1325,24 +1426,27 @@ function ExternalSessionRows(props: {
 
 function ExternalSessionHoverActivity(props: { session: ExternalSessionSummary }) {
   const { session } = props;
+  const gt = useGT();
+  const m = useMessages();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}Z`);
-  const lastActive = `Last active ${formatRelativeTimeLabel(session.updatedAt, mSource, now)}`;
+  const relativeTime = formatRelativeTimeLabel(session.updatedAt, m, now);
   const activity =
     session.liveness === "idle"
-      ? `${LIVENESS_LABEL.idle} · ${lastActive.toLowerCase()}`
-      : lastActive;
+      ? gt`${{ status: livenessLabel("idle", m) }} · last active ${{ time: relativeTime }}`
+      : gt`Last active ${{ time: relativeTime }}`;
   return <div className="min-w-0 truncate text-foreground/75">{activity}</div>;
 }
 
 /** The thread rows' hover card, for a session: where it runs, its folder and how recently it moved. */
 function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry }) {
   const { environmentLabel, session } = props.entry;
+  const m = useMessages();
   const model = shortModelLabel(session.model);
   const origin = externalSessionOriginLabel(session);
   return (
     <ThreadHoverCardPopup side="right" align="start" sideOffset={4}>
-      <ThreadHoverCard title={externalSessionTitle(session)}>
+      <ThreadHoverCard title={externalSessionTitle(session, m)}>
         <div className="flex min-w-0 items-center gap-2">
           <ProviderInstanceIcon
             driverKind={session.driver}
@@ -1369,7 +1473,9 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry }) {
           {session.liveness === "running" ? (
             <>
               <CircleDashedIcon className="size-3 shrink-0 text-info-foreground" />
-              <div className="min-w-0 truncate text-foreground/75">{LIVENESS_LABEL.running}</div>
+              <div className="min-w-0 truncate text-foreground/75">
+                {livenessLabel("running", m)}
+              </div>
             </>
           ) : (
             <>
@@ -1383,33 +1489,30 @@ function ExternalSessionHoverCard(props: { entry: ExternalSessionEntry }) {
   );
 }
 
-/** Matches the standard thread rows' short relative time: "5m", "now". */
-function compactTimeLabel(iso: string, nowMinute: string): string {
-  const label = formatRelativeTimeLabel(iso, mSource, Date.parse(`${nowMinute}Z`));
-  if (label === "just now") return "now";
-  return label.endsWith(" ago") ? label.slice(0, -4) : label;
-}
-
 function ExternalSessionAgeLabel(props: { updatedAt: string }) {
   const nowMinute = useNowMinute();
+  const m = useMessages();
   return (
     <span className="shrink-0 tabular-nums text-secondary-label">
-      {compactTimeLabel(props.updatedAt, nowMinute)}
+      {formatCompactRelativeTime(props.updatedAt, m, Date.parse(`${nowMinute}Z`))}
     </span>
   );
 }
 
 /** What a screen reader hears for a session row. */
-function sessionRowLabel({ environmentLabel, session }: ExternalSessionEntry): string {
+function sessionRowLabel(
+  { environmentLabel, session }: ExternalSessionEntry,
+  resolve: MessageResolver,
+): string {
   return [
-    externalSessionTitle(session),
+    externalSessionTitle(session, resolve),
     externalSessionOriginLabel(session),
     cwdBasename(session.cwd),
     shortModelLabel(session.model),
     environmentLabel,
-    LIVENESS_LABEL[session.liveness],
+    livenessLabel(session.liveness, resolve),
   ]
-    .filter((part): part is string => part !== null && part.length > 0)
+    .filter((segment): segment is string => segment !== null && segment.length > 0)
     .join(", ");
 }
 
@@ -1426,6 +1529,7 @@ const ExternalSessionLine = memo(function ExternalSessionLine(props: {
   onContextMenu: (entry: ExternalSessionEntry, position: MenuPosition) => void;
 }) {
   const { environmentId, environmentLabel, session } = props.entry;
+  const m = useMessages();
   const running = session.liveness === "running";
   return (
     <Tooltip>
@@ -1434,7 +1538,7 @@ const ExternalSessionLine = memo(function ExternalSessionLine(props: {
           <Link
             to="/external/$environmentId/$sessionKey"
             params={{ environmentId, sessionKey: session.key }}
-            aria-label={sessionRowLabel(props.entry)}
+            aria-label={sessionRowLabel(props.entry, m)}
             aria-current={props.isActive ? "page" : undefined}
             onClick={(event) => props.onClick(props.entry, event)}
             onContextMenu={(event) => {
@@ -1461,7 +1565,7 @@ const ExternalSessionLine = memo(function ExternalSessionLine(props: {
           className={AGENT_LINE_ICON_CLASS}
           iconClassName="size-3"
         />
-        <span className="min-w-0 flex-1 truncate">{externalSessionTitle(session)}</span>
+        <span className="min-w-0 flex-1 truncate">{externalSessionTitle(session, m)}</span>
         {environmentLabel !== null ? (
           <span className="max-w-20 shrink-0 truncate text-secondary-label">
             {environmentLabel}

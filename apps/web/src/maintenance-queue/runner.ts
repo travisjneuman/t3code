@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Runs queued updates: on its own once the target has stayed idle, or at
  * once when the user picks Update now. Fork add-on: maintenance queue.
@@ -9,8 +8,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { MAINTENANCE_QUEUE_IDLE_MS } from "@t3tools/contracts/forkExports";
+import { getMessages, mSource, msg, part, plural } from "gt-react";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "../state/server";
@@ -35,17 +36,29 @@ import { holdUpdateIfBusy } from "./useQueuedUpdate";
 /** One notification for a job still waiting after this long. */
 export const LONG_WAIT_MS = 4 * 60 * 60 * 1000;
 
-function hostLabel(job: QueuedUpdate): string {
+function hostLabel(job: QueuedUpdate, resolve: MessageResolver = mSource): string {
   return (
     appAtomRegistry.get(environmentPresentations.presentationAtom(job.environmentId))?.entry.target
-      .label ?? "a disconnected host"
+      .label ?? resolve(msg("a disconnected host"))
   );
 }
 
-export function waitingLine(count: number, host: string): string {
+export function waitingLine(
+  count: number,
+  host: string,
+  resolve: MessageResolver = mSource,
+): string {
   return count > 0
-    ? `Waiting for ${count} active ${count === 1 ? "session" : "sessions"} on ${host}`
-    : `Waiting for ${host} to stay idle`;
+    ? resolve(
+        msg`${plural(
+          { count },
+          {
+            one: part`Waiting for ${{ count }} active session on ${{ host }}`,
+            other: part`Waiting for ${{ count }} active sessions on ${{ host }}`,
+          },
+        )}`,
+      )
+    : resolve(msg`Waiting for ${{ host }} to stay idle`);
 }
 
 function runUpdate(job: QueuedUpdate) {
@@ -67,21 +80,28 @@ function runUpdate(job: QueuedUpdate) {
 /** Runs an update at once and reports how it ended. */
 async function runAndReport(job: QueuedUpdate): Promise<void> {
   const title = queuedUpdateTitle(job);
-  const host = hostLabel(job);
   const result = await runUpdate(job);
   if (result._tag === "Success") {
+    const m = await getMessages();
+    const host = hostLabel(job, m);
     toastManager.add(
-      stackedThreadToast({ type: "success", title: `${title} finished`, description: host }),
+      stackedThreadToast({
+        type: "success",
+        title: m(msg`${{ title }} finished`),
+        description: host,
+      }),
     );
     return;
   }
   if (isAtomCommandInterrupted(result)) return;
   const error = squashAtomCommandFailure(result);
+  const m = await getMessages();
+  const host = hostLabel(job, m);
   toastManager.add(
     stackedThreadToast({
       type: "error",
-      title: `${title} failed on ${host}`,
-      description: error instanceof Error ? error.message : "The update could not run.",
+      title: m(msg`${{ title }} failed on ${{ host }}`),
+      description: error instanceof Error ? error.message : m(msg("The update could not run.")),
     }),
   );
 }
@@ -96,17 +116,19 @@ function notifyLongWait(job: QueuedUpdate, now: number): void {
   if (job.notifiedAt !== null || now - job.queuedAt < LONG_WAIT_MS) return;
   markQueuedUpdateNotified(queuedUpdateKey(job), now);
   const config = appAtomRegistry.get(serverEnvironment.configValueAtom(job.environmentId));
-  toastManager.add(
-    stackedThreadToast({
-      type: "warning",
-      title: `${queuedUpdateTitle(job)} has waited 4 hours`,
-      description: `${waitingLine(
-        busySessionCount(job.environmentId, jobInstanceIds(job, config)),
-        hostLabel(job),
-      )}. Use Update now in the sidebar to run it anyway.`,
-      timeout: 0,
-    }),
-  );
+  const title = queuedUpdateTitle(job);
+  const busyCount = busySessionCount(job.environmentId, jobInstanceIds(job, config));
+  void getMessages().then((m) => {
+    const waiting = waitingLine(busyCount, hostLabel(job, m), m);
+    toastManager.add(
+      stackedThreadToast({
+        type: "warning",
+        title: m(msg`${{ title }} has waited 4 hours`),
+        description: m(msg`${{ waiting }}. Use Update now in the sidebar to run it anyway.`),
+        timeout: 0,
+      }),
+    );
+  });
 }
 
 async function runIfIdle(job: QueuedUpdate): Promise<void> {

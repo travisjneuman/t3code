@@ -9,7 +9,7 @@ import {
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { environmentRuntimeVersion } from "@t3tools/contracts/environment"; // Fork add-on(host-releases): same-nightly fork builds.
+import * as ForkServerHooks from "./forkServerHooks.ts"; // Fork add-on(host-releases)
 import {
   type ServerConfig,
   type ServerFeatureFlags,
@@ -409,14 +409,24 @@ const SERVER_UPDATE_RESUME_TIMEOUT = Duration.minutes(32);
 // A live host replays its ready on subscribe within a round trip; past this, update without a baseline.
 const SERVER_UPDATE_ACCEPTING_READY_TIMEOUT = Duration.seconds(5);
 
-export function matchesServerUpdateReadyEvent(
-  result: ServerSelfUpdateResult,
-  event: ServerLifecycleStreamReadyEvent,
-): boolean {
-  return result.updateId === undefined
-    ? environmentRuntimeVersion(event.payload.environment) === result.targetVersion // Fork add-on(host-releases)
-    : event.payload.updateOutcome?.id === result.updateId;
-}
+const {
+  runtimeVersionOf,
+  matchesServerUpdateReadyEvent,
+  validateServerUpdateReadyEvent,
+  waitForDesktopUpdateTarget,
+  serverUpdateStateForConfig,
+} = ForkServerHooks.makeHostReleaseServerUpdateHooks({
+  idleState: IDLE_SERVER_UPDATE_STATE,
+  desktopResumedWithoutUpdate: DESKTOP_RESUMED_WITHOUT_UPDATE,
+  isLegacyUpdateHandoffLoss,
+  makeTerminalError: (fields) => new ServerUpdateTerminalError(fields),
+}); // Fork add-on(host-releases)
+
+export {
+  matchesServerUpdateReadyEvent,
+  validateServerUpdateReadyEvent,
+  waitForDesktopUpdateTarget,
+};
 
 /**
  * `acceptedAt` is the `ready.at` of the process that accepted the update. A launcher host
@@ -432,31 +442,6 @@ function matchesServerUpdateResumeEvent(
     (result.method === "desktop-app" && result.desktopUpdateToken !== undefined) ||
     matchesServerUpdateReadyEvent(result, event) ||
     (result.updateId !== undefined && acceptedAt !== undefined && event.payload.at !== acceptedAt)
-  );
-}
-
-export function validateServerUpdateReadyEvent(
-  result: ServerSelfUpdateResult,
-  event: ServerLifecycleStreamReadyEvent,
-): Effect.Effect<void, ServerUpdateTerminalError> {
-  if (result.updateId === undefined) return Effect.void;
-  const reported = event.payload.updateOutcome;
-  const outcome = reported?.id === result.updateId ? reported : undefined;
-  if (
-    outcome?.status === "committed" &&
-    outcome.targetVersion === result.targetVersion &&
-    environmentRuntimeVersion(event.payload.environment) === result.targetVersion // Fork add-on(host-releases)
-  ) {
-    return Effect.void;
-  }
-  return Effect.fail(
-    new ServerUpdateTerminalError({
-      targetVersion: result.targetVersion,
-      status: outcome?.status ?? "failed",
-      reason:
-        outcome?.reason ??
-        "The service launcher resumed without committing the requested server version.",
-    }),
   );
 }
 
@@ -531,32 +516,6 @@ const runDesktopCommitWithReconnectObserver = Effect.fn("runDesktopCommitWithRec
   },
 );
 
-export const waitForDesktopUpdateTarget = Effect.fn("waitForDesktopUpdateTarget")(function* <
-  EReady,
-  ECommit,
->(
-  targetVersion: string,
-  nextReady: Effect.Effect<ServerLifecycleStreamReadyEvent, EReady>,
-  retryCommit: Effect.Effect<void, ECommit>,
-): Effect.fn.Return<ServerLifecycleStreamReadyEvent, EReady | ECommit | ServerUpdateTerminalError> {
-  const maxCommitAttempts = 3;
-  for (let attempt = 1; attempt <= maxCommitAttempts; attempt += 1) {
-    const ready = yield* nextReady;
-    if (environmentRuntimeVersion(ready.payload.environment) === targetVersion) return ready; // Fork add-on(host-releases)
-    if (attempt === maxCommitAttempts) break;
-    const retryExit = yield* retryCommit.pipe(Effect.exit);
-    if (Exit.isSuccess(retryExit)) break;
-    if (!isLegacyUpdateHandoffLoss(retryExit.cause)) {
-      return yield* Effect.failCause(retryExit.cause);
-    }
-  }
-  return yield* new ServerUpdateTerminalError({
-    targetVersion,
-    status: "failed",
-    reason: DESKTOP_RESUMED_WITHOUT_UPDATE,
-  });
-});
-
 function serverUpdateStateForProgressEvent(
   fromVersion: string,
   targetVersion: string,
@@ -576,22 +535,6 @@ function serverUpdateStateForProgressEvent(
       ? { updateId: event.result.updateId }
       : {}),
   };
-}
-
-const runtimeVersionOf = (config: ServerConfig | null | undefined): string | null => // Fork add-on(host-releases)
-  config ? environmentRuntimeVersion(config.environment) : null; // Fork add-on(host-releases)
-
-function serverUpdateStateForServerVersion(
-  state: ServerUpdateState,
-  serverVersion: string | null,
-): ServerUpdateState {
-  return state.status === "idle" ||
-    state.status === "running" ||
-    serverVersion === null ||
-    // Fork add-on(host-releases): a host already on the target build has nothing left to update.
-    (state.fromVersion === serverVersion && state.targetVersion !== serverVersion)
-    ? state
-    : IDLE_SERVER_UPDATE_STATE;
 }
 
 function serverUpdateFailureMessage(error: unknown, resolve: M = mSource): string {
@@ -750,7 +693,7 @@ export interface ServerUpdateRunOptions {
 const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerUpdateRunOptions) {
   const { target, setState } = options;
   let targetVersion = target.input.targetVersion;
-  let fromVersion = runtimeVersionOf(options.currentConfig()) ?? targetVersion; // Fork add-on(host-releases)
+  let fromVersion = runtimeVersionOf(options.currentConfig()) ?? targetVersion;
   let currentStage: ServerUpdateStage = "downloading";
   let desktopCommitLostTransport = false;
 
@@ -791,7 +734,7 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
     yield* options.awaitQueuedConfigWrites;
     const result = yield* Effect.gen(function* () {
       const currentConfig = options.currentConfig();
-      fromVersion = runtimeVersionOf(currentConfig) ?? targetVersion; // Fork add-on(host-releases)
+      fromVersion = runtimeVersionOf(currentConfig) ?? targetVersion;
       yield* setState({
         status: "running",
         stage: currentStage,
@@ -1195,9 +1138,9 @@ export function createServerEnvironmentAtoms<R, E>(
   });
   const updateStateValueAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get) =>
-      serverUpdateStateForServerVersion(
+      serverUpdateStateForConfig(
         get(serverUpdateStateAtom(environmentId)),
-        runtimeVersionOf(get(configValueAtom(environmentId))), // Fork add-on(host-releases)
+        get(configValueAtom(environmentId)),
       ),
     ).pipe(Atom.withLabel(`environment-data:server:update-state-value:${environmentId}`)),
   );

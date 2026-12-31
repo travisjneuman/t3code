@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Live Fleet Health card in Settings → Environments with 1-click safe online
  * SQLite compaction for hosts with large DB or WAL files.
@@ -18,6 +17,7 @@ import {
   FORK_HEALTH_WS_METHODS,
   type ForkHostResourcesResult,
 } from "@t3tools/contracts/forkExports";
+import { part, plural, T, useGT, Var } from "gt-react";
 import { ActivityIcon, HardDriveIcon, RefreshCwIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -77,10 +77,16 @@ function needsCompaction(data: ForkHostResourcesResult): boolean {
   return data.dbBytes > COMPACT_DB_THRESHOLD_BYTES;
 }
 
-function formatColdArchive(data: ForkHostResourcesResult): string {
-  if (data.coldArchiveFiles === 0 && data.coldArchiveBytes === 0) return "None";
-  const fileLabel = data.coldArchiveFiles === 1 ? "file" : "files";
-  return `${formatBytes(data.coldArchiveBytes)} (${data.coldArchiveFiles} ${fileLabel})`;
+function formatColdArchive(data: ForkHostResourcesResult, gt: ReturnType<typeof useGT>): string {
+  if (data.coldArchiveFiles === 0 && data.coldArchiveBytes === 0) return gt`None`;
+  const countLabel = gt`${plural(
+    { count: data.coldArchiveFiles },
+    {
+      one: part`${{ count: data.coldArchiveFiles }} file`,
+      other: part`${{ count: data.coldArchiveFiles }} files`,
+    },
+  )}`;
+  return `${formatBytes(data.coldArchiveBytes)} (${countLabel})`;
 }
 
 function MetricCell({
@@ -114,6 +120,7 @@ function HostHealthRow({
   readonly environment: EnvironmentPresentation;
   readonly compactLayout?: boolean;
 }) {
+  const gt = useGT();
   const queryAtom = hostResourcesQuery({ environmentId: environment.environmentId, input: {} });
   const query = useEnvironmentQuery(queryAtom);
   const canCompact = useAtomValue(compactDatabaseCommand.permissionAtom(environment.environmentId));
@@ -135,8 +142,8 @@ function HostHealthRow({
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: `Compact failed on ${environment.label}`,
-              description: error instanceof Error ? error.message : "Could not compact database.",
+              title: gt`Compact failed on ${{ label: environment.label }}`,
+              description: error instanceof Error ? error.message : gt`Could not compact database.`,
             }),
           );
         }
@@ -144,7 +151,7 @@ function HostHealthRow({
       }
       toastManager.add({
         type: "success",
-        title: `Compacted ${environment.label}`,
+        title: gt`Compacted ${{ label: environment.label }}`,
         description: result.value.message,
       });
       query.refresh();
@@ -178,7 +185,7 @@ function HostHealthRow({
               onClick={() => void handleCompact()}
             >
               {compacting ? <Spinner size="xs" /> : <HardDriveIcon className="size-3" />}
-              {compacting ? "Compacting…" : "Compact"}
+              {compacting ? <T>Compacting…</T> : <T>Compact</T>}
             </Button>
           ) : null}
           {compactLayout ? (
@@ -188,10 +195,10 @@ function HostHealthRow({
               variant="ghost-muted"
               disabled={query.isPending}
               onClick={() => query.refresh()}
-              aria-label={`Refresh health for ${environment.label}`}
+              aria-label={gt`Refresh health for ${{ label: environment.label }}`}
             >
               <RefreshCwIcon className={cn("size-3", query.isPending && "animate-spin")} />
-              Refresh
+              <T>Refresh</T>
             </Button>
           ) : null}
         </div>
@@ -199,28 +206,33 @@ function HostHealthRow({
 
       {data !== null ? (
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3 lg:grid-cols-6">
-          <MetricCell label="CPU / Load" value={`${data.cpuCores}c · ${data.load1m.toFixed(2)}`} />
-          <MetricCell label="T3 RAM" value={formatBytes(data.rssBytes)} />
           <MetricCell
-            label="Free / Total RAM"
+            label={gt`CPU / Load`}
+            value={`${data.cpuCores}c · ${data.load1m.toFixed(2)}`}
+          />
+          <MetricCell label={gt`T3 RAM`} value={formatBytes(data.rssBytes)} />
+          <MetricCell
+            label={gt`Free / Total RAM`}
             value={`${formatBytes(data.freeMemBytes)} / ${formatBytes(data.totalMemBytes)}`}
           />
           <MetricCell
-            label="DB + WAL"
+            label={gt`DB + WAL`}
             value={`${formatBytes(data.dbBytes)} + ${formatBytes(data.walBytes)}`}
             tone={dbWarning ? "warning" : "default"}
           />
-          <MetricCell label="Cold Archive" value={formatColdArchive(data)} />
-          <MetricCell label="Active Workers" value={String(data.activeWorkers)} />
+          <MetricCell label={gt`Cold Archive`} value={formatColdArchive(data, gt)} />
+          <MetricCell label={gt`Active Workers`} value={String(data.activeWorkers)} />
         </div>
       ) : query.error !== null ? (
         <p className="text-xs text-muted-foreground">
-          Health unavailable on this host ({query.error})
+          <T>
+            Health unavailable on this host (<Var>{query.error}</Var>)
+          </T>
         </p>
       ) : (
         <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <Spinner size="xs" />
-          Sampling host resources…
+          <T>Sampling host resources…</T>
         </p>
       )}
     </div>
@@ -255,7 +267,9 @@ export function FleetHealthSection({
       <div className="mt-2 border-t border-border/50 pt-1">
         <div className="flex items-center gap-1.5 pt-1 text-xs font-medium text-muted-foreground">
           <ActivityIcon aria-hidden className="size-3.5" />
-          <span>Host Health</span>
+          <span>
+            <T>Host Health</T>
+          </span>
         </div>
         <HostHealthRow environment={target} compactLayout />
       </div>
@@ -275,15 +289,17 @@ export function FleetHealthSection({
           <div className="flex min-w-0 items-center gap-1.5">
             <ActivityIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
             <h3 className="truncate text-xs font-medium tracking-wide text-foreground uppercase">
-              Fleet Health
+              <T>Fleet Health</T>
             </h3>
             <span className="text-xs text-muted-foreground">
-              ({connectedHosts.length} connected)
+              <T>
+                (<Var>{connectedHosts.length}</Var> connected)
+              </T>
             </span>
           </div>
           <Button type="button" size="xs" variant="ghost-muted" onClick={refreshAll}>
             <RefreshCwIcon className="size-3" />
-            Refresh
+            <T>Refresh</T>
           </Button>
         </div>
         <div className="divide-y divide-border/50">

@@ -12,7 +12,7 @@ import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 import * as Prompt from "effect/cli/Prompt";
 
-import { SERVICE_RUNTIME_VERSION } from "../cloud/runtimeVersion.ts"; // Fork add-on(host-releases): service version includes the fork build.
+import { servicePackageJson as packageJson } from "./serviceHooks.ts"; // Fork add-on(host-releases): service version includes the fork build.
 import * as BootService from "../cloud/bootService.ts";
 import type { PinnedRuntimeProgress } from "../cloud/pinnedRuntime.ts";
 import * as ServiceProtection from "../cloud/serviceProtection.ts";
@@ -32,7 +32,7 @@ export const layer = (config: ServerConfig.ServerConfig["Service"]) =>
           BootService.layer({
             baseDir: config.baseDir,
             logsDir: config.logsDir,
-            cliVersion: SERVICE_RUNTIME_VERSION, // Fork add-on(host-releases)
+            cliVersion: packageJson.version,
           }).pipe(Layer.provide(ProcessRunner.layer)),
       }),
     ),
@@ -151,11 +151,11 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
   if (
     status.installedVersion !== undefined &&
     options?.allowDowngrade !== true &&
-    compareExactServiceVersions(SERVICE_RUNTIME_VERSION, status.installedVersion) < 0 // Fork add-on(host-releases)
+    compareExactServiceVersions(packageJson.version, status.installedVersion) < 0
   ) {
     return yield* new BootService.BootServiceDowngradeRefusedError({
       installedVersion: status.installedVersion,
-      targetVersion: SERVICE_RUNTIME_VERSION, // Fork add-on(host-releases)
+      targetVersion: packageJson.version,
     });
   }
   const plan = yield* service.install(options);
@@ -170,9 +170,9 @@ export function formatServiceChange(
   result: Extract<ServiceReconcileResult, { readonly changed: true }>,
 ): string {
   if (result.plan.handedOff === true) {
-    return `Service update to t3@${SERVICE_RUNTIME_VERSION} queued. This session will disconnect.\nLog: ${result.plan.logPath}`; // Fork add-on(host-releases)
+    return `Service update to t3@${packageJson.version} queued. This session will disconnect.\nLog: ${result.plan.logPath}`;
   }
-  return `Service ${result.previouslyInstalled ? "updated" : "installed"} · t3@${SERVICE_RUNTIME_VERSION}\nLog: ${result.plan.logPath}`; // Fork add-on(host-releases)
+  return `Service ${result.previouslyInstalled ? "updated" : "installed"} · t3@${packageJson.version}\nLog: ${result.plan.logPath}`;
 }
 
 const MEMORY_CONTROLLER_DISABLED =
@@ -274,7 +274,7 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
         }).pipe(Effect.ensuring(Effect.sync(progress.finish)));
         if (!result.changed) {
           yield* Console.log(
-            `T3 Code service is already installed with t3@${SERVICE_RUNTIME_VERSION} (${yield* resolveEntryPath}).`, // Fork add-on(host-releases)
+            `T3 Code service is already installed with t3@${packageJson.version} (${yield* resolveEntryPath}).`,
           );
           return;
         }
@@ -301,7 +301,7 @@ const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
         const result = yield* reconcileService({ allowDowngrade: flags.allowDowngrade });
         if (!result.changed) {
           yield* Console.log(
-            `T3 Code service is already using t3@${SERVICE_RUNTIME_VERSION} (${yield* resolveEntryPath}).`, // Fork add-on(host-releases)
+            `T3 Code service is already using t3@${packageJson.version} (${yield* resolveEntryPath}).`,
           );
           return;
         }
@@ -386,10 +386,10 @@ const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
           install: yield* resolveHostCliHint("service install", flags.baseDir),
           restart: yield* resolveHostCliHint("service restart", flags.baseDir),
           update: yield* resolveHostCliHint("update", flags.baseDir, [
-            status.installedVersion ?? SERVICE_RUNTIME_VERSION, // Fork add-on(host-releases)
+            status.installedVersion ?? packageJson.version,
           ]),
         };
-        yield* Console.log(formatServiceStatus(status, SERVICE_RUNTIME_VERSION, commands, protection)); // Fork add-on(host-releases)
+        yield* Console.log(formatServiceStatus(status, packageJson.version, commands, protection));
       }),
     ),
   ),

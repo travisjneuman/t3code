@@ -7,10 +7,21 @@
  */
 import {
   defaultInstanceIdForDriver,
+  type ProviderInstanceConfig,
   ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
-import type { ServerSettings as ServerSettingsValue } from "@t3tools/contracts/settings";
-import type { UsageProviderKind, UsageSource } from "@t3tools/contracts/usage";
+import {
+  providerInstanceConfigEnabledFlag,
+  type ServerSettings as ServerSettingsValue,
+} from "@t3tools/contracts/settings";
+import type {
+  UsageAccessRequest,
+  UsageProviderKind,
+  UsageReadError,
+  UsageSource,
+  UsageSummary,
+  UsageSummaryInput,
+} from "@t3tools/contracts/usage";
 import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -23,17 +34,25 @@ import { openBotUsageReader } from "@t3tools/provider-openbot/server";
 import { OpenBotSettings } from "@t3tools/provider-openbot/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import type * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
-import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
-import { SCAN_CACHE_MAX_CHANGES_BYTES, type CachedFile, type ScanCache } from "./usageScanCache.ts";
+import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
+import { grokHistoryAccess } from "./forkGrokHistoryUsage.ts";
+import {
+  SCAN_CACHE_MAX_CHANGES_BYTES,
+  scanCacheBase,
+  type CachedFile,
+  type ScanCache,
+} from "./usageScanCache.ts";
 import { readDirectoryVolumeId } from "./usageTranscriptReader.ts";
 
 const FILE_CACHE_IDLE_EVICT_MS = 10 * 60 * 1000;
@@ -50,6 +69,18 @@ driverKindByProvider.set("grok", "grok");
 const decodeOpenBotSettings = Schema.decodeUnknownOption(OpenBotSettings);
 
 export const openBotAwaitPersisted = openBotUsageReader.awaitPersisted;
+
+// A retired Grok instance with an explicit usage grant stays counted even if disabled.
+export function isGrokInstanceEnabled(
+  instance: Pick<ProviderInstanceConfig, "enabled" | "config" | "usageAccess">,
+): boolean {
+  const configEnabled = providerInstanceConfigEnabledFlag(instance.config);
+  return (
+    instance.enabled !== false &&
+    configEnabled !== false &&
+    (instance.enabled === true || configEnabled === true || instance.usageAccess === "allowed")
+  );
+}
 
 export interface TranscriptSourceDirectoryEntry {
   readonly dir: string;
@@ -152,6 +183,53 @@ export function hasAllTimeAllowedUsage(
       (instance) => instance.usageAccess === "allowed",
     ) || fileCache.size > 0
   );
+}
+
+// Unified all-time usage instance resolver and pending access-request collector.
+export function makeAllTimeUsageResolvers(deps: {
+  readonly hostEnvironment: NodeJS.ProcessEnv;
+  readonly fileCache: ScanCache;
+  readonly fileSystem: FileSystem.FileSystem;
+  readonly path: Path.Path;
+}) {
+  const usageInstances = <Config>(
+    driver: ProviderDriver<Config, unknown, unknown>,
+    settings: ServerSettingsValue,
+    access: "allowed" | "unasked" = "allowed",
+  ) => resolveAllTimeUsageInstances(driver, settings, deps.hostEnvironment, access);
+
+  const accessRequests = Effect.fnUntraced(function* (settings: ServerSettingsValue) {
+    const requests: Array<UsageAccessRequest> = [];
+    const cachedProviders = cachedUsageProviders(deps.fileCache);
+    for (const driver of BUILT_IN_USAGE_DRIVERS) {
+      const reader = driver.usage;
+      if (reader === undefined) continue;
+      for (const instance of yield* usageInstances(driver, settings, "unasked")) {
+        // A removed default provider with retained cached history stays counted without re-prompting.
+        if (!instance.configured && cachedProviders.has(reader.provider)) continue;
+        const paths =
+          reader.kind === "transcripts"
+            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
+                entry.refreshing ? [] : (entry.transcriptDirs ?? [entry.dir]),
+              )
+            : [];
+        requests.push({
+          instanceId: instance.instanceId,
+          driver: driver.driverKind,
+          provider: reader.provider,
+          paths,
+        });
+      }
+    }
+    if (!cachedProviders.has("grok")) {
+      requests.push(
+        ...(yield* grokHistoryAccess(settings, deps.hostEnvironment, deps.fileSystem, deps.path)),
+      );
+    }
+    return requests;
+  });
+
+  return { usageInstances, accessRequests } as const;
 }
 
 // Scan all non-denied Grok homes (plus default ~/.grok/sessions) and recover cached transcript
@@ -471,6 +549,148 @@ export const makeFileCacheIdleEvict = Effect.fnUntraced(function* (deps: FileCac
     schedule,
     interrupt,
   };
+});
+
+export type FileCacheIdleEvict = Effect.Success<ReturnType<typeof makeFileCacheIdleEvict>>;
+
+export interface ScanCacheLoadHooks {
+  readonly loadSnapshotChanges: <E1, R1, E2, R2>(input: {
+    readonly snapshotId: string;
+    readonly decoded: ScanCache;
+    readonly paths: readonly string[];
+    readonly changesPath: string;
+    readonly statFingerprint: (
+      filePath: string,
+    ) => Effect.Effect<{ readonly size: number; readonly mtimeMs: number }, E1, R1>;
+    readonly readDocument: (filePath: string) => Effect.Effect<unknown, E2, R2>;
+  }) => Effect.Effect<
+    {
+      readonly loaded: ReturnType<typeof scanCacheBase>;
+      readonly changes: unknown;
+    },
+    E1 | E2,
+    R1 | R2
+  >;
+  readonly finishScanCacheLoad: (current: boolean) => Effect.Effect<void>;
+}
+
+// Combines idle-eviction cache loading, changes-journal byte tracking, and proactive compaction.
+export const makeScanCacheLoader = Effect.fnUntraced(function* <E, R>(
+  deps: FileCacheIdleEvictDeps & {
+    readonly markDirty: () => void;
+    readonly schedulePersist: Effect.Effect<void>;
+  },
+  load: (hooks: ScanCacheLoadHooks) => Effect.Effect<void, E, R>,
+) {
+  const fileCacheIdleEvict = yield* makeFileCacheIdleEvict(deps);
+  let loadedChangesBytes = 0;
+  let loadedChangesReadable = false;
+
+  const hooks: ScanCacheLoadHooks = {
+    loadSnapshotChanges: Effect.fnUntraced(function* (input) {
+      const changesStat = yield* input.statFingerprint(input.changesPath);
+      loadedChangesBytes = changesStat.size;
+      const loaded = scanCacheBase(
+        input.snapshotId,
+        input.decoded,
+        [...input.paths],
+        undefined,
+        changesStat.size,
+      );
+      const changes = yield* input.readDocument(input.changesPath);
+      loadedChangesReadable = changes !== null && changes !== "unreadable";
+      return { loaded, changes };
+    }),
+    finishScanCacheLoad: fileCacheIdleEvict.finishScanCacheLoad,
+  };
+
+  const ensureScanCacheLoaded = fileCacheIdleEvict.guardScanCacheLoad(
+    Effect.gen(function* () {
+      loadedChangesBytes = 0;
+      loadedChangesReadable = false;
+      yield* load(hooks);
+      yield* scheduleOversizedChangesCompaction({
+        changesBytes: loadedChangesBytes,
+        changesReadable: loadedChangesReadable,
+        markDirty: deps.markDirty,
+        schedulePersist: deps.schedulePersist,
+      });
+    }),
+  );
+
+  return { fileCacheIdleEvict, ensureScanCacheLoaded } as const;
+});
+
+// Runs read-only OpenBot historical scan alongside upstream scan readers and appends its group.
+export const withOpenBotScan = <ScannedDir, E, R>(
+  scans: Effect.Effect<ReadonlyArray<ReadonlyArray<ScannedDir>>, E, R>,
+  openBotInput: Parameters<typeof scanOpenBotUsage>[0],
+): Effect.Effect<Array<ReadonlyArray<ScannedDir | OpenBotScannedDir>>, E, R> =>
+  Effect.all([scans, scanOpenBotUsage(openBotInput)], { concurrency: 2 }).pipe(
+    Effect.map(([scanDirs, openBotDirs]) => [...scanDirs, openBotDirs]),
+  );
+
+// Untraced readWindow wrapper that refreshes the idle-eviction timer upon completion.
+export function makeReadWindow(
+  fileCacheIdleEvict: FileCacheIdleEvict,
+  scanSummary: (
+    input: UsageSummaryInput,
+    settings: ServerSettingsValue,
+    provisional: boolean,
+  ) => Effect.Effect<
+    { readonly summary: UsageSummary; readonly fromMemory: boolean },
+    UsageReadError
+  >,
+) {
+  return Effect.fnUntraced(function* (
+    input: UsageSummaryInput,
+    settings: ServerSettingsValue,
+    provisional: boolean,
+  ) {
+    return yield* Effect.gen(function* () {
+      const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
+      // With nothing marked refreshing the client would keep a saved answer as final.
+      return fromMemory && !summary.sources.some((source) => source.refreshing === true)
+        ? (yield* scanSummary(input, settings, false)).summary
+        : summary;
+    }).pipe(Effect.ensuring(fileCacheIdleEvict.schedule));
+  });
+}
+
+// Wraps UsageService's returned API and scope finalizer for idle eviction and OpenBot persistence.
+export const wrapService = Effect.fnUntraced(function* <
+  Service extends {
+    readonly readSummary: (
+      requested: UsageSummaryInput,
+    ) => Effect.Effect<UsageSummary, UsageReadError>;
+    readonly awaitPersisted: Effect.Effect<void>;
+  },
+>(
+  service: Service,
+  deps: {
+    readonly fileCacheIdleEvict: FileCacheIdleEvict;
+    readonly stateDir: string;
+    readonly readerContext: Context.Context<BuiltInUsageReadersEnv>;
+  },
+) {
+  const flushOpenBot =
+    openBotAwaitPersisted === undefined
+      ? Effect.void
+      : openBotAwaitPersisted(deps.stateDir).pipe(Effect.provideContext(deps.readerContext));
+
+  yield* Effect.addFinalizer(() =>
+    deps.fileCacheIdleEvict.interrupt.pipe(Effect.andThen(flushOpenBot)),
+  );
+
+  return {
+    ...service,
+    readSummary: (requested: UsageSummaryInput) =>
+      deps.fileCacheIdleEvict.schedule.pipe(Effect.andThen(service.readSummary(requested))),
+    awaitPersisted: deps.fileCacheIdleEvict.interrupt.pipe(
+      Effect.andThen(service.awaitPersisted),
+      Effect.andThen(flushOpenBot),
+    ),
+  } as const;
 });
 
 // Proactively compact pre-existing oversized `.changes` journals (>4 MiB) on load so they do not

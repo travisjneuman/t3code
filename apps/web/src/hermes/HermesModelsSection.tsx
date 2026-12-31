@@ -2,12 +2,12 @@
  * Settings › Providers › Hermes Agent › Models: toggles hidden Hermes providers
  * and models in T3 without modifying Hermes itself. Fork add-on: Hermes provider.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HermesProviderSummary } from "@t3tools/contracts/forkExports";
 import { HERMES_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -17,16 +17,21 @@ import { Input } from "../components/ui/input";
 import { Switch } from "../components/ui/switch";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { cn } from "../lib/utils";
-import { hermesModelProvider, hermesSessionsProviders, runHermes } from "./hermesSessions";
+import {
+  HERMES_DEFAULT_AGENT_NAME,
+  hermesModelProvider,
+  hermesSessionsProviders,
+  runHermes,
+} from "./hermesSessions";
 
 const FILTER_THRESHOLD = 8;
 
 const ROW_CLASS = "flex min-h-9 items-center gap-2 px-3 sm:px-4";
 
-const lockedReason = (provider: HermesProviderSummary) =>
+const lockedReason = (provider: HermesProviderSummary): string | Msg =>
   !provider.offerable
-    ? "Never offered through Hermes: its terms do not allow use from another app."
-    : "Not signed in on Hermes.";
+    ? msg`Never offered through ${{ product: HERMES_DEFAULT_AGENT_NAME }}: its terms do not allow use from another app.`
+    : msg`Not signed in on ${{ product: HERMES_DEFAULT_AGENT_NAME }}.`;
 
 export function HermesModelsSection(props: {
   readonly target: {
@@ -45,6 +50,8 @@ export function HermesModelsSection(props: {
   readonly canWritePreferences: boolean;
 }) {
   const { target } = props;
+  const gt = useGT();
+  const m = useMessages();
   const [providers, setProviders] = useState<ReadonlyArray<HermesProviderSummary> | null>(null);
   const [loading, setLoading] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -57,7 +64,7 @@ export function HermesModelsSection(props: {
         hermesSessionsProviders,
         environmentId,
         { instanceId },
-        "Could not list Hermes providers",
+        gt`Could not list ${{ product: HERMES_DEFAULT_AGENT_NAME }} providers`,
       );
       setLoading(false);
       if (result !== null) setProviders(result.providers);
@@ -142,7 +149,7 @@ export function HermesModelsSection(props: {
 
   return (
     <SettingsSection
-      title="Models"
+      title={gt`Models`}
       headerAction={
         <Button
           type="button"
@@ -152,35 +159,37 @@ export function HermesModelsSection(props: {
           disabled={loading}
           onClick={() => void load(target.environmentId, target.instanceId)}
         >
-          {loading ? "Loading" : "Refresh"}
+          {loading ? <T>Loading</T> : <T>Refresh</T>}
         </Button>
       }
     >
       <div className="px-3 pt-3 sm:px-4">
         <p className="text-xs text-muted-foreground">
-          Choose what T3 offers from Hermes. Hiding a provider or model here changes nothing on
-          Hermes itself.
+          <T>
+            Choose what T3 offers from <Var>{HERMES_DEFAULT_AGENT_NAME}</Var>. Hiding a provider or
+            model here changes nothing on <Var>{HERMES_DEFAULT_AGENT_NAME}</Var> itself.
+          </T>
         </p>
         {showFilter ? (
           <Input
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter models"
+            placeholder={gt`Filter models`}
             size="sm"
             className="mt-3 w-56 max-w-full"
             spellCheck={false}
-            aria-label="Filter Hermes models"
+            aria-label={gt`Filter ${{ product: HERMES_DEFAULT_AGENT_NAME }} models`}
           />
         ) : null}
       </div>
       <div className="py-2">
         <div className={ROW_CLASS}>
           <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-            {props.models.find((model) => model.slug === HERMES_DEFAULT_MODEL)?.name ?? "Default"}
+            {props.models.find((model) => model.slug === HERMES_DEFAULT_MODEL)?.name ?? gt`Default`}
           </span>
           <Switch
             size="sm"
-            aria-label="Show Hermes default"
+            aria-label={gt`Show ${{ product: HERMES_DEFAULT_AGENT_NAME }} default`}
             checked={!hiddenModels.has(HERMES_DEFAULT_MODEL)}
             disabled={!canEditModels}
             onCheckedChange={(checked) => toggleModel(HERMES_DEFAULT_MODEL, checked)}
@@ -188,7 +197,11 @@ export function HermesModelsSection(props: {
         </div>
         {providers === null ? (
           <p className="px-3 py-2 text-xs text-muted-foreground sm:px-4">
-            {loading ? "Loading providers" : "Set the API URL and key above, then refresh."}
+            {loading ? (
+              <T>Loading providers</T>
+            ) : (
+              <T>Set the API URL and key above, then refresh.</T>
+            )}
           </p>
         ) : null}
         {usable.map((provider) => {
@@ -205,11 +218,13 @@ export function HermesModelsSection(props: {
                   provider.slug,
                   open,
                   provider.name,
-                  providerHidden ? "Hidden" : `${shownCount} of ${models.length} shown`,
+                  providerHidden
+                    ? gt`Hidden`
+                    : gt`${{ shown: shownCount }} of ${{ total: models.length }} shown`,
                 )}
                 <Switch
                   size="sm"
-                  aria-label={`Show ${provider.name} models`}
+                  aria-label={gt`Show ${{ provider: provider.name }} models`}
                   checked={!providerHidden}
                   disabled={!canEditProviders}
                   onCheckedChange={(checked) => toggleProvider(provider.slug, checked)}
@@ -219,7 +234,10 @@ export function HermesModelsSection(props: {
                 <div className="pb-1">
                   {visible.length === 0 ? (
                     <p className="py-1 pr-3 pl-9 text-xs text-muted-foreground sm:pr-4 sm:pl-10">
-                      No models listed yet. Refresh after Hermes reports them.
+                      <T>
+                        No models listed yet. Refresh after <Var>{HERMES_DEFAULT_AGENT_NAME}</Var>{" "}
+                        reports them.
+                      </T>
                     </p>
                   ) : null}
                   {visible.map((model) => {
@@ -237,7 +255,7 @@ export function HermesModelsSection(props: {
                         </span>
                         <Switch
                           size="sm"
-                          aria-label={`Show ${model.name}`}
+                          aria-label={gt`Show ${{ model: model.name }}`}
                           checked={shown}
                           disabled={!canEditModels}
                           onCheckedChange={(checked) => toggleModel(model.slug, checked)}
@@ -256,15 +274,23 @@ export function HermesModelsSection(props: {
               {groupHeader(
                 "locked",
                 expanded.has("locked"),
-                "Unavailable",
-                `${locked.length} provider${locked.length === 1 ? "" : "s"}`,
+                gt`Unavailable`,
+                gt`${plural(
+                  { count: locked.length },
+                  {
+                    one: part`${{ count: locked.length }} provider`,
+                    other: part`${{ count: locked.length }} providers`,
+                  },
+                )}`,
               )}
             </div>
             {expanded.has("locked")
               ? locked.map((provider) => (
                   <div key={provider.slug} className="py-1 pr-3 pl-9 sm:pr-4 sm:pl-10">
                     <div className="text-sm text-muted-foreground">{provider.name}</div>
-                    <div className="text-xs text-muted-foreground/70">{lockedReason(provider)}</div>
+                    <div className="text-xs text-muted-foreground/70">
+                      {m(lockedReason(provider))}
+                    </div>
                   </div>
                 ))
               : null}

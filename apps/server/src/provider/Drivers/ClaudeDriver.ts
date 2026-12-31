@@ -50,7 +50,6 @@ import {
   type ClaudeCapabilitiesProbe,
   usesOauthToken,
 } from "../ClaudeProvider.ts";
-import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
   resolveClaudeModelCatalog,
@@ -80,7 +79,6 @@ import {
   readClaudeProjectOAuthToken,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
-import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 import {
@@ -89,7 +87,7 @@ import {
   readClaudeLaunchArgSettings,
   readClaudeSettingsEnv,
 } from "./ClaudeSkills.ts";
-import { makeClaudeLoginExpiry } from "../ClaudeLoginExpiry.ts"; // Fork add-on(fleet-sign-in)
+import { makeClaudeDriverHooks } from "./forkClaudeDriverHooks.ts"; // Fork add-on(fleet-sign-in,serve-efficiency)
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("claudeAgent");
@@ -441,7 +439,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((result) => result.capabilities),
     );
 
-    const loginExpiry = yield* makeClaudeLoginExpiry({ binaryPath: effectiveConfig.binaryPath, environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv), cwd: homeDirectory, usageAccess }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)); // Fork add-on(fleet-sign-in): login end read with the sessions' exact environment and login store.
+    const { makeManagedServerProvider, makeClaudeAuth } = yield* makeClaudeDriverHooks({
+      binaryPath: effectiveConfig.binaryPath,
+      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      cwd: homeDirectory,
+      usageAccess,
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner)); // Fork add-on(fleet-sign-in,serve-efficiency)
 
     const checkProvider = readProbeCredential.pipe(
       Effect.tap(
@@ -484,7 +487,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               : Effect.void,
           ),
           Effect.map(stampIdentity),
-          Effect.flatMap(loginExpiry.decorate), // Fork add-on(fleet-sign-in)
           Effect.map(stampCredential),
         ),
       ),
@@ -582,12 +584,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       checkProvider,
       checkUsageLimits,
-      refreshOnInterval: (s) => // Fork add-on(serve-efficiency)
-        s.status !== "ready" || // Fork add-on(serve-efficiency)
-        s.auth.status !== "authenticated" || // Fork add-on(serve-efficiency)
-        s.usageLimits === undefined || // Fork add-on(serve-efficiency)
-        s.usageLimits.unavailable !== undefined || // Fork add-on(serve-efficiency)
-        Date.now() - Date.parse(s.checkedAt) >= 5 * 60_000 - 10_000, // Fork add-on(serve-efficiency)
       invalidateUsageCache: Cache.invalidateAll(capabilitiesProbeCache),
       awaitEnrichmentOnRefresh: true,
       // Counted from creation, the first check would land before the startup usage reading expires.
@@ -625,7 +621,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       binaryPath: effectiveConfig.binaryPath,
       environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
       onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
-        Effect.andThen(loginExpiry.reset), // Fork add-on(fleet-sign-in)
         Effect.andThen(snapshot.refresh),
         Effect.ignore,
       ),

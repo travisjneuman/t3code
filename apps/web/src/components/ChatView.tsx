@@ -436,8 +436,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
-import { useForkComposerBanners } from "../forkComposerBanners"; // Fork add-on(other-agents)
+import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -477,8 +476,10 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
-import { resolveHermesChatPresentation } from "../fork-chat/hermesChatPresentation"; // Fork add-on(hermes)
-import { forkThreadDetailsProps } from "../fork-chat/ForkChatViewHooks"; // Fork add-on(session-details)
+import {
+  resolveForkChatPresentation,
+  useForkChatBanners,
+} from "../fork-chat/ForkChatViewExtensions"; // Fork add-on(core)
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
@@ -1691,7 +1692,7 @@ export default function ChatView(props: ChatViewProps) {
       composerModelSelectionApplies ? composerSelectedModelSelection : null,
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
-  const { hermesAgent, hermesFixedRunLocation } = resolveHermesChatPresentation(
+  const forkChat = resolveForkChatPresentation(
     selectedProvider,
     activeProviderInstanceId,
     multipleModelSelections !== null,
@@ -2253,7 +2254,7 @@ export default function ChatView(props: ChatViewProps) {
     activeProjectIsScratch,
     projectGroupingSettings,
     sendInFlightRef,
-    hermesAgent: hermesAgent !== null, // Fork add-on(hermes)
+    hermesAgent: forkChat.isHermes, // Fork add-on(hermes)
   });
 
   const {
@@ -2775,7 +2776,7 @@ export default function ChatView(props: ChatViewProps) {
       persistInActiveThreads: settings.persistComposerContextStrip,
       hasActiveProject: activeProject !== null && !showProviderSubagentBar,
       workspaceModesOffered,
-      showEnvironmentIndicator: showComposerEnvironmentIndicator || hermesAgent !== null, // Fork add-on(hermes)
+      showEnvironmentIndicator: showComposerEnvironmentIndicator || forkChat.isHermes, // Fork add-on(hermes)
     });
   const rememberedWorktreeRepositories = useRememberedWorktreeRepositories(activeProject ?? null);
   const sendEnvMode = resolveSendEnvMode({
@@ -3364,7 +3365,13 @@ export default function ChatView(props: ChatViewProps) {
       ),
     ];
   })() as ComposerBannerStackItem[];
-  const bannerStack = useForkComposerBanners(composerBannerItems, environmentId, threadId); // Fork add-on(other-agents)
+  const forkBanners = useForkChatBanners(
+    composerBannerItems,
+    environmentId,
+    threadId,
+    isDraftHeroState,
+    EMPTY_COMPOSER_BANNER_ITEMS,
+  ); // Fork add-on(other-agents)
 
   if (
     terminalUiLaunchContext !== null &&
@@ -3471,7 +3478,7 @@ export default function ChatView(props: ChatViewProps) {
         openThreadFind(activeThreadKey);
       },
       "composer.cycleHost": ({ event }) => {
-        if (!canChangeEnvironment || hermesAgent) return false; // Fork add-on(hermes)
+        if (!canChangeEnvironment || forkChat.isHermes) return false; // Fork add-on(hermes)
         if (event.repeat) return;
         const currentId = readPendingEnvironmentChange()?.environmentId ?? environmentId;
         const index = logicalProjectEnvironments.findIndex(
@@ -4289,7 +4296,7 @@ export default function ChatView(props: ChatViewProps) {
                   ? null
                   : (originEnvironmentLabel ?? activeThreadShell.linkOrigin.label)
               }
-              activeProject={hermesAgent ? null : (activeProject ?? null)} // Fork add-on(hermes): Hermes works outside projects.
+              activeProject={forkChat.headerProject(activeProject)} // Fork add-on(hermes)
               originTitle={originLink?.title ?? null}
               originDescription={originLink?.description ?? null}
               onOpenOrigin={openOriginStable}
@@ -4525,7 +4532,7 @@ export default function ChatView(props: ChatViewProps) {
                           draftId={draftId}
                           activeProjectRef={activeProjectRef}
                           activeProjectTitle={activeProject?.title ?? null}
-                          hermesAgent={hermesAgent} // Fork add-on(hermes)
+                          hermesAgent={forkChat.hermesAgent} // Fork add-on(hermes)
                         />
                       </div>
                     </div>
@@ -4645,11 +4652,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom}
-                                bannerItems={
-                                  isDraftHeroState || bannerStack.length === 0 // Fork add-on(other-agents)
-                                    ? EMPTY_COMPOSER_BANNER_ITEMS
-                                    : bannerStack // Fork add-on(other-agents)
-                                }
+                                bannerItems={forkBanners.inlineItems} // Fork add-on(other-agents)
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
@@ -4773,8 +4776,7 @@ export default function ChatView(props: ChatViewProps) {
                                   projectId={activeThread.projectId}
                                   worktreePath={activeThread.worktreePath}
                                   isServerThread={isServerThread}
-                                  showGitControls={workspaceModesOffered && !hermesAgent} // Fork add-on(hermes): Hermes works in its own workspace.
-                                  showBranchControls={isGitRepo && !hermesAgent} // Fork add-on(hermes)
+                                  {...forkChat.branchToolbarProps(workspaceModesOffered, isGitRepo)} // Fork add-on(hermes)
                                   {...(routeKind === "draft" && draftId ? { draftId } : {})}
                                   onEnvModeChange={onEnvModeChangeStable}
                                   startFromOrigin={startFromOrigin}
@@ -4806,7 +4808,6 @@ export default function ChatView(props: ChatViewProps) {
                                       : undefined
                                   }
                                   availableEnvironments={logicalProjectEnvironments}
-                                  fixedRunLocation={hermesFixedRunLocation} // Fork add-on(hermes)
                                   {...(isServerThread
                                     ? {}
                                     : {
@@ -4834,14 +4835,7 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && bannerStack.length > 0 ? ( // Fork add-on(other-agents)
-                        // Out of flow, like the headline, so a notice never moves the centered composer.
-                        // Short windows keep the notice in flow so it can use the space above.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={bannerStack} detached />{" "}
-                          {/* Fork add-on(other-agents) */}
-                        </div>
-                      ) : null}
+                      {forkBanners.detachedBanner} {/* Fork add-on(other-agents) */}
                     </div>
                     <div
                       aria-hidden
@@ -4943,7 +4937,7 @@ export default function ChatView(props: ChatViewProps) {
                     contextWindow: contextWindowIsSelectedProviders ? activeContextWindow : null,
                   }}
                   taskList={detailsTaskList}
-                  {...forkThreadDetailsProps({
+                  {...forkChat.threadDetailsProps({
                     manualCompactionProviderAvailable,
                     canOperateThread,
                     hasActiveProject: Boolean(activeProject),
@@ -4951,8 +4945,7 @@ export default function ChatView(props: ChatViewProps) {
                     onCompactContext: onComposerCompactContextStable,
                     isServerThread,
                     onOpenTurnDiff: onOpenTurnDiffStable,
-                  })} // Fork add-on(session-details)
-                  {...(hermesAgent ? { hermesMachine: hermesAgent.machine } : {})} // Fork add-on(hermes)
+                  })} // Fork add-on(session-details, hermes)
                 />
 
                 <PullRequestThreadDialogHost

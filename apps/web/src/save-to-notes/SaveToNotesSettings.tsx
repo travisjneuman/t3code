@@ -1,8 +1,9 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Settings rows for Save to notes (server-side paths rendered in Settings -> Threads).
  * Fork add-on: save to notes.
  */
+import { msg, useGT, useMessages, type Msg } from "gt-react";
+
 import type { ScopedSettingsPatch } from "../components/settings/scopedSettings";
 import { SettingResetButton, SettingsRow } from "../components/settings/settingsLayout";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
@@ -16,8 +17,9 @@ import { DraftInput } from "../components/ui/draft-input";
 interface FolderRowProps {
   readonly settingKey: "notesDirectory" | "savedThreadsDirectory";
   readonly searchId: "save-to-notes-notes-folder" | "save-to-notes-saved-threads-folder";
-  readonly label: string;
-  readonly description: string;
+  readonly label: string | Msg;
+  readonly description: string | Msg;
+  readonly resetAriaLabel: string | Msg;
   readonly patch: (value: string) => ScopedSettingsPatch;
 }
 
@@ -25,22 +27,31 @@ const ROWS: ReadonlyArray<FolderRowProps> = [
   {
     settingKey: "notesDirectory",
     searchId: "save-to-notes-notes-folder",
-    label: "Notes folder",
-    description:
-      "Where Save to notes, Summary asks the agent to file a note. The agent follows the folder's own AGENTS.md or CLAUDE.md to pick the spot. ${NAME} uses this machine's environment variable.",
+    label: msg("Notes folder"),
+    description: msg`Where Save to notes, Summary asks the agent to file a note. The agent follows the folder's own ${{ agentsFile: "AGENTS.md" }} or ${{ claudeFile: "CLAUDE.md" }} to pick the spot. ${{ envVar: "${NAME}" }} uses this machine's environment variable.`,
+    resetAriaLabel: msg("Reset notes folder to default"),
     patch: (value) => ({ notesDirectory: value }),
   },
   {
     settingKey: "savedThreadsDirectory",
     searchId: "save-to-notes-saved-threads-folder",
-    label: "Saved threads folder",
-    description:
-      "Where Save to notes, Full copy writes a thread's prompts and final answers, one file per thread. ${NAME} uses this machine's environment variable.",
+    label: msg("Saved threads folder"),
+    description: msg`Where Save to notes, Full copy writes a thread's prompts and final answers, one file per thread. ${{ envVar: "${NAME}" }} uses this machine's environment variable.`,
+    resetAriaLabel: msg("Reset saved threads folder to default"),
     patch: (value) => ({ savedThreadsDirectory: value }),
   },
 ];
 
-function FolderRow({ settingKey, searchId, label, description, patch }: FolderRowProps) {
+function FolderRow({
+  settingKey,
+  searchId,
+  label,
+  description,
+  resetAriaLabel,
+  patch,
+}: FolderRowProps) {
+  const gt = useGT();
+  const m = useMessages();
   const searchableSetting = useSearchableSetting();
   const value = useScopedSettings((settings) => settings[settingKey]);
   const mixed = useScopedSettingsMixed([settingKey]);
@@ -50,11 +61,11 @@ function FolderRow({ settingKey, searchId, label, description, patch }: FolderRo
       serverScoped
       settingKeys={[settingKey]}
       {...searchableSetting(searchId)}
-      description={description}
+      description={m(description)}
       resetAction={
         value !== "" ? (
           <SettingResetButton
-            ariaLabel={`Reset ${label.toLowerCase()} to default`}
+            ariaLabel={m(resetAriaLabel)}
             onClick={() => updateSettings(patch(""))}
           />
         ) : null
@@ -65,9 +76,9 @@ function FolderRow({ settingKey, searchId, label, description, patch }: FolderRo
           className="w-full sm:w-72"
           value={mixed ? "" : value}
           onCommit={(next) => updateSettings(patch(next))}
-          placeholder={mixed ? "Mixed" : "Not set"}
+          placeholder={mixed ? gt`Mixed` : gt`Not set`}
           spellCheck={false}
-          aria-label={label}
+          aria-label={m(label)}
         />
       }
     />

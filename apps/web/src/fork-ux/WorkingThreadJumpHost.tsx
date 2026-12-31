@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on UI stays English-only. */
 /**
  * Global Mod+Shift+J instant thread jump across all connected environments (running threads first,
  * then recently finished unread/unvisited threads) plus decoupled Command Palette actions.
@@ -13,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
+import { getMessages, mSource, msg, useMessages } from "gt-react";
 import { ActivityIcon, ZapIcon } from "lucide-react";
 import { useEffect } from "react";
 
@@ -21,6 +21,7 @@ import { resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 import { toastManager } from "../components/ui/toast";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import type { MessageResolver } from "../i18n/messages";
 import { isMacPlatform } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readVisibleThreadShells } from "../state/entities";
@@ -50,7 +51,11 @@ export type ThreadJumpNavigate = (options: {
 export interface JumpToThreadOptions {
   readonly navigate: ThreadJumpNavigate;
   readonly currentThreadKey?: string | null;
+  readonly resolve?: MessageResolver;
 }
+
+const NO_ACTIVE_THREADS_MESSAGE = msg("No active or unread finished threads");
+const ALREADY_VIEWING_ONLY_ACTIVE_MESSAGE = msg("Already viewing the only active thread");
 
 export function openCommandCenter(): void {
   if (typeof window === "undefined") return;
@@ -142,14 +147,20 @@ function collectJumpCandidates(): ReadonlyArray<{
   return [...running, ...finishedUnread];
 }
 
+function showJumpInfoToast(message: string, timeout: number, resolve?: MessageResolver): void {
+  if (resolve) {
+    toastManager.add({ type: "info", title: resolve(message), timeout });
+    return;
+  }
+  void getMessages().then((m) => {
+    toastManager.add({ type: "info", title: m(message), timeout });
+  });
+}
+
 export function jumpToNextActiveOrFinishedThread(options: JumpToThreadOptions): boolean {
   const candidates = collectJumpCandidates();
   if (candidates.length === 0) {
-    toastManager.add({
-      type: "info",
-      title: "No active or unread finished threads",
-      timeout: 2500,
-    });
+    showJumpInfoToast(NO_ACTIVE_THREADS_MESSAGE, 2500, options.resolve);
     return false;
   }
 
@@ -158,11 +169,7 @@ export function jumpToNextActiveOrFinishedThread(options: JumpToThreadOptions): 
     currentKey === null ? -1 : candidates.findIndex((candidate) => candidate.key === currentKey);
 
   if (candidates.length === 1 && currentIndex === 0) {
-    toastManager.add({
-      type: "info",
-      title: "Already viewing the only active thread",
-      timeout: 2000,
-    });
+    showJumpInfoToast(ALREADY_VIEWING_ONLY_ACTIVE_MESSAGE, 2000, options.resolve);
     return false;
   }
 
@@ -178,6 +185,7 @@ export function jumpToNextActiveOrFinishedThread(options: JumpToThreadOptions): 
 
 export function buildForkUxPaletteActions(
   options: JumpToThreadOptions,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<CommandPaletteActionItem> {
   return [
     {
@@ -193,14 +201,14 @@ export function buildForkUxPaletteActions(
         "next thread",
         "cycle",
       ],
-      title: "Jump to active or finished thread",
+      title: resolve(msg("Jump to active or finished thread")),
       description:
         typeof navigator !== "undefined" && isMacPlatform(navigator.platform)
           ? "⌘⇧J"
           : "Ctrl+Shift+J",
       icon: <ZapIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        jumpToNextActiveOrFinishedThread(options);
+        jumpToNextActiveOrFinishedThread({ ...options, resolve: await getMessages() });
       },
     },
     {
@@ -215,7 +223,7 @@ export function buildForkUxPaletteActions(
         "threads",
         "hosts",
       ],
-      title: "Open Active Now Command Center",
+      title: resolve(msg("Open Active Now Command Center")),
       icon: <ActivityIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         openCommandCenter();
@@ -225,13 +233,14 @@ export function buildForkUxPaletteActions(
 }
 
 export function WorkingThreadJumpHost() {
+  const m = useMessages();
   const navigate = useNavigate();
   const routeTarget = useThreadRouteTarget();
   const currentThreadKey =
     routeTarget?.kind === "server" ? scopedThreadKey(routeTarget.threadRef) : null;
 
   const handleJump = useStableCallback(() => {
-    jumpToNextActiveOrFinishedThread({ navigate, currentThreadKey });
+    jumpToNextActiveOrFinishedThread({ navigate, currentThreadKey, resolve: m });
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers global Mod+Shift+J keyboard chord on window to cycle active and unread finished threads.

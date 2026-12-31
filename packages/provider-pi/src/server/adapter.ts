@@ -80,10 +80,7 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-/* Fork add-on(session-details) */ import {
-  sessionTotalsBreakdown, // Fork add-on(session-details)
-  sessionUsageBreakdown, // Fork add-on(session-details)
-} from "@t3tools/provider-core/server/sessionInsights"; // Fork add-on(session-details)
+import { makePiSessionInsights } from "./forkAdapterHooks.ts"; // Fork add-on(session-details)
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
   ProviderAdapterDriverCreateError,
@@ -1211,14 +1208,13 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
         return { usedTokens, maxTokens, ...messageUsage, updatedAt: DateTime.formatIso(updatedAt) };
       };
 
-      // Fork add-on(session-details): usage can be read between turns, when no turn is active.
-      const readTokenUsage = (turn: ActivePiTurn | null, updatedAt: DateTime.Utc) =>
+      const readTokenUsage = (turn: ActivePiTurn, updatedAt: DateTime.Utc) =>
         request({ type: "get_session_stats" }, 2_000).pipe(
           Effect.map((stats) =>
             tokenUsageFromStats(
               stats,
-              turn?.latestCompactionAfterTokens ?? null, // Fork add-on(session-details)
-              turn?.lastMessageUsage, // Fork add-on(session-details)
+              turn.latestCompactionAfterTokens,
+              turn.lastMessageUsage,
               updatedAt,
             ),
           ),
@@ -4370,18 +4366,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 ) ||
                   [...asyncCompletionWakeHolds.values()].includes(providerThread.id))),
           ),
-        sessionInsights: /* Fork add-on(session-details) */ {
-          contextBreakdown: ({ providerThread } /* Fork add-on(session-details) */) =>
-            /* Fork add-on(session-details) */ DateTime.now.pipe(
-              Effect.flatMap((now) => readTokenUsage(null, now)), // Fork add-on(session-details)
-              /* Fork add-on(session-details) */ Effect.map(
-                (usage /* Fork add-on(session-details) */) =>
-                  usage === undefined // Fork add-on(session-details)
-                    ? sessionUsageBreakdown(providerThread.contextUsage) // Fork add-on(session-details)
-                    : sessionTotalsBreakdown(usage), // Fork add-on(session-details)
-              ), // Fork add-on(session-details)
-            ), // Fork add-on(session-details)
-        }, // Fork add-on(session-details)
+        sessionInsights: makePiSessionInsights({
+          readSessionStats: () => request({ type: "get_session_stats" }, 2_000),
+          tokenUsageFromStats,
+        }), // Fork add-on(session-details)
         getModelContextWindow: (selection) => {
           if (selection.instanceId !== options.instanceId) return undefined;
           const slug =

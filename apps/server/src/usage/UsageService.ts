@@ -3,12 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeBuffer from "node:buffer";
 import type { ProviderInstanceConfig } from "@t3tools/contracts/providerInstance";
 import {
-  providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
   type ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts/settings";
 import {
-  type UsageAccessRequest,
   type UsageProviderKind,
   type UsageSource,
   type UsagePricing,
@@ -47,11 +45,9 @@ import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
-import type { ProviderDriver } from "@t3tools/provider-core/server/driver";
 import type { TranscriptUsageFormat, UsageRecord } from "@t3tools/provider-core/server/usage";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
-import { grokHistoryAccess } from "./forkGrokHistoryUsage.ts"; // Fork add-on(grok-history-usage)
-import * as UsageServiceHooks from "./usageServiceHooks.ts"; // Fork add-on(serve-efficiency, usage-all-time, openbot)
+import * as UsageServiceHooks from "./usageServiceHooks.ts"; // Fork add-on(grok-history-usage,openbot,serve-efficiency,usage-all-time)
 import {
   canonicalModelFilter,
   makeUsageDayFormatter,
@@ -206,14 +202,9 @@ const CachedSource = Schema.Struct({
 
 // The retired Grok driver always resolves as disabled, so its usage follows the saved flags instead.
 function grokInstanceEnabled(
-  instance: Pick<ProviderInstanceConfig, "enabled" | "config" | "usageAccess">, // Fork add-on(grok-history-usage)
+  instance: Pick<ProviderInstanceConfig, "enabled" | "config">,
 ): boolean {
-  const configEnabled = providerInstanceConfigEnabledFlag(instance.config);
-  return (
-    instance.enabled !== false &&
-    configEnabled !== false &&
-    (instance.enabled === true || configEnabled === true || instance.usageAccess === "allowed") // Fork add-on(grok-history-usage): a usage grant alone counts.
-  );
+  return UsageServiceHooks.isGrokInstanceEnabled(instance); // Fork add-on(grok-history-usage)
 }
 
 function usageInstanceEnabled(
@@ -799,46 +790,12 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  // Fork add-on(usage-all-time)
-  const usageInstances = <Config>(
-    driver: ProviderDriver<Config, unknown, unknown>,
-    settings: ServerSettingsValue,
-    access: "allowed" | "unasked" = "allowed",
-  ) => UsageServiceHooks.resolveAllTimeUsageInstances(driver, settings, hostEnvironment, access);
-
-  // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
-  const accessRequests = Effect.fnUntraced(function* (
-    // Fork add-on(serve-efficiency)
-    settings: ServerSettingsValue,
-  ) {
-    const requests: Array<UsageAccessRequest> = [];
-    const cachedProviders = UsageServiceHooks.cachedUsageProviders(fileCache); // Fork add-on(usage-all-time)
-    for (const driver of BUILT_IN_USAGE_DRIVERS) {
-      const reader = driver.usage;
-      if (reader === undefined) continue;
-      for (const instance of yield* usageInstances(driver, settings, "unasked")) {
-        // Fork add-on(usage-all-time): a removed default provider with retained cached history
-        // stays counted without re-prompting in Settings -> Providers.
-        if (!instance.configured && cachedProviders.has(reader.provider)) continue;
-        const paths =
-          reader.kind === "transcripts"
-            ? (yield* reader.directories(instance, { awaitRefresh: false })).flatMap((entry) =>
-                entry.refreshing ? [] : (entry.transcriptDirs ?? [entry.dir]),
-              )
-            : [];
-        requests.push({
-          instanceId: instance.instanceId,
-          driver: driver.driverKind,
-          provider: reader.provider,
-          paths,
-        });
-      }
-    }
-    if (!cachedProviders.has("grok")) {
-      requests.push(...(yield* grokHistoryAccess(settings, hostEnvironment, fileSystem, path))); // Fork add-on(grok-history-usage)
-    }
-    return requests;
-  });
+  const { usageInstances, accessRequests } = UsageServiceHooks.makeAllTimeUsageResolvers({
+    hostEnvironment,
+    fileCache,
+    fileSystem,
+    path,
+  }); // Fork add-on(grok-history-usage,serve-efficiency,usage-all-time)
 
   const resolveTranscriptDirs = Effect.fn("UsageService.resolveTranscriptDirs")(function* (
     settings: ServerSettingsValue,
@@ -875,7 +832,6 @@ export const make = Effect.gen(function* () {
         };
       }),
     );
-    // Fork add-on(usage-all-time)
     const allSources = yield* UsageServiceHooks.withAllTimeTranscriptSources({
       sources,
       settings,
@@ -886,7 +842,7 @@ export const make = Effect.gen(function* () {
       grokFormat: grokUsageFormat,
       path,
       isWithinDirectory,
-    });
+    }); // Fork add-on(usage-all-time)
     for (const { provider, format, directories } of allSources) {
       for (const { dir: directory, transcriptDirs, fileName, refreshing } of directories) {
         if (refreshing) {
@@ -993,171 +949,162 @@ export const make = Effect.gen(function* () {
 
   let base: ReturnType<typeof scanCacheBase> | undefined;
   let scanCacheLoaded = false;
-  // Fork add-on(serve-efficiency)
-  const fileCacheIdleEvict = yield* UsageServiceHooks.makeFileCacheIdleEvict({
-    serviceScope,
-    getState: () => ({
-      scanCacheLoaded,
-      fileCacheSize: fileCache.size,
-      fileCacheVersion,
-      inflightScansSize: inflightScans.size,
-      cacheDirty,
-      summaryCacheDirty,
-      hasPendingPersist: persistDebounceFiber !== undefined || pendingPersists.size > 0,
-    }),
-    setFileCacheVersion: (version) => {
-      fileCacheVersion = version;
-    },
-    flushPendingPersists: Effect.gen(function* () {
-      const waiting = persistDebounceFiber;
-      persistDebounceFiber = undefined;
-      if (waiting !== undefined) yield* Fiber.interrupt(waiting);
-      yield* Fiber.awaitAll([...pendingPersists]);
-      if (cacheDirty || summaryCacheDirty) yield* persistCaches;
-    }),
-    readSummaryFingerprint: Effect.suspend(() => summaryFingerprint),
-    clearInMemoryFileCache: () => {
-      fileCache.clear();
-      claudeRecords.clear();
-      dedupeKeyCounts.clear();
-      base = undefined;
-      scanCacheLoaded = false;
-      dedupeCollisionVersion += 1;
-    },
-  });
   const unmergedLegacyPaths = new Set<string>();
   // Share loads so concurrent readers cannot scan against a still-empty cache, and allow reload after idle eviction.
-  const ensureScanCacheLoaded = fileCacheIdleEvict.guardScanCacheLoad(
-    // Fork add-on(serve-efficiency)
-    Effect.gen(function* () {
-      const readDocument = Effect.fn("UsageService.readScanCacheDocument")(
-        function* (filePath: string) {
-          const { size } = yield* fileSystem.stat(filePath);
-          if (Number(size) <= NodeBuffer.constants.MAX_STRING_LENGTH) {
-            return yield* decodeScanCacheFile(yield* fileSystem.readFileString(filePath));
-          }
-          const reader = makeScanCacheReader();
-          yield* fileSystem
-            .stream(filePath, { chunkSize: SCAN_CACHE_CHUNK_BYTES })
-            .pipe(Stream.runForEach((chunk) => Effect.sync(() => reader.push(chunk))));
-          return reader.end();
+  const { fileCacheIdleEvict, ensureScanCacheLoaded } =
+    yield* UsageServiceHooks.makeScanCacheLoader(
+      {
+        serviceScope,
+        getState: () => ({
+          scanCacheLoaded,
+          fileCacheSize: fileCache.size,
+          fileCacheVersion,
+          inflightScansSize: inflightScans.size,
+          cacheDirty,
+          summaryCacheDirty,
+          hasPendingPersist: persistDebounceFiber !== undefined || pendingPersists.size > 0,
+        }),
+        setFileCacheVersion: (version) => {
+          fileCacheVersion = version;
         },
-        (effect, filePath) =>
-          effect.pipe(
-            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Could not load the saved usage scan", cause).pipe(
-                Effect.annotateLogs({ filePath }),
-                Effect.as("unreadable" as const),
-              ),
-            ),
-          ),
-      );
-      const saved = yield* readDocument(scanCachePath);
-      let document = saved === "unreadable" ? null : saved;
-      const current = document !== null;
-      // A changes file is self-contained. Rejoin its Claude copies with the
-      // snapshot so restarts never turn them back into separate full records.
-      const pool = new Map<string, UsageRecord>();
-      const snapshot = decodeSnapshot(document, pool);
-      let decoded = snapshot.files;
-      let complete = snapshot.complete;
-      let loadedChangesBytes = 0; // Fork add-on(serve-efficiency)
-      let loadedChangesReadable = false; // Fork add-on(serve-efficiency)
-      if (snapshot.id !== undefined) {
-        const changesStat = yield* statFingerprint(changesPath); // Fork add-on(serve-efficiency)
-        loadedChangesBytes = changesStat.size; // Fork add-on(serve-efficiency)
-        const loaded = scanCacheBase(
-          snapshot.id,
-          decoded,
-          snapshot.paths,
-          undefined,
-          changesStat.size,
-        ); // Fork add-on(serve-efficiency)
-        if (complete) base = loaded;
-        const changes = yield* readDocument(changesPath);
-        loadedChangesReadable = changes !== null && changes !== "unreadable"; // Fork add-on(serve-efficiency)
-        if (changes !== null && changes !== "unreadable") {
-          const patch = decodeSnapshot(changes, pool);
-          if (patch.id === snapshot.id) {
-            for (const [path, entry] of patch.files) decoded.set(path, entry);
-            const restored = loaded.restoreOrder(decoded, patch);
-            complete = complete && patch.complete && restored !== undefined;
-            decoded = restored ?? decoded;
-            document = changes;
-          }
-        }
-      }
-      // An older server sharing this directory may have saved usage this cache never held, and an
-      // older version's changes file holds usage its snapshot lacks, deleted transcripts included.
-      // One that could not be read stays on disk with its snapshot, and is merged on a later start,
-      // after this version's cache was saved without it.
-      for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
-        const hasChanges = LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES.some(
-          (name) => name === fileName,
-        );
-        if (document !== null && !hasChanges) break;
-        const legacyPath = path.join(config.stateDir, fileName);
-        let legacyDocument = yield* readDocument(legacyPath);
-        if (legacyDocument === null) continue;
-        if (legacyDocument === "unreadable") {
-          unmergedLegacyPaths.add(legacyPath);
-          continue;
-        }
-        const legacy = decodeSnapshot(legacyDocument, pool);
-        for (const [path, entry] of legacy.files) {
-          if (decoded.has(path)) continue;
-          decoded.set(path, entry);
-          cacheDirty = true;
-        }
-        const changes =
-          legacy.id === undefined ? null : yield* readDocument(`${legacyPath}.changes`);
-        if (changes === "unreadable") {
-          unmergedLegacyPaths.add(legacyPath);
-        } else if (changes !== null) {
-          const patch = decodeSnapshot(changes, pool);
-          if (patch.id === legacy.id) {
-            for (const [path, entry] of patch.files) {
-              // An entry scanned again since the legacy snapshot is newer than the changes file.
-              const loaded = decoded.get(path);
-              if (loaded === undefined || loaded.mtimeMs === legacy.files.get(path)?.mtimeMs) {
-                decoded.set(path, entry);
-              }
-            }
-            legacyDocument = changes;
-            cacheDirty = true;
-          }
-        }
-        if (document === null) {
-          document = legacyDocument;
-          cacheDirty = true;
-        }
-      }
-      for (const [path, entry] of decoded) setFileCache(path, entry);
-      yield* fileCacheIdleEvict.finishScanCacheLoad(current); // Fork add-on(serve-efficiency)
-      if (current && !cacheDirty) persistedFileCacheVersion = fileCacheVersion;
-      scanCacheLoaded = true;
-      const sources = decodeCachedSources(document);
-      if (Option.isSome(sources)) {
-        for (const [key, source] of Object.entries(sources.value.sources))
-          sourceCache.set(key, source);
-        // Coverage describes the saved files, so it needs every one, in this version's format.
-        if (current && complete && fileCache.size > 0) {
-          for (const [key, since] of Object.entries(sources.value.coveredSince ?? {}))
-            coveredSince.set(key, since);
-        }
-      }
-      // Fork add-on(serve-efficiency)
-      yield* UsageServiceHooks.scheduleOversizedChangesCompaction({
-        changesBytes: loadedChangesBytes,
-        changesReadable: loadedChangesReadable,
+        flushPendingPersists: Effect.gen(function* () {
+          const waiting = persistDebounceFiber;
+          persistDebounceFiber = undefined;
+          if (waiting !== undefined) yield* Fiber.interrupt(waiting);
+          yield* Fiber.awaitAll([...pendingPersists]);
+          if (cacheDirty || summaryCacheDirty) yield* persistCaches;
+        }),
+        readSummaryFingerprint: Effect.suspend(() => summaryFingerprint),
+        clearInMemoryFileCache: () => {
+          fileCache.clear();
+          claudeRecords.clear();
+          dedupeKeyCounts.clear();
+          base = undefined;
+          scanCacheLoaded = false;
+          dedupeCollisionVersion += 1;
+        },
         markDirty: () => {
           cacheDirty = true;
         },
-        schedulePersist,
-      });
-    }),
-  );
+        schedulePersist: Effect.suspend(() => schedulePersist),
+      },
+      ({ loadSnapshotChanges, finishScanCacheLoad }) =>
+        // Fork add-on(serve-efficiency)
+        Effect.gen(function* () {
+          const readDocument = Effect.fn("UsageService.readScanCacheDocument")(
+            function* (filePath: string) {
+              const { size } = yield* fileSystem.stat(filePath);
+              if (Number(size) <= NodeBuffer.constants.MAX_STRING_LENGTH) {
+                return yield* decodeScanCacheFile(yield* fileSystem.readFileString(filePath));
+              }
+              const reader = makeScanCacheReader();
+              yield* fileSystem
+                .stream(filePath, { chunkSize: SCAN_CACHE_CHUNK_BYTES })
+                .pipe(Stream.runForEach((chunk) => Effect.sync(() => reader.push(chunk))));
+              return reader.end();
+            },
+            (effect, filePath) =>
+              effect.pipe(
+                Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("Could not load the saved usage scan", cause).pipe(
+                    Effect.annotateLogs({ filePath }),
+                    Effect.as("unreadable" as const),
+                  ),
+                ),
+              ),
+          );
+          const saved = yield* readDocument(scanCachePath);
+          let document = saved === "unreadable" ? null : saved;
+          const current = document !== null;
+          // A changes file is self-contained. Rejoin its Claude copies with the
+          // snapshot so restarts never turn them back into separate full records.
+          const pool = new Map<string, UsageRecord>();
+          const snapshot = decodeSnapshot(document, pool);
+          let decoded = snapshot.files;
+          let complete = snapshot.complete;
+          if (snapshot.id !== undefined) {
+            const { loaded, changes } = yield* loadSnapshotChanges({
+              snapshotId: snapshot.id,
+              decoded,
+              paths: snapshot.paths,
+              changesPath,
+              statFingerprint,
+              readDocument,
+            }); // Fork add-on(serve-efficiency)
+            if (complete) base = loaded;
+            if (changes !== null && changes !== "unreadable") {
+              const patch = decodeSnapshot(changes, pool);
+              if (patch.id === snapshot.id) {
+                for (const [path, entry] of patch.files) decoded.set(path, entry);
+                const restored = loaded.restoreOrder(decoded, patch);
+                complete = complete && patch.complete && restored !== undefined;
+                decoded = restored ?? decoded;
+                document = changes;
+              }
+            }
+          }
+          // An older server sharing this directory may have saved usage this cache never held, and an
+          // older version's changes file holds usage its snapshot lacks, deleted transcripts included.
+          // One that could not be read stays on disk with its snapshot, and is merged on a later start,
+          // after this version's cache was saved without it.
+          for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
+            const hasChanges = LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES.some(
+              (name) => name === fileName,
+            );
+            if (document !== null && !hasChanges) break;
+            const legacyPath = path.join(config.stateDir, fileName);
+            let legacyDocument = yield* readDocument(legacyPath);
+            if (legacyDocument === null) continue;
+            if (legacyDocument === "unreadable") {
+              unmergedLegacyPaths.add(legacyPath);
+              continue;
+            }
+            const legacy = decodeSnapshot(legacyDocument, pool);
+            for (const [path, entry] of legacy.files) {
+              if (decoded.has(path)) continue;
+              decoded.set(path, entry);
+              cacheDirty = true;
+            }
+            const changes =
+              legacy.id === undefined ? null : yield* readDocument(`${legacyPath}.changes`);
+            if (changes === "unreadable") {
+              unmergedLegacyPaths.add(legacyPath);
+            } else if (changes !== null) {
+              const patch = decodeSnapshot(changes, pool);
+              if (patch.id === legacy.id) {
+                for (const [path, entry] of patch.files) {
+                  // An entry scanned again since the legacy snapshot is newer than the changes file.
+                  const loaded = decoded.get(path);
+                  if (loaded === undefined || loaded.mtimeMs === legacy.files.get(path)?.mtimeMs) {
+                    decoded.set(path, entry);
+                  }
+                }
+                legacyDocument = changes;
+                cacheDirty = true;
+              }
+            }
+            if (document === null) {
+              document = legacyDocument;
+              cacheDirty = true;
+            }
+          }
+          for (const [path, entry] of decoded) setFileCache(path, entry);
+          yield* finishScanCacheLoad(current); // Fork add-on(serve-efficiency)
+          if (current && !cacheDirty) persistedFileCacheVersion = fileCacheVersion;
+          scanCacheLoaded = true;
+          const sources = decodeCachedSources(document);
+          if (Option.isSome(sources)) {
+            for (const [key, source] of Object.entries(sources.value.sources))
+              sourceCache.set(key, source);
+            // Coverage describes the saved files, so it needs every one, in this version's format.
+            if (current && complete && fileCache.size > 0) {
+              for (const [key, since] of Object.entries(sources.value.coveredSince ?? {}))
+                coveredSince.set(key, since);
+            }
+          }
+        }),
+    );
 
   interface PersistedSummaryEntry {
     readonly summary: UsageSummary;
@@ -1468,9 +1415,7 @@ export const make = Effect.gen(function* () {
   const awaitPersisted = Effect.suspend(() => {
     const waiting = persistDebounceFiber;
     persistDebounceFiber = undefined;
-    return fileCacheIdleEvict.interrupt.pipe(
-      // Fork add-on(serve-efficiency)
-      Effect.andThen(waiting !== undefined ? Fiber.interrupt(waiting) : Effect.void),
+    return (waiting !== undefined ? Fiber.interrupt(waiting) : Effect.void).pipe(
       Effect.andThen(Fiber.awaitAll([...pendingPersists])),
       Effect.andThen(
         Effect.suspend(() =>
@@ -1481,14 +1426,11 @@ export const make = Effect.gen(function* () {
       ),
       Effect.andThen(
         Effect.forEach(
-          [
-            ...scanReaders.map(({ reader }) => reader.awaitPersisted),
-            UsageServiceHooks.openBotAwaitPersisted, // Fork add-on(openbot)
-          ],
-          (flush) =>
-            flush === undefined
+          scanReaders,
+          ({ reader }) =>
+            reader.awaitPersisted === undefined
               ? Effect.void
-              : flush(config.stateDir).pipe(Effect.provideContext(readerContext)),
+              : reader.awaitPersisted(config.stateDir).pipe(Effect.provideContext(readerContext)),
           { concurrency: "unbounded", discard: true },
         ),
       ),
@@ -1893,21 +1835,7 @@ export const make = Effect.gen(function* () {
       { concurrency: "unbounded" },
     );
 
-    // Fork add-on(openbot)
-    const openBotScan = UsageServiceHooks.scanOpenBotUsage({
-      settings,
-      hostEnvironment,
-      windowStartMs,
-      retentionCutoffMs,
-      awaitRefresh,
-      fromMemory: scansFromMemory,
-      scanReadersCouldReuse,
-      maxStaleMs,
-      stateDir: config.stateDir,
-      physicalSourceId,
-    });
-
-    const [transcripts, scanDirs, openBotDirs] = yield* Effect.all(
+    const [transcripts, scanDirs] = yield* Effect.all(
       [
         Effect.forEach(dirs, (dir) => {
           const freshAt =
@@ -1935,12 +1863,22 @@ export const make = Effect.gen(function* () {
             transcriptsFromMemory || freshAt !== undefined,
           );
         }),
-        scans,
-        openBotScan,
+        UsageServiceHooks.withOpenBotScan(scans, {
+          settings,
+          hostEnvironment,
+          windowStartMs,
+          retentionCutoffMs,
+          awaitRefresh,
+          fromMemory: scansFromMemory,
+          scanReadersCouldReuse,
+          maxStaleMs,
+          stateDir: config.stateDir,
+          physicalSourceId,
+        }), // Fork add-on(openbot)
       ],
       { concurrency: "unbounded" },
     );
-    const flattenedScanDirs = [...scanDirs.flat(), ...openBotDirs];
+    const flattenedScanDirs = scanDirs.flat();
     if (
       !scansFromMemory &&
       !scanReadersCouldReuse &&
@@ -2721,7 +2659,6 @@ export const make = Effect.gen(function* () {
       pendingAccessRequests.length === 0 &&
       !sources.some(
         (source, index) =>
-          // Fork add-on(serve-efficiency)
           !UsageServiceHooks.isSettledUsageSource(source, scannedDirs[index]?.status), // Fork add-on(serve-efficiency)
       );
     if (isSettledSummary) {
@@ -2744,18 +2681,7 @@ export const make = Effect.gen(function* () {
     return { summary, fromMemory };
   });
 
-  const readWindow = Effect.fnUntraced(function* (
-    // Fork add-on(serve-efficiency)
-    input: UsageSummaryInput,
-    settings: ServerSettingsValue,
-    provisional: boolean,
-  ) {
-    const { summary, fromMemory } = yield* scanSummary(input, settings, provisional);
-    // With nothing marked refreshing the client would keep a saved answer as final.
-    return fromMemory && !summary.sources.some((source) => source.refreshing === true)
-      ? (yield* scanSummary(input, settings, false)).summary
-      : summary;
-  });
+  const readWindow = UsageServiceHooks.makeReadWindow(fileCacheIdleEvict, scanSummary); // Fork add-on(serve-efficiency)
 
   const inflightScans = new Map<string, Deferred.Deferred<UsageSummary, UsageReadError>>();
 
@@ -2781,7 +2707,6 @@ export const make = Effect.gen(function* () {
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
     requested: UsageSummaryInput,
   ) {
-    yield* fileCacheIdleEvict.schedule; // Fork add-on(serve-efficiency)
     const { modelFilter: requestedFilter, ifRevision, ...unfiltered } = requested;
     const modelFilter = canonicalModelFilter(requestedFilter);
     const input = modelFilter === undefined ? unfiltered : { ...unfiltered, modelFilter };
@@ -2802,7 +2727,6 @@ export const make = Effect.gen(function* () {
           Effect.onExit((exit) =>
             Effect.sync(() => inflightScans.delete(key)).pipe(
               Effect.andThen(Exit.isSuccess(exit) ? schedulePersist : Effect.void),
-              Effect.andThen(fileCacheIdleEvict.schedule), // Fork add-on(serve-efficiency)
               Effect.andThen(Deferred.done(created, exit)),
             ),
           ),
@@ -2822,7 +2746,10 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, readRates, awaitPersisted } as const;
+  return yield* UsageServiceHooks.wrapService(
+    { readSummary, refreshRates, readRates, awaitPersisted },
+    { fileCacheIdleEvict, stateDir: config.stateDir, readerContext },
+  ); // Fork add-on(openbot,serve-efficiency)
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

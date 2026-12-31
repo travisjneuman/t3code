@@ -28,6 +28,21 @@ own guides, listed in the [user guides](README.md) as _fork add-on_.
 **Settings → About** lists, under **Fork add-ons**, the add-ons the connected server was built
 with.
 
+## Using This Fork on Your Own System or Fleet
+
+- **Works out of the box on a single machine.** No fleet inventory or host configuration is
+  required. Without a host inventory, local desktop builds and source sync only build for the
+  machine you are on.
+- **All upstream providers stay available.** Every upstream provider (including Grok, Cursor,
+  Claude, Codex, Copilot, OpenCode, and Pi) remains available in the fork. Disable or remove any
+  provider you do not use locally in **Settings → Providers**—historical usage and sessions on disk
+  stay intact, and you can add the provider back anytime under **Add provider**.
+- **Optional multi-host fleet mode.** To coordinate builds, staging, or updates across multiple
+  machines, create an external host inventory at `~/.config/t3code-hosts.json` using
+  `scripts/tjn-hosts.example.json` as a template. Set `T3CODE_FORK_REPOSITORY` and
+  `T3CODE_PUSH_SAFE_OWNERS` in your environment when running from your own fork repository so
+  personal hostnames and repository identities stay outside the tracked tree.
+
 ## Outside agents without OAuth can connect
 
 [Outside agents](outside-agents.md) says agents without OAuth support can't connect. In the fork,

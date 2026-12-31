@@ -1,10 +1,21 @@
 // Fork-owned: release-source classification and download guards for host updates. Re-exported
 // through `@t3tools/shared/cliRelease` because the shared package has no subpath for this file.
 
+import { DEFAULT_FORK_REPOSITORY } from "./forkConfig.ts";
+
+export {
+  DEFAULT_FORK_OWNER,
+  DEFAULT_FORK_REPOSITORY,
+  FORK_REPOSITORY_ENV,
+  PUSH_SAFE_OWNERS_ENV,
+  resolveAllowedPushOwners,
+  resolveForkRepository,
+} from "./forkConfig.ts";
+
 export type CliReleaseSource = "fork" | "upstream" | "custom";
 
 export const CLI_RELEASE_REPOSITORY_ENV = "T3CODE_RELEASE_REPOSITORY";
-const CLI_RELEASE_REPOSITORY = "travisjneuman/t3code";
+const CLI_RELEASE_REPOSITORY = DEFAULT_FORK_REPOSITORY;
 
 const GITHUB_REPOSITORY =
   /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)\/([A-Za-z0-9._-]{1,100})$/;
@@ -76,7 +87,7 @@ export function cliReleaseChannelOf(version: string) {
   return channel === "nightly" || channel === "preview" ? channel : "stable";
 }
 
-const FORK_RELEASE_BASE_URL = "https://github.com/travisjneuman/t3code/releases/download";
+const FORK_RELEASE_BASE_URL = cliReleaseDefaultBaseUrl(DEFAULT_FORK_REPOSITORY);
 const UPSTREAM_RELEASE_BASE_URL = "https://github.com/pingdotgg/t3code/releases/download";
 
 const normalizeBaseUrl = (baseUrl: string): string =>
@@ -126,7 +137,7 @@ export function cliReleaseAssetSizeProblem(bytes: number): string | undefined {
 
 const LOCAL_FORK_BUILD_PATTERN = /^[0-9a-f]{12}$/;
 const CLI_RELEASE_BASE_URL_ENV = "T3CODE_RELEASE_BASE_URL";
-const UNPUBLISHED_FORK_RELEASE_REPOSITORY = "travisjneuman/t3code";
+const UNPUBLISHED_FORK_RELEASE_REPOSITORY = DEFAULT_FORK_REPOSITORY.toLowerCase();
 
 /**
  * Locally built fork hosts stage from host builds, so skip hourly lookups against the fork's

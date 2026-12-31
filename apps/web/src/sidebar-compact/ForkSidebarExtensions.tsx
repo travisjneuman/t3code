@@ -1,4 +1,3 @@
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 /**
  * Fork extensions mounted from Sidebar.tsx so upstream sidebar changes stay isolated to one-line
  * hook calls.
@@ -12,8 +11,9 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 import * as Atom from "effect/reactivity/Atom";
-import { CircleDashedIcon, RadioIcon } from "lucide-react";
-import type { MouseEvent } from "react";
+import { T, useGT } from "gt-react";
+import { ChevronDownIcon, CircleDashedIcon, RadioIcon } from "lucide-react";
+import type { MouseEvent, ReactNode } from "react";
 
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow";
 import type { joinMenuGroups } from "../components/threadActionMenu.logic";
@@ -34,7 +34,7 @@ import { isHermesThread } from "../hermes/hermesSessions"; // Fork add-on(hermes
 // fork-addons:end
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 import type { SidebarThreadSummary } from "../types";
-import { AGENT_LINE_CLASS, AGENT_LINE_ICON_CLASS } from "./agentLines";
+import { AGENT_LINE_CLASS, AGENT_LINE_ICON_CLASS, AGENT_MORE_BUTTON_CLASS } from "./agentLines";
 
 export { isBulkThreadMenuId };
 
@@ -147,6 +147,7 @@ const activeNowCountAtom = Atom.make((get) => {
 
 /** Compact sidebar trigger for the "Active Now" Command Center modal (Mod+Shift+A). */
 export function ForkCommandCenterButton() {
+  const gt = useGT();
   const activeCount = useAtomValue(activeNowCountAtom);
   const { isMobile, setOpenMobile } = useSidebar();
   const shortcutHint =
@@ -178,7 +179,9 @@ export function ForkCommandCenterButton() {
               activeCount > 0 ? "text-info-foreground" : "opacity-75",
             )}
           />
-          <span className="min-w-0 flex-1 truncate font-medium">Active Now</span>
+          <span className="min-w-0 flex-1 truncate font-medium">
+            <T>Active Now</T>
+          </span>
           {activeCount > 0 ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-info-foreground tabular-nums">
               <CircleDashedIcon aria-hidden className="size-2.5 shrink-0" />
@@ -190,9 +193,33 @@ export function ForkCommandCenterButton() {
             </span>
           )}
         </TooltipTrigger>
-        <TooltipPopup side="right">{`Active Now Command Center (${shortcutHint})`}</TooltipPopup>
+        <TooltipPopup side="right">
+          {gt`Active Now Command Center (${{ shortcut: shortcutHint }})`}
+        </TooltipPopup>
       </Tooltip>
     </div>
+  );
+}
+
+/** Compact settled-shelf reveal button styled to match fork agent lines. */
+export function ForkSettledMoreButton(props: {
+  readonly baseClassName: string;
+  readonly disabled: boolean;
+  readonly onClick: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-sidebar-row="settled:more"
+      data-sidebar-parent="shelf:settled"
+      aria-disabled={props.disabled}
+      onClick={props.onClick}
+      className={cn(props.baseClassName, AGENT_MORE_BUTTON_CLASS)}
+    >
+      <ChevronDownIcon aria-hidden className={AGENT_LINE_ICON_CLASS} />
+      {props.children}
+    </button>
   );
 }
 

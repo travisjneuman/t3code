@@ -1,15 +1,5 @@
-import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server";
 import { mSource, msg } from "gt-react";
-import { BotIcon, type LucideIcon } from "lucide-react";
 import type { MessageResolver } from "../../i18n/messages";
-import { cn } from "../../lib/utils";
-import {
-  hasInstanceBadge,
-  shouldShowInstanceBadge,
-  type ProviderInstanceEntry,
-} from "../../providerInstances";
-import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 export function threadRelationshipStatusLabel(
   status: string | null,
@@ -53,75 +43,4 @@ export function threadRelationshipStatusLabel(
   }
 }
 
-export function ThreadRelationshipIcon({
-  driver,
-  provider,
-  providerEntries = [],
-  anyInstanceBadge = hasInstanceBadge(providerEntries),
-  status,
-  fallbackIcon: FallbackIcon = BotIcon,
-  compact = false, // Fork add-on(subagent-tree)
-}: {
-  driver?: ProviderDriverKind | undefined;
-  provider?: ServerProvider | undefined;
-  providerEntries?: ReadonlyArray<ProviderInstanceEntry>;
-  /** For rows that can't take `providerEntries` but sit in the same list as rows that do. */
-  anyInstanceBadge?: boolean;
-  status: string | null;
-  fallbackIcon?: LucideIcon;
-  compact?: boolean; // Fork add-on(subagent-tree)
-}) {
-  const iconClassName = `${compact ? "size-3" : "size-4"} shrink-0 text-muted-foreground`; // Fork add-on(subagent-tree)
-  const entry = driver
-    ? providerEntries.find((candidate) => candidate.instanceId === provider?.instanceId)
-    : undefined;
-  const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, providerEntries);
-  return (
-    <span
-      className={
-        `relative inline-flex ${compact ? "h-3 min-w-3" : "h-4 min-w-4"} shrink-0 items-center justify-center` /* Fork add-on(subagent-tree) */
-      }
-    >
-      {driver ? (
-        <ProviderInstanceIcon
-          driverKind={driver}
-          displayName={entry?.displayName ?? provider?.displayName ?? driver}
-          accentColor={entry?.accentColor}
-          acpRegistryAgentId={entry?.acpRegistryAgentId}
-          acpRegistryIconUrl={entry?.acpRegistryIconUrl ?? provider?.iconUrl}
-          showBadge={showInstanceBadge}
-          size="compact"
-          iconClassName={iconClassName}
-          className="z-auto"
-        />
-      ) : (
-        <FallbackIcon className={iconClassName} />
-      )}
-      <span
-        className={cn(
-          compact // Fork add-on(subagent-tree)
-            ? "absolute left-2 size-1.5 rounded-full border border-card" // Fork add-on(subagent-tree)
-            : "absolute left-3 size-2 rounded-full border-2 border-card",
-          anyInstanceBadge
-            ? compact // Fork add-on(subagent-tree)
-              ? "-top-0.5" // Fork add-on(subagent-tree)
-              : "-top-1"
-            : compact // Fork add-on(subagent-tree)
-              ? "-bottom-0.5" // Fork add-on(subagent-tree)
-              : "-bottom-1",
-          status === "running" ||
-            status === "in_progress" ||
-            status === "pending" ||
-            status === "waiting"
-            ? "bg-info"
-            : status === "failed" || status === "error"
-              ? "bg-destructive"
-              : status === "completed"
-                ? "bg-success"
-                : "bg-muted-foreground/45",
-        )}
-        aria-hidden="true"
-      />
-    </span>
-  );
-}
+export { ForkThreadRelationshipIcon as ThreadRelationshipIcon } from "./forkThreadRelationshipIconHooks"; // Fork add-on(subagent-tree)

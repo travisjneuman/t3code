@@ -1,15 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime"; // Fork add-on(telemetry-check-failure): check failure status.
-import type {
-  OtlpEndpointCheckResult,
-  OtlpSignal,
-  ServerObservability,
-} from "@t3tools/contracts/server";
+import type { OtlpSignal, ServerObservability } from "@t3tools/contracts/server";
 import { useEffect, useEffectEvent, useState } from "react";
 import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
-import { formatEnvironmentQueryError } from "../../state/query"; // Fork add-on(telemetry-check-failure): check failure status.
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -20,6 +14,12 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { useScopedSettings } from "./useScopedSettings";
 import { SettingsSection } from "./settingsLayout";
 import { SettingsScopeNotice } from "./SettingsScopeNotice";
+import {
+  applyForkEndpointCheckFailure,
+  forkEndpointTooltip,
+  resolveForkEndpointStatus,
+  type ForkEndpointCheck as EndpointCheck,
+} from "./forkTelemetryExportHooks"; // Fork add-on(telemetry-check-failure)
 
 const SIGNALS = [
   {
@@ -64,14 +64,6 @@ function runningOverride(
   return { url, label: resolve(OVERRIDE_LABELS[source]), variable: running?.[variableKey] };
 }
 
-// Fork add-on(telemetry-check-failure): a failed check request is kept so it doesn't fall back to "Not checked".
-type CheckRequestFailed = { readonly _tag: "CheckFailed"; readonly message: string }; // Fork add-on(telemetry-check-failure)
-
-type EndpointCheck = {
-  readonly url: string;
-  readonly result: OtlpEndpointCheckResult | CheckRequestFailed | null; // Fork add-on(telemetry-check-failure)
-};
-
 const isHttpUrl = (url: string) => /^https?:\/\/./i.test(url);
 
 function endpointStatus(
@@ -89,15 +81,9 @@ function endpointStatus(
     return { label: resolve(msg("Not checked")), dot: "bg-muted-foreground/40" };
   }
   const { result } = check;
-  // Fork add-on(telemetry-check-failure): in progress is informational; amber is reserved for needs-attention.
-  if (result === null) return { label: resolve(msg("Checking…")), dot: "bg-info" }; // Fork add-on(telemetry-check-failure)
+  if (result === null || result._tag === "CheckFailed")
+    return resolveForkEndpointStatus(result, resolve); // Fork add-on(telemetry-check-failure)
   switch (result._tag) {
-    case "CheckFailed": // Fork add-on(telemetry-check-failure): see CheckRequestFailed.
-      return {
-        label: resolve(msg("Check failed")),
-        dot: "bg-destructive",
-        tooltip: result.message,
-      }; // Fork add-on(telemetry-check-failure)
     case "Accepted":
       return {
         label: resolve(msg`Connected · ${{ ms: Math.round(result.latencyMs) }} ms`),
@@ -168,11 +154,7 @@ function TelemetryExportForm() {
       if (previous[key] !== attempt) return previous;
       const next = { ...previous };
       if (response._tag === "Success") next[key] = { url, result: response.value };
-      // Fork add-on(telemetry-check-failure): see CheckRequestFailed.
-      else if (!isAtomCommandInterrupted(response) /* Fork add-on(telemetry-check-failure) */) {
-        const message = formatEnvironmentQueryError(response.cause, messages); // Fork add-on(telemetry-check-failure)
-        next[key] = { url, result: { _tag: "CheckFailed", message } }; // Fork add-on(telemetry-check-failure)
-      } else delete next[key]; // Fork add-on(telemetry-check-failure)
+      else applyForkEndpointCheckFailure(next, key, url, response, messages); // Fork add-on(telemetry-check-failure)
       return next;
     });
   };
@@ -253,7 +235,7 @@ function TelemetryExportForm() {
                   {status && (
                     <ConnectionStatusDot
                       dotClassName={status.dot}
-                      tooltipText={status.tooltip ?? null} // Fork add-on(telemetry-check-failure): check failure detail.
+                      tooltipText={forkEndpointTooltip(status)} // Fork add-on(telemetry-check-failure)
                     />
                   )}
                   <Label htmlFor={key}>{messages(label)}</Label>

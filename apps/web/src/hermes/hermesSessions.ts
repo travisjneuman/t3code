@@ -5,7 +5,6 @@
  *
  * @module hermes/hermesSessions
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import {
   type AtomCommand,
   createEnvironmentRpcCommand,
@@ -20,13 +19,16 @@ import { HERMES_SESSIONS_WS_METHODS } from "@t3tools/contracts/forkExports";
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig } from "@t3tools/contracts/server";
 import type { ServerSettings } from "@t3tools/contracts/settings";
+import { getMessages, mSource, msg } from "gt-react";
 
 import { toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../state/query";
 
 export const HERMES_DRIVER = ProviderDriverKind.make("hermes");
+export const HERMES_DEFAULT_AGENT_NAME = "Hermes";
 
 export const hermesSessionsList = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:hermes-sessions:list",
@@ -108,10 +110,12 @@ export const runHermes = async <Input, A, E>(
   if (result._tag === "Success") return result.value;
   if (!isAtomCommandInterrupted(result)) {
     const failure = squashAtomCommandFailure(result);
+    const description =
+      failure instanceof Error ? failure.message : (await getMessages())(msg("An error occurred."));
     toastManager.add({
       type: "error",
       title: failureTitle,
-      description: failure instanceof Error ? failure.message : "An error occurred.",
+      description,
     });
   }
   return null;
@@ -151,7 +155,7 @@ export function hermesAgentName(
     typeof instanceConfig === "object" && instanceConfig !== null && "agentName" in instanceConfig
       ? instanceConfig.agentName
       : undefined;
-  return typeof name === "string" && name.trim() !== "" ? name.trim() : "Hermes";
+  return typeof name === "string" && name.trim() !== "" ? name.trim() : HERMES_DEFAULT_AGENT_NAME;
 }
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -164,6 +168,7 @@ const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 export function hermesMachineName(
   settings: Pick<ServerSettings, "providerInstances"> | null | undefined,
   instanceId: ProviderInstanceId,
+  resolve: MessageResolver = mSource,
 ): string {
   const instanceConfig = settings?.providerInstances[instanceId]?.config;
   const apiUrl =
@@ -176,8 +181,8 @@ export function hermesMachineName(
   } catch {
     host = "";
   }
-  if (!host) return "its Hermes server";
-  if (LOOPBACK_HOSTS.has(host)) return "the T3 host";
+  if (!host) return resolve(msg`its ${{ product: HERMES_DEFAULT_AGENT_NAME }} server`);
+  if (LOOPBACK_HOSTS.has(host)) return resolve(msg`the ${{ app: "T3" }} host`);
   return /^[\d.]+$/.test(host) || host.includes(":") ? host : (host.split(".")[0] ?? host);
 }
 
@@ -196,13 +201,14 @@ export interface FixedRunLocation {
 export function hermesRunLocation(
   agent: { readonly name: string; readonly machine: string } | null,
   environments: ReadonlyArray<{ readonly label: string; readonly machine: EnvironmentMachineKind }>,
+  resolve: MessageResolver = mSource,
 ): FixedRunLocation | undefined {
   if (!agent) return undefined;
   const machine = agent.machine.toLowerCase();
   return {
     label: agent.machine,
     machine: environments.find((env) => env.label.toLowerCase() === machine)?.machine ?? "server",
-    tooltip: `${agent.name} always runs on ${agent.machine}`,
+    tooltip: resolve(msg`${{ agent: agent.name }} always runs on ${{ machine: agent.machine }}`),
   };
 }
 

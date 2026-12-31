@@ -27,12 +27,25 @@ import type { databaseMigrationManifest } from "../../apps/server/src/persistenc
 import { findEsmImportsOfExternalPackages } from "./cli-executable-imports.ts";
 
 // fork-addons:begin export only
+import {
+  forkAppScheme, // Fork add-on(identity)
+  REMOTE_APP_DISTRIBUTION, // Fork add-on(identity)
+} from "../../apps/desktop/src/remote-apps/RemoteAppDistribution.ts";
+import { resolveForkDesktopBuildIconAssets } from "./fork-brand-assets.ts"; // Fork add-on(ndev-icons)
+import { withCheckoutBuildLock } from "./fork-checkout-build-lock.ts"; // Fork add-on(upstream-sync)
 export {
   forkAppScheme, // Fork add-on(identity)
   REMOTE_APP_DISTRIBUTION, // Fork add-on(identity)
 } from "../../apps/desktop/src/remote-apps/RemoteAppDistribution.ts";
+export { resolveForkDesktopBuildIconAssets as resolveDesktopBuildIconAssets } from "./fork-brand-assets.ts"; // Fork add-on(ndev-icons)
 export { withCheckoutBuildLock } from "./fork-checkout-build-lock.ts"; // Fork add-on(upstream-sync)
 // fork-addons:end
+
+export const DESKTOP_APP_ID = REMOTE_APP_DISTRIBUTION.appId;
+
+export function resolveDesktopProductName(_version: string): string {
+  return REMOTE_APP_DISTRIBUTION.baseName;
+}
 
 export type DatabaseMigrationManifest = typeof databaseMigrationManifest;
 export type ForkBuildPlatform = "mac" | "linux" | "win";
@@ -950,3 +963,184 @@ export const prepareOrRunMacOverlayFastPath = Effect.fn(
 
   return { overlayBaseHash, completed: false } as const;
 });
+
+export const extractForFastSelfCheck = <E>(
+  asarPath: string,
+  probeApp: string,
+  ErrorCtor: new (args: { readonly exitCode: number; readonly output: string }) => E,
+) =>
+  tryExtractAsarForFastSelfCheck(asarPath, probeApp).pipe(
+    Effect.catchTags({
+      ForkSelfCheckExtractError: (error) =>
+        Effect.fail(new ErrorCtor({ exitCode: -1, output: error.message })),
+    }),
+  );
+
+export const makeStageRoot = Effect.fn("fork.desktopArtifact.makeStageRoot")(function* (options: {
+  readonly keepStage: boolean;
+  readonly outputDir: string;
+  readonly platform: ForkBuildPlatform;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(options.outputDir, { recursive: true });
+  const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
+  return yield* mkdir({
+    directory: options.outputDir,
+    prefix: `t3code-desktop-${options.platform}-stage-`,
+  });
+});
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const rewriteT3ProtocolSchemes = (protocols: unknown): unknown => {
+  if (!Array.isArray(protocols)) return protocols;
+  const forkSchemes = [forkAppScheme(false), forkAppScheme(true)];
+  return protocols.map((entry) =>
+    isRecord(entry) && entry.name === "T3 Code" ? { ...entry, schemes: forkSchemes } : entry,
+  );
+};
+
+export const applyBuildConfigOverrides = Effect.fn(
+  "fork.desktopArtifact.applyBuildConfigOverrides",
+)(function* (buildConfig: Record<string, unknown>, platform: ForkBuildPlatform, signed: boolean) {
+  if (platform === "mac") {
+    const path = yield* Path.Path;
+    const repoRoot = yield* path.fromFileUrl(new URL("../..", import.meta.url));
+    // Seal unsigned builds after upstream's afterPack, and record the checkout for local source updates.
+    if (!signed) {
+      buildConfig.afterPack = path.join(repoRoot, "scripts/sign-macos-ad-hoc.cjs");
+    }
+    buildConfig.extraMetadata = { t3codeSourceRepositoryPath: repoRoot };
+    if (isRecord(buildConfig.mac)) {
+      buildConfig.mac = {
+        ...buildConfig.mac,
+        protocols: rewriteT3ProtocolSchemes(buildConfig.mac.protocols),
+      };
+    }
+  }
+
+  if (platform === "linux" && isRecord(buildConfig.linux)) {
+    const desktop = isRecord(buildConfig.linux.desktop) ? buildConfig.linux.desktop : undefined;
+    const entry = desktop && isRecord(desktop.entry) ? desktop.entry : undefined;
+    buildConfig.linux = {
+      ...buildConfig.linux,
+      executableName: forkAppScheme(false),
+      protocols: rewriteT3ProtocolSchemes(buildConfig.linux.protocols),
+      ...(desktop
+        ? {
+            desktop: {
+              ...desktop,
+              ...(entry ? { entry: { ...entry, StartupWMClass: forkAppScheme(false) } } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  return buildConfig;
+});
+
+export interface ForkMacPackagingResult {
+  readonly completed: boolean;
+  readonly stagePackageMetadata: ForkMacStageMetadata;
+}
+
+export const prepareMacPackaging = Effect.fn("fork.desktopArtifact.prepareMacPackaging")(function* <
+  ERun,
+  RRun,
+  EVerify,
+  RVerify,
+>(input: {
+  readonly repoRoot: string;
+  readonly stageRoot: string;
+  readonly options: {
+    readonly platform: ForkBuildPlatform;
+    readonly target: string;
+    readonly arch: ForkBuildArch;
+    readonly signed: boolean;
+    readonly skipBuild: boolean;
+    readonly outputDir: string;
+    readonly verbose: boolean;
+  };
+  readonly workspaceConfig: {
+    readonly catalog?: Readonly<Record<string, string>> | undefined;
+    readonly overrides?: Readonly<Record<string, string>> | undefined;
+    readonly patchedDependencies?: Readonly<Record<string, string>> | undefined;
+  };
+  readonly distDirs: {
+    readonly desktopDist: string;
+    readonly desktopResources: string;
+    readonly serverDist: string;
+  };
+  readonly appVersion: string;
+  readonly commitHash: string;
+  readonly runCommand: (
+    command: ChildProcess.Command,
+    options: { readonly label: string; readonly verbose: boolean },
+  ) => Effect.Effect<void, ERun, RRun>;
+  readonly verifyPackagedBundleIsSelfContained: (input: {
+    readonly asarPath: string;
+    readonly verbose: boolean;
+  }) => Effect.Effect<void, EVerify, RVerify>;
+}) {
+  if (input.options.platform !== "mac") {
+    return { completed: false, stagePackageMetadata: {} } satisfies ForkMacPackagingResult;
+  }
+
+  yield* verifyCliExecutableImports(input.distDirs.serverDist);
+  const databaseMigrations = yield* loadMacMigrations(input.options);
+  const macOverlay = yield* prepareOrRunMacOverlayFastPath({
+    repoRoot: input.repoRoot,
+    stageRoot: input.stageRoot,
+    options: input.options,
+    workspaceConfig: input.workspaceConfig,
+    distDirs: input.distDirs,
+    appVersion: input.appVersion,
+    productName: resolveDesktopProductName(input.appVersion),
+    commitHash: input.commitHash,
+    distribution: REMOTE_APP_DISTRIBUTION,
+    databaseMigrations,
+    runCommand: input.runCommand,
+    verifyPackagedBundleIsSelfContained: input.verifyPackagedBundleIsSelfContained,
+  });
+  return {
+    completed: macOverlay.completed,
+    stagePackageMetadata: macStagePackageMetadata(databaseMigrations, macOverlay.overlayBaseHash),
+  } satisfies ForkMacPackagingResult;
+});
+
+export function withStagePackageOverrides<T extends { readonly name: string }>(
+  stagePackageJson: T,
+  macPackaging: ForkMacPackagingResult,
+): T & ForkMacStageMetadata {
+  return {
+    ...stagePackageJson,
+    // Keep the fork's ShipIt cache separate from upstream's `t3code` package name.
+    name: REMOTE_APP_DISTRIBUTION.packageName,
+    ...macPackaging.stagePackageMetadata,
+  };
+}
+
+const ForkDesktopArtifact = {
+  DESKTOP_APP_ID,
+  REMOTE_APP_DISTRIBUTION,
+  forkAppScheme,
+  withCheckoutBuildLock,
+  resolveDesktopBuildIconAssets: resolveForkDesktopBuildIconAssets,
+  resolveDesktopProductName,
+  extractForFastSelfCheck,
+  makeStageRoot,
+  applyBuildConfigOverrides,
+  prepareMacPackaging,
+  withStagePackageOverrides,
+  verifyCliExecutableImports,
+  tryExtractAsarForFastSelfCheck,
+  loadMacMigrations,
+  macStagePackageMetadata,
+  computeMacOverlayBaseHash,
+  tryMacApfsOverlayFastPath,
+  prepareOrRunMacOverlayFastPath,
+};
+
+export default ForkDesktopArtifact;

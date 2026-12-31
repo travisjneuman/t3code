@@ -1,7 +1,6 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- reuse keys need a synchronous SHA-256; Crypto.digest is effectful.
 import * as NodeCrypto from "node:crypto";
 
-import type { SessionContextBreakdown, SessionMcpServer } from "@t3tools/contracts/forkExports"; // Fork add-on(session-details)
 import {
   CheckpointId,
   MessageId,
@@ -669,7 +668,6 @@ export interface ProviderAdapterOpenSessionInput {
    */
   readonly requireExistingSession?: boolean;
   readonly initialProviderItemIdentityVersion?: 2;
-  /** The app thread's project, for instructions fixed at process start. */ // Fork add-on(agent-instructions)
   readonly projectId?: string; // Fork add-on(agent-instructions)
 }
 
@@ -885,20 +883,8 @@ export interface ProviderAdapterMcpApps {
   }) => Effect.Effect<{ readonly contents: ReadonlyArray<unknown> }, ProviderAdapterError>;
 }
 
-/** Fork add-on(session-details)
- * What a live session reports about itself, read on demand. Each method is
- * optional: a provider implements only what its protocol exposes.
- */
-export interface ProviderAdapterSessionInsights /* Fork add-on(session-details) */ {
-  /** Fork add-on(session-details): Null when the session cannot report a breakdown right now. */
-  readonly contextBreakdown?: (input: /* Fork add-on(session-details) */ {
-    readonly providerThread: OrchestrationV2ProviderThread; // Fork add-on(session-details)
-  }) => Effect.Effect<SessionContextBreakdown | null, ProviderAdapterError>; // Fork add-on(session-details)
-  /** Fork add-on(session-details): Null when the session has no live query to ask. */
-  readonly mcpServers?: (input: /* Fork add-on(session-details) */ {
-    readonly providerThread: OrchestrationV2ProviderThread; // Fork add-on(session-details)
-  }) => Effect.Effect<ReadonlyArray<SessionMcpServer> | null, ProviderAdapterError>; // Fork add-on(session-details)
-} // Fork add-on(session-details)
+export type ProviderAdapterSessionInsights =
+  import("./forkProviderAdapterHooks.ts").ProviderAdapterSessionInsights; // Fork add-on(session-details)
 
 /**
  * Signs one of the session's MCP servers in. `start` returns the page to approve
@@ -1198,10 +1184,6 @@ export interface ProviderAdapterSessionRuntime {
   readonly mcpApps?: ProviderAdapterMcpApps;
   /** Absent when the agent has no way to sign an MCP server in. */
   readonly mcpSignIn?: ProviderAdapterMcpSignIn;
-  /** Fork add-on(session-details)
-   * The context breakdown and MCP server list a session sidebar shows, read
-   * from the live native session. Absent means the provider reports neither.
-   */
   readonly sessionInsights?: ProviderAdapterSessionInsights; // Fork add-on(session-details)
   readonly rollbackThread: (
     input: ProviderAdapterRollbackThreadInput,

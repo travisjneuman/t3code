@@ -8,17 +8,25 @@ import type {
   ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowRightIcon, PlusIcon, SquareIcon, type LucideIcon } from "lucide-react";
-import type { CSSProperties, ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  type ComponentType,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -30,6 +38,7 @@ import {
 } from "../../subagents/lineageTree";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -39,6 +48,29 @@ import {
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 
 export { useSubagentDescendantShells };
+
+const ForkCompactLineageContext = createContext(false);
+
+export function ForkCompactLineageProvider(props: {
+  readonly compact?: boolean | undefined;
+  readonly children: ReactNode;
+}) {
+  return (
+    <ForkCompactLineageContext.Provider value={props.compact === true}>
+      {props.children}
+    </ForkCompactLineageContext.Provider>
+  );
+}
+
+/** Combines upstream relationship shells, nested descendant subagent shells, and archived shells. */
+export function useForkLineageShells(
+  ref: ScopedThreadRef,
+  relationshipShells: ReadonlyArray<OrchestrationV2ThreadShell>,
+  archivedShells: ReadonlyArray<OrchestrationV2ThreadShell> | undefined,
+): ReadonlyArray<OrchestrationV2ThreadShell> {
+  const descendantShells = useSubagentDescendantShells(ref);
+  return [...relationshipShells, ...descendantShells, ...(archivedShells ?? [])];
+}
 
 export type ForkLineageRemoteSubagent = OrchestrationV2Subagent & {
   readonly remoteChild: OrchestrationV2RemoteTaskChild;
@@ -123,16 +155,18 @@ export function forkLineageRowItemProps(
 }
 
 export function ForkLineageShowMoreButton(props: {
-  readonly compact: boolean | undefined;
+  readonly compact?: boolean | undefined;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
+  const contextCompact = useContext(ForkCompactLineageContext);
+  const compact = props.compact ?? contextCompact;
   return (
     <button
       type="button"
       onClick={props.onClick}
       className={
-        props.compact
+        compact
           ? cn(
               THREAD_DETAILS_PANEL_AGENT_LINE_CLASS,
               "text-muted-foreground/70 hover:text-foreground/80",
@@ -140,7 +174,7 @@ export function ForkLineageShowMoreButton(props: {
           : `flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`
       }
     >
-      <PlusIcon aria-hidden className={props.compact ? "size-3 shrink-0" : "size-4 shrink-0"} />
+      <PlusIcon aria-hidden className={compact ? "size-3 shrink-0" : "size-4 shrink-0"} />
       {props.children}
     </button>
   );
@@ -256,5 +290,98 @@ export function ForkStopSubagentButton(props: {
         )}
       </SharedTooltipTrigger>
     </div>
+  );
+}
+
+/** Renders a lineage relationship row with subagent nesting indent, compact styling, and stop action. */
+export function ForkRelationshipRow(props: {
+  readonly row: ThreadRelationshipWalkRow;
+  readonly isSubagent: boolean;
+  readonly isParent: boolean;
+  readonly hasWorkflowGroup: boolean;
+  readonly providerDriver: ProviderDriverKind | undefined;
+  readonly provider: ServerProvider | undefined;
+  readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly fallbackIcon: LucideIcon;
+  readonly rowStatus: string | null;
+  readonly threadTitle: string;
+  readonly agent: Pick<RuntimeSubagent, "status" | "startedAt" | "completedAt"> | undefined;
+  readonly failed: boolean;
+  readonly parked: boolean;
+  readonly canStopWorkflow: boolean;
+  readonly trailingVisibilityClass: string;
+  readonly environmentId: EnvironmentId;
+  readonly isMergeTarget: boolean;
+  readonly openProps: Record<string, unknown>;
+  readonly RelationshipPopup: ComponentType<{
+    readonly side: "left";
+    readonly children: ReactNode;
+  }>;
+  readonly relationshipTooltip: ReactNode;
+  readonly renderWorkflowRow?: (relationshipLink: ReactNode) => ReactNode;
+  readonly renderMergeRow?: (relationshipContent: ReactNode) => ReactNode;
+  readonly stopAction?: {
+    readonly stopping: boolean;
+    readonly disabled: boolean;
+    readonly onStop: () => void;
+  };
+}) {
+  const compact = props.isSubagent && !props.isParent;
+  const relationshipContent = (
+    <ForkRelationshipRowContent
+      isSubagent={props.isSubagent}
+      isParent={props.isParent}
+      compact={compact}
+      providerDriver={props.providerDriver}
+      provider={props.provider}
+      providerEntries={props.providerEntries}
+      fallbackIcon={props.fallbackIcon}
+      rowStatus={props.rowStatus}
+      threadTitle={props.threadTitle}
+      agent={props.agent}
+      failed={props.failed}
+      parked={props.parked}
+      canStopWorkflow={props.canStopWorkflow}
+      trailingVisibilityClass={props.trailingVisibilityClass}
+      environmentId={props.environmentId}
+      isMergeTarget={props.isMergeTarget}
+      hasWorkflowGroup={props.hasWorkflowGroup}
+    />
+  );
+  const { RelationshipPopup } = props;
+  const relationshipLink = (
+    <Tooltip>
+      <TooltipTrigger
+        delay={200}
+        render={
+          <ThreadDetailsControl
+            size="sm"
+            variant="ghost"
+            part={props.hasWorkflowGroup ? "agentPrimary" : compact ? "agentLine" : "row"}
+            {...props.openProps}
+          />
+        }
+      >
+        {relationshipContent}
+      </TooltipTrigger>
+      <RelationshipPopup side="left">{props.relationshipTooltip}</RelationshipPopup>
+    </Tooltip>
+  );
+  if (props.renderWorkflowRow) {
+    return props.renderWorkflowRow(relationshipLink);
+  }
+  return (
+    <li {...forkLineageRowItemProps(props.row.depth, compact)}>
+      {props.renderMergeRow ? props.renderMergeRow(relationshipContent) : relationshipLink}
+      {props.stopAction ? (
+        <ForkStopSubagentButton
+          compact={compact}
+          threadTitle={props.threadTitle}
+          stopping={props.stopAction.stopping}
+          disabled={props.stopAction.disabled}
+          onStop={props.stopAction.onStop}
+        />
+      ) : null}
+    </li>
   );
 }

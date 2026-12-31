@@ -1,0 +1,1487 @@
+{
+  "aefbf114a9f399ce": "Delegowanie",
+  "dd6ddefb747109fd": "Model workera",
+  "8c79253f005d0eaf": "Stałe cele workerów",
+  "f9c9fd78d011441f": "Model workera przeglądu",
+  "9fc6ed271da26971": "Model workera badawczego",
+  "f39e3a0023126c03": "Bilansowanie workerów",
+  "cd540ee5ea859ff9": "Rezerwa głównego agenta",
+  "784b0f6e0aab3032": "Automatyczne przełączanie wg limitów",
+  "93374513eec29740": "Równoległe workery",
+  "2d89b3be1201f07f": "Głębokość delegowania",
+  "6c1e2ff4b2d9ec6d": "Recenzenci tylko do odczytu",
+  "30ecd7678bd4e124": "Routing workerów we flocie",
+  "fb9d6c431c8af6c8": "Preferowane hosty zapasowe",
+  "e8fcd185cb2a98a4": "Unikane hosty zapasowe",
+  "ac6eb274f3852c47": "Rundy przeglądu",
+  "76ba105d756133f7": "Orkiestrator zarządza gitem",
+  "4b89531d89775d1d": "Weryfikacja",
+  "d060e58d4df2e285": "Commit i push",
+  "130879b5aa8435a0": "Workspace workera",
+  "e5bbb6490996b1be": "Limit czasu workera",
+  "d69039a889352236": "Blokuj natywne podagenty",
+  "a8394f20f14e1da2": "Autonomia",
+  "ae066e618c600a1e": "Styl raportu",
+  "6db519a3d02fb988": "Dodatkowe instrukcje",
+  "28158cce35e99b83": "Instrukcje dla dostawcy",
+  "e81059b3cbead29f": "Wył. (praca samodzielna)",
+  "4476cfc6f88925ad": "Gdy przydatne",
+  "e6ae255b0859fbf4": "Wspólny checkout",
+  "5a50a2ccc450ef65": "Worktree na workera",
+  "df8891039628d3cd": "Decyduje agent",
+  "76e6ed080282bd85": "Jedna runda",
+  "32131c2379b9ea06": "Do czystego wyniku",
+  "8492b85d97e88738": "Zasady projektu",
+  "74446863e6ef2880": "Tylko przegląd",
+  "5b089f505f7a7b18": "Sprawdzenia celowane",
+  "77f3bb7f471b9214": "Pełne sprawdzenia",
+  "78152a6dda05f99e": "Po każdej zmianie",
+  "cc789f34f69cbf8a": "Działaj bez pytania",
+  "f95ecaef06005154": "Pytaj przed ryzykownymi krokami",
+  "bb86bff50ead6701": "Pytaj przed każdą zmianą",
+  "fa9bbbeedcad4c42": "Zwięzły",
+  "f8e5dd56dc46313a": "Szczegółowy",
+  "dc63f3a89021503b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " poziom"],
+        "other": ["Poziomy: ", ["count"]]
+      }
+    ]
+  ],
+  "cc84de5aae856d4e": "Bez limitu",
+  "3d799f1cb8173d21": [["minutes"], " min"],
+  "b6ea58668f6f63ae": [["hours"], " godz."],
+  "2b35a42d991fe8b3": [["model"], " z innymi opcjami"],
+  "e5eab00409b80e75": "Sposób, w jaki agent wątku przekazuje zadania innym agentom. Wyłączenie oznacza pracę samodzielną: T3 odrzuca delegate_task i wyłącza natywne podagenty. Te zasady mają pierwszeństwo przed sprzecznymi regułami w CLAUDE.md lub AGENTS.md.",
+  "dce27fb921981f1e": "Przywróć domyślne ustawienie delegowania",
+  "ab2eb8bb68162fd5": "Wył. (model wątku)",
+  "f4b62702638aece7": "Wymusza skonfigurowane modele ról lub workera i odrzuca inne cele. Role bez przypisanego celu są odrzucane. Nie zmienia głównego modelu ani natywnych podagentów.",
+  "fe0f83cd01467cfa": "Przywróć domyślne stałe cele workerów",
+  "abf801f33aecb3ad": "Wył. (model workera)",
+  "ed46c1b8d15de019": "Przy dwóch lub więcej modelach każdy worker trafia do modelu z największym zapasem tygodniowego tempa subskrypcji, nigdy do modelu na limicie użycia. Stałe cele workerów wyłączają tę opcję.",
+  "d0924dae91a5be9e": "Przywróć domyślne bilansowanie workerów",
+  "0d138a4aabf0248a": "Gdy subskrypcja agenta wątku ma tyle lub mniej pozostałego limitu tygodniowego, T3 nie kieruje do niej workerów, nawet jeśli agent poprosi o ten model, aby główny wątek działał dalej.",
+  "009353b3bc3958e8": "Przywróć domyślną rezerwę głównego agenta",
+  "8a05350c12e04dfd": "Automatycznie przekierowuje workery do kolejnego sprawnego dostawcy lub modelu zapasowego, gdy cel osiągnie 90% limitu sesji lub 95% limitu tygodniowego.",
+  "3a89ae13cf5a3f5d": "Przywróć domyślne automatyczne przełączanie wg limitów",
+  "1c9dea4e1a91b256": "Przywróć domyślną liczbę równoległych workerów",
+  "c597f73329ab7890": "Maksymalna liczba poziomów zagnieżdżenia workerów. 1: deleguje tylko główny agent; 2+: workery mogą delegować dalej. Limit równoległych workerów obowiązuje łącznie na wszystkich poziomach.",
+  "11925a2bc712d3d0": "Przywróć domyślną głębokość delegowania",
+  "406fcd00e8909f74": "Wspólny checkout uruchamia workery w tym samym checkoutcie co główny agent. Worktree na workera tworzy osobne git worktree i gałąź od bieżącego commita; agent sam je scala.",
+  "2510c498e1978b2f": "Przywróć domyślny workspace workera",
+  "db8986b90074d761": "T3 zatrzymuje workera działającego dłużej niż ten czas. Restart serwera resetuje bieżące limity czasu.",
+  "92917fec1dd8e2ae": "Przywróć domyślny limit czasu workera",
+  "ca143f9437f7f6e3": "Przebiegi przeglądu ukończonej pracy, każdy wykonywany przez nowego workera przeglądu.",
+  "ed201fc07751ad36": "Przywróć domyślną liczbę rund przeglądu",
+  "f0e6cff9d4969d9e": "Workery przeglądu i badawcze otrzymują w instrukcjach oraz na początku zadania zakaz edycji plików, commitowania i pushowania. To instrukcja, nie sandbox.",
+  "438cd6fcedad5f09": "Przywróć domyślne ustawienie recenzentów tylko do odczytu",
+  "7a10b8a1126b1d28": "Gdy ten host jest obciążony, sprawdza połączone środowiska dla tego samego połączonego projektu i wskazuje bezczynnego hosta dla workerów tylko do odczytu lub doradczych. Po cichu wraca do uruchamiania lokalnego, gdy żaden host nie jest gotowy.",
+  "2706f0df8c0a1ef2": "Przywróć domyślny routing workerów we flocie",
+  "4a90962d6c5d4ed1": "Rozdzielone przecinkami nazwy hostów, etykiety lub identyfikatory środowisk w kolejności priorytetu dla automatycznego odciążania (bezczynne hosty nadal mają pierwszeństwo przed zajętymi).",
+  "1e6e6d654a7f3ff5": "Przywróć domyślne preferowane hosty zapasowe",
+  "d0bf57aba427cba0": "workstation-1, gpu-node, linux-dev",
+  "a86b6e73a1f7e924": "Rozdzielone przecinkami nazwy hostów, etykiety lub identyfikatory środowisk nigdy niewybierane do automatycznego odciążania; jeśli pasuje ten host, praca doradcza jest przenoszona na inny.",
+  "28ec6a1620c28111": "Przywróć domyślne unikane hosty zapasowe",
+  "c8e18de53987ee34": "laptop, home-server",
+  "8b9b2528930d315b": "Agent delegujący wykonuje commit i publikację; workery nigdy nie robią commit ani push.",
+  "0f1e52d2eaf1f865": "Przywróć domyślne zarządzanie gitem",
+  "bec21b8c21826422": "Jak agenci sprawdzają swoją pracę. Zasady projektu nic nie dodają, więc decydują CLAUDE.md lub AGENTS.md.",
+  "7a8c189abad4e8dd": "Przywróć domyślną weryfikację",
+  "f894e7bd61478c18": "Kiedy agenci robią commit i push. Zasady projektu nic nie dodają, więc decydują CLAUDE.md lub AGENTS.md.",
+  "c5cccf6b25860acb": "Przywróć domyślne ustawienie commit i push",
+  "ffd51d66d52a3d9b": "Agenci korzystają wyłącznie z delegate_task w T3, nigdy z własnych podagentów swojego środowiska. T3 wyłącza te narzędzia dla Claude i Codex; pozostali dostawcy otrzymują tę zasadę jako instrukcję.",
+  "acf857df238bcd9b": "Przywróć domyślne blokowanie natywnych podagentów",
+  "2240cb445355c69e": "O co agenci pytają wcześniej. To tylko instrukcja; do twardych zatwierdzeń użyj trybu dostępu w kompozytorze.",
+  "e53740c46922b297": "Przywróć domyślną autonomię",
+  "5ee0b737775318c6": "Ile informacji agenci zapisują po zakończeniu pracy.",
+  "6eb5d92e3bf51866": "Przywróć domyślny styl raportu",
+  "a64a934398de1d05": "Dodatkowe zasady dla każdego agenta, dołączane po powyższych regułach. Claude uwzględnia zmiany w kolejnej wiadomości; działające sesje Pi zachowują instrukcje z momentu startu.",
+  "39fb23836258aedb": "Przywróć domyślne dodatkowe instrukcje",
+  "be7215777926fbff": "Tekst przekazywany wyłącznie agentom wybranego dostawcy, po dodatkowych instrukcjach. Kropka oznacza dostawców z wpisanymi instrukcjami.",
+  "42f7b18c93ec5fd6": "Przywróć domyślne instrukcje dla dostawcy",
+  "d0aca3f806e8dae8": "Instrukcje generowane przez te ustawienia dla każdego agenta w wybranym wyżej zakresie.",
+  "e093d4d45cc6769c": "Uruchom formater projektu przed przesłaniem raportu.",
+  "f1acc0a7d3c6f678": "Maksymalna liczba workerów działających jednocześnie pod agentem jednego wątku, wliczając workery uruchamiane przez inne workery. T3 odrzuca delegowanie ponad ten limit.",
+  "ef3d67dd914d4f5f": [
+    ["count"],
+    " naraz to około ",
+    ["lowGb"],
+    "–",
+    ["highGb"],
+    " GB pamięci, ponieważ każdy worker to pełny proces agenta, a zużycie limitów planu może być do ",
+    ["count"],
+    "× szybsze niż dla jednego agenta."
+  ],
+  "d5dccb8ab7fdef18": [
+    ["count"],
+    " naraz to około ",
+    ["lowGb"],
+    "–",
+    ["highGb"],
+    " GB pamięci, ponieważ każdy worker to pełny proces agenta."
+  ],
+  "f30db51be959ed39": "Workery współdzielą jeden checkout, więc im ich więcej, tym większe ryzyko jednoczesnej edycji tego samego pliku.",
+  "f3d36bb98569514a": [
+    "Wątki bez wybranego presetu używają domyślnego presetu ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", który ustawia tę opcję na ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "b4e946cf4eb09614": "Stosuje wartości presetu w tym zakresie. Claude wprowadza zmiany w następnej turze; Pi i Codex w nowych sesjach.",
+  "5eb352c59e6dcce8": [
+    "Domyślny preset ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " nadpisuje:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "7d96e592b3df6a32": [
+    "Zapis zachowuje te wartości w ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "72814a7fb6c832df": "Dostawca i model dla delegowanych workerów. Wyłączenie uruchamia workery na modelu wątku. T3 używa go, gdy agent nie wskaże celu.",
+  "f94f98bed5ce2046": "Model dla workerów przeglądu. Wyłączenie używa modelu workera.",
+  "262e26e54be80074": "Model dla workerów badawczych. Wyłączenie używa modelu workera.",
+  "8fb585a671794508": [["label"], ": niezapisane"],
+  "5580d113bc27d48c": ["Użyj osobnego: ", ["label"]],
+  "7db9eb18194eb6bc": "Połącz środowisko, aby wybrać ten model.",
+  "2bb7bdedcbc8d3c8": "teraz",
+  "a0d1bf7ca33add24": "Wejście podagenta",
+  "d7384fe73b0435f6": "Wiadomość gościa",
+  "2d84f2abd5fe5225": "Plan gotowy",
+  "8e4718c779c60cce": "Dokończone",
+  "153dca26049e2574": "Zakończone",
+  "dc2dba10a4ff852d": ["Pozostało ", ["percent"], "%"],
+  "3a540c08953a7c27": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " konto"],
+        "other": ["Konta: ", ["count"]]
+      }
+    ]
+  ],
+  "9d05421baf6e6d4b": "Lokalny",
+  "83d86ded0ce776bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " połączony host · aktywne wątki, agenci i zapas limitów."],
+        "other": ["Połączone hosty: ", ["count"], " · aktywne wątki, agenci i zapas limitów."]
+      }
+    ]
+  ],
+  "a90de2118ea53baa": "Aktywne teraz",
+  "f6ccd363af862721": "Właśnie zakończone / Wymagają uwagi",
+  "5ffd35595f6046a6": "Wskaźniki limitów na żywo",
+  "145d8127cf4b5d26": "Podagent",
+  "38f9779f6603cedd": "Aktywne teraz",
+  "75f16d657263dc00": [
+    "Działa: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "bb8a4ee6aa904cbc": "Cisza na wszystkich połączonych hostach.",
+  "03125fb267a32a91": "Wątki i podagenty T3",
+  "a0fa07e5b5d9549a": "Zewnętrzni agenci",
+  "0ace8c5d776a728f": "Nic nie czeka teraz na przegląd.",
+  "99c6c4b7f8d33420": "Pokazywane: % użycia",
+  "36b7b03d76fe50f4": "Pokazywane: % pozostałe",
+  "7ca6d038a684f5c8": "Połączeni dostawcy nie raportują ruchomych limitów użycia.",
+  "666086487a6e657a": "Inni agenci",
+  "17eff614deb073e1": ["Inni agenci · ", ["environmentLabel"]],
+  "03d18d07bf191684": "Nie udało się przywrócić sesji z archiwum",
+  "11e381600f259bd2": "Przywrócono z archiwum w T3",
+  "814a7ba95952c350": [["productName"], " nie mógł jej przywrócić: ", ["warning"]],
+  "898cc3f0d393e715": [
+    "To usuwa sesję również w ",
+    ["productName"],
+    ". Tej operacji nie można cofnąć."
+  ],
+  "8c5baf0665a48304": "Nie udało się usunąć sesji",
+  "f65eb05210766b09": ["Zarchiwizowano w aplikacji desktopowej ", ["app"], " ", ["time"]],
+  "f57123e2731cfb3e": ["Zarchiwizowano ", ["time"]],
+  "780de8e722d1f9fd": [
+    "Przywróć ją z archiwum w ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4f10e7a23b9185ea": "Przywróć z archiwum",
+  "aba29e77e52bca46": "Usuń",
+  "9bc5ac6d7fff2247": [["agent"], " zakończył · ", ["host"]],
+  "b4368209a04829ef": [["agent"], " zakończył"],
+  "7b0aa21dde485b57": "Otwórz",
+  "3b9ed4a725d1fb01": "Trwa tura",
+  "5e083308974ec5df": "Brak trwającej tury; aktywność w ostatniej godzinie",
+  "3625d98c1180eb97": "Brak aktywności w ostatniej godzinie",
+  "1cdd5cad162d035a": "Sesje tego dostawcy można tu podglądać, ale nie można ich kontynuować.",
+  "6bbe5cea12d9625d": "T3 uruchamia tego agenta z własnym magazynem sesji, więc nie może przejąć tej sesji.",
+  "06a4c7b554e669c5": "Ta sesja nie ma folderu roboczego do otwarcia jako projekt.",
+  "2be25e28a68364a5": "Folder roboczy tej sesji już nie istnieje.",
+  "17172fe4bedf8b65": "Żaden włączony dostawca w T3 nie odczytuje folderu tej sesji.",
+  "13f70a0281ac969a": "Ta sesja nie ma jeszcze wiadomości do kontynuowania.",
+  "b0b90e4227edb9ec": ["Nie udało się wczytać tej sesji. ", ["error"]],
+  "e1cabf00f1449ffe": "Rozłączono. Ponowne łączenie…",
+  "8c7dba9dd122466f": "Oczekiwanie na środowisko…",
+  "d13f548b96526d41": "Wczytywanie sesji…",
+  "6bb345760e97751e": ["Działa w ", ["origin"], ". Zatrzymaj ją tam, aby kontynuować tutaj."],
+  "1ca755bc4b083d0f": ["Najpierw zatrzymaj sesję w ", ["origin"], "."],
+  "25290a9a84e976a3": ["Sesji ", ["product"], " nie można jeszcze kontynuować w T3."],
+  "aaa8ef0da28d773d": "To połączenie nie obsługuje kontynuowania sesji.",
+  "283df0a47fa13e2b": "Brak wiadomości.",
+  "317f0dfd3384e62d": "Nie ma jeszcze czego kontynuować.",
+  "8574aa0d79c89197": ["Kontynuuj tę sesję ", ["origin"], " w T3, aby odpowiedzieć tutaj."],
+  "3676ee7ea56650a7": "Ostatnia aktywność",
+  "d9e1765307098ba6": "Rozpoczęto",
+  "5737875718619901": "Sandbox",
+  "84173d68900b5a55": "Wiadomości",
+  "e04f13145dc71ca0": "Kroki",
+  "a04302f7b098bd15": "Łącznie przetworzono",
+  "17b875b68b15c9d7": "Przewiń na koniec",
+  "9ace143114211a21": "Ścieżka sesji",
+  "1c046ce23ff6bc0d": "Poziom rozumowania",
+  "d788d91d4773be35": "Nie udało się kontynuować tej sesji w T3.",
+  "bd5ce1e8e5ba26ed": "Wątek został utworzony, ale jeszcze nie dotarł do tego klienta. Otwórz go z paska bocznego.",
+  "14c1a3d7d9e56967": "Otwieranie tej sesji jako wątku T3…",
+  "96bb77c4b1f0be2d": "Otwórz tę sesję jako wątek T3 i odpowiedz tutaj",
+  "5452681adba716ab": [["kind"], ": ", ["effort"]],
+  "cac6b51e9c6896de": ["Nie udało się otworzyć ", ["label"]],
+  "9c1a473bca4e083b": ["Sesja z ", ["label"]],
+  "4c7f00c6b48a8b2e": "ID sesji",
+  "cdea2f6ac999a91a": ["Kopiuj ID sesji ", ["sessionId"]],
+  "3847231389ab453c": "Wcześniejsze wiadomości: kliknij Wczytaj więcej u góry.",
+  "fe7a59947e02b16f": "Kontynuuj w T3",
+  "927fac0c37af09d0": [
+    "Otwórz tę sesję w ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4d0911e09a00b9f5": [
+    "Gałąź: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "261c4bb0159f9c4e": "Gałęzie, od najnowszej:",
+  "b9e5f595203a145f": "Kliknij, aby skopiować",
+  "8951fc74cc2eb122": "Sesja",
+  "c30b9fe639cc18dc": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się zarchiwizować ", ["count"], " sesji"],
+        "other": ["Nie udało się zarchiwizować ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "516aa8907c5e18f4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się usunąć ", ["count"], " sesji"],
+        "other": ["Nie udało się usunąć ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "fd8c8690cbe4aa41": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się kontynuować ", ["count"], " sesji"],
+        "other": ["Nie udało się kontynuować ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "6a017c6a76e50a56": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się otworzyć ", ["count"], " sesji"],
+        "other": ["Nie udało się otworzyć ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "dca26bc321a432b5": "Nie udało się wczytać starszych sesji",
+  "68ab70bbfe88f87e": "Nie udało się kontynuować w T3",
+  "01607c10caff80b8": "Nie dotarł jeszcze do tego klienta. Otwórz go z paska bocznego.",
+  "4b59b4839624edbc": "Nie udało się otworzyć folderu",
+  "3dfab2eec436a68f": ["Nie udało się otworzyć ", ["origin"]],
+  "1d4c1861ef7cd62b": "Nie udało się zarchiwizować sesji",
+  "1128e241ddc94967": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usunąć ", ["count"], " sesję?"],
+        "other": ["Usunąć wybrane sesje (", ["count"], ")?"]
+      }
+    ]
+  ],
+  "8dbb18ff59d47dc9": [
+    "To usuwa sesję również w ",
+    ["product"],
+    ". Tej operacji nie można cofnąć."
+  ],
+  "ed9d7a01e25ef979": "To usuwa każdą sesję również we własnej aplikacji jej agenta. Tej operacji nie można cofnąć.",
+  "95a25acd6ae9002a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się otworzyć ", ["count"], " folderu"],
+        "other": ["Nie udało się otworzyć ", ["count"], " folderów"]
+      }
+    ]
+  ],
+  "840d46fa1b90d23e": ["Kontynuuj w T3 (", ["count"], ")"],
+  "5c780d195256d060": ["Otwórz w ", ["origin"], " (", ["count"], ")"],
+  "cf52c469e5ff4683": ["Kopiuj ID sesji (", ["count"], ")"],
+  "1cfbf0eeba5a209f": ["Kopiuj ścieżki folderów (", ["count"], ")"],
+  "f7870bef5bc962d8": ["Otwórz foldery (", ["count"], ")"],
+  "88a5a3c491098c43": "Otwórz foldery w",
+  "9880288bddc83b5a": ["Archiwizuj (", ["count"], ")"],
+  "b149fb469599d6d0": "Wyczyść zaznaczenie",
+  "606fc2958702d036": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Skopiowano ", ["count"], " ID sesji"],
+        "other": ["Skopiowano ID sesji (", ["count"], ")"]
+      }
+    ]
+  ],
+  "3221101c38c16210": "Skopiowano ścieżkę",
+  "b5c98a77b69fb8a2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Skopiowano ", ["count"], " ścieżkę"],
+        "other": ["Skopiowano ścieżki (", ["count"], ")"]
+      }
+    ]
+  ],
+  "bb65742f602231c0": "Kontynuuj w T3",
+  "cc7fbb48e4613889": ["Otwórz w ", ["origin"]],
+  "9ad3ba6b7211be13": "Kopiuj ID sesji",
+  "4a2bad8c7cc9ecbd": "Otwórz folder",
+  "979081841d9624ba": "Otwórz folder w",
+  "dda0b75fc5854fda": "Usuń",
+  "8782bbfb0e343eaa": "Skopiowano ID sesji",
+  "7d17180bfd13b668": "Pokaż zarchiwizowane sesje",
+  "0f8bf9c96f5dc5c4": ["Aktywne: ", ["count"]],
+  "91fd9ff86d1c89c7": [["status"], " · ostatnia aktywność ", ["time"]],
+  "3553f50660917b75": ["Ostatnia aktywność ", ["time"]],
+  "9b2878798a6aafa3": "aktywna",
+  "5472d28c6d20d6cd": "Inni agenci",
+  "54f5c50a649cfbeb": "Naprawy synchronizacji",
+  "b23c52f2046bf9fa": [
+    "Działa w ",
+    ["agent"],
+    " poza T3. Poczekaj na zakończenie przed wysłaniem tutaj."
+  ],
+  "3742e4de733bc942": "Działa we własnej aplikacji poza T3. Poczekaj na zakończenie przed wysłaniem tutaj.",
+  "5c38d867a92d1716": "Nieaktywna",
+  "2afad0e8cf429f79": ["Przekaż z powrotem do ", ["name"]],
+  "254eba314da588b2": "Przenieś z powrotem do Innych agentów",
+  "3e4db660447fc673": "Nie udało się przekazać z powrotem",
+  "8085d3dc44c651e0": "Nie udało się przenieść z powrotem",
+  "6291ace9aa39986c": [
+    "Kontynuacja z ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "d6793fff07171297": ["Kompaktowanie nie powiodło się na ", ["label"]],
+  "1c1eae6d67352431": "Nie udało się skompaktować bazy danych.",
+  "d3df53513a2513dc": ["Skompaktowano ", ["label"]],
+  "5afe984499629eb5": ["Odśwież stan dla ", ["label"]],
+  "c15a257538f80c05": "CPU / Obciążenie",
+  "dbdeade047e2cb8c": "RAM T3",
+  "468ba813149f8363": "Wolny / Całkowity RAM",
+  "c9ee045d26ec66b7": "DB + WAL",
+  "a7c1a37048590417": "Zimne archiwum",
+  "736c8360a4aa5e6d": "Aktywne workery",
+  "4c44b3387b645081": "Kompaktuj",
+  "79cc83feba6edc9b": [
+    "Stan niedostępny na tym hoście (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "fedd6fb785505181": "Pobieranie metryk zasobów hosta…",
+  "8c40124bd4f38ca0": "Stan hosta",
+  "0df7fbf4bb10dfaa": "Stan floty",
+  "ab12693c764499d0": [
+    "(połączono: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "bf1fe488a46dab1a": ["Wyślij na najlepszy host (", ["host"], ")"],
+  "ce393cade772b8f9": "Nie udało się sprawdzić połączonych hostów",
+  "bde2d3f1cb2ec27c": "Wybierz host docelowy",
+  "bd44ef0d4f0000fa": "Żaden połączony host nie mógł automatycznie przyjąć tego wątku; wybierz lub połącz cel poniżej.",
+  "2f23d52018a468ab": ["Nie udało się przenieść wątku na ", ["host"]],
+  "65451b72201c9f4b": ["Przenoszenie wątku na ", ["host"]],
+  "1a20d8b192a04de2": "Trwa transfer rozmowy i zmian w workspace.",
+  "7a94b9df115fc804": "Host",
+  "6b268e06ed44479c": "Relay",
+  "3dd67d0fbd01ca8f": ["Host ", ["host"]],
+  "14a8033a40632449": "Na tym hoście",
+  "2543655df54b5176": "Aktywny",
+  "8f8887123b6b4278": "Brak innych ostatnich wątków na tym hoście.",
+  "b3fdf81690e7fd1a": "Wyślij na najlepszy host",
+  "622a159ad0eabdcb": "Działa",
+  "1b6108b441ef91cf": "Przenieś na inny host…",
+  "7a6ac06f9dc681d1": [["t3"], " T3 · ", ["external"], " zewn. aktywnych"],
+  "8e9227dd276b535f": [["t3"], " T3 aktywnych"],
+  "d8bd23780da8a8bb": [["external"], " zewn. aktywnych"],
+  "0aef27c48eaee940": "Hosty floty",
+  "fa62f078cd8f97ac": ["Wyczyść filtr hosta dla ", ["host"]],
+  "30931a0d2670d601": ["Filtruj pasek boczny do ", ["host"]],
+  "1de664d6e7578760": "Przefiltrowano · Kliknij lub naciśnij Esc, aby wyczyścić",
+  "82e8fc4f7551c059": "Kliknij, aby przefiltrować pasek boczny",
+  "becfb11cf8033f4f": ["Aktualizowanie: ", ["hosts"]],
+  "95cddd5af301b7e9": ["Błąd: ", ["hosts"]],
+  "ce28a57a049ce962": ["Opóźnione: ", ["hosts"]],
+  "e7520d3909f22cb5": ["Offline: ", ["hosts"]],
+  "826dfdb9ba22a3dc": "Awaria usług",
+  "858d4bfe1f80ed19": "Rozbieżność CLI",
+  "069b195c7b74cd96": "Wstrzymany",
+  "f3af0c5029b7f123": "nieznany",
+  "955c109cb90b2382": "Zimne archiwum: brak",
+  "785adaa08649de4a": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zimne archiwum: ", ["size"], " w ", ["count"], " pliku"],
+        "other": ["Zimne archiwum: ", ["size"], " w ", ["count"], " plikach"]
+      }
+    ]
+  ],
+  "490642e4d71ef49d": "aktualizowanie",
+  "08a7d342b2c1b901": ["Kompaktuj bazę danych SQLite na ", ["label"]],
+  "605dc831d48acbad": "Zainstaluj aktualizację",
+  "40937d83a991724b": "Aktualizacja gotowa",
+  "2c63b9ce5cf6ad1e": "Telemetria floty i Full Monty",
+  "2402cfbe0841a75e": "Odśwież metryki bazy danych i pamięci floty",
+  "a99b5847d1bc01fc": [
+    "+",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " WAL"
+  ],
+  "c287100859d3932a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " do odzyskania"
+  ],
+  "409e4a84b675be07": ">4 GB",
+  "e01bcfade2520074": [
+    "DB: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · WAL:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "a267f0dfe9713a07": [
+    "Wolna lista: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "1b6723329e7f1c60": "Auto-kompaktowanie i zimna archiwizacja w bezczynności",
+  "0e30e82aaf498100": "Zimne",
+  "920345eea7c08258": [
+    "RSS serwera T3: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Wolny RAM:",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " /",
+    " ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "acf7406c7a4520bf": "Metryki niedostępne",
+  "3d4bd36132204b04": "Próbkowanie…",
+  "06b168b69bd1cee2": "Uruchamia pełne VACUUM + INCREMENTAL w bezczynności lub odzyskiwanie przyrostowe online przy obciążeniu.",
+  "b64727ec02462c42": "Bezpieczne podczas pracy agentów: uruchamia pełne VACUUM + INCREMENTAL w bezczynności lub odzyskiwanie przyrostowe online przy obciążeniu.",
+  "5fb40955e83f48b8": "Flota i Full Monty",
+  "8f58ad7a245958c4": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "/",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " zsynchroniz."
+  ],
+  "c211f979e59b89f1": [
+    "Cel: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c50b1ff2d92f026f": [
+    "cel ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "90f250fa9fae8e6f": "Build udany · Ostrzeżenie usług",
+  "d73d3dee4fd40290": "Build floty zakończony powodzeniem",
+  "b113e2e2740e1de1": "Budowanie floty…",
+  "ce7a187ef1e6ade2": "Build floty nie powiódł się",
+  "c878cf39963c98c4": [
+    "commit ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "53beed0f549fc9e1": "Ponawianie…",
+  "f7376cb552223a58": "Żaden połączony host nie raportuje metryk bazy danych ani pamięci na żywo.",
+  "7e269347979cbb10": "Brak aktywnych lub nieprzeczytanych zakończonych wątków",
+  "238212b2e645084f": "Już przeglądasz jedyny aktywny wątek",
+  "8f82a990650390a7": "Przejdź do aktywnego lub zakończonego wątku",
+  "d139497487ad2931": "Otwórz centrum „Aktywne teraz”",
+  "3f4835a46ee26537": ["Centrum „Aktywne teraz” (", ["shortcut"], ")"],
+  "789da743ce25d3f5": ["Nie udało się wylistować zarchiwizowanych sesji ", ["product"]],
+  "ea2a904a62d8ffd3": [
+    "Zarchiwizowane: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "52f03dd63213b52d": [
+    "Nigdy nieudostępniane przez ",
+    ["product"],
+    ": jego regulamin nie zezwala na użycie z innej aplikacji."
+  ],
+  "2172f710b77bce33": ["Brak logowania w ", ["product"], "."],
+  "302f22bcd87c9776": ["Nie udało się wylistować dostawców ", ["product"]],
+  "f2cd84e5e738d7b7": ["Filtruj modele ", ["product"]],
+  "cd38b0e19c1499bb": ["Pokaż domyślny ", ["product"]],
+  "7929f030d5ef0bef": "Ukryte",
+  "ba8f292e70083a0c": ["Pokaż modele ", ["provider"]],
+  "6f41de810f2b3b7a": ["Pokaż ", ["model"]],
+  "d2a9dc01265db59d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " dostawca"],
+        "other": ["Dostawcy: ", ["count"]]
+      }
+    ]
+  ],
+  "97adda4c2a748675": "Wczytywanie",
+  "7dbfe2a06dcdaf29": [
+    "Wybierz, co T3 udostępnia z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Ukrycie dostawcy lub modelu tutaj niczego nie zmienia w samym ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "1b363b6a0524efe2": "Wczytywanie dostawców",
+  "7be6b853668ab5bc": "Ustaw powyżej URL API i klucz, a następnie odśwież.",
+  "c9211e4fea839818": [
+    "Brak wylistowanych modeli. Odśwież, gdy ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "je zaraportuje."
+  ],
+  "2355938e3a2324a9": "Wymaga uprawnień do zarządzania dostawcami w tym połączeniu.",
+  "cf446ba578c9d978": "Wprowadź liczbę.",
+  "bf07fa12a0f043e7": "Wprowadź tablicę JSON.",
+  "940a1ad86a06a7d6": "Wprowadź obiekt JSON.",
+  "1f5bd247457dcdd5": "Wprowadź poprawny JSON.",
+  "8d2918035f7b1581": "Wymaga powyższego adresu URL panelu.",
+  "9d96e8303145c07d": ["Nie udało się połączyć z panelem ", ["product"]],
+  "7a5fe500d5b124ae": "Sprawdź powyższy adres URL panelu.",
+  "eb6ad44dc5a093a3": ["Konfiguracja ", ["product"]],
+  "85817c75e544309e": ["Klucze ", ["product"]],
+  "539e2599b7d7884f": "Własne endpointy",
+  "c07b8cd4bbeace4b": "Narzędzia T3",
+  "930b4d1afc285fcf": "Wł. · tylko serwer API",
+  "ac1a7e8b887b2b18": "Wył. · czyszczenie nieukończone",
+  "3a16b8cf9cae2e20": "Globalne: korzystają z tego także Discord, cron i CLI",
+  "61bdfba7fc6bfcc5": "Tylko do zapisu",
+  "35f51a2127cdde83": "Bramy zgodne z OpenAI",
+  "91e434da0fa04a83": ["Udostępnić ", ["product"], " narzędzia T3?"],
+  "beb42a1826e66854": [
+    "T3 dodaje serwer MCP ",
+    ["server"],
+    " do ",
+    ["product"],
+    " wyłącznie dla jego serwera API, przypina Discord, cron, CLI i każdą inną platformę bez serwerów MCP oraz restartuje bramę ",
+    ["product"],
+    ", co na chwilę rozłączy Discord."
+  ],
+  "541ef67c4deb2e89": ["Odebrać narzędzia T3 z ", ["product"], "?"],
+  "e8b4981666112926": [
+    "T3 usuwa serwer ",
+    ["server"],
+    " oraz jego klucz, przywraca zestawy narzędzi każdej platformy i restartuje bramę ",
+    ["product"],
+    ", co na chwilę rozłączy Discord."
+  ],
+  "68609a1c8b57d31f": "Nie udało się włączyć narzędzi T3",
+  "38cf453bc23eacdd": "Nie udało się wyłączyć narzędzi T3",
+  "8a2de67cf510c00d": "Narzędzia T3 są włączone",
+  "88fe83dac0e84223": "Narzędzia T3 są wyłączone",
+  "0f065db434ae2391": ["Brama ", ["product"], " jest restartowana."],
+  "344905af38ace66f": [["product"], " odmówił restartu bramy, więc wkrótce sam zastosuje zmianę."],
+  "d9458d73a26384fe": ["Nie udało się dokończyć czyszczenia ", ["product"]],
+  "8455cfc1377f8d7a": ["Zakończono czyszczenie ", ["product"]],
+  "512cf78a6cb03c9f": "Czyszczenie nieukończone",
+  "e4bde166ea190e5f": [
+    "Pozwala ",
+    ["product"],
+    " uruchamiać i sterować wątkami współpracowników T3 podczas wykonywania tury w jednym z jego wątków T3. Otrzymuje je wyłącznie serwer API ",
+    ["product"],
+    "."
+  ],
+  "c7ef18632ba7e470": ["Adres T3 używany przez ", ["product"]],
+  "427094c30cf70211": [
+    "Dostęp do T3 jest wyłączony; ",
+    ["product"],
+    " nadal ma stary wpis ",
+    ["server"],
+    " lub przypięte zestawy narzędzi."
+  ],
+  "d13f5e86dfd9081b": ["Nie udało się wczytać schematu konfiguracji ", ["product"]],
+  "654da091d48e2509": ["Nie udało się wczytać konfiguracji ", ["product"]],
+  "2810a3a39d29c2c4": ["Wczytywanie konfiguracji ", ["product"]],
+  "98fe7bd20e095da1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zapisać ", ["count"], " ustawienie ", ["product"], "?"],
+        "other": ["Zapisać ustawienia ", ["product"], " (", ["count"], ")?"]
+      }
+    ]
+  ],
+  "396d82d630909d8d": ["To zmienia ", ["product"], " wszędzie, łącznie z Discord i cron."],
+  "4a8a738c73cccc4f": ["Nie udało się zapisać konfiguracji ", ["product"]],
+  "9681486e2117f388": ["Zapisano konfigurację ", ["product"]],
+  "bad8bbecdafdfe0a": "Kategoria",
+  "dce2ffd2be74ae71": [
+    "Zmiany dotyczą ",
+    ["product"],
+    " na jego hoście, dla każdego czatu i zadania."
+  ],
+  "a8d6cf239cde650d": ["Kategoria konfiguracji ", ["product"]],
+  "132b9f19bb0917fa": ["Zapisz (", ["count"], ")"],
+  "561b11c2d961eeba": "Niezapisane",
+  "b5c5652256d43523": ["Nie udało się wczytać kluczy ", ["product"]],
+  "32f54d1f40873dfd": ["Nie udało się ustawić ", ["name"]],
+  "9b2d0fccc7e3eac7": ["Zapisano ", ["name"]],
+  "7db87991bc70ef53": ["Usunąć ", ["name"], " z ", ["product"], "?"],
+  "bba3252b2b943b5d": ["Nie udało się usunąć ", ["name"]],
+  "4cb7cb52af884069": ["Wczytywanie kluczy ", ["product"]],
+  "8a38f645ddd67d89": "Klucze",
+  "6aba7fba397653ed": "Wartości nigdy nie są tu wyświetlane. Wyszukaj, aby znaleźć klucz, który nie został jeszcze ustawiony.",
+  "af9d755c0062d971": "Szukaj kluczy",
+  "cf2dfeffc59ebb7c": "Ustaw",
+  "4e3d4d7e4456dd49": "Zastąp wartość",
+  "e1dfd4688f142ffb": ["Wartość ", ["name"]],
+  "6515d59576f48635": "Dodaj klucz",
+  "a48789e0e85b6db4": [
+    "Dowolna nazwa odczytywana przez ",
+    ["product"],
+    " z jego pliku ",
+    ["file"],
+    "."
+  ],
+  "73e1928dbe0d3be8": "Nowa wartość klucza",
+  "c7665f4fe4d30d85": "Nie udało się wczytać własnych endpointów",
+  "f267feec203deb59": "Nie udało się dodać endpointu",
+  "06d836a744669c90": ["Usunąć endpoint ", ["name"], " z ", ["product"], "?"],
+  "9ee1510efd621b9e": "Nie udało się usunąć endpointu",
+  "a9068a0ffcda0af8": ["Ustawić ", ["name"], " jako domyślny model ", ["product"], "?"],
+  "2e9e4fa762d1283f": "Discord i cron również używają domyślnego modelu.",
+  "5dca3f51e60565c3": "Nie udało się ustawić endpointu jako domyślnego",
+  "5448e7aa2597bbed": "Wczytywanie endpointów",
+  "0308ff7ac7d7ec1e": "brak modelu",
+  "18fa3ef2202b2da4": "klucz ustawiony",
+  "9e977bfe535a7ac0": "brak klucza",
+  "c74ccfcfa0409bef": "Dodaj endpoint",
+  "19baaf743e90d91e": [
+    ["product"],
+    " listuje jego modele. Pozostaw klucz pusty dla bramy, która go nie wymaga."
+  ],
+  "e6f8228a78ed49c9": "Ponawianie",
+  "db933ab63418efcd": "Czyszczenie",
+  "e121fb0f2f5a2249": "Dokończ czyszczenie",
+  "01a07a3e26c3af43": "Ustaw jako domyślny",
+  "60f4c9e4f0f33ec5": "Dodaj endpoint",
+  "95f8af3ae41a975f": ["Nie udało się wylistować sesji ", ["product"]],
+  "31994c6d963bdf02": ["Nie można otworzyć tej sesji ", ["product"]],
+  "8cdebc4c43684f66": "Wymaga uprawnień operacyjnych w tym połączeniu.",
+  "5bd5334e03324ab9": ["Nie udało się otworzyć tej sesji ", ["product"]],
+  "c61f7145e08739ef": ["Nie udało się uruchomić sesji ", ["product"]],
+  "4ba4d7570164d46b": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się przypiąć ", ["count"], " sesji"],
+        "other": ["Nie udało się przypiąć ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "7ae97e7e49796118": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Nie udało się odpiąć ", ["count"], " sesji"],
+        "other": ["Nie udało się odpiąć ", ["count"], " sesji"]
+      }
+    ]
+  ],
+  "721fbda1689e97a8": "Nie udało się przypiąć",
+  "afd2b28984c91b04": "Nie udało się odpiąć",
+  "e0be3c29992ec944": "Nie udało się zarchiwizować",
+  "ad1ef7833f46d69f": "Usunąć tę sesję?",
+  "2451ab69b88022df": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Usunąć ", ["count"], " sesję ", ["product"], "?"],
+        "other": ["Usunąć sesje ", ["product"], " (", ["count"], ")?"]
+      }
+    ]
+  ],
+  "d3218b109858733a": [
+    "To usuwa sesję w ",
+    ["product"],
+    " oraz jej wątek T3. Tej operacji nie można cofnąć."
+  ],
+  "f70dba14fe92819c": "Nie udało się usunąć",
+  "cf2eb95127c7b368": ["Przypnij (", ["count"], ")"],
+  "b3b87fb870e58948": "Odepnij",
+  "2eb6f1d20a05af91": "Skopiowano ID sesji",
+  "71328874103ba433": ["Nowa sesja ", ["agent"]],
+  "9073d6f8546ef5b2": "Otwieranie",
+  "0f7b5089e185cd0d": [["title"], ", działa"],
+  "18d86ac880593e0a": [["title"], ", otwieranie"],
+  "597dd131e53221f0": [["agentName"], " · Domyślny"],
+  "248a90782bacc25e": ["swoim serwerze ", ["product"]],
+  "c5a66e35f02cf40a": ["hoście ", ["app"]],
+  "62a7f9832374ba98": [["agent"], " zawsze działa na ", ["machine"]],
+  "0a837ce531299c41": "Aktualizacja aplikacji",
+  "bf982729c0f7eb5f": "Aktualizacja nie jest już gotowa do instalacji.",
+  "66b26678d589c95e": "Nie udało się anulować aktualizacji",
+  "5d2b85190d985606": "rozłączony host",
+  "8c2a12a7039aca6b": ["Oczekiwanie na ponowne połączenie z ", ["host"]],
+  "d09b0294bf9b9670": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " uruchomi się automatycznie, gdy tylko aktywne sesje się zakończą i przejdą w bezczynność."
+  ],
+  "f95d848d6edec4ef": "Aktualizuj teraz",
+  "02f1ad0821470024": "Aktualizacja aplikacji czeka już 4 godziny",
+  "792d13b240f4e436": [
+    ["waiting"],
+    ". Użyj opcji Aktualizuj teraz na pasku bocznym, aby zainstalować ją mimo to."
+  ],
+  "8b7a1cae87641664": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Oczekiwanie na ", ["count"], " aktywną sesję na ", ["host"]],
+        "other": ["Oczekiwanie na aktywne sesje (", ["count"], ") na ", ["host"]]
+      }
+    ]
+  ],
+  "32313a98fdde6238": ["Oczekiwanie na bezczynność ", ["host"]],
+  "ab3334726d49d9c4": [["title"], " zakończona"],
+  "02c7f3f74e0278de": [["title"], " nie powiodła się na ", ["host"]],
+  "0a85afc9f6dab8a3": "Nie udało się uruchomić aktualizacji.",
+  "30ed6e6b57995c65": [["title"], " czeka już 4 godziny"],
+  "58877546f43fef19": [
+    ["waiting"],
+    ". Użyj opcji Aktualizuj teraz na pasku bocznym, aby uruchomić ją mimo to."
+  ],
+  "a40046dfc5a3d1a5": "Aktualizacja dostawcy czeka na aktywne sesje",
+  "2ba0b9380ab67a95": "Folder notatek",
+  "326fea89c3be4832": [
+    "Miejsce, w którym opcja Zapisz w notatkach, Podsumowanie prosi agenta o zapisanie notatki. Agent kieruje się własnym plikiem ",
+    ["agentsFile"],
+    " lub ",
+    ["claudeFile"],
+    " w tym folderze, aby wybrać lokalizację. ",
+    ["envVar"],
+    " używa zmiennej środowiskowej tej maszyny."
+  ],
+  "9c7daf611275fcd4": "Przywróć domyślny folder notatek",
+  "f6242e25e79e8224": "Folder zapisanych wątków",
+  "a173e7dedeec7004": [
+    "Miejsce, w którym opcja Zapisz w notatkach, Pełna kopia zapisuje prompty i końcowe odpowiedzi wątku, po jednym pliku na wątek. ",
+    ["envVar"],
+    " używa zmiennej środowiskowej tej maszyny."
+  ],
+  "09789c6005b5ca14": "Przywróć domyślny folder zapisanych wątków",
+  "55cb92fc128bf109": "Podsumowanie (pisze agent)",
+  "ec93f687c882c277": "Pełna kopia (prompty i odpowiedzi)",
+  "c1ba70140a5d043b": "Zapisz w notatkach…",
+  "2ee43deca909a8f6": "Nie udało się zapisać kopii",
+  "52f9d8f6b847a206": "Zapisano kopię w notatkach",
+  "df2b7200fddb77cc": "Nie udało się poprosić o podsumowanie",
+  "8fe2252c6e948486": "Poproszono agenta o podsumowanie",
+  "b9e16e8e76358be7": "Zapisze notatkę w Twoim folderze notatek i odpowie jej ścieżką.",
+  "3521db86dde8c2a6": "zapisz w notatkach podsumowanie vault obsidian markdown folder ścieżka",
+  "1decad6f76dec604": "zapisz w notatkach pełna kopia transkrypcja prompty odpowiedzi folder ścieżka",
+  "7cce0e18c3b34eb8": "Ty:",
+  "8a8014097c2994b2": "Agent:",
+  "09a0d4620acb0975": "Tytuł:",
+  "d300ebc1cdede0d9": ["Inni agenci (", ["count"], ")"],
+  "db1eb5f3bd27770a": [["count"], " · przeszukano ", ["answered"], " z ", ["total"], " hostów"],
+  "19f5400af7eb10ec": "Częściowe",
+  "630612ec18b03a6e": "Wyniki wyszukiwania: Inni agenci",
+  "0a525fc08440688b": [
+    "Nie przeszukano Innych agentów · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7f8bba3168a6c336": [
+    "Brak wyników · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "a67731eb57ea33a3": "Wyszukiwanie osiągnęło limit czasu; starszych sesji może brakować.",
+  "90b4f7b247511d54": "Kopiuj ID wątku",
+  "635d824f6d17c2f2": ["Zarchiwizować podagenta „", ["title"], "”?"],
+  "1d5bf1765ffb766e": "Nie udało się zarchiwizować podagenta",
+  "2d2ec5d4e907e333": ["Usunąć podagenta „", ["title"], "”?"],
+  "c0b8b4fef66aba16": "Nie udało się usunąć podagenta",
+  "d52aa1da12e43104": "Skopiowano ID wątku",
+  "b7756fd11ecad512": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Ukryj ", ["count"], " podagenta"],
+        "other": ["Ukryj podagenty (", ["count"], ")"]
+      }
+    ]
+  ],
+  "bccb63e0102f8af1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Pokaż ", ["count"], " podagenta"],
+        "other": ["Pokaż podagenty (", ["count"], ")"]
+      }
+    ]
+  ],
+  "5ec7b2f7aca6f420": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ostatnia aktywność",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "d6eb499a08ce5196": "Eksportuj…",
+  "58fae8afc91c0c48": ["Markdown (", ["ext"], ")"],
+  "e4ec9ce027f10397": ["JSON (", ["ext"], ")"],
+  "3b106ff14765d4c6": "Nie udało się wyeksportować wątku",
+  "d95855c349d15cb6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wątek"],
+        "other": ["wątki: ", ["count"]]
+      }
+    ]
+  ],
+  "30fdfc6ead976cf6": [["size"], " · ", ["subagentCount"]],
+  "bcf86d95cc78e342": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Jeszcze ", ["count"], " dokończony wątek"],
+        "other": ["Więcej dokończonych wątków (", ["count"], ")"]
+      }
+    ]
+  ],
+  "77b412babfa42110": "Wszystkie maszyny",
+  "6c2038c3f754c433": ["Zmierzono dotąd ", ["loaded"], " z ", ["total"], " maszyn."],
+  "40d4d973f8313a02": [
+    "Baza danych i załączniki ",
+    ["product"],
+    " na każdej maszynie w tym zakresie."
+  ],
+  "4b47f11f97b68943": "Mierzenie…",
+  "cdf3eb3525d4c095": ["Baza danych ", ["size"]],
+  "ed7a6a4b76051db5": ["załączniki ", ["size"]],
+  "bdd9a4de09de4d49": ["dokończone ", ["size"], " (", ["count"], ")"],
+  "5f241ae5f6bd0ed4": ["zarchiwizowane ", ["size"], " (", ["count"], ")"],
+  "e532c3eebdfb1466": ["inne wątki ", ["size"]],
+  "199a2e443fc65798": ["usunięte, czekają na wyczyszczenie ", ["size"]],
+  "6fea48d7abbb2804": "Retencja",
+  "52fe65ba74ae377e": "Dokończone wątki nieaktywne przez ten czas trafiają do archiwum razem ze swoimi wątkami podagentów. Przypięte wątki oraz wątki z działającą lub zaplanowaną pracą pozostają.",
+  "4f639d792b0cd620": "Dni w Dokończonych przed archiwizacją",
+  "141e9c0b75e8b639": "Liczone od momentu dokończenia wątku. Każda nowa aktywność cofa status dokończonego.",
+  "0b573bc58f6141ac": "Przywróć domyślną archiwizację dokończonych wątków",
+  "ab668beb0dec0fd4": "Zarchiwizowane wątki starsze niż ten okres są usuwane razem z wątkami podagentów, a ich historia jest usuwana z dysku dzień później.",
+  "de386f66a520fed6": "Dni w archiwum przed usunięciem",
+  "bac6515d8d7cc5f8": "Przywróć wątek z archiwum, aby go zachować.",
+  "ef55cb5b4bb2309f": "Przywróć domyślne usuwanie zarchiwizowanych wątków",
+  "2aac1bb37ca363a7": "Zimna archiwizacja wyników narzędzi workera",
+  "56d2e96c170278d8": [
+    "Opcjonalne. Przenosi surowe wyniki poleceń i narzędzi z zakończonych, bezczynnych wątków workerów do bezstratnych plików ",
+    ["format"],
+    " (~90% mniejszych, nadal dostępnych na żądanie w ",
+    ["product"],
+    " i analityce). Wszystkie raporty, wiadomości i statystyki użycia pozostają nienaruszone; przypięte, zaplanowane lub aktywne rodziny wątków są pomijane."
+  ],
+  "cb45897fe22a8ceb": "Zimna archiwizacja wyników narzędzi workera po (dni)",
+  "e86d47b1b97baa43": [
+    "Surowe wyniki poleceń i narzędzi starsze niż podana liczba dni są przenoszone do bezstratnych plików ",
+    ["format"],
+    " (~90% mniejszych, nadal dostępnych na żądanie w ",
+    ["product"],
+    " i analityce). Wyłącz, aby przechowywać surowe wyniki w bazie danych."
+  ],
+  "69c844a2168e78eb": "Przywróć domyślną zimną archiwizację wyników narzędzi workera",
+  "4dd1eca346142075": "Wczytywanie dokończonych wątków",
+  "95247b38b187d4cf": "Brak dokończonych wątków",
+  "8c913f5620ea5e37": "Wątki przeniesione przez Ciebie lub automatycznie na półkę Dokończone w pasku bocznym pojawiają się tutaj.",
+  "e13121c85b52f04a": "Nieznany projekt",
+  "95b4023c1d629fb6": "Nie udało się cofnąć dokończenia wątku",
+  "58a56cb3f0905132": "Pokaż więcej",
+  "6858ebdb468dc43e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · Dokończono",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "· ",
+    {
+      "i": 3,
+      "v": "v"
+    }
+  ],
+  "924fceb1b4430170": [
+    "Dokończono",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "· ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "570586655c880a7e": "Cofnij dokończenie",
+  "c6e1d4f94545dc5a": "Archiwizuj",
+  "d921f0dd54834f4b": "Zarchiwizowane wątki",
+  "5b061ce4d8724597": [["provider"], " (", ["pattern"], ")"],
+  "dcf08559b91cffd3": "Własne dopasowanie trasy / modelu",
+  "b28f14f29ee21893": "Miesiąc kalendarzowy (1.)",
+  "1d2f8af3cde1b746": "Dzień miesięcznego resetu",
+  "e33e5530e379ec26": "Ruchoma pula kredytów",
+  "e9eb296c158a9b35": "Ruchoma pula",
+  "a34280847e7da8d9": ["Reset za ", ["days"], " d"],
+  "2a6ee3aefbf9605a": "ruchoma",
+  "31a9a48c4cfae952": ["↻ ", ["days"], "d"],
+  "74986395dafe43f4": "Anuluj edycję",
+  "0b6eedb02938246f": ["np. ", ["example"]],
+  "a2492d510cb8ad0f": "Dopasowanie trasy API",
+  "f3a07eb2ae9d2216": "Brak twardego limitu",
+  "fe111ea8b9ccd29f": "Cykl rozliczeniowy",
+  "cdf8b7c74467bd60": "Pozostaw puste, aby użyć puli cyklu",
+  "b60f7fdfe6de2c4b": ["Limit ", ["amount"]],
+  "77a519f93b2964f6": ["Pula ", ["amount"]],
+  "cbad927977a5b845": ["Otwórz konsolę rozliczeń ", ["label"]],
+  "ddab71e0f37f5641": ["Edytuj budżet ", ["label"]],
+  "2097ad800d743d93": "Budżety kredytów API",
+  "56bd65fa881c9b91": "Zwiń budżety kredytów API",
+  "8ac8416882ab729f": "Rozwiń budżety kredytów API",
+  "b64f538ecdd280d0": "Dodaj budżet kredytów API",
+  "9e1f9180053f5ccd": [
+    "Edytuj ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "12213bee093a9859": "Etykieta",
+  "b4fc6455932094b0": "Dopasowanie trasy API",
+  "04e7aa5af650308c": "Własne dopasowanie (rozdzielone przecinkami fragmenty trasy, dostawcy lub modelu)",
+  "950b9a6f4063da4b": "Pula kredytów (USD)",
+  "5b36e03deaf6282c": "Limit wydatków (USD, opcjonalnie)",
+  "f4485182d7505db1": "Cykl rozliczeniowy",
+  "a8d75eb60989755d": "Dzień resetu w miesiącu (1–28)",
+  "41b7d6d51b18354c": "URL konsoli rozliczeń (opcjonalnie)",
+  "28aefb4208bc7257": "Saldo na dziś (opcjonalny punkt odniesienia z konsoli)",
+  "b1d67998b6acbaf3": "Wyczyść punkt odniesienia",
+  "0506cd5a3cfe6aae": "Pozostałe saldo (USD)",
+  "12e464733be41f44": "Stan na dzień",
+  "7c3c333d559428e0": [
+    "Po ustawieniu ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " odejmuje od zakotwiczonego salda z konsoli wyłącznie wydatki API zeskanowane we flocie od tej daty włącznie."
+  ],
+  "13fd6d86d7ebb215": [
+    "Pula ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "10b61ae8794df8cb": "Osiągnięto limit",
+  "607a8455c4fda884": [
+    "Szac.",
+    " ",
+    {
+      "t": "span",
+      "i": 1,
+      "c": [
+        "~",
+        {
+          "i": 2,
+          "v": "v"
+        }
+      ]
+    },
+    " ",
+    "pozostało"
+  ],
+  "74059e93de37d3f9": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " zapasu do limitu"
+  ],
+  "36055769883173eb": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ponad limit"
+  ],
+  "41ddbb8b3540b6e1": [
+    "Zakotwiczono ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " dnia",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "51c55aac9a7fe83a": [
+    "Poprzedni punkt odniesienia (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ") zastąpiony przez reset cyklu"
+  ],
+  "255e883c3c592df6": [
+    "Skanowano od ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (wybierz 30d/Wszystko dla pełnego cyklu)"
+  ],
+  "d50eb025cee50336": "Budżety kredytów API",
+  "fb32297061abbaa9": "Wydatki API śledzone we flocie",
+  "aa431bea5535f90f": [
+    "Wydano ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · ~",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "pozostało"
+  ],
+  "3d61b6e26b5f3a65": "Nie skonfigurowano budżetów kredytów API.",
+  "0083115d5662d788": "Przywróć domyślne",
+  "a9aaef7d7fee8608": [
+    "Wyklucza harnessy subskrypcyjne (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ",",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ", ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    "), aby uniknąć podwójnego zliczania."
+  ],
+  "3831e254f13d33ea": "Przywróć domyślne",
+  "2c1df4bcba902a08": "Zapisywane w cache po wejściu w Użycie",
+  "406860b3d56fb546": [
+    "~",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pozostało"
+  ],
+  "b12eac55dae41534": "Otwórz Użycie, aby przeskanować",
+  "70664f4291d34fb9": "Jeszcze nie skanowano",
+  "d57e39b3cb742e86": [
+    ["model"],
+    " ma tylko ",
+    ["hitRate"],
+    " trafień cache przy ",
+    ["inputTokens"],
+    " tokenów wejściowych (",
+    ["uncachedTokens"],
+    " bez cache); dłuższe trwałe sesje lub rzadsze resetowanie prefiksu ograniczą koszty."
+  ],
+  "d3c21f0830fb2825": [
+    "Wysokie wykorzystanie cache promptów: łącznie ",
+    ["hitRate"],
+    " (~",
+    ["savings"],
+    " oszczędności); utrzymuj wieloturowe wątki ciepłe, aby zachować ten wynik."
+  ],
+  "1ac6363bc106251f": [
+    "Wysokie wykorzystanie cache promptów: łącznie ",
+    ["hitRate"],
+    "; utrzymuj wieloturowe wątki ciepłe, aby zachować ten wynik."
+  ],
+  "409c7fc7503db008": [
+    "Łączny współczynnik trafień cache wynosi ",
+    ["hitRate"],
+    " (~",
+    ["savings"],
+    " oszczędności); utrzymanie stabilnych prefiksów kontekstu między turami zwiększy odczyty z cache."
+  ],
+  "2a5db0d04120a0c0": [
+    "Łączny współczynnik trafień cache wynosi ",
+    ["hitRate"],
+    "; utrzymanie stabilnych prefiksów kontekstu między turami zwiększy odczyty z cache."
+  ],
+  "5e3dee32cf93bd90": [
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " wydatków (",
+    ["amount"],
+    ") przy stawce ",
+    ["rate"],
+    "/1M tokenów; przekierowanie rutynowych zapytań do tańszego modelu da największy efekt."
+  ],
+  "7c8960eda5a1dfc3": [
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " wydatków (",
+    ["amount"],
+    "); przekierowanie rutynowych zapytań do tańszego modelu da największy efekt."
+  ],
+  "4a9f93f46fc2ac28": [
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " tokenów (",
+    ["amount"],
+    ") przy stawce ",
+    ["rate"],
+    "/1M tokenów; przekierowanie rutynowych zapytań do tańszego modelu da największy efekt."
+  ],
+  "e7e1aec8036c5def": [
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " tokenów (",
+    ["amount"],
+    "); przekierowanie rutynowych zapytań do tańszego modelu da największy efekt."
+  ],
+  "600f4d50dfcd341d": [
+    "Użycie jest dobrze zdywersyfikowane między ",
+    ["count"],
+    " modelami; wiodący model ",
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " wydatków (",
+    ["rate"],
+    "/1M tokenów)."
+  ],
+  "c64c978dc0a2dc62": [
+    "Użycie jest dobrze zdywersyfikowane między ",
+    ["count"],
+    " modelami; wiodący model ",
+    ["model"],
+    " odpowiada za ",
+    ["share"],
+    " tokenów (",
+    ["rate"],
+    "/1M tokenów)."
+  ],
+  "f7dfadbbfc2cea5c": [
+    ["heaviest"],
+    " kosztuje średnio ",
+    ["heaviestAvg"],
+    "/sesję (",
+    ["tokens"],
+    " tok.) wobec ",
+    ["lightestAvg"],
+    "/sesję na ",
+    ["lightest"],
+    " (",
+    ["ratio"],
+    "x wyższy koszt na sesję)."
+  ],
+  "0c65b18716404e92": [
+    ["heaviest"],
+    " zużywa ",
+    ["heaviestAvg"],
+    " tokenów/sesję wobec ",
+    ["lightestAvg"],
+    " na ",
+    ["lightest"],
+    " (",
+    ["ratio"],
+    "x więcej na sesję)."
+  ],
+  "78011b46825d3e13": [
+    "Kontrola obciążenia lekkiego hosta: ",
+    ["hosts"],
+    " obsłużył ",
+    ["tokenShare"],
+    " tokenów (",
+    ["sessionShare"],
+    " sesji); przenieś cięższe uruchomienia agentów na hosty robocze, aby lekkie hosty pozostały odciążone."
+  ],
+  "05006eaa654a03e1": [
+    "Równowaga floty wygląda dobrze: ",
+    ["hosts"],
+    " utrzymał lekki poziom ",
+    ["tokenShare"],
+    " tokenów, a ",
+    ["leadHost"],
+    " przejął główną część obciążenia (",
+    ["leadShare"],
+    ")."
+  ],
+  "b95fbc633a4e0aa5": [
+    ["leadHost"],
+    " obsłużył ",
+    ["tokenShare"],
+    " tokenów floty (sesje: ",
+    ["sessions"],
+    ") na ",
+    ["hostCount"],
+    " aktywnych hostach."
+  ],
+  "bb3c3d3aaf505884": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " host"],
+        "other": ["Hosty: ", ["count"]]
+      }
+    ]
+  ],
+  "19d90e766fec0f20": [["rate"], " trafień cache"],
+  "b09e333b84d74571": ["zaoszczędzono ", ["amount"]],
+  "a1d961e875c9ba7d": "Analiza pracy i wydajności",
+  "3a11f29c8bbb9ea8": "Łączne trafienia cache",
+  "fc9b8fba0f5f48e0": "Szac. oszczędność z cache",
+  "625799042e05c8eb": "Wejście z cache",
+  "adc85edc345c6080": "Bez cache + zapisy",
+  "2114e64abc5637ba": "Najwyższe trafienia cache",
+  "9e9884c3da5cb2a1": "Najniższe trafienia cache",
+  "09c77ee2c73f31fd": "Analiza pracy i wydajności",
+  "7382d1606e17529a": "Wskazówki optymalizacyjne",
+  "ce595dea70c49aa0": "Ocena wydajności cache",
+  "0494a9ba3de0f6e8": "Efektywność sesji wg harnessu",
+  "5a5288b0bf5d4a74": "Sortowanie wg śr. kosztu / sesję",
+  "d0bd2e9b40cb49cb": "Sortowanie wg śr. tokenów / sesję",
+  "b6f319cedd309b03": "Harness",
+  "cc179544336c9988": "Sesje",
+  "977c1a30a2000eeb": "Śr. koszt / sesję",
+  "fca88b82b7cf6d32": "Śr. tokeny / sesję",
+  "9816ff8f6674461d": "Trafienia cache",
+  "24866795e7f6198f": "Łączny koszt",
+  "cf6627ee44737b42": "Łączne tokeny",
+  "b26c65d33cbeaf98": "Podział obciążenia floty",
+  "6d262c96f40f62eb": "Wszystkie połączone hosty",
+  "c8b8f5d2f6f83781": "Udział sesji i tokenów wg hosta",
+  "c7ba283177957905": "lekki host",
+  "681cce6f9ce27154": "worker",
+  "2790653e15823129": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ",
+    "tokenów (",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    ") ·",
+    " ",
+    {
+      "t": "span",
+      "i": 4,
+      "c": {
+        "i": 5,
+        "v": "v"
+      }
+    },
+    " ",
+    "sesji (",
+    {
+      "i": 6,
+      "v": "v"
+    },
+    ") ·",
+    " ",
+    {
+      "i": 7,
+      "v": "v"
+    }
+  ],
+  "f9ab487f88c3a3d7": [
+    "(",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wej.)"
+  ],
+  "67a62b8cdd21baa6": "Google Gemini API",
+  "e213e8edd7fb4880": "OpenAI API",
+  "bd78479ba42e8376": [["pattern"], " API"],
+  "1ab682fc4932e90c": "własne dopasowanie"
+}

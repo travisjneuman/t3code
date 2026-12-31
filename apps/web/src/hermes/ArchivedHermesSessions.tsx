@@ -2,14 +2,13 @@
  * Hermes sessions archived from T3, listed in Settings › Archived so each can
  * come back. Fork add-on: Hermes provider.
  */
-// oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only UI; fork strings stay out of upstream translation catalogs.
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { HermesArchivedSession } from "@t3tools/contracts/forkExports";
 import { ArchiveX } from "lucide-react";
 import { useEffect, useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
-import { mSource } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import { SettingsRow, SettingsSection } from "../components/settings/settingsLayout";
@@ -18,6 +17,7 @@ import { useNowMinute } from "../hooks/useNowMinute";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { environmentServerConfigsAtom } from "../state/server";
 import {
+  HERMES_DEFAULT_AGENT_NAME,
   HERMES_DRIVER,
   hermesAgentName,
   hermesInstanceIds,
@@ -31,6 +31,8 @@ export function ArchivedHermesSessions(props: {
   readonly environmentLabel: string | null;
 }) {
   const { environmentId } = props;
+  const gt = useGT();
+  const m = useMessages();
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const config = useAtomValue(environmentServerConfigsAtom).get(environmentId);
@@ -39,7 +41,8 @@ export function ArchivedHermesSessions(props: {
   const names = new Set(
     instanceIds.map((instanceId) => hermesAgentName(config?.settings, instanceId)),
   );
-  const agentName = names.size === 1 ? ([...names][0] ?? "Hermes") : "Hermes";
+  const agentName =
+    names.size === 1 ? ([...names][0] ?? HERMES_DEFAULT_AGENT_NAME) : HERMES_DEFAULT_AGENT_NAME;
   const [sessions, setSessions] = useState<ReadonlyArray<HermesArchivedSession>>([]);
   const [pending, setPending] = useState<string | null>(null);
   const mayUnarchive = useAtomValue(hermesSessionsUnarchive.permissionAtom(environmentId));
@@ -49,7 +52,7 @@ export function ArchivedHermesSessions(props: {
       hermesSessionsListArchived,
       envId,
       {},
-      "Could not list archived Hermes sessions",
+      gt`Could not list archived ${{ product: HERMES_DEFAULT_AGENT_NAME }} sessions`,
     );
     if (result !== null) setSessions(result.sessions);
   });
@@ -67,7 +70,7 @@ export function ArchivedHermesSessions(props: {
       hermesSessionsUnarchive,
       environmentId,
       { instanceId: session.instanceId, sessionId: session.id },
-      "Failed to unarchive session",
+      gt`Failed to unarchive session`,
     );
     setPending(null);
     if (result !== null) await load(environmentId);
@@ -91,7 +94,11 @@ export function ArchivedHermesSessions(props: {
                 className="size-3.5 shrink-0"
                 iconClassName="size-3.5"
               />
-              <span>{`Archived ${formatRelativeTimeLabel(session.archivedAt, mSource, now)}`}</span>
+              <span>
+                <T>
+                  Archived <Var>{formatRelativeTimeLabel(session.archivedAt, m, now)}</Var>
+                </T>
+              </span>
             </span>
           }
           control={
@@ -105,7 +112,9 @@ export function ArchivedHermesSessions(props: {
                 onClick={() => void unarchive(session)}
               >
                 <ArchiveX className="size-3.5" />
-                <span>Unarchive</span>
+                <span>
+                  <T>Unarchive</T>
+                </span>
               </Button>
             ) : null
           }

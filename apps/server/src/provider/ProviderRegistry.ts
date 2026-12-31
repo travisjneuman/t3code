@@ -696,7 +696,6 @@ export const layer = Layer.effect(
 
     // The row each instance's cache file should end up with, set in commit order.
     const latestToPersist = new Map<ProviderInstanceId, ServerProvider>();
-    const statusCacheThrottle = ForkHooks.makeStatusCacheThrottle(); // Fork add-on(serve-efficiency)
     const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(function* (
       provider: ServerProvider,
     ): Effect.fn.Return<void> {
@@ -710,12 +709,10 @@ export const layer = Layer.effect(
         workspaceRescannedAt: _workspaceRescannedAt,
         ...machineProvider
       } = provider;
-      const pendingWrite = yield* statusCacheThrottle.beginWrite(key, machineProvider); // Fork add-on(serve-efficiency)
-      if (!pendingWrite) return; // Fork add-on(serve-efficiency)
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
-        Effect.tap(pendingWrite.record), // Fork add-on(serve-efficiency)
+        ForkHooks.throttleStatusCacheWrite(latestToPersist, key, machineProvider), // Fork add-on(serve-efficiency)
         Effect.tapError(Effect.logError),
         Effect.ignore,
       );

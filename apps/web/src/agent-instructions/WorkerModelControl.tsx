@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- Fork add-on: English-only settings UI */
 /**
  * Provider, model and traits pickers plus an on/off switch for one Agents
  * worker model setting. Off stores null, which means the row's fallback: the
@@ -9,6 +8,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
 
 import { ProviderModelPicker } from "../components/chat/ProviderModelPicker";
 import { TraitsPicker } from "../components/chat/TraitsPicker";
@@ -67,6 +67,7 @@ export function WorkerModelPicker({
   readonly mixed: boolean;
   readonly onChange: (value: ModelSelection) => void;
 }) {
+  const gt = useGT();
   const settings = useScopedSettings();
   const navigate = useNavigate();
   const { environment } = useSettingsScope();
@@ -86,10 +87,10 @@ export function WorkerModelPicker({
       option.slug === selection.model || option.supersedes?.includes(selection.model) === true,
   );
   const triggerLabel = mixed
-    ? "Mixed"
+    ? gt`Mixed`
     : hasSavedModel
       ? undefined
-      : `${selection.model} (Unavailable)`;
+      : gt`${{ model: selection.model }} (Unavailable)`;
   return (
     <>
       <ProviderModelPicker
@@ -147,6 +148,7 @@ export function WorkerModelControl({
   /** What the switch turns on with. */
   readonly seed: ModelSelection | null;
 }) {
+  const gt = useGT();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const { connectedEnvironments } = useSettingsScope();
@@ -157,7 +159,7 @@ export function WorkerModelControl({
   const save = (value: ModelSelection | null) => {
     const reason = value ? modelDisabledReason(value.instanceId, value.model) : null;
     if (reason) {
-      toastManager.add({ type: "error", title: `${label} not saved`, description: reason });
+      toastManager.add({ type: "error", title: gt`${{ label }} not saved`, description: reason });
       return;
     }
     updateSettings(workerModelPatch(settingKey, value));
@@ -166,7 +168,7 @@ export function WorkerModelControl({
   if (connectedEnvironments.length === 0) {
     return (
       <span className="text-sm text-muted-foreground">
-        Connect an environment to choose this model.
+        <T>Connect an environment to choose this model.</T>
       </span>
     );
   }
@@ -192,7 +194,7 @@ export function WorkerModelControl({
           if (!checked) save(null);
           else if (seed) save(seed);
         }}
-        aria-label={`Use a separate ${label.toLowerCase()}`}
+        aria-label={gt`Use a separate ${{ label: label.toLowerCase() }}`}
       />
     </div>
   );

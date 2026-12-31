@@ -67,7 +67,7 @@ import {
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
 } from "../../provider/ClaudeTurnTokenUsage.ts";
-import * as ClaudeInsightsHooks from "./claudeInsightsHooks.ts"; // Fork add-on(session-details)
+import * as ForkClaudeHooks from "./forkClaudeAdapterHooks.ts"; // Fork add-on(agent-instructions,session-details)
 import {
   mcpElicitationOffersSessionApproval,
   toMcpElicitationResponse,
@@ -295,11 +295,6 @@ import {
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
-/* Fork add-on(agent-instructions) */ import {
-  type ForkAgentScope, // Fork add-on(agent-instructions)
-  forkAgentBlocksNativeSubagents, // Fork add-on(agent-instructions)
-  forkAgentInstructions, // Fork add-on(agent-instructions)
-} from "@t3tools/provider-core/server/forkAgentInstructions"; // Fork add-on(agent-instructions)
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -1449,7 +1444,7 @@ export type ClaudeAgentSdkProtocolLogEvent =
         readonly taskId: string;
       };
     }
-  | ClaudeInsightsHooks.ProtocolLogEvent // Fork add-on(session-details)
+  | ForkClaudeHooks.ProtocolLogEvent // Fork add-on(session-details)
   | {
       readonly direction: "outgoing";
       readonly stage: "decoded";
@@ -2628,7 +2623,7 @@ export const makeClaudeQueryRunner = (
               }),
             ),
           ),
-        ...ClaudeInsightsHooks.queryRequests(queryRuntime, queryRunnerError, logProtocolEvent), // Fork add-on(session-details)
+        ...ForkClaudeHooks.queryRequests(queryRuntime, queryRunnerError, logProtocolEvent), // Fork add-on(session-details)
         hasListeningServer: portDiscovery.hasAgentServerForThreads(new Set([input.threadId])),
         mcpServerStatus: Effect.tryPromise({
           try: async () => {
@@ -3144,33 +3139,6 @@ const subagentInstructions =
       },
     });
 
-// Fork add-on(agent-instructions): Claude's own subagent tools, turned off at launch when the
-// thread's Agents settings block them, and refused live in case they change while it runs.
-const NATIVE_SUBAGENT_TOOLS: ReadonlyArray<string> = ["Agent", "Task", "Workflow"];
-
-const nativeSubagentGuard =
-  (scope: ForkAgentScope): HookCallback =>
-  (input) =>
-    Promise.resolve(
-      input.hook_event_name === "PreToolUse" &&
-        NATIVE_SUBAGENT_TOOLS.includes(input.tool_name) &&
-        forkAgentBlocksNativeSubagents(scope)
-        ? {
-            hookSpecificOutput: {
-              hookEventName: "PreToolUse" as const,
-              permissionDecision: "deny" as const,
-              permissionDecisionReason:
-                "T3 Code's Agents settings for this thread turn off native subagents (Solo, delegation off, or Block native subagents). Do this work yourself.",
-            },
-          }
-        : {},
-    );
-
-/** Changes when the thread's Agents settings would launch Claude differently. */
-function forkAgentLaunchKey(scope: ForkAgentScope): string {
-  return JSON.stringify([forkAgentInstructions(scope), forkAgentBlocksNativeSubagents(scope)]);
-}
-
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -3203,7 +3171,6 @@ export function makeClaudeQueryOptions(input: {
   readonly onStop?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
-  readonly agentScope?: ForkAgentScope; // Fork add-on(agent-instructions)
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
@@ -3366,7 +3333,6 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           agentFeedback,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
-          agentScope: input.agentScope, // Fork add-on(agent-instructions)
         }) +
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
@@ -3383,10 +3349,7 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions ||
-    browserInstructions ||
-    input.onStop !== undefined ||
-    input.agentScope !== undefined // Fork add-on(agent-instructions)
+    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
       ? {
           hooks: {
             ...(deviceInstructions || browserInstructions
@@ -3408,16 +3371,6 @@ export function makeClaudeQueryOptions(input: {
                 }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
-            ...(input.agentScope === undefined // Fork add-on(agent-instructions)
-              ? {}
-              : {
-                  PreToolUse: [
-                    {
-                      matcher: NATIVE_SUBAGENT_TOOLS.join("|"),
-                      hooks: [nativeSubagentGuard(input.agentScope)],
-                    },
-                  ],
-                }),
           },
         }
       : {}),
@@ -6789,7 +6742,6 @@ interface ClaudeLiveQueryContext {
   readonly queryPolicyKey: string;
   /** Leaves out what may change without ending background work: folders and renewed tokens. */
   readonly backgroundWorkPolicyKey: string;
-  readonly forkAgentKey: string; // Fork add-on(agent-instructions)
   readonly mcpToolsFingerprint: string | undefined;
   selection: CompiledClaudeModelSelection;
   // A model change made during a turn; applied when the turn settles, before a wake can start.
@@ -17475,15 +17427,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               turnInput.runtimePolicy,
             ),
           });
-          const agentScope = { thread: turnInput.appThread, provider: CLAUDE_PROVIDER }; // Fork add-on(agent-instructions)
-          const forkAgentKey = forkAgentLaunchKey(agentScope); // Fork add-on(agent-instructions)
-          // Fork add-on(agent-instructions): a changed Agents setting relaunches Claude with the new prompt, except
-          // while background work runs; the PreToolUse guard and delegate_task refusal still apply. Fork add-on(agent-instructions)
-          const keepsForkAgentLaunch = (live: ClaudeLiveQueryContext) =>
-            // Fork add-on(agent-instructions)
-            live.forkAgentKey === forkAgentKey // Fork add-on(agent-instructions)
-              ? Effect.succeed(true) // Fork add-on(agent-instructions)
-              : liveProcessRunsBackgroundWork(live); // Fork add-on(agent-instructions)
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
           // Continuations keep the live process regardless of selection; one the process can
@@ -17612,13 +17555,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (existing.selection.queryIdentity === compiledSelection.queryIdentity ||
               (canApplyClaudeSelectionLive(existing.selection, compiledSelection) &&
                 (existing.selection.apiModelId === compiledSelection.apiModelId ||
-                  existing.openedPermissionMode === queryPolicy.permissionMode)));
+                  existing.openedPermissionMode === queryPolicy.permissionMode))) &&
+            (yield* ForkClaudeHooks.keepsLaunch(
+              existing,
+              turnInput.appThread,
+              CLAUDE_PROVIDER,
+              liveProcessRunsBackgroundWork,
+            )); // Fork add-on(agent-instructions)
           // Switching off the gateway revokes the CLI's URLs without changing the configured commands.
           if (
             canReuse &&
             existing.selection.queryIdentity !== compiledSelection.queryIdentity &&
-            !existing.query.lostStdioRoute?.() &&
-            (yield* keepsForkAgentLaunch(existing)) // Fork add-on(agent-instructions)
+            !existing.query.lostStdioRoute?.()
           ) {
             // Claude Code refuses some switches, such as to a model the organization restricts.
             // The replacement process starts on the pick, and Claude Code settles the model there.
@@ -17633,8 +17581,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             canReuse &&
             !hasClaudeQueryEnded(existing) &&
             !existing.query.lostStdioRoute?.() &&
-            existing.selection.queryIdentity === compiledSelection.queryIdentity &&
-            (yield* keepsForkAgentLaunch(existing)) // Fork add-on(agent-instructions)
+            existing.selection.queryIdentity === compiledSelection.queryIdentity
           ) {
             // A denied ExitPlanMode leaves Claude in plan mode. Restore only from plan:
             // Auto/default may reflect a policy restriction that forbids restoring bypass.
@@ -17760,10 +17707,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,
-            agentScope, // Fork add-on(agent-instructions)
-            /* Fork add-on(agent-instructions) */ ...(forkAgentBlocksNativeSubagents(agentScope)
-              ? { disallowedTools: NATIVE_SUBAGENT_TOOLS } // Fork add-on(agent-instructions)
-              : {}), // Fork add-on(agent-instructions)
             title: turnInput.appThread.title,
             resume: shouldResume,
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
@@ -17814,6 +17757,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
             claudeInChrome,
           });
+          ForkClaudeHooks.applyAgentOptions(
+            queryOptions,
+            turnInput.appThread,
+            CLAUDE_PROVIDER,
+            CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS,
+          ); // Fork add-on(agent-instructions)
           if (shouldResume) {
             yield* adoptClaudeSessionTaskList({
               environment: adapterOptions.environment,
@@ -17935,7 +17884,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             query: querySession,
             queryPolicyKey: openedQueryPolicyKey,
             backgroundWorkPolicyKey,
-            forkAgentKey, // Fork add-on(agent-instructions)
             mcpToolsFingerprint: mcpSession?.tools?.fingerprint,
             selection: compiledSelection,
             pendingSelection: undefined,
@@ -20351,7 +20299,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             stop.accepted = true;
           }),
-          sessionInsights: ClaudeInsightsHooks.makeSessionInsights(CLAUDE_PROVIDER, queryContext), // Fork add-on(session-details)
+          sessionInsights: ForkClaudeHooks.makeSessionInsights(CLAUDE_PROVIDER, queryContext), // Fork add-on(session-details)
           // Claude's stream can trail the HTTP wait by 18 seconds on a busy session.
           backgroundWaitTimeoutMs: 45_000,
           awaitBackgroundTasks: Effect.fn("ClaudeAdapter.awaitBackgroundTasks")(function* ({

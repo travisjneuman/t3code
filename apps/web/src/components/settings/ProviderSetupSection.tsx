@@ -29,7 +29,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { SettingsRow } from "./settingsLayout";
-import { useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
+import { useForkMirroredStartInstall } from "./forkProviderSetupSectionHooks"; // Fork add-on(all-environments-providers)
 import {
   type SignInKeyChoice,
   ProviderAuthenticationSection,
@@ -182,8 +182,12 @@ export function useProviderProgramActions(
   const { environmentId, environmentLabel, instanceId, displayName: name } = props;
   const target = { environmentId, input: { instanceId } };
   const options = { reportFailure: false, reportDefect: false };
-  const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, options);
-  const mirror = useProviderMirror(environmentId); // Fork add-on(all-environments-providers)
+  const startInstall = useForkMirroredStartInstall(
+    environmentId,
+    instanceId,
+    props.provider?.driver,
+    useAtomCommand(serverEnvironment.startProviderInstall, options),
+  ); // Fork add-on(all-environments-providers)
   const removeInstall = useAtomCommand(serverEnvironment.removeProviderInstallation, options);
   const [pending, setPending] = useState(false);
   const program = useProviderRuntime(props);
@@ -215,13 +219,7 @@ export function useProviderProgramActions(
             label: program.offer.label,
             disabled,
             // The page shows the install once it runs.
-            run: () =>
-              void run(() => startInstall(target), gt`Could not install ${{ name }}`).then(
-                (started) => // Fork add-on(all-environments-providers)
-                  started && // Fork add-on(all-environments-providers)
-                  props.provider && // Fork add-on(all-environments-providers)
-                  mirror?.runtimeInstall(instanceId, props.provider.driver), // Fork add-on(all-environments-providers)
-              ), // Fork add-on(all-environments-providers)
+            run: () => void run(() => startInstall(target), gt`Could not install ${{ name }}`),
           },
         ]
       : []),
@@ -267,8 +265,12 @@ function ProviderInstallationRow(
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
   const commandOptions = { reportFailure: false, reportDefect: false };
-  const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, commandOptions);
-  const mirror = useProviderMirror(environmentId); // Fork add-on(all-environments-providers)
+  const startInstall = useForkMirroredStartInstall(
+    environmentId,
+    instanceId,
+    provider.driver,
+    useAtomCommand(serverEnvironment.startProviderInstall, commandOptions),
+  ); // Fork add-on(all-environments-providers)
   const cancelInstall = useAtomCommand(serverEnvironment.cancelProviderInstall, commandOptions);
   const [pending, setPending] = useState<InstallAction | null>(null);
   const pendingRef = useRef(false);
@@ -346,10 +348,7 @@ function ProviderInstallationRow(
     return true;
   }
 
-  const install = () =>
-    void runCommand("install", () => startInstall(target)).then(
-      (started) => started && mirror?.runtimeInstall(instanceId, provider.driver), // Fork add-on(all-environments-providers)
-    ); // Fork add-on(all-environments-providers)
+  const install = () => void runCommand("install", () => startInstall(target));
 
   return (
     <SettingsRow
