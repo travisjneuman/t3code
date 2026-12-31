@@ -68,6 +68,9 @@ const LEGACY_TOOL_IMAGE_CURSOR_METADATA_KEY = "fork.legacyToolImageCursor";
 const UnknownJson = Schema.fromJsonString(Schema.Unknown);
 const decodeUnknownJson = Schema.decodeUnknownOption(UnknownJson);
 const encodeUnknownJson = Schema.encodeSync(UnknownJson);
+const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
+// Pad the queued-turn-start grace window so a sweep never misses a recent message near the cutoff.
+const QUEUED_TURN_START_PREFLIGHT_BUFFER_MS = 5 * 60_000;
 // Purge deletes these by thread_id; thread rows, subagent, provider and context rows stay.
 const PURGED_PROJECTION_TABLES = [
   "orchestration_v2_turn_item_positions",
@@ -86,6 +89,30 @@ const PURGED_PROJECTION_TABLES = [
 type RetentionAction = "archive" | "delete";
 type FamilyAction = RetentionAction | "unarchive";
 type CommandSource = "thread-retention" | "thread-family";
+
+interface BusyPreflight {
+  readonly failClosed: boolean;
+  readonly checkedIds: ReadonlySet<string>;
+  readonly unavailableIds: ReadonlySet<string>;
+  readonly verifyIds: ReadonlySet<string>;
+  readonly verifiedFreeCache: Map<string, boolean>;
+}
+
+const makeEmptyPreflight = (checkedIds: ReadonlySet<string>): BusyPreflight => ({
+  failClosed: false,
+  checkedIds,
+  unavailableIds: new Set(),
+  verifyIds: new Set(),
+  verifiedFreeCache: new Map(),
+});
+
+const makeFailClosedPreflight = (): BusyPreflight => ({
+  failClosed: true,
+  checkedIds: new Set(),
+  unavailableIds: new Set(),
+  verifyIds: new Set(),
+  verifiedFreeCache: new Map(),
+});
 
 function threadIsBusy(thread: OrchestrationV2ThreadShell, nowMs: number): boolean {
   return (
@@ -346,30 +373,198 @@ const make = Effect.gen(function* () {
     Effect.map((rows) => indexThreadFamilies(rows)),
   );
 
-  /** A child that is scheduled or busy is left alone; its owner's state reaches it later. */
-  const childIsFree = Effect.fn("ThreadRetention.childIsFree")(function* (
-    childId: string,
-    scheduled: ReadonlySet<string>,
-  ) {
-    if (scheduled.has(childId)) return false;
-    const child = yield* projections.getThreadShell(ThreadId.make(childId));
+  // Batched read-only superset of `threadIsBusy` plus missing/deleted rows; fails closed on SQL
+  // errors and falls back to `getThreadShell` only for the few candidates with ambiguous signals.
+  const readBusyThreadIds = Effect.fnUntraced(function* (candidateIds: Iterable<string>) {
+    const checkedIds = new Set(candidateIds);
+    if (checkedIds.size === 0) return makeEmptyPreflight(checkedIds);
+    const idListJson = encodeIdList([...checkedIds]);
     const nowMs = yield* Clock.currentTimeMillis;
-    return child !== null && child.deletedAt === null && !threadIsBusy(child, nowMs);
+    const minRecentUserMessageIso = DateTime.formatIso(
+      DateTime.makeUnsafe(
+        nowMs - Orchestrator.QUEUED_TURN_START_GRACE_MS - QUEUED_TURN_START_PREFLIGHT_BUFFER_MS,
+      ),
+    );
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          // Per-candidate PK + latest-user-message index check. CASE guards json_* in SQLite 3.50.
+          const threadRows = yield* sql<{
+            readonly thread_id: string;
+            readonly definitely_unavailable: number;
+            readonly needs_verify: number;
+          }>`
+            SELECT thread_id, definitely_unavailable, needs_verify
+            FROM (
+              SELECT
+                c.value AS thread_id,
+                CASE
+                  WHEN t.thread_id IS NULL OR t.deleted_at IS NOT NULL THEN 1
+                  WHEN NOT json_valid(t.payload_json) THEN 1
+                  WHEN json_extract(t.payload_json, '$.pinnedAt') IS NOT NULL THEN 1
+                  ELSE 0
+                END AS definitely_unavailable,
+                CASE
+                  WHEN t.thread_id IS NULL OR t.deleted_at IS NOT NULL OR NOT json_valid(t.payload_json) THEN 0
+                  WHEN json_type(t.payload_json, '$.guestShare') = 'object' THEN 1
+                  WHEN json_type(t.payload_json, '$.pullRequests[0]') IS NOT NULL
+                    AND (
+                      instr(t.payload_json, '"watch"') > 0
+                      OR instr(t.payload_json, char(92) || 'u00') > 0
+                    ) THEN 1
+                  WHEN EXISTS (
+                    SELECT 1
+                    FROM orchestration_v2_projection_messages m
+                      INDEXED BY orchestration_v2_projection_messages_latest_user_idx
+                    WHERE m.thread_id = c.value
+                      AND m.role = 'user'
+                      AND m.updated_at >= ${minRecentUserMessageIso}
+                  ) THEN 1
+                  ELSE 0
+                END AS needs_verify
+              FROM json_each(${idListJson}) AS c
+              LEFT JOIN orchestration_v2_projection_threads t
+                ON t.thread_id = c.value
+            )
+            WHERE definitely_unavailable = 1 OR needs_verify = 1
+          `;
+
+          // Global partial-index union matching every live run, request, node and background-task source.
+          const globalRows = yield* sql<{
+            readonly thread_id: string;
+            readonly definite: number;
+          }>`
+            SELECT thread_id, definite
+            FROM (
+              SELECT q.thread_id AS thread_id, 1 AS definite
+              FROM orchestration_v2_projection_runtime_requests q
+              WHERE q.status = 'pending'
+
+              UNION ALL
+
+              SELECT r.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_runs r
+              WHERE r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+
+              UNION ALL
+
+              SELECT r.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_runs r
+              WHERE CASE WHEN json_valid(r.payload_json)
+                THEN json_type(r.payload_json, '$.delegatedCompletion.delivery') = 'object'
+                ELSE 0 END
+
+              UNION ALL
+
+              SELECT n.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_nodes n
+                INDEXED BY orchestration_v2_projection_nodes_live_idx
+              WHERE n.status IN ('pending', 'starting', 'running', 'waiting')
+                AND n.kind = 'root_turn'
+                AND n.run_id IS NULL
+
+              UNION ALL
+
+              SELECT i.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_turn_items i
+                INDEXED BY orchestration_v2_projection_turn_items_shell_pending_idx
+              WHERE i.type IN ('command_execution', 'dynamic_tool', 'subagent')
+                AND i.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+
+              UNION ALL
+
+              SELECT l.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_turn_items l
+                INDEXED BY orchestration_v2_projection_turn_items_waiting_link_idx
+              WHERE l.type = 'link_request'
+                AND l.status = 'waiting'
+
+              UNION ALL
+
+              SELECT p.thread_id AS thread_id, 0 AS definite
+              FROM orchestration_v2_projection_provider_threads p
+              WHERE CASE WHEN json_valid(p.payload_json)
+                THEN json_array_length(p.payload_json, '$.pendingBackgroundTasks') > 0
+                ELSE 0 END
+            )
+            WHERE thread_id IS NOT NULL
+          `;
+          return { threadRows, globalRows };
+        }),
+      )
+      .pipe(
+        NodeSqliteClient.readOnly,
+        Effect.map(({ threadRows, globalRows }): BusyPreflight => {
+          const unavailableIds = new Set<string>();
+          const verifyIds = new Set<string>();
+          for (const row of threadRows) {
+            if (row.definitely_unavailable === 1) {
+              unavailableIds.add(row.thread_id);
+            } else if (row.needs_verify === 1) {
+              verifyIds.add(row.thread_id);
+            }
+          }
+          for (const row of globalRows) {
+            if (!checkedIds.has(row.thread_id)) continue;
+            if (row.definite === 1) {
+              unavailableIds.add(row.thread_id);
+            } else {
+              verifyIds.add(row.thread_id);
+            }
+          }
+          return {
+            failClosed: false,
+            checkedIds,
+            unavailableIds,
+            verifyIds,
+            verifiedFreeCache: new Map(),
+          };
+        }),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.logWarning("thread retention busy preflight failed; failing closed", {
+              candidateCount: checkedIds.size,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as(makeFailClosedPreflight())),
+        ),
+      );
   });
 
-  const familyIsFree = Effect.fn("ThreadRetention.familyIsFree")(function* (
+  /** A child that is scheduled or busy is left alone; its owner's state reaches it later. */
+  const childIsFree = Effect.fnUntraced(function* (
+    childId: string,
+    scheduled: ReadonlySet<string>,
+    busyPreflight: BusyPreflight,
+  ) {
+    if (scheduled.has(childId) || busyPreflight.failClosed) return false;
+    if (busyPreflight.unavailableIds.has(childId)) return false;
+    if (busyPreflight.checkedIds.has(childId) && !busyPreflight.verifyIds.has(childId)) {
+      return true;
+    }
+    const cached = busyPreflight.verifiedFreeCache.get(childId);
+    if (cached !== undefined) return cached;
+    const child = yield* projections.getThreadShell(ThreadId.make(childId));
+    const nowMs = yield* Clock.currentTimeMillis;
+    const free = child !== null && child.deletedAt === null && !threadIsBusy(child, nowMs);
+    busyPreflight.verifiedFreeCache.set(childId, free);
+    return free;
+  });
+
+  const familyIsFree = Effect.fnUntraced(function* (
     families: ThreadFamilyIndex<ThreadFamilyRow>,
     scheduled: ReadonlySet<string>,
+    busyPreflight: BusyPreflight,
     threadId: string,
   ) {
     for (const childId of families.descendantsOf(threadId)) {
       if (families.row(childId)?.deleted_at !== null) continue;
-      if (!(yield* childIsFree(childId, scheduled))) return false;
+      if (!(yield* childIsFree(childId, scheduled, busyPreflight))) return false;
     }
     return true;
   });
 
-  const dispatch = Effect.fn("ThreadRetention.dispatch")(
+  const dispatch = Effect.fnUntraced(
     function* (source: CommandSource, action: FamilyAction, threadId: ThreadId) {
       const uuid = yield* crypto.uuidV4();
       const commandId = CommandId.make(`server:${source}:${action}:${threadId}:${uuid}`);
@@ -409,6 +604,13 @@ const make = Effect.gen(function* () {
     if (rows.length === 0) return 0;
     const families = yield* readFamilies;
     const scheduled = yield* scheduledThreadIds;
+    const descendantIds = new Set<string>();
+    for (const row of rows) {
+      for (const childId of families.descendantsOf(row.thread_id)) {
+        if (families.row(childId)?.deleted_at === null) descendantIds.add(childId);
+      }
+    }
+    const busyPreflight = yield* readBusyThreadIds(descendantIds);
     let count = 0;
     for (const row of rows) {
       yield* betweenPages;
@@ -420,7 +622,7 @@ const make = Effect.gen(function* () {
             thread.settledOverride === "settled" &&
             olderThan(thread.settledAt, cutoffMs)
           : olderThan(thread.archivedAt, cutoffMs);
-      if (!due || !(yield* familyIsFree(families, scheduled, thread.id))) continue;
+      if (!due || !(yield* familyIsFree(families, scheduled, busyPreflight, thread.id))) continue;
       if (yield* dispatch("thread-retention", action, thread.id)) count += 1;
     }
     return count;
@@ -445,9 +647,13 @@ const make = Effect.gen(function* () {
       .filter((childId) => familyTarget(action, families.row(childId)));
     if (children.length === 0) return;
     const scheduled = action === "unarchive" ? new Set<string>() : yield* scheduledThreadIds;
+    const busyPreflight =
+      action === "unarchive" ? makeEmptyPreflight(new Set()) : yield* readBusyThreadIds(children);
     for (const childId of children) {
       yield* betweenPages;
-      if (action !== "unarchive" && !(yield* childIsFree(childId, scheduled))) continue;
+      if (action !== "unarchive" && !(yield* childIsFree(childId, scheduled, busyPreflight))) {
+        continue;
+      }
       yield* dispatch("thread-family", action, ThreadId.make(childId));
     }
   });
@@ -474,17 +680,18 @@ const make = Effect.gen(function* () {
     );
     if (pending.length === 0) return 0;
     const scheduled = yield* scheduledThreadIds;
+    const busyPreflight = yield* readBusyThreadIds(pending.map((entry) => entry.threadId));
     let count = 0;
     for (const { action, threadId } of pending) {
       if (count >= MAX_THREADS_PER_STEP) break;
       yield* betweenPages;
-      if (!(yield* childIsFree(threadId, scheduled))) continue;
+      if (!(yield* childIsFree(threadId, scheduled, busyPreflight))) continue;
       if (yield* dispatch("thread-family", action, ThreadId.make(threadId))) count += 1;
     }
     return count;
   });
 
-  const deletePaged = Effect.fn("ThreadRetention.deletePaged")(function* (
+  const deletePaged = Effect.fnUntraced(function* (
     table: (typeof PURGED_PROJECTION_TABLES)[number],
     threadId: string,
     betweenPages: Effect.Effect<void>,
@@ -504,7 +711,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  const purgeThread = Effect.fn("ThreadRetention.purgeThread")(function* (
+  const purgeThread = Effect.fnUntraced(function* (
     threadId: string,
     betweenPages: Effect.Effect<void>,
   ) {
@@ -598,106 +805,105 @@ const make = Effect.gen(function* () {
     return { threads, projectionRows, events };
   });
 
-  const workerFamilyIsFree = Effect.fn("ThreadRetention.workerFamilyIsFree")(function* (
+  const workerFamilyIsFree = Effect.fnUntraced(function* (
     families: ThreadFamilyIndex<ThreadFamilyRow>,
     scheduled: ReadonlySet<string>,
+    busyPreflight: BusyPreflight,
     ownerId: string,
   ) {
     const ownerRow = families.row(ownerId);
     if (ownerRow !== undefined && ownerRow.deleted_at === null) {
-      if (!(yield* childIsFree(ownerId, scheduled))) return false;
+      if (!(yield* childIsFree(ownerId, scheduled, busyPreflight))) return false;
     }
-    return yield* familyIsFree(families, scheduled, ownerId);
+    return yield* familyIsFree(families, scheduled, busyPreflight, ownerId);
   });
 
-  const archiveToolOutputsForThread = Effect.fn("ThreadRetention.archiveToolOutputsForThread")(
-    function* (
-      threadId: string,
-      itemPredicate: typeof prunableWorkerToolItem,
-      betweenPages: Effect.Effect<void>,
-      shouldStop: Effect.Effect<boolean> | undefined,
-    ) {
-      let total = 0;
-      while (true) {
-        if (shouldStop !== undefined && (yield* shouldStop)) return total;
-        const batch = yield* sql<{
-          readonly rowid: number;
-          readonly output: unknown;
-          readonly output_type: string;
-        }>`
-          SELECT
-            item.rowid AS rowid,
-            json_extract(item.payload_json, '$.output') AS output,
-            json_type(item.payload_json, '$.output') AS output_type
-          FROM orchestration_v2_projection_turn_items AS item
-            INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
-          WHERE item.thread_id = ${threadId}
-            AND ${itemPredicate}
-          LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
-        `.pipe(NodeSqliteClient.readOnly);
-        if (batch.length === 0) return total;
+  const archiveToolOutputsForThread = Effect.fnUntraced(function* (
+    threadId: string,
+    itemPredicate: typeof prunableWorkerToolItem,
+    betweenPages: Effect.Effect<void>,
+    shouldStop: Effect.Effect<boolean> | undefined,
+  ) {
+    let total = 0;
+    while (true) {
+      if (shouldStop !== undefined && (yield* shouldStop)) return total;
+      const batch = yield* sql<{
+        readonly rowid: number;
+        readonly output: unknown;
+        readonly output_type: string;
+      }>`
+        SELECT
+          item.rowid AS rowid,
+          json_extract(item.payload_json, '$.output') AS output,
+          json_type(item.payload_json, '$.output') AS output_type
+        FROM orchestration_v2_projection_turn_items AS item
+          INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+        WHERE item.thread_id = ${threadId}
+          AND ${itemPredicate}
+        LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
+      `.pipe(NodeSqliteClient.readOnly);
+      if (batch.length === 0) return total;
 
-        const prepared = yield* Effect.forEach(
-          batch,
-          (row) => {
-            const isJson = row.output_type !== "text";
-            const rawOutput =
-              row.output_type === "true"
-                ? "true"
-                : row.output_type === "false"
-                  ? "false"
-                  : typeof row.output === "string"
-                    ? row.output
-                    : String(row.output ?? "");
-            return Effect.promise(() =>
-              ColdArchive.writeColdArchiveEntryAsync(
-                coldArchiveDir,
-                rawOutput,
-                isJson ? { json: true } : undefined,
-              ),
-            ).pipe(Effect.map((marker) => ({ rowid: row.rowid, marker })));
-          },
-          { concurrency: COLD_ARCHIVE_CONCURRENCY },
-        );
+      const prepared = yield* Effect.forEach(
+        batch,
+        (row) => {
+          const isJson = row.output_type !== "text";
+          const rawOutput =
+            row.output_type === "true"
+              ? "true"
+              : row.output_type === "false"
+                ? "false"
+                : typeof row.output === "string"
+                  ? row.output
+                  : String(row.output ?? "");
+          return Effect.promise(() =>
+            ColdArchive.writeColdArchiveEntryAsync(
+              coldArchiveDir,
+              rawOutput,
+              isJson ? { json: true } : undefined,
+            ),
+          ).pipe(Effect.map((marker) => ({ rowid: row.rowid, marker })));
+        },
+        { concurrency: COLD_ARCHIVE_CONCURRENCY },
+      );
 
-        const updatedInBatch = yield* sql.withTransaction(
-          Effect.gen(function* () {
-            const busy = yield* sql<{ readonly busy: number }>`
-              SELECT 1 AS busy
-              WHERE EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runs r
-                WHERE r.thread_id = ${threadId}
-                  AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
-              )
-              OR EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_runtime_requests q
-                WHERE q.thread_id = ${threadId} AND q.status = 'pending'
-              )
-            `;
-            if (busy.length > 0) return -1;
-            const results = yield* sql.batch(
-              prepared.map(
-                ({ rowid, marker }) => sql<{ readonly n: number }>`
-                  UPDATE orchestration_v2_projection_turn_items
-                  SET payload_json = json_set(payload_json, '$.output', ${marker})
-                  WHERE rowid = ${rowid}
-                    AND thread_id = ${threadId}
-                  RETURNING 1 AS n
-                `,
-              ),
-            );
-            let changed = 0;
-            for (const rows of results) changed += rows.length;
-            return changed;
-          }),
-        );
-        if (updatedInBatch <= 0) return total;
-        total += updatedInBatch;
-        if (batch.length < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
-        yield* betweenPages;
-      }
-    },
-  );
+      const updatedInBatch = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const busy = yield* sql<{ readonly busy: number }>`
+            SELECT 1 AS busy
+            WHERE EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id = ${threadId}
+                AND r.status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            )
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_runtime_requests q
+              WHERE q.thread_id = ${threadId} AND q.status = 'pending'
+            )
+          `;
+          if (busy.length > 0) return -1;
+          const results = yield* sql.batch(
+            prepared.map(
+              ({ rowid, marker }) => sql<{ readonly n: number }>`
+                UPDATE orchestration_v2_projection_turn_items
+                SET payload_json = json_set(payload_json, '$.output', ${marker})
+                WHERE rowid = ${rowid}
+                  AND thread_id = ${threadId}
+                RETURNING 1 AS n
+              `,
+            ),
+          );
+          let changed = 0;
+          for (const rows of results) changed += rows.length;
+          return changed;
+        }),
+      );
+      if (updatedInBatch <= 0) return total;
+      total += updatedInBatch;
+      if (batch.length < WORKER_OUTPUT_PRUNE_BATCH_SIZE) return total;
+      yield* betweenPages;
+    }
+  });
 
   const pruneWorkerToolOutputsBatch = Effect.fn("ThreadRetention.pruneWorkerToolOutputsBatch")(
     function* (
@@ -713,6 +919,19 @@ const make = Effect.gen(function* () {
       if (rows.length === 0) return { scanned: 0, threads: 0, items: 0, aborted: false };
       const families = yield* readFamilies;
       const scheduled = yield* scheduledThreadIds;
+      const familyMemberIds = new Set<string>();
+      const seenOwners = new Set<string>();
+      for (const row of rows) {
+        if (skippedIds.has(row.thread_id)) continue;
+        const ownerId = families.ownerOf(row.thread_id);
+        if (seenOwners.has(ownerId)) continue;
+        seenOwners.add(ownerId);
+        if (families.row(ownerId)?.deleted_at === null) familyMemberIds.add(ownerId);
+        for (const childId of families.descendantsOf(ownerId)) {
+          if (families.row(childId)?.deleted_at === null) familyMemberIds.add(childId);
+        }
+      }
+      const busyPreflight = yield* readBusyThreadIds(familyMemberIds);
       const familyFreeCache = new Map<string, boolean>();
       let threads = 0;
       let items = 0;
@@ -739,7 +958,7 @@ const make = Effect.gen(function* () {
         const ownerId = families.ownerOf(worker.id);
         let familyFree = familyFreeCache.get(ownerId);
         if (familyFree === undefined) {
-          familyFree = yield* workerFamilyIsFree(families, scheduled, ownerId);
+          familyFree = yield* workerFamilyIsFree(families, scheduled, busyPreflight, ownerId);
           familyFreeCache.set(ownerId, familyFree);
         }
         if (!familyFree) {
@@ -778,6 +997,14 @@ const make = Effect.gen(function* () {
     if (rows.length === 0) return { scanned: 0, threads: 0, items: 0, aborted: false };
     const families = yield* readFamilies;
     const scheduled = yield* scheduledThreadIds;
+    const descendantIds = new Set<string>();
+    for (const row of rows) {
+      if (skippedIds.has(row.thread_id)) continue;
+      for (const childId of families.descendantsOf(row.thread_id)) {
+        if (families.row(childId)?.deleted_at === null) descendantIds.add(childId);
+      }
+    }
+    const busyPreflight = yield* readBusyThreadIds(descendantIds);
     let threads = 0;
     let items = 0;
     let aborted = false;
@@ -794,7 +1021,7 @@ const make = Effect.gen(function* () {
         scheduled.has(thread.id) ||
         !threadIsIdle(thread, yield* Clock.currentTimeMillis) ||
         !olderThan(thread.updatedAt, cutoffMs) ||
-        !(yield* familyIsFree(families, scheduled, thread.id))
+        !(yield* familyIsFree(families, scheduled, busyPreflight, thread.id))
       ) {
         skippedIds.add(row.thread_id);
         continue;

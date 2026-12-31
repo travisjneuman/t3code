@@ -329,10 +329,9 @@ const make = Effect.gen(function* () {
       Effect.map((json) => json.t3codeCommitHash?.trim().toLowerCase()),
       Effect.orElseSucceed(() => undefined),
     );
-  const build =
-    commitHash !== undefined && /^[0-9a-f]{7,40}$/u.test(commitHash)
-      ? `${environment.appVersion}@${commitHash}`
-      : undefined;
+  const builtCommit =
+    commitHash !== undefined && /^[0-9a-f]{7,40}$/u.test(commitHash) ? commitHash : undefined;
+  const build = builtCommit !== undefined ? `${environment.appVersion}@${builtCommit}` : undefined;
 
   const readRecord = fileSystem.readFileString(recordPath).pipe(
     Effect.flatMap(decodeBuildRecord),
@@ -353,9 +352,10 @@ const make = Effect.gen(function* () {
       state: DesktopHostReleaseStatus["state"],
       detail: string | null = null,
       targetVersion?: string,
+      commit: string = record.commit,
     ): DesktopHostReleaseStatus => ({
       state,
-      commit: record.commit,
+      commit,
       startedAt: record.startedAt,
       detail,
       logPath,
@@ -387,20 +387,39 @@ const make = Effect.gen(function* () {
         const result = yield* fileSystem
           .readFileString(resultPath)
           .pipe(Effect.flatMap(decodeBuildResult), Effect.option);
-        const targetSuffix = `+${record.commit.slice(0, 12)}`;
         if (
           Option.isSome(result) &&
-          /^[0-9a-f]{40}$/u.test(record.commit) &&
-          result.value.commit === record.commit &&
+          /^[0-9a-f]{40}$/u.test(result.value.commit) &&
           result.value.targetVersion.trim() !== "" &&
-          result.value.targetVersion.endsWith(targetSuffix)
+          result.value.targetVersion.endsWith(`+${result.value.commit.slice(0, 12)}`)
         ) {
-          const servicesWarning = yield* Ref.get(servicesWarningRef);
-          const warningDetail =
-            servicesWarning !== null && servicesWarning.startedAt === record.startedAt
-              ? servicesWarning.detail
-              : null;
-          return status("succeeded", warningDetail, result.value.targetVersion);
+          if (result.value.commit === record.commit) {
+            const servicesWarning = yield* Ref.get(servicesWarningRef);
+            const warningDetail =
+              servicesWarning !== null && servicesWarning.startedAt === record.startedAt
+                ? servicesWarning.detail
+                : null;
+            return status("succeeded", warningDetail, result.value.targetVersion);
+          }
+          // Reconcile when a CLI build staged and installed the commit this Mac app is running.
+          if (builtCommit !== undefined && result.value.commit.startsWith(builtCommit)) {
+            const reconciledRecord: BuildRecord = {
+              build: build ?? record.build,
+              commit: result.value.commit,
+              pid: null,
+              startedAt: record.startedAt,
+              operation: "build-local",
+              refusal: null,
+            };
+            yield* writeRecord(reconciledRecord).pipe(
+              Effect.catchCause((cause) =>
+                logWarning("could not reconcile host build record with staged result", {
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+            return status("succeeded", null, result.value.targetVersion, result.value.commit);
+          }
         }
         return status("failed", "The staged target did not match the requested commit.");
       }

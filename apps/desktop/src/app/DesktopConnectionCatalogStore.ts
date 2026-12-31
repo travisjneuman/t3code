@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
+import * as CatalogHooks from "./forkConnectionCatalogHooks.ts"; // Fork add-on(keychain-free-secrets)
 
 const EncryptedConnectionCatalogDocument = Schema.Struct({
   version: Schema.Literal(1),
@@ -557,6 +558,8 @@ export const make = Effect.gen(function* () {
     return Option.some(encoded);
   });
 
+  const reencrypt = CatalogHooks.make(catalogPath, safeStorage, decodeSecretBytes, writeCatalog); // Fork add-on(keychain-free-secrets)
+
   return DesktopConnectionCatalogStore.of({
     get: Effect.gen(function* () {
       const document = yield* readDocument(fileSystem, catalogPath);
@@ -566,30 +569,9 @@ export const make = Effect.gen(function* () {
       if (!(yield* encryptionAvailable)) {
         return Option.none<string>();
       }
-      const decrypted = yield* decryptDocument(document.value);
-      // Fork add-on(keychain-free-secrets): move a keychain-encrypted catalog to the fork's file key.
-      const encryptedCatalog /* Fork add-on(keychain-free-secrets) */ = yield* decodeSecretBytes(
-        catalogPath, // Fork add-on(keychain-free-secrets)
-        document.value.document.encryptedCatalog, // Fork add-on(keychain-free-secrets)
-      ); // Fork add-on(keychain-free-secrets)
-      if (
-        Option.isSome(decrypted) && // Fork add-on(keychain-free-secrets)
-        safeStorage.needsReencryption?.(encryptedCatalog) /* Fork add-on(keychain-free-secrets) */
-      ) {
-        /* Fork add-on(keychain-free-secrets) */ yield* writeCatalog(decrypted.value).pipe(
-          /* Fork add-on(keychain-free-secrets) */ Effect.catch(
-            (error /* Fork add-on(keychain-free-secrets) */) =>
-              /* Fork add-on(keychain-free-secrets) */ Effect.logWarning(
-                "Could not re-encrypt the desktop connection catalog.", // Fork add-on(keychain-free-secrets)
-                /* Fork add-on(keychain-free-secrets) */ {
-                  catalogPath, // Fork add-on(keychain-free-secrets)
-                  error, // Fork add-on(keychain-free-secrets)
-                }, // Fork add-on(keychain-free-secrets)
-              ), // Fork add-on(keychain-free-secrets)
-          ), // Fork add-on(keychain-free-secrets)
-        ); // Fork add-on(keychain-free-secrets)
-      } // Fork add-on(keychain-free-secrets)
-      return decrypted;
+      return yield* decryptDocument(document.value).pipe(
+        Effect.tap((d) => reencrypt(document.value.document.encryptedCatalog, d)), // Fork add-on(keychain-free-secrets)
+      );
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {

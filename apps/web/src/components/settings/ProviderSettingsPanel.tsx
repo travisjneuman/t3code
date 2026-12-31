@@ -52,7 +52,6 @@ import {
   providerInstanceName,
   type ProviderInstanceSave,
   type ProviderInstanceRow as ProviderInstanceRowModel,
-  providerInstanceRemovalPrompt,
   readCodexSetupMode,
   removedInstanceManagedAgent,
   resolveProviderInstanceEnablement,
@@ -61,7 +60,6 @@ import {
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
   isAtomCommandInterrupted,
-  settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -74,7 +72,7 @@ import * as Result from "effect/Result";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { InfoIcon, PlusIcon } from "lucide-react";
 import { type ComponentProps, useContext, useRef, useState, type ReactNode } from "react";
-import { getMessages, plural, T, useGT, useMessages, Var } from "gt-react";
+import { plural, T, useGT, useMessages, Var } from "gt-react";
 
 import {
   useEnvironmentSettings,
@@ -83,7 +81,6 @@ import {
   useUpdateEnvironmentModelPreferences,
 } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { ensureLocalApi } from "../../localApi";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { cn } from "../../lib/utils";
 import { useEnvironments, type EnvironmentPresentation } from "../../state/environments";
@@ -98,7 +95,6 @@ import {
 import { useEnvironmentSessionState } from "../../state/session";
 import { useProjects } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { useQueuedProviderUpdate } from "../../maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
 import { useRelativeTimeState } from "../../hooks/useRelativeTimeState";
 import { ProviderUpdatesAction, UncheckedProvidersNote } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
@@ -118,13 +114,10 @@ import { AddProviderInstanceDialog } from "./AddProviderInstanceDialog";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
-import { useProviderMirror } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
 import {
-  ForkProviderMirrorSummary,
-  mirroredRemovalNote,
-  mirrorProjectOverride,
-} from "../../fork-settings/ForkProviderSettingsHooks"; // Fork add-on(all-environments-providers)
-import { resetsOnProviderRemove } from "../../fork-settings/removableProviders"; // Fork add-on(removable-providers)
+  resolveForkProviderRemovalAction,
+  useForkProviderSettings,
+} from "./forkProviderSettingsPanelHooks"; // Fork add-on(core)
 import { ProviderInstanceDetail } from "./ProviderInstanceDetail";
 import { ProviderInstanceRow } from "./ProviderInstanceRow";
 import { useSecretSources } from "./SecretSourceInput";
@@ -146,20 +139,6 @@ import {
   SettingsSection,
 } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-async function confirmProviderInstanceRemoval(
-  row: ProviderInstanceRowModel,
-  alsoChanged = "", // Fork add-on(all-environments-providers)
-): Promise<boolean> {
-  const { question, consequence } = providerInstanceRemovalPrompt(row, await getMessages());
-  const confirmed = await settlePromise(
-    () =>
-      ensureLocalApi().dialogs.confirm(`${question}\n${consequence}${alsoChanged}`, {
-        variant: "destructive",
-      }), // Fork add-on(all-environments-providers)
-  );
-  return confirmed._tag === "Success" && confirmed.value;
-}
 
 function modelListChanges(current: ReadonlyArray<string>, next: ReadonlyArray<string>) {
   const currentSet = new Set(current);
@@ -393,8 +372,8 @@ export function EnvironmentProviderSettings({
       settings,
     );
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
-  const mirror = useProviderMirror(environmentId); // Fork add-on(all-environments-providers)
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const fork = useForkProviderSettings(environmentId, settings, serverProviders); // Fork add-on(core)
   // Hide overrides on older servers that silently ignore providerInstances patches.
   const supportsProjectProviderOverrides = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -403,7 +382,7 @@ export function EnvironmentProviderSettings({
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
-  const updateProvider = useQueuedProviderUpdate(serverEnvironment.updateProvider); // Fork add-on(maintenance-queue)
+  const updateProvider = fork.updateProvider; // Fork add-on(maintenance-queue)
   const uninstallAcpRegistryManagedBinary = useAtomCommand(
     serverEnvironment.uninstallAcpRegistryManagedBinary,
     { reportFailure: false },
@@ -462,7 +441,7 @@ export function EnvironmentProviderSettings({
   const refreshProviders = () => {
     if (refreshingRef.current || !readEnvironmentScope(environmentId, AuthOrchestrationReadScope))
       return;
-    mirror?.refresh(); // Fork add-on(all-environments-providers)
+    fork.onRefresh(); // Fork add-on(all-environments-providers)
     refreshingRef.current = true;
     setIsRefreshingProviders(true);
     const refreshedEnvironmentId = environmentId;
@@ -498,7 +477,6 @@ export function EnvironmentProviderSettings({
 
   const runProviderUpdate = useStableCallback(
     async (candidate: Pick<ServerProvider, "driver" | "instanceId">, targetVersion?: string) => {
-      if (!targetVersion) mirror?.providerUpdate(candidate.instanceId, candidate.driver); // Fork add-on(all-environments-providers)
       if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
       // Guard re-entry with a ref; deferred state updates cannot gate dispatch.
       if (updatingInstanceIdsRef.current.has(candidate.instanceId)) {
@@ -552,7 +530,6 @@ export function EnvironmentProviderSettings({
       previous: ProviderInstanceConfig,
       next: ProviderInstanceConfig,
     ) => {
-      mirror?.instance(instanceId, previous, next); // Fork add-on(all-environments-providers)
       const { patch, providerInstanceMutation } = planProviderInstanceUpdate({
         settings,
         providers: serverProviders,
@@ -578,7 +555,7 @@ export function EnvironmentProviderSettings({
   );
 
   const removeInstance = useStableCallback(async (row: ProviderInstanceRowModel) => {
-    if (!(await confirmProviderInstanceRemoval(row, mirroredRemovalNote(mirror, row, gt)))) return; // Fork add-on(all-environments-providers)
+    if (!(await fork.confirmRemoval(row))) return; // Fork add-on(all-environments-providers)
     const { instanceId } = row;
     const result = await persistProviderInstance({ operation: "remove", instanceId });
     if (result._tag === "Failure") {
@@ -591,7 +568,7 @@ export function EnvironmentProviderSettings({
       });
       return;
     }
-    mirror?.remove(instanceId, row.driver); // Fork add-on(all-environments-providers)
+    fork.onRemove(instanceId, row.driver); // Fork add-on(all-environments-providers)
     const name = providerInstanceName(row.explicitInstance ?? { driver: row.driver });
     toastManager.add({
       type: "success",
@@ -627,7 +604,6 @@ export function EnvironmentProviderSettings({
 
   const writeProjectOverride = useStableCallback(
     (instanceId: ProviderInstanceId, next: boolean | undefined) => {
-      mirrorProjectOverride(mirror, settings, serverProviders, instanceId, next); // Fork add-on(all-environments-providers)
       updateSettings({
         projectSettingsOverrides: buildProviderInstanceOverridePatch(
           settings,
@@ -645,7 +621,6 @@ export function EnvironmentProviderSettings({
   };
   const readSettings = useStableCallback(() => settings);
   const updateModelPreferences = useStableCallback(async (patch: ServerSettingsPatch) => {
-    mirror?.modelPreferences(patch); // Fork add-on(all-environments-providers)
     setModelWrites((current) => [...current, { patch, saved: null }]);
     const result = await saveModelPreferences(patch);
     const saved = result?._tag === "Success";
@@ -653,14 +628,15 @@ export function EnvironmentProviderSettings({
     setModelWrites((current) => settleModelWrite(current, patch, saved ? latest : null));
     return saved;
   });
-  const actions: ProviderInstanceRowActions = {
+  const actions: ProviderInstanceRowActions = fork.wrapActions({
+    // Fork add-on(all-environments-providers)
     acceptUrlAuthentication,
     runProviderUpdate,
     updateInstance,
     removeInstance,
     writeProjectOverride,
     updateModelPreferences,
-  };
+  });
   // resolveModelPreferences falls back to a fresh `[]`; keep it stable for the rows.
   const favorites = modelSettings.favorites?.length ? modelSettings.favorites : NO_FAVORITES;
 
@@ -808,13 +784,7 @@ export function EnvironmentProviderSettings({
                 className="@min-[48rem]/providers:h-full"
               >
                 <div className="space-y-6 py-4">
-                  <ForkProviderMirrorSummary
-                    mirror={mirror}
-                    openRow={openRow}
-                    serverProviders={serverProviders}
-                    readOnly={readOnly}
-                    onRunProviderUpdate={runProviderUpdate}
-                  />{" "}
+                  {fork.renderMirrorSummary(openRow, readOnly, actions.runProviderUpdate)}{" "}
                   {/* Fork add-on(all-environments-providers) */}
                   {renderOpenProvider(openRow)}
                 </div>
@@ -887,7 +857,7 @@ export function EnvironmentProviderSettings({
                 <SettingResetButton
                   ariaLabel={gt`Reset provider health check interval to default`}
                   onClick={() => {
-                    mirror?.healthInterval(undefined); // Fork add-on(all-environments-providers)
+                    fork.onHealthInterval(undefined); // Fork add-on(all-environments-providers)
                     updateSettings(
                       backgroundActivityOverrideSettings(
                         settings.backgroundActivity,
@@ -919,7 +889,7 @@ export function EnvironmentProviderSettings({
                 min={0}
                 step={PROVIDER_HEALTH_INTERVAL_STEP_SECONDS}
                 onCommit={(seconds, options) => {
-                  mirror?.healthInterval(Duration.seconds(seconds)); // Fork add-on(all-environments-providers)
+                  fork.onHealthInterval(Duration.seconds(seconds)); // Fork add-on(all-environments-providers)
                   updateSettings(
                     backgroundActivityOverrideSettings(
                       settings.backgroundActivity,
@@ -1048,7 +1018,6 @@ function ProviderInstanceEntry({
   const favoriteModels = Arr.filterMap(favorites, (favorite) =>
     favorite.provider === instanceId ? Result.succeed(favorite.model) : Result.failVoid,
   );
-  const resetsOnRemove = resetsOnProviderRemove(isDefault, driver); // Fork add-on(removable-providers)
   const projectOverride = showProjectOverride
     ? {
         overridden: projectOverridden,
@@ -1206,20 +1175,14 @@ function ProviderInstanceEntry({
       modelOrder={modelOrder}
       isUpdateDispatching={isUpdateDispatching}
       onUpdate={onUpdate}
-      onRemove={
-        isDefault && explicitInstance === undefined
-          ? undefined
-          : {
-              kind: resetsOnRemove ? "reset" : "remove", // Fork add-on(removable-providers)
-              run: () =>
-                void actions.removeInstance({
-                  instanceId,
-                  driver,
-                  explicitInstance,
-                  isDefault: resetsOnRemove, // Fork add-on(removable-providers)
-                }),
-            }
-      }
+      onRemove={resolveForkProviderRemovalAction({
+        // Fork add-on(removable-providers)
+        instanceId,
+        driver,
+        explicitInstance,
+        isDefault,
+        removeInstance: actions.removeInstance,
+      })}
       programActions={programActions}
       onRunUpdate={onRunUpdate}
       onAcceptUrlAuth={

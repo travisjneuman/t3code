@@ -552,6 +552,87 @@ async function writeResultFile(file: string, commit: string, targetVersion: stri
   }
 }
 
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promise<void> {
+  const configuredHome = process.env.T3CODE_HOME?.trim();
+  const t3Home =
+    configuredHome && configuredHome.length > 0
+      ? NodePath.resolve(configuredHome)
+      : NodePath.join(NodeOS.homedir(), ".t3");
+  const userdataDir = NodePath.join(t3Home, "userdata");
+  const recordPath = NodePath.join(userdataDir, "host-release.json");
+  const exitPath = NodePath.join(userdataDir, "host-release.exit");
+  try {
+    const recordStat = await NodeFSP.lstat(recordPath);
+    if (!recordStat.isFile() || recordStat.isSymbolicLink()) {
+      return;
+    }
+    const existing: unknown = JSON.parse(await NodeFSP.readFile(recordPath, "utf8"));
+    if (!record(existing)) {
+      return;
+    }
+    if (
+      typeof existing.pid === "number" &&
+      Number.isSafeInteger(existing.pid) &&
+      existing.pid > 0 &&
+      isProcessAlive(existing.pid)
+    ) {
+      return;
+    }
+    const exitStat = await NodeFSP.lstat(exitPath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (exitStat !== null && (!exitStat.isFile() || exitStat.isSymbolicLink())) {
+      return;
+    }
+    // oxlint-disable-next-line effecttsgo/global-date -- standalone Promise CLI timestamp for desktop host-release sync.
+    const startedAt = Date.now();
+    const updated = {
+      build: `${nightly}@${sha.slice(0, 12)}`,
+      commit: sha,
+      pid: null,
+      startedAt,
+      operation: "build-local",
+      refusal: null,
+    };
+    const recordTmp = `${recordPath}.${process.pid}.tmp`;
+    await NodeFSP.writeFile(recordTmp, JSON.stringify(updated), {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    try {
+      await NodeFSP.rename(recordTmp, recordPath);
+    } catch (error) {
+      await NodeFSP.rm(recordTmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    const exitTmp = `${exitPath}.${process.pid}.tmp`;
+    await NodeFSP.writeFile(exitTmp, "0\n", {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    try {
+      await NodeFSP.rename(exitTmp, exitPath);
+    } catch (error) {
+      await NodeFSP.rm(exitTmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  } catch {
+    // Best-effort sync; never fail build-local if optional desktop state is absent or unwritable.
+  }
+}
+
 const DIST_HASHED_ASSET_NAME_PATTERN = /^[^/\\]+-[A-Za-z0-9_-]{8,}(?:\.[^/\\]+)+$/u;
 
 function isHashedAssetFileName(name: string): boolean {
@@ -1543,6 +1624,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
     await journal.step(null, "write-result", () =>
       writeResultFile(resultPath, plan.sha, plan.targetVersion),
     );
+    await syncDesktopHostReleaseRecord(plan.sha, plan.nightly);
     writeOut(JSON.stringify({ commit: plan.sha, targetVersion: plan.targetVersion }));
   });
 }
@@ -2180,27 +2262,45 @@ function serviceInstallSteps(work: ServiceInstall[], repository: string): Step[]
 }
 
 async function serviceInstall(work: ServiceInstall[], journal: Journal, repository: string) {
-  let completed = 0;
-  for (const item of work) {
-    try {
-      const result = await journal.step(item.name, "service-install", () =>
-        remote(item.host, repository, {
-          action: "service-install",
-          version: item.target,
-          sha: item.sha,
-          launcherProtocol: item.launcherProtocol,
-          expected: item.before,
-          confirmIdle: true,
-        }),
-      );
-      writeOut(JSON.stringify({ host: item.name, result }));
-      completed += 1;
-    } catch (error) {
-      throw new Refusal(
-        `service-install stopped at ${item.name}; ${completed} selected hosts completed before it and later hosts were not touched. Inspect status before continuing. ${error instanceof Error ? error.message : String(error)}`,
-        4,
-      );
+  const completed: string[] = [];
+  const failures: Array<{ name: string; message: string }> = [];
+  const results = await Promise.all(
+    work.map(async (item) => {
+      try {
+        const result = await journal.step(item.name, "service-install", () =>
+          remote(item.host, repository, {
+            action: "service-install",
+            version: item.target,
+            sha: item.sha,
+            launcherProtocol: item.launcherProtocol,
+            expected: item.before,
+            confirmIdle: true,
+          }),
+        );
+        return { name: item.name, ok: true as const, result };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        return { name: item.name, ok: false as const, message };
+      }
+    }),
+  );
+  for (const entry of results) {
+    if (entry.ok) {
+      writeOut(JSON.stringify({ host: entry.name, result: entry.result }));
+      completed.push(entry.name);
+    } else {
+      writeErr(`${entry.name}: service-install failed: ${entry.message}`);
+      failures.push({ name: entry.name, message: entry.message });
     }
+  }
+  if (failures.length > 0) {
+    const summary = failures
+      .map((item) => `${item.name}: ${hostFailureReason(item.message)}`)
+      .join(" | ");
+    throw new Refusal(
+      `service-install incomplete: ${completed.length} of ${work.length} selected hosts completed (${completed.join(", ") || "none"}); failed: ${summary}. Inspect status before continuing.`,
+      4,
+    );
   }
 }
 

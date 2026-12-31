@@ -1,15 +1,13 @@
 import { getMessages, useMessages } from "gt-react";
-import { msg } from "gt-react"; // Fork add-on(host-releases): the rebuild-only summary.
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
 
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
-import { collectHostUpdateTargets, useHostUpdateTarget } from "~/host-release/hostRelease"; // Fork add-on(host-releases)
-import { useHostReleaseCheck } from "~/host-release/hostRelease"; // Fork add-on(host-releases): release check states.
-import { skippedAsFailed } from "~/host-release/hostRelease"; // Fork add-on(host-releases): skipped updates stay retryable.
-import { retryHostBuild, toastHostBuildError } from "~/host-release/hostRelease"; // Fork add-on(host-releases): Update rebuilds a failed host build.
-import { queuedMachineProviderFailure } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
+import {
+  queuedMachineProviderFailure,
+  useForkUpdateEverything,
+} from "./forkUseUpdateEverythingHooks"; // Fork add-on(core)
 import { useEnvironments } from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentUpdateStatesAtom, serverEnvironment } from "~/state/server";
@@ -20,11 +18,10 @@ import {
   type ProviderUpdateRunOutcome,
 } from "@t3tools/client-runtime/provider-update-all";
 import { useProviderUpdates, useUncheckedProvidersNote } from "../ProviderUpdatesAction";
-import { canUpdateServer, type ServerUpdateOutcome, useServerUpdate } from "../ServerUpdateAction";
+import { canUpdateServer, type ServerUpdateOutcome } from "../ServerUpdateAction";
 import {
   type ChannelSwitchRelease,
   closeFinishedUpdateRun,
-  collectChannelSwitchTargets,
   collectRestartingMachines,
   collectUpdateEverythingResult,
   describeUpdateEverything,
@@ -67,8 +64,6 @@ export function useUpdateEverything(
   channelSwitch?: ChannelSwitchRelease,
   _lookUpNewest = false, // Fork add-on(host-releases): the staged host build is the target, not the registry.
 ) {
-  const targetVersion = useHostUpdateTarget(); // Fork add-on(host-releases)
-  const hostReleaseCheck = useHostReleaseCheck(); // Fork add-on(host-releases): release check states.
   const { environments } = useEnvironments();
   const resolve = useMessages();
   const environmentIds = environmentIdsKey(environments.map(({ environmentId }) => environmentId));
@@ -89,23 +84,15 @@ export function useUpdateEverything(
     targets: servers,
     skipped,
     hasRefusal,
-    following, // Fork add-on(host-releases): hosts this app's Update builds for.
-    retryBuild, // Fork add-on(host-releases): Update rebuilds a failed host build first.
-  } = channelSwitch
-    ? {
-        ...collectChannelSwitchTargets(machines, channelSwitch, resolve),
-        hasRefusal: false,
-        following: [], // Fork add-on(host-releases)
-        retryBuild: false, // Fork add-on(host-releases)
-      }
-    : // Fork add-on(host-releases): host builds: remote fork hosts move to the latest successfully staged target.
-      collectHostUpdateTargets(
-        machines,
-        targetVersion,
-        hostReleaseCheck,
-        resolve,
-        localUpdateVersion !== null,
-      ); // Fork add-on(host-releases)
+    updateServer,
+    ...fork
+  } = useForkUpdateEverything({
+    // Fork add-on(host-releases)
+    machines,
+    channelSwitch,
+    localUpdatePending: localUpdateVersion !== null,
+    resolve,
+  });
   // Track-only hosts save a setting and restart nothing, so they are neither listed nor counted.
   const moving = servers.filter((server) => server.trackOnly !== true);
   const restarts = collectRestartingMachines(machines, moving, localUpdateVersion !== null);
@@ -113,7 +100,6 @@ export function useUpdateEverything(
   // A track switch moves app and servers only; provider updates stay a separate choice.
   const providers = channelSwitch ? { machines: [], updateAll: async () => [] } : providerUpdates;
   const uncheckedProvidersNote = useUncheckedProvidersNote();
-  const updateServer = skippedAsFailed(useServerUpdate()); // Fork add-on(host-releases): skipped updates stay retryable.
   const stageServerUpdate = useAtomCommand(serverEnvironment.stageServerUpdate, {
     reportFailure: false,
   });
@@ -124,20 +110,17 @@ export function useUpdateEverything(
       localMachines: machines.filter((machine) => machine.hostedByThisApp),
       servers: moving,
       skipped,
-      following, // Fork add-on(host-releases)
+      following: fork.following, // Fork add-on(host-releases)
       providerMachines: providers.machines,
     },
     resolve,
   );
 
-  const retryOnly = retryBuild && servers.length === 0 && providers.machines.length === 0; // Fork add-on(host-releases): a host rebuild alone still runs.
-
   return {
-    hasUpdates: servers.length > 0 || providers.machines.length > 0 || retryBuild, // Fork add-on(host-releases)
     hasRefusedServer: hasRefusal,
     machines,
     ...view,
-    ...(retryOnly ? { summary: resolve(msg("Rebuild and update the fork hosts")) } : {}), // Fork add-on(host-releases)
+    ...fork.returnOverrides(servers.length, providers.machines.length, view.summary), // Fork add-on(host-releases)
     restarts,
     uncheckedProvidersNote: channelSwitch ? null : uncheckedProvidersNote,
     run: async ({
@@ -153,8 +136,12 @@ export function useUpdateEverything(
       const reportLocalError: ReportLocalUpdateError = (title, description) => {
         localFailures.push(`${title}: ${description}`);
       };
-      if (retryOnly) return retryHostBuild(toastHostBuildError, resolve); // Fork add-on(host-releases)
-      const hostRetry = retryBuild ? retryHostBuild(reportLocalError, resolve) : null; // Fork add-on(host-releases)
+      const hostRetry = fork.startHostRetry(
+        servers.length,
+        providers.machines.length,
+        reportLocalError,
+      ); // Fork add-on(host-releases)
+      if ("retryOnly" in hostRetry) return hostRetry.retryOnly; // Fork add-on(host-releases)
       const startedAt = Date.now();
       const machinesById = new Map<UpdateRunMachine["environmentId"], UpdateRunMachine>();
       for (const machine of providers.machines) {
@@ -280,7 +267,7 @@ export function useUpdateEverything(
           waitForServerHandoff: (server, finished) =>
             waitForServerUpdateHandoff(server.environmentId, finished),
         });
-        await hostRetry; // Fork add-on(host-releases)
+        await hostRetry.pending; // Fork add-on(host-releases)
         const result = (finished: ReadonlyArray<{ label: string; outcome: ServerUpdateOutcome }>) =>
           collectUpdateEverythingResult(
             {

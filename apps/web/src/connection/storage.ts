@@ -55,6 +55,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { projectFaviconCache } from "../assets/projectFaviconCache";
+import * as ForkStorageHooks from "./forkStorageHooks"; // Fork add-on(serve-efficiency)
 import { browserThreadTriageOutboxStore } from "./threadTriageOutboxStore";
 
 const DATABASE_NAME = "t3code:connection-runtime";
@@ -75,21 +76,13 @@ const QUERY_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 // lives in the database, so tabs sharing it share one count.
 const QUERY_PRUNE_BATCH_ROWS = 32;
 const QUERY_PRUNE_BATCH_BYTES = 1024 * 1024;
-// Fork add-on(serve-efficiency)
-const THREAD_MAX_ROWS = 100;
-const THREAD_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
-const THREAD_PRUNE_BATCH_ROWS = 16;
-const VCS_REFS_MAX_ROWS = 64;
-const VCS_REFS_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
-const VCS_REFS_PRUNE_BATCH_ROWS = 16;
 const CATALOG_KEY = "document";
 const StoredVcsRefs = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   environmentId: EnvironmentId,
   cwd: Schema.String,
   refs: VcsListRefsResult,
-  // Fork add-on(serve-efficiency)
-  updatedAt: Schema.optionalKey(Schema.Number),
+  updatedAt: Schema.optionalKey(Schema.Number), // Fork add-on(serve-efficiency)
 });
 const StoredVcsRefsJson = Schema.fromJsonString(StoredVcsRefs);
 const isStoredQuery = Schema.is(
@@ -100,16 +93,9 @@ const isStoredQuery = Schema.is(
  * projection, so a save can compare cursors inside its transaction.
  */
 const isPackedThread = Schema.is(
-  Schema.Struct({
-    head: Schema.String,
-    gzip: Schema.instanceOf(Uint8Array<ArrayBuffer>),
-    // Fork add-on(serve-efficiency)
-    updatedAt: Schema.optionalKey(Schema.Number),
-  }),
+  Schema.Struct({ head: Schema.String, gzip: Schema.instanceOf(Uint8Array<ArrayBuffer>) }),
 );
 const isQueryBatch = Schema.is(Schema.Struct({ rows: Schema.Number, bytes: Schema.Number }));
-// Fork add-on(serve-efficiency)
-const isRowBatch = Schema.is(Schema.Struct({ rows: Schema.Number }));
 const ConnectionCatalogDocumentJson = Schema.fromJsonString(ConnectionCatalogDocument);
 const decodeConnectionCatalogDocument = Schema.decodeUnknownEffect(ConnectionCatalogDocumentJson);
 const encodeConnectionCatalogDocument = Schema.encodeEffect(ConnectionCatalogDocumentJson);
@@ -358,8 +344,7 @@ function replaceDatabaseValueOnConnection(
   key: IDBValidKey,
   value: unknown,
   replaces: (stored: unknown) => boolean,
-  // Fork add-on(serve-efficiency)
-  onWritten?: (store: IDBObjectStore) => void,
+  onWritten?: (store: IDBObjectStore) => void, // Fork add-on(serve-efficiency)
 ) {
   return Effect.callback<boolean, ConnectionTransientError>((resume) => {
     try {
@@ -377,8 +362,7 @@ function replaceDatabaseValueOnConnection(
         if (!replaces(read.result)) return;
         store.put(value, key);
         wrote = true;
-        // Fork add-on(serve-efficiency)
-        onWritten?.(store);
+        onWritten?.(store); // Fork add-on(serve-efficiency)
       });
     } catch (cause) {
       resume(Effect.fail(catalogError("write", cause)));
@@ -510,130 +494,6 @@ function saveQueryOnConnection(
   }).pipe(Effect.withSpan("web.connectionStorage.saveQuery"));
 }
 
-// Fork add-on(serve-efficiency)
-interface EnvironmentStorePruneOptions {
-  readonly maxRows: number;
-  readonly maxAgeMs: number;
-  readonly batchRows: number;
-  readonly readUpdatedAt: (value: unknown) => number | undefined;
-}
-
-// Fork add-on(serve-efficiency)
-function environmentPruneBatchKey(environmentId: EnvironmentId) {
-  return `${environmentId}:\0batch`;
-}
-
-// Fork add-on(serve-efficiency)
-function extractVcsRefsUpdatedAt(raw: unknown): number | undefined {
-  if (typeof raw !== "string") return undefined;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "updatedAt" in parsed &&
-      typeof parsed.updatedAt === "number"
-    ) {
-      return parsed.updatedAt;
-    }
-  } catch {}
-  return undefined;
-}
-
-// Fork add-on(serve-efficiency)
-const THREAD_PRUNE_OPTIONS: EnvironmentStorePruneOptions = {
-  maxRows: THREAD_MAX_ROWS,
-  maxAgeMs: THREAD_MAX_AGE_MS,
-  batchRows: THREAD_PRUNE_BATCH_ROWS,
-  readUpdatedAt: (value) => (isPackedThread(value) ? value.updatedAt : undefined),
-};
-
-// Fork add-on(serve-efficiency)
-const VCS_REFS_PRUNE_OPTIONS: EnvironmentStorePruneOptions = {
-  maxRows: VCS_REFS_MAX_ROWS,
-  maxAgeMs: VCS_REFS_MAX_AGE_MS,
-  batchRows: VCS_REFS_PRUNE_BATCH_ROWS,
-  readUpdatedAt: extractVcsRefsUpdatedAt,
-};
-
-// Fork add-on(serve-efficiency)
-function scheduleEnvironmentStorePrune(
-  store: IDBObjectStore,
-  environmentId: EnvironmentId,
-  now: number,
-  options: EnvironmentStorePruneOptions,
-): void {
-  const batchKey = environmentPruneBatchKey(environmentId);
-  const batchRequest = store.get(batchKey);
-  batchRequest.addEventListener("success", () => {
-    const batch: unknown = batchRequest.result;
-    const rows = (isRowBatch(batch) ? batch.rows : 0) + 1;
-    if (isRowBatch(batch) && rows < options.batchRows) {
-      store.put({ rows }, batchKey);
-      return;
-    }
-    store.put({ rows: 0 }, batchKey);
-    const entries: Array<{ readonly key: IDBValidKey; readonly updatedAt: number | undefined }> =
-      [];
-    const range = IDBKeyRange.bound(`${environmentId}:`, `${environmentId}:\uffff`);
-    const cursorRequest = store.openCursor(range);
-    cursorRequest.addEventListener("success", () => {
-      const cursor = cursorRequest.result;
-      if (cursor !== null) {
-        if (cursor.key !== batchKey) {
-          entries.push({ key: cursor.key, updatedAt: options.readUpdatedAt(cursor.value) });
-        }
-        cursor.continue();
-        return;
-      }
-      const cutoff = now - options.maxAgeMs;
-      const fresh: Array<{ readonly key: IDBValidKey; readonly updatedAt: number | undefined }> =
-        [];
-      for (const entry of entries) {
-        if (entry.updatedAt !== undefined && entry.updatedAt < cutoff) {
-          store.delete(entry.key);
-        } else {
-          fresh.push(entry);
-        }
-      }
-      if (fresh.length <= options.maxRows) return;
-      fresh.sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0));
-      for (let index = options.maxRows; index < fresh.length; index++) {
-        const evicted = fresh[index];
-        if (evicted !== undefined) store.delete(evicted.key);
-      }
-    });
-  });
-}
-
-// Fork add-on(serve-efficiency)
-function writeAndPruneDatabaseValueOnConnection(
-  database: IDBDatabase,
-  storeName: string,
-  key: IDBValidKey,
-  value: unknown,
-  environmentId: EnvironmentId,
-  now: number,
-  options: EnvironmentStorePruneOptions,
-) {
-  return Effect.callback<void, ConnectionTransientError>((resume) => {
-    try {
-      const transaction = database.transaction(storeName, "readwrite");
-      transaction.addEventListener("abort", () => {
-        resume(catalogFailure("write", transaction.error, msg("Unknown IndexedDB write error")));
-      });
-      transaction.addEventListener("complete", () => {
-        resume(Effect.void);
-      });
-      const store = transaction.objectStore(storeName);
-      store.put(value, key);
-      scheduleEnvironmentStorePrune(store, environmentId, now, options);
-    } catch (cause) {
-      resume(Effect.fail(catalogError("write", cause)));
-    }
-  }).pipe(Effect.withSpan("web.connectionStorage.writeAndPruneDatabaseValue"));
-}
-
 function readDatabaseValue(database: DatabaseHandle, storeName: string, key: IDBValidKey) {
   return withDatabase(database, (opened) => readDatabaseValueOnConnection(opened, storeName, key));
 }
@@ -673,11 +533,7 @@ const unpackThread = (gzip: Uint8Array<ArrayBuffer>) =>
   });
 
 // In steps, because Chromium compresses a whole page in one main-thread task.
-const packThread = Effect.fn("web.connectionStorage.packThread")(function* (
-  text: string,
-  // Fork add-on(serve-efficiency)
-  updatedAt: number,
-) {
+const packThread = Effect.fn("web.connectionStorage.packThread")(function* (text: string) {
   const { readable, writable } = new CompressionStream("gzip");
   const writer = writable.getWriter();
   const gzip = new Response(readable).arrayBuffer();
@@ -690,8 +546,6 @@ const packThread = Effect.fn("web.connectionStorage.packThread")(function* (
   return {
     head: text.slice(0, text.indexOf('"projection":')),
     gzip: new Uint8Array(yield* Effect.promise(() => gzip)),
-    // Fork add-on(serve-efficiency)
-    updatedAt,
   };
 });
 
@@ -982,17 +836,12 @@ export const layer = Layer.effectContext(
       format: "full",
       yieldToHost: yieldToBrowserTask,
     });
-    const encodeStoredThreadSnapshot = (
-      stored: Parameters<typeof encodeThreadText>[0],
-      // Fork add-on(serve-efficiency)
-      updatedAt: number,
-    ) =>
+    const encodeStoredThreadSnapshot = (stored: Parameters<typeof encodeThreadText>[0]) =>
       encodeThreadText(stored).pipe(
-        Effect.flatMap((text) =>
-          Effect.transposeOption(Option.map(text, (encoded) => packThread(encoded, updatedAt))),
-        ),
+        Effect.flatMap((text) => Effect.transposeOption(Option.map(text, packThread))),
       );
     const threadWriteOrder = makeThreadCacheWriteOrder();
+    const forkCache = ForkStorageHooks.make(database, withDatabase, catalogError, catalogFailure); // Fork add-on(serve-efficiency)
 
     const targetStore = Persistence.ConnectionTargetStore.of({
       list: catalog.readStored.pipe(
@@ -1233,40 +1082,27 @@ export const layer = Layer.effectContext(
             THREAD_STORE_NAME,
             threadCacheKey(environmentId, threadId),
           ).pipe(
+            Effect.flatMap((raw) => forkCache.expireThread(raw, environmentId, threadId)), // Fork add-on(serve-efficiency)
             Effect.flatMap((raw) => {
               if (typeof raw !== "string" && !isPackedThread(raw)) {
                 return Effect.succeedNone;
               }
-              return Effect.gen(function* () {
-                // Fork add-on(serve-efficiency)
-                if (isPackedThread(raw) && raw.updatedAt !== undefined) {
-                  const now = yield* Clock.currentTimeMillis;
-                  if (raw.updatedAt < now - THREAD_MAX_AGE_MS) {
-                    yield* removeDatabaseValue(
-                      database,
-                      THREAD_STORE_NAME,
-                      threadCacheKey(environmentId, threadId),
-                    );
-                    return Option.none();
-                  }
-                }
-                return yield* decodeOrDiscardOrchestrationCache(
-                  (typeof raw === "string" ? Effect.succeed(raw) : unpackThread(raw.gzip)).pipe(
-                    Effect.flatMap(decodeStoredThreadSnapshot),
-                    Effect.mapError((cause) => persistenceError("load-thread", cause)),
-                    Effect.map((stored) =>
-                      stored.environmentId === environmentId && stored.threadId === threadId
-                        ? Option.some(stored.snapshot)
-                        : Option.none(),
-                    ),
+              return decodeOrDiscardOrchestrationCache(
+                (typeof raw === "string" ? Effect.succeed(raw) : unpackThread(raw.gzip)).pipe(
+                  Effect.flatMap(decodeStoredThreadSnapshot),
+                  Effect.mapError((cause) => persistenceError("load-thread", cause)),
+                  Effect.map((stored) =>
+                    stored.environmentId === environmentId && stored.threadId === threadId
+                      ? Option.some(stored.snapshot)
+                      : Option.none(),
                   ),
-                  removeDatabaseValue(
-                    database,
-                    THREAD_STORE_NAME,
-                    threadCacheKey(environmentId, threadId),
-                  ),
-                );
-              });
+                ),
+                removeDatabaseValue(
+                  database,
+                  THREAD_STORE_NAME,
+                  threadCacheKey(environmentId, threadId),
+                ),
+              );
             }),
             Effect.mapError((cause) => persistenceError("load-thread", cause)),
           );
@@ -1278,32 +1114,16 @@ export const layer = Layer.effectContext(
           const key = threadCacheKey(environmentId, threadId);
           yield* threadWriteOrder.save(environmentId, threadId, (isLatest) =>
             Effect.gen(function* () {
-              // Fork add-on(serve-efficiency)
-              const now = yield* Clock.currentTimeMillis;
-              const encoded = yield* encodeStoredThreadSnapshot(
-                {
-                  environmentId,
-                  threadId,
-                  snapshot,
-                },
-                now,
-              ).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+              const encoded = yield* encodeStoredThreadSnapshot({
+                environmentId,
+                threadId,
+                snapshot,
+              }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
               if (!isLatest()) return;
               // An older copy of a thread now too large to keep would paint stale on reopen.
               yield* Option.match(encoded, {
                 onNone: () => removeDatabaseValue(database, THREAD_STORE_NAME, key),
-                onSome: (payload) =>
-                  withDatabase(database, (opened) =>
-                    writeAndPruneDatabaseValueOnConnection(
-                      opened,
-                      THREAD_STORE_NAME,
-                      key,
-                      payload,
-                      environmentId,
-                      now,
-                      THREAD_PRUNE_OPTIONS,
-                    ),
-                  ),
+                onSome: (payload) => forkCache.saveThread(environmentId, key, payload), // Fork add-on(serve-efficiency)
               });
             }),
           );
@@ -1318,29 +1138,23 @@ export const layer = Layer.effectContext(
         function* (environmentId, snapshot, wanted) {
           if (!wanted()) return false;
           const threadId = snapshot.projection.thread.id;
-          // Fork add-on(serve-efficiency)
-          const now = yield* Clock.currentTimeMillis;
-          const encoded = yield* encodeStoredThreadSnapshot(
-            {
-              environmentId,
-              threadId,
-              snapshot,
-            },
-            now,
-          ).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
+          const encoded = yield* encodeStoredThreadSnapshot({
+            environmentId,
+            threadId,
+            snapshot,
+          }).pipe(Effect.mapError((cause) => persistenceError("save-thread", cause)));
           if (Option.isNone(encoded)) return false;
+          const stamped = yield* forkCache.stampThread(encoded.value, environmentId); // Fork add-on(serve-efficiency)
           return yield* withDatabase(database, (opened) =>
             replaceDatabaseValueOnConnection(
               opened,
               THREAD_STORE_NAME,
               threadCacheKey(environmentId, threadId),
-              encoded.value,
+              stamped.value, // Fork add-on(serve-efficiency)
               (stored) =>
                 wanted() &&
                 storedThreadIsOlderThan(isPackedThread(stored) ? stored.head : stored, snapshot),
-              // Fork add-on(serve-efficiency)
-              (store) =>
-                scheduleEnvironmentStorePrune(store, environmentId, now, THREAD_PRUNE_OPTIONS),
+              stamped.onWritten, // Fork add-on(serve-efficiency)
             ),
           );
         },
@@ -1363,26 +1177,7 @@ export const layer = Layer.effectContext(
               }
               return decodeStoredVcsRefs(raw).pipe(
                 Effect.mapError((cause) => persistenceError("load-vcs-refs", cause)),
-                Effect.flatMap((stored) =>
-                  Effect.gen(function* () {
-                    if (stored.environmentId !== environmentId || stored.cwd !== cwd) {
-                      return Option.none();
-                    }
-                    // Fork add-on(serve-efficiency)
-                    if (stored.updatedAt !== undefined) {
-                      const now = yield* Clock.currentTimeMillis;
-                      if (stored.updatedAt < now - VCS_REFS_MAX_AGE_MS) {
-                        yield* removeDatabaseValue(
-                          database,
-                          VCS_REFS_STORE_NAME,
-                          vcsRefsCacheKey(environmentId, cwd),
-                        );
-                        return Option.none();
-                      }
-                    }
-                    return Option.some(stored.refs);
-                  }),
-                ),
+                Effect.flatMap((stored) => forkCache.resolveVcsRefs(stored, environmentId, cwd)), // Fork add-on(serve-efficiency)
               );
             }),
             Effect.mapError((cause) =>
@@ -1395,26 +1190,15 @@ export const layer = Layer.effectContext(
       ),
       saveVcsRefs: Effect.fn("storage.saveVcsRefs")(
         function* (environmentId, cwd, refs) {
-          // Fork add-on(serve-efficiency)
-          const now = yield* Clock.currentTimeMillis;
+          const now = yield* Clock.currentTimeMillis; // Fork add-on(serve-efficiency)
           const encoded = yield* encodeStoredVcsRefs({
             schemaVersion: 1,
             environmentId,
             cwd,
             refs,
-            updatedAt: now,
+            updatedAt: now, // Fork add-on(serve-efficiency)
           }).pipe(Effect.mapError((cause) => persistenceError("save-vcs-refs", cause)));
-          yield* withDatabase(database, (opened) =>
-            writeAndPruneDatabaseValueOnConnection(
-              opened,
-              VCS_REFS_STORE_NAME,
-              vcsRefsCacheKey(environmentId, cwd),
-              encoded,
-              environmentId,
-              now,
-              VCS_REFS_PRUNE_OPTIONS,
-            ),
-          );
+          yield* forkCache.saveVcsRefs(environmentId, cwd, encoded, now); // Fork add-on(serve-efficiency)
         },
         Effect.mapError((cause) =>
           cause._tag === "ConnectionPersistenceError"

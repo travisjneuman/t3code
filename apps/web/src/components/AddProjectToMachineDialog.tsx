@@ -27,7 +27,7 @@ import { useMessages, T, useGT, Var, plural, part } from "gt-react";
 import { create } from "zustand";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
-import { ExistingCheckoutFolderHint, useExistingCheckoutDialog } from "../existing-checkout/ExistingCheckoutDialogFields"; // Fork add-on(existing-checkout)
+import { useForkAddProjectToMachine } from "./forkAddProjectToMachineHooks"; // Fork add-on(existing-checkout)
 import { useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
@@ -149,8 +149,14 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     ),
   );
   const [pathOverride, setPathOverride] = useState<string | null>(null);
-  const destinationPath = pathOverride ?? defaultPath;
-  const existing = useExistingCheckoutDialog(project, target, targetEnvironment, destinationPath); // Fork add-on(existing-checkout)
+  const { folderPath: destinationPath, ...existing } = useForkAddProjectToMachine({
+    // Fork add-on(existing-checkout)
+    project,
+    target,
+    targetEnvironment,
+    clonePath: pathOverride ?? defaultPath,
+    setClonePath: setPathOverride,
+  });
 
   const capabilities = source?.serverConfig?.environment.capabilities;
   const canListFiles = capabilities?.ignoredFileListing === true;
@@ -194,7 +200,9 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   const unavailable =
     project === null ||
     target === null ||
-    existing.isUnavailable(canListFiles && allIgnoredFiles.data === null && allIgnoredFiles.error === null); // Fork add-on(existing-checkout)
+    existing.isUnavailable(
+      canListFiles && allIgnoredFiles.data === null && allIgnoredFiles.error === null,
+    ); // Fork add-on(existing-checkout)
   const toggleFile = (file: ProjectIgnoredFile, checked: boolean) => {
     const next = new Map(selectedFiles);
     if (!checked) next.delete(file.path);
@@ -238,13 +246,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
 
   const submit = async () => {
     if (!project || !target || submitting) return;
-    if (existing.folderPath.trim().length === 0 /* Fork add-on(existing-checkout) */) {
+    if (destinationPath.trim().length === 0) {
       setError(gt`Choose a folder on the other machine.`);
       return;
     }
     if (
       hasUnrepresentableProjectPathWhitespace(
-        existing.folderPath.trim(), // Fork add-on(existing-checkout)
+        destinationPath.trim(),
         getEnvironmentBrowsePlatform(targetEnvironment?.serverConfig?.environment.platform.os),
       )
     ) {
@@ -262,28 +270,28 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       scopeProjectRef(target.environmentId, requestedId),
     );
     try {
-      const projectId = existing.active // Fork add-on(existing-checkout)
-        ? await existing.submitExisting(requestedId) // Fork add-on(existing-checkout)
-        : await addProjectToMachine( // Fork add-on(existing-checkout)
-            {
-              source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
-              subdirectory: projectSubdirectory(
-                project.repositoryIdentity?.rootPath,
-                project.workspaceRoot,
-              ),
-              target: { environmentId: target.environmentId, label: target.label },
-              projectId: requestedId,
-              title: project.title,
-              remoteUrl,
-              destinationPath: destinationPath.trim(),
-              files: [...selectedFiles.keys()],
-              base64:
-                capabilities?.base64FileTransfer === true &&
-                targetEnvironment?.serverConfig?.environment.capabilities.base64FileTransfer ===
-                  true,
-            },
-            request.onReady ? { waitUntilReady: true } : undefined,
-          );
+      const projectId = await existing.submit(requestedId, () =>
+        // Fork add-on(existing-checkout)
+        addProjectToMachine(
+          {
+            source: { environmentId: project.environmentId, cwd: project.workspaceRoot },
+            subdirectory: projectSubdirectory(
+              project.repositoryIdentity?.rootPath,
+              project.workspaceRoot,
+            ),
+            target: { environmentId: target.environmentId, label: target.label },
+            projectId: requestedId,
+            title: project.title,
+            remoteUrl,
+            destinationPath: destinationPath.trim(),
+            files: [...selectedFiles.keys()],
+            base64:
+              capabilities?.base64FileTransfer === true &&
+              targetEnvironment?.serverConfig?.environment.capabilities.base64FileTransfer === true,
+          },
+          request.onReady ? { waitUntilReady: true } : undefined,
+        ),
+      );
       if (useRequest.getState().request === request) {
         const targetRef = scopeProjectRef(target.environmentId, projectId);
         close();
@@ -320,12 +328,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <T>Add to another machine</T>
             </DialogTitle>
             <DialogDescription>
-              {existing.description ?? ( // Fork add-on(existing-checkout)
+              {existing.renderDescription(
+                // Fork add-on(existing-checkout)
                 <T>
                   Clone <Var>{project?.repositoryIdentity?.displayName ?? project?.title}</Var> and
                   bring the local files git does not track.
-                </T>
-              ) /* Fork add-on(existing-checkout) */}
+                </T>,
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -407,12 +416,13 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                   </span>
                 )}
                 <span className="flex min-w-0 font-mono text-muted-foreground text-xs">
-                  <MiddleTruncate value={existing.folderPath} /* Fork add-on(existing-checkout) */ />
+                  <MiddleTruncate value={destinationPath} />
                 </span>
               </div>
             </div>
 
-            {!existing.active ? ( // Fork add-on(existing-checkout)
+            {existing.whenCloning(
+              // Fork add-on(existing-checkout)
               <div className="flex flex-col gap-1.5">
                 <Label>
                   <T>Clone over</T>
@@ -433,9 +443,11 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                     <Toggle value="https">HTTPS</Toggle>
                   </ToggleGroup>
                 ) : null}
-                <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
-              </div>
-            ) : null /* Fork add-on(existing-checkout) */}
+                <span className="truncate font-mono text-muted-foreground text-xs">
+                  {remoteUrl}
+                </span>
+              </div>,
+            )}
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${id}-path`}>
@@ -446,16 +458,16 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
               <Input
                 id={`${id}-path`}
                 dir="ltr"
-                value={existing.folderPath} // Fork add-on(existing-checkout)
+                value={destinationPath}
                 readOnly={submitting}
                 onChange={(event) => {
-                  existing.setFolderPath(resolvePastedPath(existing.folderPath, event.target.value), setPathOverride); // Fork add-on(existing-checkout)
+                  existing.setFolderPath(resolvePastedPath(destinationPath, event.target.value)); // Fork add-on(existing-checkout)
                   setError(null);
                 }}
                 spellCheck={false}
                 autoComplete="off"
               />
-              <ExistingCheckoutFolderHint state={existing} /> {/* Fork add-on(existing-checkout) */}
+              {existing.folderHint} {/* Fork add-on(existing-checkout) */}
             </div>
 
             {canListFiles && !existing.active ? ( // Fork add-on(existing-checkout)

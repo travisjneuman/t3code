@@ -49,7 +49,6 @@ import {
   hydrateCachedProvider,
   isCachedProviderCorrelated,
   orderProviderSnapshots,
-  providerStatusCacheFingerprint, // Fork add-on(serve-efficiency)
   readProviderStatusCache,
   resolveProviderStatusCachePath,
   writeProviderStatusCache,
@@ -64,7 +63,7 @@ import {
   latestProviderVersionCacheKeys,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import type { ProviderSnapshotSource } from "./builtInProviderCatalog.ts";
-import { withHermesAccountCodexModels } from "./hermesAccountCodexModels.ts"; // Fork add-on(hermes): Hermes Codex lists the account's live models
+import * as ForkHooks from "./forkProviderRegistryHooks.ts"; // Fork add-on(core)
 import { runUnlessUpdating } from "./providerMaintenanceCommandCoordinator.ts";
 
 export type ProviderMaintenanceActionKind = "update";
@@ -697,11 +696,7 @@ export const layer = Layer.effect(
 
     // The row each instance's cache file should end up with, set in commit order.
     const latestToPersist = new Map<ProviderInstanceId, ServerProvider>();
-    const PROVIDER_STATUS_CACHE_REWRITE_INTERVAL_MS = 30 * 60_000; // Fork add-on(serve-efficiency)
-    const lastPersistedCache = new Map< // Fork add-on(serve-efficiency)
-      ProviderInstanceId, // Fork add-on(serve-efficiency)
-      { readonly fingerprint: string; readonly writtenAtMs: number } // Fork add-on(serve-efficiency)
-    >(); // Fork add-on(serve-efficiency)
+    const statusCacheThrottle = ForkHooks.makeStatusCacheThrottle(); // Fork add-on(serve-efficiency)
     const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(function* (
       provider: ServerProvider,
     ): Effect.fn.Return<void> {
@@ -715,24 +710,12 @@ export const layer = Layer.effect(
         workspaceRescannedAt: _workspaceRescannedAt,
         ...machineProvider
       } = provider;
-      const fingerprint = providerStatusCacheFingerprint(machineProvider); // Fork add-on(serve-efficiency)
-      const previousWrite = lastPersistedCache.get(key); // Fork add-on(serve-efficiency)
-      const nowMs = Date.now(); // Fork add-on(serve-efficiency)
-      if ( // Fork add-on(serve-efficiency)
-        previousWrite !== undefined && // Fork add-on(serve-efficiency)
-        previousWrite.fingerprint === fingerprint && // Fork add-on(serve-efficiency)
-        nowMs - previousWrite.writtenAtMs < PROVIDER_STATUS_CACHE_REWRITE_INTERVAL_MS // Fork add-on(serve-efficiency)
-      ) { // Fork add-on(serve-efficiency)
-        return; // Fork add-on(serve-efficiency)
-      } // Fork add-on(serve-efficiency)
+      const pendingWrite = yield* statusCacheThrottle.beginWrite(key, machineProvider); // Fork add-on(serve-efficiency)
+      if (!pendingWrite) return; // Fork add-on(serve-efficiency)
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
-        Effect.tap(() => // Fork add-on(serve-efficiency)
-          Effect.sync(() => { // Fork add-on(serve-efficiency)
-            lastPersistedCache.set(key, { fingerprint, writtenAtMs: nowMs }); // Fork add-on(serve-efficiency)
-          }), // Fork add-on(serve-efficiency)
-        ), // Fork add-on(serve-efficiency)
+        Effect.tap(pendingWrite.record), // Fork add-on(serve-efficiency)
         Effect.tapError(Effect.logError),
         Effect.ignore,
       );
@@ -829,8 +812,9 @@ export const layer = Layer.effect(
           }
 
           const providers = orderProviderSnapshots(
-            /* Fork add-on(hermes) */ withHermesAccountCodexModels([...mergedProviders.values()]).map(
-              (provider) => classifyCompatibility(provider, manifest),
+            ForkHooks.withHermesCodexModels([...mergedProviders.values()]).map((provider) =>
+              // Fork add-on(hermes)
+              classifyCompatibility(provider, manifest),
             ),
           );
           const changed = haveProvidersChanged(previousProviders, providers);

@@ -76,8 +76,7 @@ import {
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "@t3tools/client-runtime/model-ordering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
-import { HermesModelGroupRow } from "../../hermes/HermesModelGroupRow"; // Fork add-on(hermes)
-import { useHermesModelPickerSections } from "../../hermes/useHermesModelPickerSections"; // Fork add-on(hermes)
+import { resolveForkModelOption, useForkModelPicker } from "./forkModelPickerHooks"; // Fork add-on(core)
 
 type ModelPickerItem = {
   slug: string;
@@ -113,8 +112,7 @@ export function resolveModelPickerSelectedModel(input: {
       availableModels.find((option) => option.isDefault)
     );
   }
-  const exact = input.options.find((option) => option.slug === input.model); // Fork add-on(retired-models)
-  return exact ?? input.options.find((option) => option.supersedes?.includes(input.model)); // Fork add-on(retired-models)
+  return resolveForkModelOption(input.options, input.model); // Fork add-on(retired-models)
 }
 
 function shouldIncludeModelPickerOption(input: {
@@ -809,17 +807,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   })();
 
-  /* Fork add-on(hermes) */ const hermes = useHermesModelPickerSections({
-    activeDriverKind: activeEntry?.driverKind, // Fork add-on(hermes)
-    activeInstanceId: props.activeInstanceId, // Fork add-on(hermes)
-    activeModelSlug, // Fork add-on(hermes)
-    selectedInstanceId, // Fork add-on(hermes)
-    entryByInstanceId, // Fork add-on(hermes)
-    isSearching, // Fork add-on(hermes)
-    filteredModels, // Fork add-on(hermes)
-    flatModels, // Fork add-on(hermes)
-    modelListRef, // Fork add-on(hermes)
-  }); // Fork add-on(hermes)
+  const hermes = useForkModelPicker({
+    // Fork add-on(hermes)
+    activeDriverKind: activeEntry?.driverKind,
+    activeInstanceId: props.activeInstanceId,
+    activeModelSlug,
+    selectedInstanceId,
+    entryByInstanceId,
+    isSearching,
+    filteredModels,
+    flatModels,
+    modelListRef,
+  });
   // A provider whose models run on several backends, such as fx, lists each
   // backend as a collapsible heading. Search and Favorites stay flat.
   const subProviderSections = (() => {
@@ -1252,8 +1251,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     </ComboboxItem>
                   );
                 }
-                const hermesGroup = hermes.groupFor(modelKey); // Fork add-on(hermes)
-                if (hermesGroup) return <HermesModelGroupRow index={index} group={hermesGroup} />; // Fork add-on(hermes)
+                if (hermes.hasGroup(modelKey)) return hermes.renderGroupRow(modelKey, index); // Fork add-on(hermes)
                 const subProviderSection = subProviderSectionByKey.get(modelKey);
                 if (subProviderSection) {
                   const unavailable = subProviderSection.unavailableReason !== undefined;
@@ -1314,7 +1312,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     index={index}
                     slug={model.slug}
                     name={model.name}
-                    subProvider={hermes.showProvider(model) ? model.subProvider : undefined} // Fork add-on(hermes)
+                    subProvider={hermes.subProviderFor(model)} // Fork add-on(hermes)
                     showSubProvider={
                       model.subProvider === undefined ||
                       !subProviderSectionByKey.has(
