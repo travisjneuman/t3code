@@ -230,7 +230,6 @@ const make = Effect.gen(function* () {
       // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
       const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
       const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
-      const preferred = path.join(parent, path.basename(input.repoRoot), name);
       // Fork add-on(serve-efficiency): remove a stray half-imported worktree from an interrupted attempt of this handoff before choosing a folder.
       yield* git.cleanupStrayWorktrees({
         // Fork add-on(serve-efficiency)
@@ -238,16 +237,10 @@ const make = Effect.gen(function* () {
         handoffId: input.handoffId, // Fork add-on(serve-efficiency)
         isWorktreeInUse, // Fork add-on(serve-efficiency)
       }); // Fork add-on(serve-efficiency)
-      // An earlier move of the same branch may still have its checkout there.
-      const worktreePath = (yield* fileSystem
-        .exists(preferred)
-        .pipe(Effect.orElseSucceed(() => true)))
-        ? `${preferred}-${input.handoffId.slice(0, 8)}`
-        : preferred;
       const applied = yield* git
         .apply({
           repoRoot: input.repoRoot,
-          worktreePath,
+          worktreePath: path.join(parent, path.basename(input.repoRoot), name),
           handoffId: input.handoffId,
           bundlePath,
           branch: input.bundle.branch,
@@ -268,7 +261,7 @@ const make = Effect.gen(function* () {
           ),
         );
       return {
-        worktreePath,
+        worktreePath: applied.worktreePath,
         branch: applied.branch,
         undo: applied.undo,
         // Fork add-on(serve-efficiency): clear the handoff admin marker once the imported thread is saved.
