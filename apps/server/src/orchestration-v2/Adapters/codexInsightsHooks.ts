@@ -34,8 +34,7 @@ function codexMcpServerStatus(server: CodexMcpServerStatus): SessionMcpServer["s
       return "failed";
     case "disabled":
       return "disabled";
-    case null:
-    case undefined:
+    default:
       // Older app servers report no runtime status; infer it from what the
       // listing did include.
       if (server.authStatus === "notLoggedIn") return "needs-auth";

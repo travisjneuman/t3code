@@ -6,11 +6,16 @@
  */
 // fork-addons:begin
 import {
+  EXISTING_CHECKOUT_WS_METHODS, // Fork add-on(existing-checkout)
   EXTERNAL_SESSIONS_WS_METHODS, // Fork add-on(other-agents)
+  FORK_HEALTH_WS_METHODS, // Fork add-on(thread-retention)
   HERMES_SESSIONS_WS_METHODS, // Fork add-on(hermes)
+  HOST_BACKUPS_WS_METHODS, // Fork add-on(host-backups)
+  MAINTENANCE_QUEUE_WS_METHODS, // Fork add-on(maintenance-queue)
   SAVE_TO_NOTES_WS_METHODS, // Fork add-on(save-to-notes)
   SESSION_SEARCH_WS_METHODS, // Fork add-on(session-search)
   THREAD_EXPORT_WS_METHODS, // Fork add-on(thread-export)
+  THREAD_RETENTION_WS_METHODS, // Fork add-on(thread-retention)
 } from "@t3tools/contracts/forkExports";
 import { WS_METHODS } from "@t3tools/contracts/rpc"; // Fork add-on(session-details)
 
@@ -30,5 +35,10 @@ export const FORK_RPC_AGGREGATES = {
   ...label(THREAD_EXPORT_WS_METHODS, "threadExport"), // Fork add-on(thread-export)
   ...label(SAVE_TO_NOTES_WS_METHODS, "saveToNotes"), // Fork add-on(save-to-notes)
   ...label(HERMES_SESSIONS_WS_METHODS, "hermesSessions"), // Fork add-on(hermes)
+  ...label(MAINTENANCE_QUEUE_WS_METHODS, "maintenanceQueue"), // Fork add-on(maintenance-queue)
+  ...label(HOST_BACKUPS_WS_METHODS, "hostBackups"), // Fork add-on(host-backups)
+  ...label(EXISTING_CHECKOUT_WS_METHODS, "existingCheckout"), // Fork add-on(existing-checkout)
+  ...label(THREAD_RETENTION_WS_METHODS, "threadRetention"), // Fork add-on(thread-retention)
+  ...label(FORK_HEALTH_WS_METHODS, "forkHealth"), // Fork add-on(thread-retention)
 };
 // fork-addons:end

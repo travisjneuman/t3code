@@ -293,7 +293,7 @@ export interface VerifyManifestResult {
 /** Fix-tier add-ons whose hooked files intersect `changedFiles`, in manifest order. */
 export function findUpstreamFixOverlaps(
   manifest: Manifest,
-  changedFiles: ReadonlyIterable<string>,
+  changedFiles: Iterable<string>,
 ): UpstreamOverlap[] {
   const changed = new Set(changedFiles);
   const overlaps: UpstreamOverlap[] = [];

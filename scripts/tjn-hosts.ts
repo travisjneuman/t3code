@@ -3059,7 +3059,10 @@ async function main() {
     return;
   }
   if (command === "receipt") {
-    await generateReceipt(cfg, { summary: receiptSummary, write: receiptWrite });
+    await generateReceipt(cfg, {
+      ...(receiptSummary === undefined ? {} : { summary: receiptSummary }),
+      write: receiptWrite,
+    });
     return;
   }
   if (command === "full-monty") {

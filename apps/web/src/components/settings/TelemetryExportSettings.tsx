@@ -170,7 +170,7 @@ function TelemetryExportForm() {
       if (response._tag === "Success") next[key] = { url, result: response.value };
       // Fork add-on(telemetry-check-failure): see CheckRequestFailed.
       else if (!isAtomCommandInterrupted(response) /* Fork add-on(telemetry-check-failure) */) {
-        const message = formatEnvironmentQueryError(response.cause); // Fork add-on(telemetry-check-failure)
+        const message = formatEnvironmentQueryError(response.cause, messages); // Fork add-on(telemetry-check-failure)
         next[key] = { url, result: { _tag: "CheckFailed", message } }; // Fork add-on(telemetry-check-failure)
       } else delete next[key]; // Fork add-on(telemetry-check-failure)
       return next;

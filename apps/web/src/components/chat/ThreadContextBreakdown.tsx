@@ -5,6 +5,7 @@ import { memo, useState } from "react";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { mSource } from "gt-react";
 
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -39,6 +40,7 @@ export const ThreadContextBreakdown = memo(function ThreadContextBreakdown(props
   readonly compactDisabledReason: string | null;
 }) {
   const { insights, contextWindow } = props;
+  const locale = useFormattingLocale();
   const context = insights?.context ?? null;
   const view = context === null ? null : deriveContextBreakdownView(context);
   if (context === null && contextWindow === null && props.error === null) return null;
@@ -91,13 +93,13 @@ export const ThreadContextBreakdown = memo(function ThreadContextBreakdown(props
             <span className="font-medium text-foreground/80">
               {approx}
               {/* With no known window (Hermes), the used tokens stand alone. */}
-              {usedPercentLabel ?? formatContextWindowTokens(usedTokens)} used
+              {usedPercentLabel ?? formatContextWindowTokens(usedTokens, locale)} used
             </span>
             {usedPercentLabel !== null ? (
               <span className="text-muted-foreground">
                 {approx}
-                {formatContextWindowTokens(usedTokens)}
-                {maxTokens !== null ? ` / ${formatContextWindowTokens(maxTokens)}` : null}
+                {formatContextWindowTokens(usedTokens, locale)}
+                {maxTokens !== null ? ` / ${formatContextWindowTokens(maxTokens, locale)}` : null}
               </span>
             ) : null}
           </div>
@@ -126,8 +128,8 @@ export const ThreadContextBreakdown = memo(function ThreadContextBreakdown(props
           )}
         >
           {autoCompactsSoon
-            ? `Auto-compacts soon (${formatContextWindowTokens(untilAutoCompact)} left)`
-            : `${formatContextWindowTokens(untilAutoCompact)} until auto-compact`}
+            ? `Auto-compacts soon (${formatContextWindowTokens(untilAutoCompact, locale)} left)`
+            : `${formatContextWindowTokens(untilAutoCompact, locale)} until auto-compact`}
         </p>
       ) : null}
       {context ? <ContextContributorLists context={context} /> : null}
@@ -211,6 +213,7 @@ function ContextCategoryRows(props: {
   readonly view: ContextBreakdownView;
   readonly estimated: boolean;
 }) {
+  const locale = useFormattingLocale();
   return (
     <div className="flex flex-col">
       {props.view.rows.map((row, index) => {
@@ -231,7 +234,7 @@ function ContextCategoryRows(props: {
             }
           >
             {props.estimated ? "~" : null}
-            {formatContextWindowTokens(row.tokens)}
+            {formatContextWindowTokens(row.tokens, locale)}
             {percent !== null ? (
               <span className="ms-1.5 font-normal text-muted-foreground">{percent}</span>
             ) : null}
@@ -244,6 +247,7 @@ function ContextCategoryRows(props: {
 
 function ContextUsageTotals(props: { readonly usage: ContextWindowSnapshot }) {
   const { usage } = props;
+  const locale = useFormattingLocale();
   const rows = [
     ["Input", usage.inputTokens],
     ["Cached", usage.cachedInputTokens],
@@ -257,7 +261,7 @@ function ContextUsageTotals(props: { readonly usage: ContextWindowSnapshot }) {
       {rows.map(([label, tokens]) =>
         tokens === null ? null : (
           <ThreadDetailsStatRow key={label} label={label}>
-            {formatContextWindowTokens(tokens)}
+            {formatContextWindowTokens(tokens, locale)}
           </ThreadDetailsStatRow>
         ),
       )}
@@ -316,6 +320,7 @@ function ContributorList(props: {
   readonly items: ReadonlyArray<ContributorListItem>;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const locale = useFormattingLocale();
   return (
     <div>
       <CollapsibleSectionHeader
@@ -344,7 +349,7 @@ function ContributorList(props: {
                   </span>
                 }
               >
-                {item.tokens === undefined ? null : formatContextWindowTokens(item.tokens)}
+                {item.tokens === undefined ? null : formatContextWindowTokens(item.tokens, locale)}
               </ThreadDetailsStatRow>
             </li>
           ))}

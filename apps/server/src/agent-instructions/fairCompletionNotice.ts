@@ -56,7 +56,7 @@ export function formatFairDelegatedCompletionNotice(
 ): string {
   if (taskIds.length === 0) return "";
 
-  const taskById = new Map(tasks.map((task) => [task.id, task]));
+  const taskById = new Map<string, OrchestrationV2Subagent>(tasks.map((task) => [task.id, task]));
   const entries = taskIds.map((taskId, index) => buildEntry(index, taskId, taskById.get(taskId)));
 
   // Preserve exact upstream single-task wording and behavior.

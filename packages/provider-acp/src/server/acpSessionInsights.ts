@@ -68,7 +68,9 @@ export const makeAcpSessionInsights = (
       readMcpContext(providerThread.appThreadId).pipe(
         Effect.map((context) =>
           sessionConfiguredMcpServers(
-            [...context.servers, ...context.acpServers].map((server) => server.name),
+            [...context.servers, ...context.acpServers].map((server) =>
+              typeof server.name === "string" ? server.name : undefined,
+            ),
           ),
         ),
       ),

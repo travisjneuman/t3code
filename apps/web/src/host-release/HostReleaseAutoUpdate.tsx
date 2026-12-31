@@ -306,9 +306,6 @@ function useAutoUpdateHosts(status: DesktopHostReleaseStatus | null) {
         environmentId: server.environmentId,
         input: {
           targetVersion: server.targetVersion,
-          ...(server.threadContinuation && server.continueThreadsAfterServerUpdate
-            ? { continueRunningThreads: true }
-            : {}),
         },
         queuedAt: Date.now(),
         notifiedAt: null,

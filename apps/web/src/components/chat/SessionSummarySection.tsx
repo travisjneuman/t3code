@@ -6,6 +6,7 @@ import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
 import { mSource } from "gt-react";
 
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { parseTimestampDate } from "../../timestampFormat";
 import { StartTruncatedPath } from "../StartTruncatedPath";
@@ -197,10 +198,11 @@ function formatRateLimit(limit: SessionRateLimit): {
 /** Token totals for the whole session, measured by the provider. */
 function SessionRecordTokenRows(props: { readonly record: SessionRecord }) {
   const { record } = props;
+  const locale = useFormattingLocale();
   const pair = (left: string, a: number | undefined, right: string, b: number | undefined) =>
     [
-      a === undefined ? null : `${left} ${formatContextWindowTokens(a)}`,
-      b === undefined ? null : `${right} ${formatContextWindowTokens(b)}`,
+      a === undefined ? null : `${left} ${formatContextWindowTokens(a, locale)}`,
+      b === undefined ? null : `${right} ${formatContextWindowTokens(b, locale)}`,
     ]
       .filter((part) => part !== null)
       .join(" · ");
@@ -215,7 +217,7 @@ function SessionRecordTokenRows(props: { readonly record: SessionRecord }) {
       {cache !== "" ? <ThreadDetailsStatRow label="Cache">{cache}</ThreadDetailsStatRow> : null}
       {record.reasoningTokens ? (
         <ThreadDetailsStatRow label="Reasoning">
-          {formatContextWindowTokens(record.reasoningTokens)}
+          {formatContextWindowTokens(record.reasoningTokens, locale)}
         </ThreadDetailsStatRow>
       ) : null}
     </>

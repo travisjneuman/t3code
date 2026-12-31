@@ -26,7 +26,7 @@ export const make = (deps: GitVcsDriverHooksDeps) => {
   const hasStagedAdditions = Effect.fnUntraced(function* (input: {
     readonly operation: string;
     readonly cwd: string;
-    readonly indexPath: string | null;
+    readonly indexPath: string | null | undefined;
     readonly head: string | undefined;
     readonly excludePaths: ReadonlyArray<string> | undefined;
     readonly excludedPathspecs: ReadonlyArray<string>;

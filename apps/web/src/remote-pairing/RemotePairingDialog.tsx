@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -58,13 +59,16 @@ function PairingLink({
   readonly environmentId: EnvironmentId;
   readonly endpointUrl: string;
 }) {
+  const m = useMessages();
   const result = useAtomValue(remotePairingCredentialAtom(environmentId));
   const { copyToClipboard } = useCopyToClipboard({
     target: namedClipboardTarget("pairing link"),
     onCopy: () => toastManager.add({ type: "success", title: "Pairing link copied" }),
   });
   if (AsyncResult.isFailure(result)) {
-    return <p className="text-destructive text-sm">{formatEnvironmentQueryError(result.cause)}</p>;
+    return (
+      <p className="text-destructive text-sm">{formatEnvironmentQueryError(result.cause, m)}</p>
+    );
   }
   if (!AsyncResult.isSuccess(result)) {
     return <p className="text-muted-foreground text-sm">Creating a pairing link…</p>;
