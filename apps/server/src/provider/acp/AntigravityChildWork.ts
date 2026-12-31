@@ -28,6 +28,12 @@ import {
   isCutAntigravityToolText,
   sanitizeAntigravityToolPayload,
 } from "./AntigravityProtocol.ts";
+import {
+  checkChildTranscriptStat,
+  makeChildTranscriptPollCache,
+  type ChildTranscriptRawResult,
+  type ChildTranscriptStat,
+} from "./AntigravityChildWorkHooks.ts"; // Fork add-on(serve-efficiency)
 
 // Field numbers from the runtime's trajectory protos (exa.cortex_pb).
 const STEP_METADATA = 5;
@@ -996,43 +1002,6 @@ function transcriptSteps(
   );
 }
 
-// Fork add-on(serve-efficiency): cached stat metadata to skip unchanged child transcripts during polling.
-interface ChildTranscriptStat {
-  // Fork add-on(serve-efficiency)
-  readonly size: number; // Fork add-on(serve-efficiency)
-  readonly mtimeMs: number; // Fork add-on(serve-efficiency)
-} // Fork add-on(serve-efficiency)
-
-type ChildTranscriptRawResult = // Fork add-on(serve-efficiency)
-  | { readonly unchanged: true; readonly stat: ChildTranscriptStat } // Fork add-on(serve-efficiency)
-  | {
-      // Fork add-on(serve-efficiency)
-      readonly unchanged: false; // Fork add-on(serve-efficiency)
-      readonly contents: string; // Fork add-on(serve-efficiency)
-      readonly truncated: boolean; // Fork add-on(serve-efficiency)
-      readonly stat: ChildTranscriptStat; // Fork add-on(serve-efficiency)
-    }; // Fork add-on(serve-efficiency)
-
-const MAX_CACHED_CHILD_TRANSCRIPT_STATS = 512; // Fork add-on(serve-efficiency)
-interface CachedChildTranscriptStat {
-  // Fork add-on(serve-efficiency)
-  readonly size: number; // Fork add-on(serve-efficiency)
-  readonly mtimeMs: number; // Fork add-on(serve-efficiency)
-  readonly childCount: number; // Fork add-on(serve-efficiency)
-  readonly childIdsKey: string; // Fork add-on(serve-efficiency)
-  readonly model: string | undefined; // Fork add-on(serve-efficiency)
-} // Fork add-on(serve-efficiency)
-const cachedChildTranscriptStats = new Map<string, CachedChildTranscriptStat>(); // Fork add-on(serve-efficiency)
-const setCachedChildTranscriptStat = (key: string, value: CachedChildTranscriptStat) => {
-  // Fork add-on(serve-efficiency)
-  cachedChildTranscriptStats.delete(key); // Fork add-on(serve-efficiency)
-  cachedChildTranscriptStats.set(key, value); // Fork add-on(serve-efficiency)
-  if (cachedChildTranscriptStats.size > MAX_CACHED_CHILD_TRANSCRIPT_STATS) {
-    // Fork add-on(serve-efficiency)
-    cachedChildTranscriptStats.delete(cachedChildTranscriptStats.keys().next().value!); // Fork add-on(serve-efficiency)
-  } // Fork add-on(serve-efficiency)
-}; // Fork add-on(serve-efficiency)
-
 /** Reads the tail of the transcript at the named child's own unlinked profile path. */
 async function readChildTranscriptRaw(
   profileRoot: string,
@@ -1072,17 +1041,8 @@ async function readChildTranscriptRaw(
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) return undefined;
-    // Fork add-on(serve-efficiency): skip reading unchanged transcript when (size, mtimeMs) matches last shown poll.
-    const currentStat: ChildTranscriptStat = { size: stat.size, mtimeMs: stat.mtimeMs }; // Fork add-on(serve-efficiency)
-    if (
-      // Fork add-on(serve-efficiency)
-      skipIfStat !== undefined && // Fork add-on(serve-efficiency)
-      skipIfStat.size === currentStat.size && // Fork add-on(serve-efficiency)
-      skipIfStat.mtimeMs === currentStat.mtimeMs // Fork add-on(serve-efficiency)
-    ) {
-      // Fork add-on(serve-efficiency)
-      return { unchanged: true, stat: currentStat }; // Fork add-on(serve-efficiency)
-    } // Fork add-on(serve-efficiency)
+    const statCheck = checkChildTranscriptStat(stat, skipIfStat); // Fork add-on(serve-efficiency)
+    if (statCheck.unchanged) return statCheck; // Fork add-on(serve-efficiency)
     const tailStart = Math.max(0, stat.size - byteCap);
     // One extra byte tells whether the retained tail starts on a line boundary.
     const readStart = Math.max(0, tailStart - 1);
@@ -1092,14 +1052,12 @@ async function readChildTranscriptRaw(
     let lineStart = 0;
     if (tailStart > 0) {
       const newline = bytes.indexOf(0x0a);
-      if (newline === -1) {
-        // Fork add-on(serve-efficiency)
-        return { unchanged: false, contents: "", truncated: true, stat: currentStat }; // Fork add-on(serve-efficiency)
-      } // Fork add-on(serve-efficiency)
+      if (newline === -1)
+        return { unchanged: false, contents: "", truncated: true, stat: statCheck.stat }; // Fork add-on(serve-efficiency)
       lineStart = newline + 1;
     }
     const contents = bytes.toString("utf8", lineStart);
-    return { unchanged: false, contents, truncated: tailStart > 0, stat: currentStat }; // Fork add-on(serve-efficiency)
+    return { unchanged: false, contents, truncated: tailStart > 0, stat: statCheck.stat }; // Fork add-on(serve-efficiency)
   } finally {
     await handle.close();
   }
@@ -1266,46 +1224,28 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
         profileRoot,
         input.rootSessionId,
       );
-      const finalizing = input.finalize === true; // Fork add-on(serve-efficiency)
-      const childCount = children.length; // Fork add-on(serve-efficiency)
-      const childIdsKey = children.map((child) => child.conversationId).join("\0"); // Fork add-on(serve-efficiency)
+      const pollCache = makeChildTranscriptPollCache({
+        profileRoot,
+        rootSessionId: input.rootSessionId,
+        nativeTaskId: input.nativeTaskId,
+        children,
+        finalize: input.finalize === true,
+      }); // Fork add-on(serve-efficiency)
       const perChild = await Promise.all(
         children.map(async (child, index) => {
           const rosterModel = swarmMembers.get(child.conversationId)?.model;
-          // Fork add-on(serve-efficiency): skip re-reading/re-parsing unchanged child transcripts while polling.
-          const statKey = JSON.stringify([
-            // Fork add-on(serve-efficiency)
-            profileRoot, // Fork add-on(serve-efficiency)
-            input.rootSessionId, // Fork add-on(serve-efficiency)
-            input.nativeTaskId, // Fork add-on(serve-efficiency)
-            child.conversationId, // Fork add-on(serve-efficiency)
-          ]); // Fork add-on(serve-efficiency)
-          const cachedStat = cachedChildTranscriptStats.get(statKey); // Fork add-on(serve-efficiency)
-          const skipIfStat = // Fork add-on(serve-efficiency)
-            !finalizing && // Fork add-on(serve-efficiency)
-            cachedStat !== undefined && // Fork add-on(serve-efficiency)
-            cachedStat.childCount === childCount && // Fork add-on(serve-efficiency)
-            cachedStat.childIdsKey === childIdsKey // Fork add-on(serve-efficiency)
-              ? { size: cachedStat.size, mtimeMs: cachedStat.mtimeMs } // Fork add-on(serve-efficiency)
-              : undefined; // Fork add-on(serve-efficiency)
-          const raw = await readChildTranscriptRaw(profileRoot, child, byteCap, skipIfStat).catch(
+          const lookup = pollCache.prepare(child.conversationId); // Fork add-on(serve-efficiency)
+          const raw = await readChildTranscriptRaw(
+            profileRoot,
+            child,
+            byteCap,
+            lookup.skipIfStat,
+          ).catch(
             // Fork add-on(serve-efficiency)
             () => undefined,
           );
-          if (raw === undefined) {
-            // Fork add-on(serve-efficiency)
-            cachedChildTranscriptStats.delete(statKey); // Fork add-on(serve-efficiency)
-            return { entries: [], model: rosterModel }; // Fork add-on(serve-efficiency)
-          } // Fork add-on(serve-efficiency)
-          if (raw.unchanged) {
-            // Fork add-on(serve-efficiency)
-            return { entries: [], model: rosterModel ?? cachedStat?.model }; // Fork add-on(serve-efficiency)
-          } // Fork add-on(serve-efficiency)
-          if (raw.contents.length === 0) {
-            // Fork add-on(serve-efficiency)
-            cachedChildTranscriptStats.delete(statKey); // Fork add-on(serve-efficiency)
-            return { entries: [], model: rosterModel }; // Fork add-on(serve-efficiency)
-          } // Fork add-on(serve-efficiency)
+          if (raw === undefined || raw.unchanged || raw.contents.length === 0)
+            return lookup.handleSkippedOrEmpty(raw, rosterModel); // Fork add-on(serve-efficiency)
           const launch = launches[index];
           // Prefix even a lone child, so its item ids hold when a sibling appears later.
           const entries = transcriptToSubagentEntries(raw.contents, {
@@ -1315,26 +1255,15 @@ export const readAntigravitySubagentTranscript = Effect.fn("readAntigravitySubag
             finalize: input.finalize,
             truncated: raw.truncated,
           }).map((entry) => ({ ...entry, childKey: child.conversationId }));
-          const parsedModel = latestPlannerModel(raw.contents); // Fork add-on(serve-efficiency)
-          // Fork add-on(serve-efficiency): save cached stat only after entries are shown; always clear on finalization.
-          if (finalizing) {
-            // Fork add-on(serve-efficiency)
-            cachedChildTranscriptStats.delete(statKey); // Fork add-on(serve-efficiency)
-          } else if (entries.length > 0) {
-            // Fork add-on(serve-efficiency)
-            setCachedChildTranscriptStat(statKey, {
-              // Fork add-on(serve-efficiency)
-              size: raw.stat.size, // Fork add-on(serve-efficiency)
-              mtimeMs: raw.stat.mtimeMs, // Fork add-on(serve-efficiency)
-              childCount, // Fork add-on(serve-efficiency)
-              childIdsKey, // Fork add-on(serve-efficiency)
-              model: parsedModel, // Fork add-on(serve-efficiency)
-            }); // Fork add-on(serve-efficiency)
-          } else {
-            // Fork add-on(serve-efficiency)
-            cachedChildTranscriptStats.delete(statKey); // Fork add-on(serve-efficiency)
-          } // Fork add-on(serve-efficiency)
-          return { entries, model: rosterModel ?? parsedModel }; // Fork add-on(serve-efficiency)
+          return {
+            entries,
+            model: lookup.recordAndResolveModel(
+              raw.stat,
+              entries.length,
+              rosterModel,
+              latestPlannerModel(raw.contents),
+            ),
+          }; // Fork add-on(serve-efficiency)
         }),
       );
       // A batch's children share one subagent record, so it names a model only when they agree.

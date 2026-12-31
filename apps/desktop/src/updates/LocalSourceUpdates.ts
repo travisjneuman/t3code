@@ -123,9 +123,7 @@ function effectiveMergeAgentEffort(
 ): string {
   const shouldCapToMedium =
     phase === "repairing" ||
-    (phase === "resolving" &&
-      options?.conflictCount !== undefined &&
-      options.conflictCount <= 3) ||
+    (phase === "resolving" && options?.conflictCount !== undefined && options.conflictCount <= 3) ||
     (phase === "build-repair" &&
       options?.failureLength !== undefined &&
       options.failureLength < SMALL_BUILD_FAILURE_CHARS);
@@ -876,7 +874,10 @@ function parseUnifiedDiffNewHunks(
 
 function parseHeadAddOnMarkerLines(
   grepOutput: string,
-): ReadonlyMap<string, ReadonlyArray<{ readonly line: number; readonly ids: ReadonlySet<string> }>> {
+): ReadonlyMap<
+  string,
+  ReadonlyArray<{ readonly line: number; readonly ids: ReadonlySet<string> }>
+> {
   const markersByFile = new Map<
     string,
     Array<{ readonly line: number; readonly ids: ReadonlySet<string> }>
@@ -917,7 +918,9 @@ function computeMinLineDistance(
   for (const marker of markerLines) {
     for (const [start, end] of hunks) {
       const distance =
-        marker >= start && marker <= end ? 0 : Math.min(Math.abs(marker - start), Math.abs(marker - end));
+        marker >= start && marker <= end
+          ? 0
+          : Math.min(Math.abs(marker - start), Math.abs(marker - end));
       if (distance < best) best = distance;
     }
   }
@@ -1695,36 +1698,38 @@ const make = Effect.gen(function* () {
   // A lapsed sign-in makes an agent exit at once; asking first names the reason it was skipped.
   // Claude Code is asked about its own sign-in, so a token in the app's environment is hidden.
   // Cached per sync run (reset in startRun) to avoid repeated CLI auth probes across passes.
-  const repairAgentUnready = (agent: RepairAgent, repo: string) =>
-    Effect.gen(function* () {
-      const cacheKey = `${repo}:${agent.agent === "claude" ? "claude" : `pi:${agent.model}`}`;
-      const cached = yield* Ref.get(agentUnreadyCacheRef);
-      if (cached.has(cacheKey)) return cached.get(cacheKey) ?? null;
-      const reason = yield* runCommand({
-        operation: "merge",
-        ...(agent.agent === "pi"
-          ? { command: "pi", args: ["auth", "check", "--model", agent.model, "--json"] }
-          : {
-              command: "claude",
-              args: ["auth", "status", "--json"],
-              unsetEnv: [CLAUDE_TOKEN_ENV],
-            }),
-        cwd: repo,
-      }).pipe(
-        Effect.map((result) => repairAgentUnreadyReason(agent, result.stdout)),
-        Effect.timeoutOrElse({
-          duration: AGENT_READINESS_TIMEOUT,
-          orElse: () => Effect.succeed(null),
-        }),
-        Effect.orElseSucceed(() => null),
-      );
-      yield* Ref.update(agentUnreadyCacheRef, (current) => {
-        const next = new Map(current);
-        next.set(cacheKey, reason);
-        return next;
-      });
-      return reason;
+  const repairAgentUnready = Effect.fn("LocalSourceUpdates.repairAgentUnready")(function* (
+    agent: RepairAgent,
+    repo: string,
+  ) {
+    const cacheKey = `${repo}:${agent.agent === "claude" ? "claude" : `pi:${agent.model}`}`;
+    const cached = yield* Ref.get(agentUnreadyCacheRef);
+    if (cached.has(cacheKey)) return cached.get(cacheKey) ?? null;
+    const reason = yield* runCommand({
+      operation: "merge",
+      ...(agent.agent === "pi"
+        ? { command: "pi", args: ["auth", "check", "--model", agent.model, "--json"] }
+        : {
+            command: "claude",
+            args: ["auth", "status", "--json"],
+            unsetEnv: [CLAUDE_TOKEN_ENV],
+          }),
+      cwd: repo,
+    }).pipe(
+      Effect.map((result) => repairAgentUnreadyReason(agent, result.stdout)),
+      Effect.timeoutOrElse({
+        duration: AGENT_READINESS_TIMEOUT,
+        orElse: () => Effect.succeed(null),
+      }),
+      Effect.orElseSucceed(() => null),
+    );
+    yield* Ref.update(agentUnreadyCacheRef, (current) => {
+      const next = new Map(current);
+      next.set(cacheKey, reason);
+      return next;
     });
+    return reason;
+  });
 
   // Read at each run so a saved or replaced token is used at once. It goes only to the agent's
   // environment, never to logs, spans or results.
@@ -2092,14 +2097,14 @@ const make = Effect.gen(function* () {
         ],
         cwd: repo,
         outputLimit: MARKER_REPORT_OUTPUT_LIMIT,
-      }).pipe(
-        Effect.option,
-        Effect.timeoutOption(SINGLE_TURN_TIMEOUT),
-      );
+      }).pipe(Effect.option, Effect.timeoutOption(SINGLE_TURN_TIMEOUT));
       if (result._tag === "None" || result.value._tag === "None") {
-        yield* logSourceWarning("single-turn zero-tool patch timed out or failed to start; falling back", {
-          agent: label,
-        });
+        yield* logSourceWarning(
+          "single-turn zero-tool patch timed out or failed to start; falling back",
+          {
+            agent: label,
+          },
+        );
         return null;
       }
       const commandResult = result.value.value;
@@ -2504,31 +2509,31 @@ const make = Effect.gen(function* () {
    * Lists TS/TSX source files modified or added by the fork relative to upstream/main,
    * matching `SCANNED_SOURCE_PATHSPECS`.
    */
-  const listForkTouchedSourceFiles = Effect.fn("desktop.localSourceUpdates.listForkTouchedSourceFiles")(
-    function* (repo: string) {
-      const read = (args: ReadonlyArray<string>) =>
-        runCommand({
-          operation: "build",
-          command: "git",
-          args,
-          cwd: repo,
-          outputLimit: Number.POSITIVE_INFINITY,
-        }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
-      const newBase = (yield* read(["merge-base", "HEAD", "upstream/main"]))?.trim();
-      if (!newBase) return [] as ReadonlyArray<string>;
-      const stdout = yield* read([
-        "diff",
-        "--name-only",
-        "-z",
-        "--diff-filter=ACMR",
-        newBase,
-        "HEAD",
-        "--",
-        ...SCANNED_SOURCE_PATHSPECS,
-      ]);
-      return (stdout ?? "").split("\0").filter((path) => path.length > 0);
-    },
-  );
+  const listForkTouchedSourceFiles = Effect.fn(
+    "desktop.localSourceUpdates.listForkTouchedSourceFiles",
+  )(function* (repo: string) {
+    const read = (args: ReadonlyArray<string>) =>
+      runCommand({
+        operation: "build",
+        command: "git",
+        args,
+        cwd: repo,
+        outputLimit: Number.POSITIVE_INFINITY,
+      }).pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)));
+    const newBase = (yield* read(["merge-base", "HEAD", "upstream/main"]))?.trim();
+    if (!newBase) return [] as ReadonlyArray<string>;
+    const stdout = yield* read([
+      "diff",
+      "--name-only",
+      "-z",
+      "--diff-filter=ACMR",
+      newBase,
+      "HEAD",
+      "--",
+      ...SCANNED_SOURCE_PATHSPECS,
+    ]);
+    return (stdout ?? "").split("\0").filter((path) => path.length > 0);
+  });
 
   /**
    * Runs native `@effect/tsgo` (`./node_modules/.bin/tsgo` or `./node_modules/.bin/effect-tsgo tsc`)
@@ -2618,9 +2623,7 @@ const make = Effect.gen(function* () {
           args,
           cwd: repo,
           outputLimit: MARKER_REPORT_OUTPUT_LIMIT,
-        }).pipe(
-          Effect.map((result) => ({ tsconfigPath, tsconfigDir, result })),
-        );
+        }).pipe(Effect.map((result) => ({ tsconfigPath, tsconfigDir, result })));
       },
       { concurrency: 4 },
     ).pipe(Effect.timeoutOption(SCOPED_TSGO_TIMEOUT));
@@ -3050,7 +3053,10 @@ const make = Effect.gen(function* () {
           cwd: repo,
         });
       }
-      if (currentDriver.exitCode !== 0 || currentDriver.stdout.trim() !== GIT_MERGE_DRIVER_COMMAND) {
+      if (
+        currentDriver.exitCode !== 0 ||
+        currentDriver.stdout.trim() !== GIT_MERGE_DRIVER_COMMAND
+      ) {
         yield* runCommand({
           operation: "merge",
           command: "git",
@@ -3313,8 +3319,10 @@ const make = Effect.gen(function* () {
         ]),
         readGit(["grep", "-n", "-F", "-e", "Fork add-on(", "HEAD", "--", ...overlapFiles]),
       ]);
-      const hunksByFile: ReadonlyMap<string, ReadonlyArray<readonly [number, number]>> =
-        hunkDiffStdout === null ? new Map() : parseUnifiedDiffNewHunks(hunkDiffStdout);
+      const hunksByFile: ReadonlyMap<
+        string,
+        ReadonlyArray<readonly [number, number]>
+      > = hunkDiffStdout === null ? new Map() : parseUnifiedDiffNewHunks(hunkDiffStdout);
       const markersByFile: ReadonlyMap<
         string,
         ReadonlyArray<{ readonly line: number; readonly ids: ReadonlySet<string> }>
@@ -3666,6 +3674,26 @@ const make = Effect.gen(function* () {
       },
     );
 
+    const stampCompiledDistSha = Effect.fn("desktop.localSourceUpdates.stampCompiledDistSha")(
+      function* (targetRepo: string, sha: string) {
+        for (const distRelativePath of ["apps/web/dist", "apps/server/dist"] as const) {
+          const distDir = environment.path.join(targetRepo, distRelativePath);
+          const hasDistDir = yield* fileSystem
+            .exists(distDir)
+            .pipe(Effect.orElseSucceed(() => false));
+          if (!hasDistDir) continue;
+          const shaFile = environment.path.join(distDir, ".t3-dist-sha");
+          yield* fileSystem
+            .writeFileString(shaFile, `${sha}\n`)
+            .pipe(
+              Effect.catch((cause) =>
+                logSourceWarning(`could not stamp ${distRelativePath}/.t3-dist-sha`, { cause }),
+              ),
+            );
+        }
+      },
+    );
+
     // Pre-push fast compile gate: install deps (hash-gated), check dangling upstream names, and
     // verify `vp run build:desktop` (committing any repair) BEFORE pushing once so fleet hosts
     // never build a broken commit and can build in parallel with Mac's final artifact packaging.
@@ -3767,7 +3795,15 @@ const make = Effect.gen(function* () {
           reports,
         );
       }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
-      return yield* commitBuildRepairs(markersBeforeCompile, reports);
+      const fixed = yield* commitBuildRepairs(markersBeforeCompile, reports);
+      const compiledHeadSha = (yield* runChecked({
+        operation: "build",
+        command: "git",
+        args: ["rev-parse", "HEAD"],
+        cwd: repo,
+      })).stdout.trim();
+      yield* stampCompiledDistSha(repo, compiledHeadSha);
+      return fixed;
     }).pipe(
       Effect.catchCause((cause) =>
         restoreCheckout.pipe(
@@ -3825,6 +3861,7 @@ const make = Effect.gen(function* () {
                 // T3CODE_FORK_BUILD, so skip the duplicate compile unless HEAD changed or a
                 // packaging repair pass edited sources.
                 T3CODE_DESKTOP_SKIP_BUILD: !prePushFixed && attempt === 0 ? "true" : "false",
+                T3CODE_FAST_LOCAL_PACKAGE: "1",
                 T3CODE_STAMP_MIGRATIONS: "1",
                 T3CODE_WEB_SOURCEMAP: "0",
               },
@@ -3836,17 +3873,14 @@ const make = Effect.gen(function* () {
       if (fixed) {
         // Packaging committed a repair, moving HEAD. Rebuild and re-stamp cleanly against the
         // new HEAD so the bundle's commit hash, fork build stamp, and migrations all match.
-        const repairedForkBuild = (yield* runChecked({
+        const repairedFullHead = (yield* runChecked({
           operation: "build",
           command: "git",
           args: ["rev-parse", "HEAD"],
           cwd: repo,
-        })).stdout
-          .trim()
-          .slice(0, 12);
-        yield* fileSystem
-          .remove(outputDir, { recursive: true, force: true })
-          .pipe(Effect.ignore);
+        })).stdout.trim();
+        const repairedForkBuild = repairedFullHead.slice(0, 12);
+        yield* fileSystem.remove(outputDir, { recursive: true, force: true }).pipe(Effect.ignore);
         yield* fileSystem
           .makeDirectory(scratchDir, { recursive: true })
           .pipe(
@@ -3865,11 +3899,13 @@ const make = Effect.gen(function* () {
               ...scratchEnv,
               T3CODE_FORK_BUILD: repairedForkBuild,
               T3CODE_DESKTOP_SKIP_BUILD: "false",
+              T3CODE_FAST_LOCAL_PACKAGE: "1",
               T3CODE_STAMP_MIGRATIONS: "1",
               T3CODE_WEB_SOURCEMAP: "0",
             },
           });
         }).pipe(Effect.ensuring(restoreReleaseVersion(repo)));
+        yield* stampCompiledDistSha(repo, repairedFullHead);
       }
       const applicationBundlePath = yield* findAppBundle(outputDir);
       return { applicationBundlePath, fixed };

@@ -26,7 +26,6 @@ import {
 import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ThreadHandoffOption, ThreadHandoffProjectChoice } from "@t3tools/contracts/rpc";
-import * as Clock from "effect/Clock"; // Fork add-on(serve-efficiency)
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -67,6 +66,7 @@ import { isPeerTransportFailure } from "../PeerMcpClient.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 import { UPLOAD_OWNER_REFUSAL } from "./HandoffImport.ts";
 import * as HandoffScratch from "./HandoffScratch.ts";
+import * as ThreadHandoffHooks from "./ThreadHandoffHooks.ts"; // Fork add-on(serve-efficiency)
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -153,13 +153,6 @@ const MAX_SUBAGENTS_CARRIED = 500;
 const MAX_SUBAGENT_REPORT_CHARS = 8_000;
 const MAX_SUBAGENT_REPORTS_CHARS = 150_000;
 const MAX_SUBAGENT_LISTING_CHARS = 190_000;
-
-// Fork add-on(serve-efficiency): exponential backoff bounds (30s..5m) for periodic recovery ticks only.
-const RECOVERY_BACKOFF_BASE_MS = 30_000; // Fork add-on(serve-efficiency)
-const RECOVERY_BACKOFF_MAX_MS = 300_000; // Fork add-on(serve-efficiency)
-const recoveryBackoffMs = (attemptCount: number) =>
-  // Fork add-on(serve-efficiency)
-  Math.min(RECOVERY_BACKOFF_BASE_MS * 2 ** Math.max(0, attemptCount - 1), RECOVERY_BACKOFF_MAX_MS); // Fork add-on(serve-efficiency)
 
 const CONTEXT_LEFT_NOTICE =
   " Context attached to earlier messages, such as review comments and terminal excerpts, did not arrive because T3 Code on this machine is older. Ask the user for it if you need it.";
@@ -778,11 +771,9 @@ const make = Effect.gen(function* () {
       readonly extras: ReadonlyArray<HandoffGit.HandoffExtra>;
       readonly lfs: boolean;
     };
-    // Fork add-on(serve-efficiency): periodic recovery tick backoff state (bypassed on restart/turn-end).
-    attemptCount?: number; // Fork add-on(serve-efficiency)
-    nextRetryAtMs?: number; // Fork add-on(serve-efficiency)
   }
   const recovering = new Map<ThreadId, Recovery>();
+  const forkHooks = ThreadHandoffHooks.make({ recovering, resolveLink: links.resolve }); // Fork add-on(serve-efficiency)
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
@@ -795,33 +786,11 @@ const make = Effect.gen(function* () {
     const stopRecovering = () => {
       if (recovering.get(threadId) === recovery) recovering.delete(threadId);
     };
-    // Fork add-on(serve-efficiency): advance per-handoff exponential backoff for periodic recovery ticks.
-    const recordRecoveryBackoff = Effect.gen(function* () {
-      // Fork add-on(serve-efficiency)
-      const nextAttempt = (recovery.attemptCount ?? 0) + 1; // Fork add-on(serve-efficiency)
-      recovery.attemptCount = nextAttempt; // Fork add-on(serve-efficiency)
-      recovery.nextRetryAtMs = (yield* Clock.currentTimeMillis) + recoveryBackoffMs(nextAttempt); // Fork add-on(serve-efficiency)
-      recovering.set(threadId, recovery); // Fork add-on(serve-efficiency)
-    }); // Fork add-on(serve-efficiency)
     let uncertain = handoff.confirmingImport === true;
     // An earlier send got no answer, so the thread may already be there.
     let mayHaveLanded = uncertain;
     if (uncertain) recovering.set(threadId, recovery);
-    // Fork add-on(serve-efficiency): on confirming retries, check link reachability early before rebuilding up to 2,000 messages.
-    if (handoff.confirmingImport === true) {
-      // Fork add-on(serve-efficiency)
-      const resolved = yield* Effect.result(links.resolve(handoff.environmentId)); // Fork add-on(serve-efficiency)
-      if (resolved._tag === "Failure") {
-        // Fork add-on(serve-efficiency)
-        yield* recordRecoveryBackoff; // Fork add-on(serve-efficiency)
-        return yield* new ThreadHandoffError({
-          // Fork add-on(serve-efficiency)
-          reason: "failed", // Fork add-on(serve-efficiency)
-          message: resolved.failure.message, // Fork add-on(serve-efficiency)
-          cause: resolved.failure, // Fork add-on(serve-efficiency)
-        }); // Fork add-on(serve-efficiency)
-      } // Fork add-on(serve-efficiency)
-    } // Fork add-on(serve-efficiency)
+    yield* forkHooks.ensureConfirmingLinkReachable(threadId, handoff, recovery); // Fork add-on(serve-efficiency)
     const scope = scopeFor(thread);
     let replaceBundle = false;
     const attempt = Effect.gen(function* () {
@@ -1195,11 +1164,7 @@ const make = Effect.gen(function* () {
       result = yield* attempt;
     }
     if (result._tag === "Failure") {
-      if (uncertain) {
-        // Fork add-on(serve-efficiency)
-        yield* recordRecoveryBackoff; // Fork add-on(serve-efficiency)
-        return yield* result.failure; // Fork add-on(serve-efficiency)
-      } // Fork add-on(serve-efficiency)
+      if (uncertain) return yield* forkHooks.failUncertain(threadId, recovery, result.failure); // Fork add-on(serve-efficiency)
       yield* failMove(
         threadId,
         "departing",
@@ -1758,18 +1723,7 @@ const make = Effect.gen(function* () {
           Stream.map((event) => event.threadId),
           Stream.merge(
             Stream.tick("30 seconds").pipe(
-              // Fork add-on(serve-efficiency): apply per-handoff exponential backoff on periodic recovery ticks only.
-              Stream.mapEffect(() => Clock.currentTimeMillis), // Fork add-on(serve-efficiency)
-              Stream.flatMap(
-                (nowMs) =>
-                  // Fork add-on(serve-efficiency)
-                  Stream.fromIterable(
-                    // Fork add-on(serve-efficiency)
-                    [...recovering.entries()] // Fork add-on(serve-efficiency)
-                      .filter(([, entry]) => (entry.nextRetryAtMs ?? 0) <= nowMs) // Fork add-on(serve-efficiency)
-                      .map(([threadId]) => threadId), // Fork add-on(serve-efficiency)
-                  ), // Fork add-on(serve-efficiency)
-              ), // Fork add-on(serve-efficiency)
+              Stream.flatMap(() => forkHooks.dueRecoveringThreadIds), // Fork add-on(serve-efficiency)
             ),
           ),
           // Each thread settles on its own fiber: one stalled move must not hold up the others.

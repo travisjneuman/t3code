@@ -1,6 +1,6 @@
 // Fork add-on: Post-Monty fleet health gate (`doctor --post-monty`) and unified resumable
 // Full Monty orchestration (`full-monty`).
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers, t3code/no-global-process-runtime -- tjn-hosts runs as plain Node without an Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- tjn-hosts runs as plain Node without an Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
@@ -131,6 +131,30 @@ export interface AddonsAndAuthReport {
   readonly summary: string;
 }
 
+export interface PeerLinkMeshItem {
+  readonly environmentId: string;
+  readonly label: string;
+  readonly expiresAt: string | null;
+  readonly remainingDays: number | null;
+  readonly expiryState: "ok" | "near-expiry" | "expired" | "unknown";
+  readonly lastReachedAt: string | null;
+  readonly lastError: string | null;
+}
+
+export interface PeerLinkMeshReport {
+  readonly status: GateStatus;
+  readonly dbExists: boolean;
+  readonly tableName: string | null;
+  readonly linkCount: number;
+  readonly healthyCount: number;
+  readonly expiringSoonCount: number;
+  readonly expiredCount: number;
+  readonly erroredCount: number;
+  readonly links: readonly PeerLinkMeshItem[];
+  readonly error: string | null;
+  readonly summary: string;
+}
+
 export interface PostMontyGateRow {
   readonly gate: string;
   readonly status: GateStatus;
@@ -146,6 +170,7 @@ export interface PostMontyReport {
   readonly ownerCoreParity: OwnerCoreParityReport;
   readonly serveMaintenance: ServeMaintenanceReport;
   readonly addonsAndAuth: AddonsAndAuthReport;
+  readonly peerLinkMesh: PeerLinkMeshReport;
   readonly matrix: readonly PostMontyGateRow[];
 }
 
@@ -220,6 +245,7 @@ const OWNER_CORE_START = "<!-- owner-core:start -->";
 const OWNER_CORE_END = "<!-- owner-core:end -->";
 const SERVICES_FRESHNESS_WARN_HOURS = 24;
 const PROVIDER_EXPIRY_WARN_DAYS = 7;
+const PEER_LINK_EXPIRY_WARN_DAYS = 7;
 const DEFAULT_T3_PORT = 3773;
 const HTTP_HEALTH_TIMEOUT_MS = 2500;
 const DAY_MS = 86_400_000;
@@ -514,7 +540,9 @@ async function readLocalDatabaseMigrations(t3Home: string): Promise<HostLiveProb
           .get(table);
         if (exists === undefined) return null;
         const row = db
-          .prepare(`SELECT migration_id AS id, name FROM ${table} ORDER BY migration_id DESC LIMIT 1`)
+          .prepare(
+            `SELECT migration_id AS id, name FROM ${table} ORDER BY migration_id DESC LIMIT 1`,
+          )
           .get() as { id?: unknown; name?: unknown } | undefined;
         return row === undefined ? null : { id: Number(row.id), name: String(row.name) };
       };
@@ -560,7 +588,10 @@ function readLocalRuntimeSnapshot(t3Home: string): {
   let port = DEFAULT_T3_PORT;
   let forkCommit: string | null = null;
   try {
-    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "server-runtime.json"), "utf8");
+    const raw = NodeFS.readFileSync(
+      NodePath.join(t3Home, "userdata", "server-runtime.json"),
+      "utf8",
+    );
     const parsed: unknown = JSON.parse(raw);
     if (record(parsed)) {
       if (typeof parsed.pid === "number" && Number.isSafeInteger(parsed.pid) && parsed.pid > 0) {
@@ -709,11 +740,9 @@ async function probeRemotePidOnly(
   host: Host,
 ): Promise<{ pid: number | null; pidAlive: boolean } | null> {
   try {
-    const output = await run(
-      "ssh",
-      remoteNodeArgs(host, { t3Home: host.t3Home, pidOnly: true }),
-      { input: REMOTE_POST_MONTY_PROBE_SOURCE },
-    );
+    const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home, pidOnly: true }), {
+      input: REMOTE_POST_MONTY_PROBE_SOURCE,
+    });
     const parsed: unknown = JSON.parse(output);
     if (!record(parsed)) return null;
     return {
@@ -934,7 +963,9 @@ async function checkServicesAndCliParity(
     );
   }
   if (shadowedPaths.length > 0) {
-    parts.push(`${shadowedPaths.length} shadowed PATH warning${shadowedPaths.length === 1 ? "" : "s"}`);
+    parts.push(
+      `${shadowedPaths.length} shadowed PATH warning${shadowedPaths.length === 1 ? "" : "s"}`,
+    );
   }
 
   return {
@@ -963,6 +994,52 @@ function hashOwnerCoreBlock(markdown: string): { hasMarkers: boolean; sha256Shor
   return { hasMarkers: true, sha256Short: sha };
 }
 
+async function resolveClaudeOwnerCorePath(home: string): Promise<string> {
+  const localRulesDir = NodePath.join(home, ".claude", "rules", "local");
+  const primaryLocalRule = NodePath.join(localRulesDir, "owner-core.md");
+  let primaryLocalExists = false;
+  try {
+    const raw = await NodeFSP.readFile(primaryLocalRule, "utf8");
+    primaryLocalExists = true;
+    if (raw.includes(OWNER_CORE_START)) {
+      return primaryLocalRule;
+    }
+  } catch {
+    // Primary rules/local/owner-core.md absent or unreadable; scan sibling rules next.
+  }
+
+  try {
+    const entries = (await NodeFSP.readdir(localRulesDir))
+      .filter((name) => name.endsWith(".md") && name !== "owner-core.md")
+      .sort();
+    for (const name of entries) {
+      const candidate = NodePath.join(localRulesDir, name);
+      try {
+        const raw = await NodeFSP.readFile(candidate, "utf8");
+        if (raw.includes(OWNER_CORE_START)) {
+          return candidate;
+        }
+      } catch {
+        // Ignore unreadable sibling files.
+      }
+    }
+  } catch {
+    // ~/.claude/rules/local directory absent; fall back to ~/.claude/CLAUDE.md.
+  }
+
+  const fallbackClaudeMd = NodePath.join(home, ".claude", "CLAUDE.md");
+  try {
+    const raw = await NodeFSP.readFile(fallbackClaudeMd, "utf8");
+    if (raw.includes(OWNER_CORE_START)) {
+      return fallbackClaudeMd;
+    }
+  } catch {
+    // Fallback CLAUDE.md absent.
+  }
+
+  return primaryLocalExists ? primaryLocalRule : fallbackClaudeMd;
+}
+
 async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityReport> {
   const home = NodeOS.homedir();
   const canonicalPath = NodePath.resolve(
@@ -983,9 +1060,10 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
     // Sibling _meta.notes may be absent in standalone checkouts.
   }
 
+  const claudeTargetPath = await resolveClaudeOwnerCorePath(home);
   const targetDefs = [
     { label: "gemini", path: NodePath.join(home, ".gemini", "GEMINI.md") },
-    { label: "claude", path: NodePath.join(home, ".claude", "CLAUDE.md") },
+    { label: "claude", path: claudeTargetPath },
     { label: "codex", path: NodePath.join(home, ".codex", "AGENTS.md") },
   ];
 
@@ -1021,7 +1099,8 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
   const present = targets.filter((t) => t.exists);
   const drifted: string[] = [];
   const missingMarkers: string[] = [];
-  const baselineSha = canonicalSha ?? present.find((t) => t.sha256Short !== null)?.sha256Short ?? null;
+  const baselineSha =
+    canonicalSha ?? present.find((t) => t.sha256Short !== null)?.sha256Short ?? null;
 
   for (const entry of present) {
     if (!entry.hasMarkers) {
@@ -1037,9 +1116,7 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
   }
 
   const parts: string[] = [];
-  parts.push(
-    canonicalSha !== null ? `canonical=${canonicalSha}` : "canonical=absent",
-  );
+  parts.push(canonicalSha !== null ? `canonical=${canonicalSha}` : "canonical=absent");
   parts.push(
     ...targets.map((t) =>
       !t.exists
@@ -1076,7 +1153,11 @@ async function checkAddonsAndProviderAuth(
 
   try {
     const parsed: unknown = JSON.parse(await NodeFSP.readFile(addonsPath, "utf8"));
-    if (!record(parsed) || !Array.isArray(parsed.addons) || !Array.isArray(parsed.extensionPoints)) {
+    if (
+      !record(parsed) ||
+      !Array.isArray(parsed.addons) ||
+      !Array.isArray(parsed.extensionPoints)
+    ) {
       throw new Error("fork/addons.json missing addons or extensionPoints arrays.");
     }
     addonsCount = parsed.addons.length;
@@ -1126,10 +1207,7 @@ async function checkAddonsAndProviderAuth(
 
   // 2. Non-secret provider session expiry scan from cached ServerProvider metadata only.
   // Never reads credential/token files; extracts only auth.status and auth.loginExpiresAt.
-  const cacheDirs = [
-    NodePath.join(t3Home, "userdata", "caches"),
-    NodePath.join(t3Home, "caches"),
-  ];
+  const cacheDirs = [NodePath.join(t3Home, "userdata", "caches"), NodePath.join(t3Home, "caches")];
   let providersChecked = 0;
   const authWarnings: ProviderAuthExpiryItem[] = [];
   const seenInstances = new Set<string>();
@@ -1246,6 +1324,242 @@ async function checkAddonsAndProviderAuth(
   };
 }
 
+function redactErrorText(raw: string): string {
+  return raw
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+    .replace(/\b(?:sk|ghp|gho|ghu|ghs|glpat|xoxb|xoxp|AIza)[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/(token|api[_-]?key|secret|password|authorization)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[redacted]@")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+async function checkPeerLinkMesh(t3Home: string, now: Date): Promise<PeerLinkMeshReport> {
+  const dbPath = NodePath.join(t3Home, "userdata", "statev2.sqlite");
+  if (!NodeFS.existsSync(dbPath)) {
+    return {
+      status: "WARN",
+      dbExists: false,
+      tableName: null,
+      linkCount: 0,
+      healthyCount: 0,
+      expiringSoonCount: 0,
+      expiredCount: 0,
+      erroredCount: 0,
+      links: [],
+      error: null,
+      summary: "statev2.sqlite absent",
+    };
+  }
+
+  try {
+    const sqlite = await import("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const tableRows = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .all() as Array<{ name?: unknown }>;
+      const tables = tableRows
+        .map((row) => (typeof row.name === "string" ? row.name : ""))
+        .filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name));
+
+      const preferredTables = [
+        "peer_environment_links",
+        "environment_links",
+        "peer_links",
+        "linked_environments",
+      ];
+      const tableName =
+        preferredTables.find((candidate) => tables.includes(candidate)) ??
+        tables.find(
+          (candidate) =>
+            candidate !== "auth_pairing_links" &&
+            candidate !== "fork_project_links" &&
+            /(?:peer|environment).*link|link.*(?:peer|environment)/i.test(candidate),
+        ) ??
+        null;
+
+      if (tableName === null) {
+        return {
+          status: "WARN",
+          dbExists: true,
+          tableName: null,
+          linkCount: 0,
+          healthyCount: 0,
+          expiringSoonCount: 0,
+          expiredCount: 0,
+          erroredCount: 0,
+          links: [],
+          error: null,
+          summary: "no peer link table in statev2.sqlite",
+        };
+      }
+
+      const colRows = db.prepare(`PRAGMA table_info(${tableName})`).all() as Array<{
+        name?: unknown;
+      }>;
+      const colSet = new Set(
+        colRows
+          .map((row) => (typeof row.name === "string" ? row.name : ""))
+          .filter((name) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)),
+      );
+      const pickCol = (candidates: readonly string[]) =>
+        candidates.find((candidate) => colSet.has(candidate)) ?? null;
+
+      // Explicitly allowlist only non-secret metadata columns; never select secret_name or tokens.
+      const idCol = pickCol(["environment_id", "peer_id", "id"]);
+      const labelCol = pickCol(["label", "name", "display_name"]);
+      const expiresCol = pickCol(["expires_at", "expiry_at", "token_expires_at"]);
+      const reachedCol = pickCol(["last_reached_at", "last_seen_at", "last_connected_at"]);
+      const errorCol = pickCol(["last_error", "error", "last_error_message"]);
+
+      const selectParts = [
+        idCol !== null ? `${idCol} AS environment_id` : "'' AS environment_id",
+        labelCol !== null ? `${labelCol} AS label` : "'' AS label",
+        expiresCol !== null ? `${expiresCol} AS expires_at` : "NULL AS expires_at",
+        reachedCol !== null ? `${reachedCol} AS last_reached_at` : "NULL AS last_reached_at",
+        errorCol !== null ? `${errorCol} AS last_error` : "NULL AS last_error",
+      ];
+      const orderBy =
+        labelCol !== null && idCol !== null
+          ? ` ORDER BY ${labelCol}, ${idCol}`
+          : idCol !== null
+            ? ` ORDER BY ${idCol}`
+            : "";
+
+      const rows = db
+        .prepare(`SELECT ${selectParts.join(", ")} FROM ${tableName}${orderBy}`)
+        .all() as Array<Record<string, unknown>>;
+
+      const links: PeerLinkMeshItem[] = [];
+      let healthyCount = 0;
+      let expiringSoonCount = 0;
+      let expiredCount = 0;
+      let erroredCount = 0;
+      let minRemainingDays: number | null = null;
+
+      for (const row of rows) {
+        const environmentId =
+          typeof row.environment_id === "string" && row.environment_id.trim().length > 0
+            ? row.environment_id.trim()
+            : "unknown";
+        const label =
+          typeof row.label === "string" && row.label.trim().length > 0
+            ? row.label.trim()
+            : environmentId;
+        const expiresAt =
+          typeof row.expires_at === "string" && row.expires_at.trim().length > 0
+            ? row.expires_at.trim()
+            : null;
+        const lastReachedAt =
+          typeof row.last_reached_at === "string" && row.last_reached_at.trim().length > 0
+            ? row.last_reached_at.trim()
+            : null;
+        const rawError =
+          typeof row.last_error === "string" && row.last_error.trim().length > 0
+            ? redactErrorText(row.last_error)
+            : null;
+        const lastError = rawError !== null && rawError.length > 0 ? rawError : null;
+
+        let remainingDays: number | null = null;
+        let expiryState: PeerLinkMeshItem["expiryState"] = "unknown";
+        if (expiresAt !== null) {
+          const expMs = Date.parse(expiresAt);
+          if (Number.isFinite(expMs)) {
+            const rawDays = (expMs - now.getTime()) / DAY_MS;
+            remainingDays = Number(rawDays.toFixed(1));
+            if (minRemainingDays === null || rawDays < minRemainingDays) {
+              minRemainingDays = rawDays;
+            }
+            if (rawDays <= 0) {
+              expiryState = "expired";
+              expiredCount += 1;
+            } else if (rawDays <= PEER_LINK_EXPIRY_WARN_DAYS) {
+              expiryState = "near-expiry";
+              expiringSoonCount += 1;
+            } else {
+              expiryState = "ok";
+            }
+          }
+        }
+        if (lastError !== null) {
+          erroredCount += 1;
+        }
+        if (expiryState === "ok" && lastError === null) {
+          healthyCount += 1;
+        }
+        links.push({
+          environmentId,
+          label,
+          expiresAt,
+          remainingDays,
+          expiryState,
+          lastReachedAt,
+          lastError,
+        });
+      }
+
+      const linkCount = links.length;
+      const status: GateStatus =
+        linkCount === 0 || expiredCount > 0 || expiringSoonCount > 0 || erroredCount > 0
+          ? "WARN"
+          : "PASS";
+
+      const parts: string[] = [
+        `${healthyCount}/${linkCount} links ok`,
+        ...(minRemainingDays !== null
+          ? [`min expiry ${Math.max(0, minRemainingDays).toFixed(1)}d`]
+          : []),
+      ];
+      const expiredLabels = links
+        .filter((item) => item.expiryState === "expired")
+        .map((item) => item.label);
+      const nearLabels = links
+        .filter((item) => item.expiryState === "near-expiry")
+        .map((item) => `${item.label}(${item.remainingDays ?? "?"}d)`);
+      const errorLabels = links
+        .filter((item) => item.lastError !== null)
+        .map((item) => `${item.label}(${item.lastError})`);
+      if (expiredLabels.length > 0) parts.push(`expired=[${expiredLabels.join(",")}]`);
+      if (nearLabels.length > 0) parts.push(`near-expiry=[${nearLabels.join(",")}]`);
+      if (errorLabels.length > 0) parts.push(`errors=[${errorLabels.join("; ")}]`);
+      parts.push(`table ${tableName}`);
+
+      return {
+        status,
+        dbExists: true,
+        tableName,
+        linkCount,
+        healthyCount,
+        expiringSoonCount,
+        expiredCount,
+        erroredCount,
+        links,
+        error: null,
+        summary: parts.join("; "),
+      };
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    const errText = redactErrorText(shortError(error));
+    return {
+      status: "FAIL",
+      dbExists: true,
+      tableName: null,
+      linkCount: 0,
+      healthyCount: 0,
+      expiringSoonCount: 0,
+      expiredCount: 0,
+      erroredCount: 0,
+      links: [],
+      error: errText,
+      summary: `failed reading statev2.sqlite (${errText})`,
+    };
+  }
+}
+
 function formatMigrationHead(head: MigrationHead | null): string {
   return head === null ? "none" : `${head.id}_${head.name}`;
 }
@@ -1277,13 +1591,14 @@ export async function runPostMontyCheck(
   const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
   const now = new Date();
 
-  const [localProbe, remoteProbes, servicesParity, ownerCoreParity, addonsAndAuth] =
+  const [localProbe, remoteProbes, servicesParity, ownerCoreParity, addonsAndAuth, peerLinkMesh] =
     await Promise.all([
       includeLocal ? probeLocalHost(t3Home) : Promise.resolve(null),
       Promise.all(selectedHosts.map((name) => probeRemoteHost(name, cfg.hosts[name]!))),
       checkServicesAndCliParity(options.servicesResultFile, now),
       checkOwnerCoreParity(options.repoRoot),
       checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
+      checkPeerLinkMesh(t3Home, now),
     ]);
 
   const initialHosts: HostLiveProbe[] = [
@@ -1304,10 +1619,7 @@ export async function runPostMontyCheck(
         if (host.local) {
           const after = readLocalRuntimeSnapshot(t3Home);
           const stable =
-            host.pid !== null &&
-            after.pid !== null &&
-            host.pid === after.pid &&
-            after.pidAlive;
+            host.pid !== null && after.pid !== null && host.pid === after.pid && after.pidAlive;
           return {
             ...host,
             postSoakPid: after.pid,
@@ -1326,10 +1638,7 @@ export async function runPostMontyCheck(
           };
         }
         const stable =
-          host.pid !== null &&
-          after.pid !== null &&
-          host.pid === after.pid &&
-          after.pidAlive;
+          host.pid !== null && after.pid !== null && host.pid === after.pid && after.pidAlive;
         return {
           ...host,
           postSoakPid: after.pid,
@@ -1376,7 +1685,8 @@ export async function runPostMontyCheck(
   ];
   if (crashedHosts.length > 0) fleetDetailParts.push(`RESTARTED=[${crashedHosts.join(",")}]`);
   if (unreachableHosts.length > 0) fleetDetailParts.push(`offline=[${unreachableHosts.join(",")}]`);
-  if (unhealthyHttpHosts.length > 0) fleetDetailParts.push(`http_err=[${unhealthyHttpHosts.join(",")}]`);
+  if (unhealthyHttpHosts.length > 0)
+    fleetDetailParts.push(`http_err=[${unhealthyHttpHosts.join(",")}]`);
   if (dbErrorHosts.length > 0) fleetDetailParts.push(`db_err=[${dbErrorHosts.join(",")}]`);
   if (bundleHosts.length > 0) fleetDetailParts.push(`crash_bundles=[${bundleHosts.join(",")}]`);
 
@@ -1384,8 +1694,13 @@ export async function runPostMontyCheck(
     { gate: "fleet-live-soak", status: fleetStatus, detail: fleetDetailParts.join("; ") },
     { gate: "hermes-cli-parity", status: servicesParity.status, detail: servicesParity.summary },
     { gate: "owner-core-parity", status: ownerCoreParity.status, detail: ownerCoreParity.summary },
-    { gate: "serve-maintenance", status: serveMaintenance.status, detail: serveMaintenance.summary },
+    {
+      gate: "serve-maintenance",
+      status: serveMaintenance.status,
+      detail: serveMaintenance.summary,
+    },
     { gate: "addons-provider-auth", status: addonsAndAuth.status, detail: addonsAndAuth.summary },
+    { gate: "peer-link-mesh", status: peerLinkMesh.status, detail: peerLinkMesh.summary },
   ];
 
   const overallStatus = worstStatus(matrix.map((row) => row.status));
@@ -1398,6 +1713,7 @@ export async function runPostMontyCheck(
     ownerCoreParity,
     serveMaintenance,
     addonsAndAuth,
+    peerLinkMesh,
     matrix,
   };
 
@@ -1409,12 +1725,12 @@ export async function runPostMontyCheck(
   out("");
   out(`POST-MONTY HEALTH GATE (${report.timestamp}) | OVERALL: ${overallStatus}`);
   out("--------------------------------------------------------------------------------");
-  out("HOST                   OS       VERSION / COMMIT           PID         HTTP    SOAK    DB (UPSTREAM / FORK)");
+  out(
+    "HOST                   OS       VERSION / COMMIT           PID         HTTP    SOAK    DB (UPSTREAM / FORK)",
+  );
   for (const h of finalHosts) {
     if (!h.reachable) {
-      out(
-        `${h.name.padEnd(22)} ${h.os.padEnd(8)} OFFLINE / UNREACHABLE (${h.error ?? "error"})`,
-      );
+      out(`${h.name.padEnd(22)} ${h.os.padEnd(8)} OFFLINE / UNREACHABLE (${h.error ?? "error"})`);
       continue;
     }
     const ver = h.activeVersion
@@ -1428,9 +1744,7 @@ export async function runPostMontyCheck(
         : h.postSoakPid !== null && h.postSoakPid !== h.pid
           ? `${h.pid}->${h.postSoakPid}`
           : String(h.pid);
-    const httpText = h.httpHealth.ok
-      ? `${h.httpHealth.statusCode ?? "ok"}`
-      : `ERR`;
+    const httpText = h.httpHealth.ok ? `${h.httpHealth.statusCode ?? "ok"}` : `ERR`;
     const soakText = h.soakStatus.toUpperCase();
     const dbText = !h.database.exists
       ? "absent"
@@ -1449,10 +1763,8 @@ export async function runPostMontyCheck(
   if (addonsAndAuth.missingPaths.length > 0) {
     out(`MISSING ADDON PATHS:   ${addonsAndAuth.missingPaths.join(", ")}`);
   }
-  if (servicesParity.shadowedPaths.length > 0) {
-    for (const s of servicesParity.shadowedPaths) {
-      out(`SHADOWED PATH WARN:    ${s.host} ${s.tool}: ${s.paths.join(", ")}`);
-    }
+  for (const s of servicesParity.shadowedPaths) {
+    out(`SHADOWED PATH WARN:    ${s.host} ${s.tool}: ${s.paths.join(", ")}`);
   }
   out("--------------------------------------------------------------------------------");
   return report;
@@ -1539,7 +1851,9 @@ function printFullMontyTimingTable(
   out: (line: string) => void,
 ): void {
   out("");
-  out(`FULL MONTY SUMMARY | HEAD ${state.headSha.slice(0, 12)} | STATUS: ${state.status.toUpperCase()}`);
+  out(
+    `FULL MONTY SUMMARY | HEAD ${state.headSha.slice(0, 12)} | STATUS: ${state.status.toUpperCase()}`,
+  );
   out("--------------------------------------------------------------------------------");
   out("STAGE                  STATUS    DURATION  DETAIL");
   for (const stage of FULL_MONTY_STAGES) {
@@ -1549,7 +1863,9 @@ function printFullMontyTimingTable(
     );
   }
   out("--------------------------------------------------------------------------------");
-  out(`TOTAL                  ${state.status.toUpperCase().padEnd(9)} ${formatDurationMs(totalDurationMs)}`);
+  out(
+    `TOTAL                  ${state.status.toUpperCase().padEnd(9)} ${formatDurationMs(totalDurationMs)}`,
+  );
 }
 
 export async function runFullMontyCli(
@@ -1580,7 +1896,8 @@ export async function runFullMontyCli(
     out("--------------------------------------------------------------------------------");
     out("STAGE                  ACTION    PLAN");
     const planDetails: Record<FullMontyStageName, string> = {
-      preflight: "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
+      preflight:
+        "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
       "build-fleet": options.skipServices
         ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)`
         : `build-local --expect-sha ${headSha} overlapped with services-update`,
@@ -1687,10 +2004,15 @@ export async function runFullMontyCli(
         throw new Refusal(`Expected branch main, found ${branch.trim() || "detached HEAD"}.`, 3);
       }
       if (porcelain.trim() !== "") {
-        throw new Refusal("Git working tree is dirty; commit or clean changes before full-monty.", 3);
+        throw new Refusal(
+          "Git working tree is dirty; commit or clean changes before full-monty.",
+          3,
+        );
       }
       const behind =
-        behindRaw !== null && /^\d+$/.test(behindRaw.trim()) ? `${behindRaw.trim()} behind upstream/main` : "upstream/main unavailable";
+        behindRaw !== null && /^\d+$/.test(behindRaw.trim())
+          ? `${behindRaw.trim()} behind upstream/main`
+          : "upstream/main unavailable";
       return {
         detail: `HEAD ${headSha.slice(0, 12)}, clean main, ${behind}, ${maintenance.code}`,
       };
@@ -1706,16 +2028,15 @@ export async function runFullMontyCli(
         servicesPromise,
       ]);
 
-      const servicesNote =
-        options.skipServices
-          ? "services skipped"
-          : servicesResult.status === "fulfilled"
-            ? servicesResult.value === 0
-              ? "services ok"
-              : servicesResult.value === 3
-                ? "services held (exit 3)"
-                : `services exit ${String(servicesResult.value)}`
-            : `services error (${shortError(servicesResult.reason)})`;
+      const servicesNote = options.skipServices
+        ? "services skipped"
+        : servicesResult.status === "fulfilled"
+          ? servicesResult.value === 0
+            ? "services ok"
+            : servicesResult.value === 3
+              ? "services held (exit 3)"
+              : `services exit ${String(servicesResult.value)}`
+          : `services error (${shortError(servicesResult.reason)})`;
 
       if (buildResult.status === "rejected") {
         throw new Refusal(
@@ -1743,7 +2064,9 @@ export async function runFullMontyCli(
         json: false,
         writeOut: out,
       });
-      const failedGates = report.matrix.filter((row) => row.status === "FAIL").map((row) => row.gate);
+      const failedGates = report.matrix
+        .filter((row) => row.status === "FAIL")
+        .map((row) => row.gate);
       const warnGates = report.matrix.filter((row) => row.status === "WARN").map((row) => row.gate);
       if (report.overallStatus === "FAIL") {
         throw new Refusal(`Post-Monty health gate FAILED: ${failedGates.join(", ")}`, 1);
@@ -1764,9 +2087,7 @@ export async function runFullMontyCli(
         };
       }
       await options.runReceipt(
-        options.summary === undefined
-          ? { write: true }
-          : { summary: options.summary, write: true },
+        options.summary === undefined ? { write: true } : { summary: options.summary, write: true },
       );
       return { detail: "vault receipt written" };
     });

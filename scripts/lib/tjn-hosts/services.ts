@@ -20,7 +20,15 @@ import {
 } from "./remote.ts";
 
 type State = "updated" | "current" | "held" | "failed";
-export type CliToolName = "agy" | "codex" | "pi" | "claude";
+export type CliToolName =
+  | "agy"
+  | "codex"
+  | "pi"
+  | "claude"
+  | "agent-browser"
+  | "agent-desktop"
+  | "opencode"
+  | "aiup";
 export type CliToolState = "updated" | "current" | "skipped" | "held" | "failed";
 
 interface Service {
@@ -66,12 +74,14 @@ export interface CliUpdateOptions {
   idleGate?: boolean;
   includeLocal?: boolean;
   cliTools?: readonly CliToolName[];
+  fullAiup?: boolean;
 }
 
 export interface ServicesUpdateOptions {
   withClis?: boolean;
   idleGate?: boolean;
   cliTools?: readonly CliToolName[];
+  fullAiup?: boolean;
 }
 
 // Updaters wait up to 20 minutes for their service to go idle before they hold.
@@ -80,7 +90,18 @@ const SERVICE_TIMEOUT_MS = 45 * 60 * 1000;
 const CLI_HOST_TIMEOUT_MS = 12 * 60 * 1000;
 const STATES: readonly string[] = ["updated", "current", "held", "failed"];
 const CLI_STATES: readonly string[] = ["updated", "current", "skipped", "held", "failed"];
-const CLI_TOOLS: readonly CliToolName[] = ["agy", "codex", "pi", "claude"];
+export const DEFAULT_CLI_TOOLS: readonly CliToolName[] = ["agy", "codex", "pi", "claude"];
+export const EXTENDED_AIUP_CLI_TOOLS: readonly CliToolName[] = [
+  "agent-browser",
+  "agent-desktop",
+  "opencode",
+  "aiup",
+];
+export const FULL_CLI_TOOLS: readonly CliToolName[] = [
+  ...DEFAULT_CLI_TOOLS,
+  ...EXTENDED_AIUP_CLI_TOOLS,
+];
+const CLI_TOOLS: readonly CliToolName[] = FULL_CLI_TOOLS;
 const line = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && !/[\r\n\0]/.test(value);
 
@@ -143,17 +164,11 @@ function argv(service: Service, hosts: Record<string, Host>): [string, string[]]
   if (host.os === "win32") {
     const cmd0 = NodePath.win32.basename(service.command[0]!).toLowerCase();
     const isPowerShell =
-      cmd0 === "powershell" ||
-      cmd0 === "powershell.exe" ||
-      cmd0 === "pwsh" ||
-      cmd0 === "pwsh.exe";
-    const directSafe =
-      isPowerShell && service.command.every((arg) => !/[$`"'&|<>^%()]/.test(arg));
+      cmd0 === "powershell" || cmd0 === "powershell.exe" || cmd0 === "pwsh" || cmd0 === "pwsh.exe";
+    const directSafe = isPowerShell && service.command.every((arg) => !/[$`"'&|<>^%()]/.test(arg));
     if (directSafe) {
       // Avoid PowerShell-in-PowerShell: invoke the configured PowerShell executable directly.
-      remote = service.command
-        .map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))
-        .join(" ");
+      remote = service.command.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg)).join(" ");
     } else {
       remote = [
         "powershell.exe",
@@ -277,7 +292,14 @@ const isWin = process.platform === "win32";
 const home = os.homedir();
 
 function buildEnv() {
-  const env = { ...process.env, NO_COLOR: "1" };
+  const env = {
+    ...process.env,
+    NO_COLOR: "1",
+    DO_NOT_TRACK: "1",
+    DISABLE_TELEMETRY: "1",
+    TELEMETRY_DISABLED: "1",
+    OPENCODE_DISABLE_TELEMETRY: "1",
+  };
   if (!isWin) env.TERM = "dumb";
   const current = (env.PATH || env.Path || "").split(path.delimiter).filter(Boolean);
   const extras = isWin
@@ -577,7 +599,7 @@ async function readVersion(binPath) {
 function detectActiveTools() {
   const active = new Set();
   if (!idleGate) return active;
-  const ignore = /tjn-hosts|cli-update|\\baiup\\b|--input-type=module-typescript/i;
+  const ignore = /tjn-hosts|cli-update|--input-type=module-typescript/i;
   if (isWin) {
     const psScript = [
       "$ErrorActionPreference='Stop'",
@@ -616,6 +638,15 @@ function detectActiveTools() {
       const cmd = String(item.CommandLine || "");
       const exe = String(item.ExecutablePath || "");
       if (cmd && ignore.test(cmd)) continue;
+      if (
+        name === "aiup.exe" ||
+        ((name === "node.exe" || name === "bun.exe") &&
+          /(?:^|[\\s/\\\\])aiup(?:[\\s/\\\\."']|$)/i.test(cmd))
+      ) {
+        active.add("aiup");
+        continue;
+      }
+      if (cmd && /\\baiup\\b/i.test(cmd)) continue;
       if (name === "agy.exe") active.add("agy");
       if (
         name === "codex.exe" ||
@@ -639,6 +670,27 @@ function detectActiveTools() {
       ) {
         active.add("claude");
       }
+      if (
+        name === "agent-browser.exe" ||
+        ((name === "node.exe" || name === "bun.exe") &&
+          /(?:^|[\\s/\\\\])agent-browser(?:[\\s/\\\\."']|$)/i.test(cmd))
+      ) {
+        active.add("agent-browser");
+      }
+      if (
+        name === "agent-desktop.exe" ||
+        ((name === "node.exe" || name === "bun.exe") &&
+          /(?:^|[\\s/\\\\])agent-desktop(?:[\\s/\\\\."']|$)/i.test(cmd))
+      ) {
+        active.add("agent-desktop");
+      }
+      if (
+        name === "opencode.exe" ||
+        ((name === "node.exe" || name === "bun.exe") &&
+          /(?:^|[\\s/\\\\])opencode(?:[\\s/\\\\."']|$)/i.test(cmd))
+      ) {
+        active.add("opencode");
+      }
     }
     return active;
   }
@@ -657,6 +709,14 @@ function detectActiveTools() {
     const comm = (space === -1 ? trimmed : trimmed.slice(0, space)).replace(/^-/, "");
     const args = space === -1 ? "" : trimmed.slice(space + 1);
     const base = path.basename(comm).toLowerCase();
+    if (
+      base === "aiup" ||
+      ((base === "node" || base === "bun") && /(?:^|[\\s/])aiup(?:[\\s/]|$)/i.test(args))
+    ) {
+      active.add("aiup");
+      continue;
+    }
+    if (/\\baiup\\b/i.test(trimmed)) continue;
     if (base === "agy") active.add("agy");
     if (
       base === "codex" ||
@@ -680,6 +740,24 @@ function detectActiveTools() {
           /(?:^|[\\s/])(?:@anthropic-ai\\/claude-code|claude-code|claude)(?:[\\s/]|$)/i.test(args)))
     ) {
       active.add("claude");
+    }
+    if (
+      base === "agent-browser" ||
+      ((base === "node" || base === "bun") && /(?:^|[\\s/])agent-browser(?:[\\s/]|$)/i.test(args))
+    ) {
+      active.add("agent-browser");
+    }
+    if (
+      base === "agent-desktop" ||
+      ((base === "node" || base === "bun") && /(?:^|[\\s/])agent-desktop(?:[\\s/]|$)/i.test(args))
+    ) {
+      active.add("agent-desktop");
+    }
+    if (
+      base === "opencode" ||
+      ((base === "node" || base === "bun") && /(?:^|[\\s/])opencode(?:[\\s/]|$)/i.test(args))
+    ) {
+      active.add("opencode");
     }
   }
   return active;
@@ -892,6 +970,7 @@ async function updateManagedAndNativeTools(names, active) {
   const results = new Map();
   const toUpdateAiup = [];
   let nativeClaudeInfo = null;
+  let selfUpdateAiupInfo = null;
   for (const name of names) {
     const info = initial.get(name);
     const before = info.version;
@@ -903,6 +982,10 @@ async function updateManagedAndNativeTools(names, active) {
       if (!managed) {
         if (name === "claude" && info.bin) {
           nativeClaudeInfo = info;
+          continue;
+        }
+        if (name === "aiup") {
+          selfUpdateAiupInfo = info;
           continue;
         }
         results.set(
@@ -953,6 +1036,10 @@ async function updateManagedAndNativeTools(names, active) {
       }
       if (name === "claude" && !/aiup/i.test(info.bin)) {
         nativeClaudeInfo = info;
+        continue;
+      }
+      if (name === "aiup") {
+        selfUpdateAiupInfo = info;
         continue;
       }
     }
@@ -1090,8 +1177,114 @@ async function updateManagedAndNativeTools(names, active) {
     }
   };
 
+  const runSelfUpdateAiup = async () => {
+    if (selfUpdateAiupInfo === null || !aiupPath) return;
+    const before = selfUpdateAiupInfo.version;
+    if (dryRun) {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "skipped",
+            from: before,
+            to: before,
+            detail: "dry-run (would run aiup self-update)",
+          },
+          selfUpdateAiupInfo.shadowedPaths,
+        ),
+      );
+      return;
+    }
+    if (active.has("aiup")) {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "held",
+            from: before,
+            to: before,
+            detail: "aiup process is active",
+          },
+          selfUpdateAiupInfo.shadowedPaths,
+        ),
+      );
+      return;
+    }
+    const res = await execTool(aiupPath, ["self-update", "--no-install", "--no-sudo", "--plain"], 300_000);
+    const afterInfo = findExecutableInfo("aiup");
+    const after = await readVersion(afterInfo.primary || aiupPath);
+    const shadowed =
+      afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : selfUpdateAiupInfo.shadowedPaths;
+    if (before && after && before !== after) {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "updated",
+            from: before,
+            to: after,
+            detail:
+              res.code !== 0
+                ? "updated before aiup self-update exited " + String(res.code ?? "error")
+                : null,
+          },
+          shadowed,
+        ),
+      );
+    } else if (res.timedOut) {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "failed",
+            from: before,
+            to: after ?? before,
+            detail: "aiup self-update timed out after 300s",
+          },
+          shadowed,
+        ),
+      );
+    } else if (res.code !== 0) {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "failed",
+            from: before,
+            to: after ?? before,
+            detail: sanitizeDetail(
+              res.stderr || res.stdout,
+              "aiup self-update exited " + String(res.code),
+            ),
+          },
+          shadowed,
+        ),
+      );
+    } else {
+      results.set(
+        "aiup",
+        withShadowed(
+          {
+            tool: "aiup",
+            state: "current",
+            from: before,
+            to: after ?? before,
+            detail: null,
+          },
+          shadowed,
+        ),
+      );
+    }
+  };
+
+  // Run aiup only before aiup self-update so aiup never replaces its own binary mid-batch.
   await Promise.all([
-    runAiupBatch(),
+    runAiupBatch().then(() => runSelfUpdateAiup()),
     nativeClaudeInfo !== null
       ? updateNativeClaude(nativeClaudeInfo, active).then((res) => {
           results.set("claude", res);
@@ -1284,7 +1477,7 @@ export function printCliOutcomes(outcomes: readonly CliHostOutcome[]): void {
 
 export function computeCliParity(
   outcomes: readonly CliHostOutcome[],
-  tools: readonly CliToolName[] = CLI_TOOLS,
+  tools: readonly CliToolName[] = DEFAULT_CLI_TOOLS,
 ): CliToolParity[] {
   return tools.map((tool) => {
     const versions: Record<string, string> = {};
@@ -1364,11 +1557,25 @@ function cliExitCode(outcomes: readonly CliHostOutcome[]): number {
 
 async function resolveDefaultCliTools(
   optionsTools: readonly CliToolName[] | undefined,
+  fullAiup?: boolean,
 ): Promise<CliToolName[]> {
   const fromOptions = normalizeCliTools(optionsTools);
   if (fromOptions !== undefined) return fromOptions;
+  if (fullAiup === true) return [...FULL_CLI_TOOLS];
   const fromConfig = await readConfiguredCliTools();
-  return fromConfig ?? [...CLI_TOOLS];
+  return fromConfig ?? [...DEFAULT_CLI_TOOLS];
+}
+
+function resolveHostCliTools(
+  host: Host,
+  defaultTools: readonly CliToolName[],
+  fullAiup?: boolean,
+): CliToolName[] {
+  const configured = normalizeCliTools(host.cliTools);
+  if (fullAiup === true) {
+    return [...new Set([...(configured ?? defaultTools), ...EXTENDED_AIUP_CLI_TOOLS])];
+  }
+  return configured ?? [...defaultTools];
 }
 
 export async function runCliUpdateTargets(
@@ -1376,12 +1583,12 @@ export async function runCliUpdateTargets(
   selectedHosts: readonly string[],
   options: CliUpdateOptions = {},
 ): Promise<CliHostOutcome[]> {
-  const defaultTools = await resolveDefaultCliTools(options.cliTools);
+  const defaultTools = await resolveDefaultCliTools(options.cliTools, options.fullAiup);
   const targets: Array<{ name: string; host: Host | null; tools: CliToolName[] }> = [
     ...(options.includeLocal ? [{ name: "local", host: null, tools: defaultTools }] : []),
     ...selectedHosts.map((name) => {
       const host = hosts[name]!;
-      const hostTools = normalizeCliTools(host.cliTools) ?? defaultTools;
+      const hostTools = resolveHostCliTools(host, defaultTools, options.fullAiup);
       return { name, host, tools: hostTools };
     }),
   ];
@@ -1401,7 +1608,7 @@ export async function cliUpdate(
   selectedHosts: readonly string[],
   options: CliUpdateOptions = {},
 ): Promise<number> {
-  const defaultTools = await resolveDefaultCliTools(options.cliTools);
+  const defaultTools = await resolveDefaultCliTools(options.cliTools, options.fullAiup);
   const outcomes = await runCliUpdateTargets(hosts, selectedHosts, {
     ...options,
     cliTools: defaultTools,
@@ -1409,7 +1616,9 @@ export async function cliUpdate(
   const parityTools = [
     ...new Set([
       ...defaultTools,
-      ...selectedHosts.flatMap((name) => normalizeCliTools(hosts[name]?.cliTools) ?? []),
+      ...selectedHosts.flatMap((name) =>
+        hosts[name] ? resolveHostCliTools(hosts[name]!, defaultTools, options.fullAiup) : [],
+      ),
     ]),
   ];
   printCliOutcomes(outcomes);
@@ -1462,7 +1671,7 @@ export async function servicesUpdate(
     if (!withClis) {
       return { cliOutcomes: [], parity: [] };
     }
-    const defaultTools = await resolveDefaultCliTools(options.cliTools);
+    const defaultTools = await resolveDefaultCliTools(options.cliTools, options.fullAiup);
     const hostNames = Object.keys(hosts);
     console.log("Updating coding-agent CLIs across fleet...");
     const cliOutcomes = await runCliUpdateTargets(hosts, hostNames, {
@@ -1470,11 +1679,14 @@ export async function servicesUpdate(
       idleGate,
       includeLocal: true,
       cliTools: defaultTools,
+      ...(options.fullAiup !== undefined ? { fullAiup: options.fullAiup } : {}),
     });
     const parityTools = [
       ...new Set([
         ...defaultTools,
-        ...hostNames.flatMap((name) => normalizeCliTools(hosts[name]?.cliTools) ?? []),
+        ...hostNames.flatMap((name) =>
+          hosts[name] ? resolveHostCliTools(hosts[name]!, defaultTools, options.fullAiup) : [],
+        ),
       ]),
     ];
     const parity = computeCliParity(cliOutcomes, parityTools);

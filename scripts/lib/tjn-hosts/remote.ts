@@ -29,11 +29,11 @@ export interface Host {
     | { kind: "systemd"; unit: string; file: string };
   // A host that cannot download releases itself gets each one from this sibling over SSH.
   stageFrom?: string;
-  // Opt-in: take the Windows archive a sibling builds for the same commit instead of building it.
+  // Opt-in: take the archive a same-OS sibling builds for the same commit instead of building it.
   archiveFrom?: ArchiveSource;
   // Opt-in: fail closed instead of falling back to a local build when archiveFrom cannot be used.
   requireArchive?: boolean;
-  // Opt-in: per-host subset of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`).
+  // Opt-in: per-host subset of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`, `agent-browser`, `agent-desktop`, `opencode`, `aiup`).
   cliTools?: string[];
 }
 export interface ArchiveSource {
@@ -55,7 +55,7 @@ export interface HostConfig {
   hosts: Record<string, Host>;
   // Retained for old private inventories; local builds use every configured host.
   buildHosts?: Record<"win32-x64" | "linux-x64", string[]>;
-  // Opt-in: fleet-wide override of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`).
+  // Opt-in: fleet-wide override of coding-agent CLIs to update (`agy`, `codex`, `pi`, `claude`, `agent-browser`, `agent-desktop`, `opencode`, `aiup`).
   cliTools?: string[];
 }
 export interface State {
@@ -97,6 +97,7 @@ export interface Request {
   action:
     | "ready"
     | "inspect"
+    | "extract-dist"
     | "build-and-stage"
     | "redeliver-archive"
     | "build-for-delivery"
@@ -112,6 +113,7 @@ export interface Request {
   version?: string;
   sha?: string;
   sha256?: string;
+  reuseDistDir?: string;
   to?: Host;
   expected?: Snapshot;
   migrationsUnchanged?: boolean;
@@ -271,14 +273,7 @@ export function sshControlMasterArgs(): string[] {
   if (process.platform === "win32") {
     return [];
   }
-  return [
-    "-o",
-    "ControlMaster=auto",
-    "-o",
-    "ControlPath=~/.ssh/cm-%C",
-    "-o",
-    "ControlPersist=120",
-  ];
+  return ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-%C", "-o", "ControlPersist=120"];
 }
 /**
  * Runs one SFTP batch; SFTP preserves archive bytes, native stdout piped through PowerShell does not.
@@ -890,7 +885,9 @@ async function validateBackup(
             : undefined;
         if (expectedSize !== undefined) {
           requireState(
-            typeof expectedSize === "number" && Number.isSafeInteger(expectedSize) && expectedSize >= 0,
+            typeof expectedSize === "number" &&
+              Number.isSafeInteger(expectedSize) &&
+              expectedSize >= 0,
             "Cold backup file size receipt is invalid.",
           );
           requireState(
@@ -1106,8 +1103,9 @@ async function installArchive(
   );
   const parseTarVerboseEntry = (line: string): string | undefined => {
     // GNU tar: "-rwxr-xr-x user/group 12345 2026-12-30 12:34 path/to/file"
-    const gnu =
-      /^[d-]\S+\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(line);
+    const gnu = /^[d-]\S+\s+\S+\s+\d+\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?\s+(.+)$/.exec(
+      line,
+    );
     if (gnu) return gnu[1];
     // BSD/libarchive tar (Windows System32\tar.exe):
     // "-rw-rw-rw-  0 0      0       12345 Dec 30 12:34 path/to/file"
@@ -1475,6 +1473,87 @@ async function maintain(request: Request) {
     );
   }
 }
+function validatedReuseDistDir(host: Host, raw: unknown): string | undefined {
+  if (typeof raw !== "string" || raw.length === 0 || /[\r\n\0]/.test(raw)) {
+    return undefined;
+  }
+  const resolved = path.resolve(raw);
+  const expectedParent = path.resolve(host.cacheDir);
+  const base = path.basename(resolved);
+  if (
+    !samePath(host, path.dirname(resolved), expectedParent) ||
+    !/^dist-[a-f0-9]{12}$/.test(base)
+  ) {
+    return undefined;
+  }
+  return resolved;
+}
+async function cleanupReuseDist(dir: string) {
+  if (await exists(dir)) {
+    await realDirectory(dir);
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+  const tarball = `${dir}.tar.gz`;
+  if (await exists(tarball)) {
+    await plainFile(tarball);
+    await fs.rm(tarball, { force: true, maxRetries: 5, retryDelay: 200 });
+  }
+}
+async function extractDist(request: Request) {
+  const { host } = request;
+  requireState(
+    typeof request.sha === "string" && /^[a-f0-9]{40}$/.test(request.sha),
+    "Missing exact SHA for dist-bundle extraction.",
+  );
+  const sha12 = request.sha.slice(0, 12);
+  await cacheRoot(host);
+  const dest = path.join(host.cacheDir, `dist-${sha12}`);
+  const tarball = `${dest}.tar.gz`;
+  const systemRoot = process.env.SystemRoot ?? process.env.windir;
+  requireState(host.os !== "win32" || systemRoot, "Windows system tar location is unavailable.");
+  const tar = host.os === "win32" ? path.join(systemRoot!, "System32", "tar.exe") : "tar";
+  try {
+    await plainFile(tarball);
+    const entries = (await run(tar, ["-tzf", tarball]))
+      .split(/\r?\n/)
+      .map((entry) => entry.trim().replace(/^\.\//, ""))
+      .filter((entry) => entry.length > 0);
+    requireState(
+      entries.length > 0 &&
+        entries.every(
+          (entry) =>
+            !entry.split(/[\\/]/).includes("..") &&
+            !entry.includes("\\") &&
+            !entry.includes(":") &&
+            !entry.startsWith("/") &&
+            (entry === ".t3-dist-sha" ||
+              entry === "web-dist" ||
+              entry === "server-dist" ||
+              entry.startsWith("web-dist/") ||
+              entry.startsWith("server-dist/")),
+        ),
+      "Unexpected dist-bundle archive layout.",
+    );
+    if (await exists(dest)) {
+      await realDirectory(dest);
+      await fs.rm(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+    await fs.mkdir(dest, { mode: 0o700 });
+    await realDirectory(dest);
+    await run(tar, ["-xzf", tarball, "-C", dest]);
+    await plainFile(path.join(dest, ".t3-dist-sha"));
+    await realDirectory(path.join(dest, "web-dist"));
+    await realDirectory(path.join(dest, "server-dist"));
+    requireState(
+      (await fs.readFile(path.join(dest, ".t3-dist-sha"), "utf8")).trim() === request.sha,
+      "Extracted dist-bundle .t3-dist-sha does not match the requested SHA.",
+    );
+    return { reuseDistDir: dest };
+  } catch (error) {
+    await cleanupReuseDist(dest).catch(() => undefined);
+    throw error;
+  }
+}
 async function buildArchive(request: Request, outDir?: string) {
   const { host } = request;
   const target = version(request.version);
@@ -1530,6 +1609,12 @@ async function buildArchive(request: Request, outDir?: string) {
   await fs.mkdir(out, { mode: 0o700 });
   await realDirectory(out);
   const log = path.join(out, "build.log");
+  const reuseDistDir = validatedReuseDistDir(host, request.reuseDistDir);
+  let activeReuseDistDir: string | undefined;
+  if (reuseDistDir !== undefined && (await exists(reuseDistDir))) {
+    await realDirectory(reuseDistDir);
+    activeReuseDistDir = reuseDistDir;
+  }
   const args = [
     ...host.node.slice(1),
     "scripts/tjn-build-host-archive.ts",
@@ -1539,6 +1624,7 @@ async function buildArchive(request: Request, outDir?: string) {
     request.sha,
     "--out",
     out,
+    ...(activeReuseDistDir !== undefined ? ["--reuse-dist", activeReuseDistDir] : []),
   ];
   try {
     const options = { cwd: host.checkout, log, env: { ...process.env, ...host.env } };
@@ -1785,18 +1871,26 @@ function manifestRefusal(
       : []),
   ].join("\n");
 }
-// Bundled native binaries besides t3.exe and the resource monitor. t3.exe wraps the same official
-// Node binary a local build uses, and the builder's flag scan covers the resource monitor's CPU
-// baseline. Prebuilt addons keep this digest stable across commits.
-async function nativeManifest(dir: string) {
+// Bundled native binaries besides t3/t3.exe and the resource monitor; prebuilt addons keep this
+// digest stable across commits. Windows preserves the legacy filter so approved digests stay valid;
+// Linux hashes `.node`, `.so` / `.so.<ver>` shared libraries, and `spawn-helper`.
+async function nativeManifest(dir: string, os: Host["os"]) {
   const lines: string[] = [];
+  const isNativeFile = (name: string) =>
+    os === "win32"
+      ? /\.(node|dll|exe)$/i.test(name)
+      : /\.(?:node|so(?:\.\d+)*)$/i.test(name) || name === "spawn-helper";
+  const isExcludedMainBinary = (relative: string) =>
+    os === "win32"
+      ? /^(?:t3\.exe|resource-monitor\/[^/]+\/t3-resource-monitor\.exe)$/i.test(relative)
+      : /^(?:t3|resource-monitor\/[^/]+\/t3-resource-monitor)$/.test(relative);
   for (const entry of await fs.readdir(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !/\.(node|dll|exe)$/i.test(entry.name)) {
+    if (!entry.isFile() || !isNativeFile(entry.name)) {
       continue;
     }
     const file = path.join(entry.parentPath, entry.name);
     const relative = path.relative(dir, file).replaceAll("\\", "/");
-    if (/^(?:t3\.exe|resource-monitor\/[^/]+\/t3-resource-monitor\.exe)$/i.test(relative)) {
+    if (isExcludedMainBinary(relative)) {
       continue;
     }
     lines.push(`${await hashFile(file)}  ${relative}`);
@@ -1867,9 +1961,13 @@ async function buildAndStage(request: Request) {
     "Refusing local build on a host configured with requireArchive; stage a verified archive from its archiveFrom source instead.",
   );
   const unlock = await lockHostBuild(request.host);
+  const reuseDistDir = validatedReuseDistDir(request.host, request.reuseDistDir);
   try {
     return await stageBuild(request);
   } finally {
+    if (reuseDistDir !== undefined) {
+      await cleanupReuseDist(reuseDistDir).catch(() => undefined);
+    }
     await unlock();
   }
 }
@@ -2053,7 +2151,7 @@ async function installReceivedArchive(request: Request) {
     );
     startedExtract = true;
     await installArchive(host, target, cache, archive, sha, async (extracted) => {
-      const manifest = await nativeManifest(extracted);
+      const manifest = await nativeManifest(extracted, host.os);
       requireState(
         from.nativeManifests.includes(manifest.digest),
         manifestRefusal(
@@ -2091,10 +2189,10 @@ async function redeliverArchive(request: Request) {
     "This host is not configured as an archive source.",
   );
   requireState(
-    host.os === "win32",
+    host.os === "win32" || host.os === "linux",
     buildForDelivery
-      ? "Archive build-for-delivery is supported only on Windows hosts."
-      : "Archive redelivery is supported only on Windows hosts.",
+      ? "Archive build-for-delivery is supported only on Windows or Linux hosts."
+      : "Archive redelivery is supported only on Windows or Linux hosts.",
   );
   const { target, sha } = stageTarget(request);
   requireState(
@@ -2413,6 +2511,8 @@ export async function runHost(request: Request) {
       return { ready: true };
     case "inspect":
       return inspect(request.host);
+    case "extract-dist":
+      return extractDist(request);
     case "build-and-stage":
       return buildAndStage(request);
     case "redeliver-archive":

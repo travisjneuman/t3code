@@ -61,6 +61,7 @@ import {
   shortModelLabel,
   type ExternalSessionEntry,
 } from "../external-sessions/atoms";
+import { FullMontyTelemetryStrip } from "../fork-ux/FullMontyTelemetryStrip";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useClientSettings } from "../hooks/useSettings";
 import { cn, isMacPlatform } from "../lib/utils";
@@ -761,6 +762,11 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
     void navigate({ to: "/usage" });
   };
 
+  const handleOpenMaintenance = () => {
+    onClose();
+    void navigate({ to: "/settings/maintenance" });
+  };
+
   return (
     <Dialog
       open
@@ -915,6 +921,9 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
               )}
               <CompactApiCreditBudgets onNavigateUsage={handleOpenUsage} />
             </section>
+
+            {/* Section 4: Full Monty & Fleet Telemetry */}
+            <FullMontyTelemetryStrip onNavigateMaintenance={handleOpenMaintenance} nowMs={nowMs} />
           </div>
         </DialogPanel>
       </DialogPopup>

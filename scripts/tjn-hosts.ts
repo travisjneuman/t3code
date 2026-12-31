@@ -18,6 +18,8 @@ import {
   releaseVersion,
   requireState,
   run,
+  sftp,
+  sftpPath,
   shellQuote,
   sshControlMasterArgs,
   validateRepository,
@@ -59,6 +61,7 @@ const FLEET_RESULT_FILE = NodePath.join(
   "t3code-fork",
   "host-fleet-build-result.json",
 );
+const DIST_CACHE_DIR = NodePath.join(NodePath.dirname(FLEET_RESULT_FILE), "dist-cache");
 const SERVICES_RESULT_FILE = NodePath.join(
   NodePath.dirname(FLEET_RESULT_FILE),
   "host-services-result.json",
@@ -72,8 +75,8 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
-       node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis]
-       node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run]
+       node scripts/tjn-hosts.ts services-update [--with-clis|--no-clis] [--full-aiup]
+       node scripts/tjn-hosts.ts cli-update [<host>|--all] [--dry-run] [--full-aiup]
        node scripts/tjn-hosts.ts receipt [--summary "<text>"] [--write]
        node scripts/tjn-hosts.ts nvidia-status [--local]
 Exit codes: 0 success; 1 command/IO failure; 2 usage; 3 preflight refusal or locked host;
@@ -88,7 +91,7 @@ free RAM < 2 GB. compact <host> --confirm-idle checks free disk >= 2x DB size, s
 cleanly, runs offline SQLite VACUUM + WAL truncate + optimize (preserving btrfs checksums and zstd),
 restarts the service, and prints exact Before -> After DB size and extent counts.
 Every configured host builds its own server from the exact pushed SHA and stages it locally,
-except a Windows host whose hosts.json entry opts in with archiveFrom (off unless configured): it
+except a Windows or Linux host whose hosts.json entry opts in with archiveFrom (off unless configured): it
 waits for that sibling's build of the same SHA, verifies the delivered archive and installs it, and
 builds locally whenever the archive cannot be used. That fallback starts only after the sibling's
 build ends, so it adds one full build in series; on a non-strict host, a Retry after the sibling
@@ -103,7 +106,7 @@ leftover delivery cache, missing, unapproved, refused, or failed archive, or inv
 closed instead of building locally. No GitHub release, tag or service restart
 is part of this command. The existing idle-aware Update flow activates the staged version later.
 Offline or failed hosts are listed and must succeed on a later user-triggered Update.
-stage-host stages one Windows archiveFrom receiver configured with requireArchive: true for the
+stage-host stages one Windows or Linux archiveFrom receiver configured with requireArchive: true for the
 exact pushed SHA: it locks only its source and target hosts, runs check-staged on the target first
 (skipping if already staged/active and refusing any leftover deliver-<target> cache), asks the
 source to build-for-delivery from its clean pinned checkout into ephemeral scratch without modifying
@@ -116,11 +119,13 @@ hosts whose existing database has pending upstream, fork, or V2 preview migratio
 backup; use the normal Update queue or manual paired recovery in docs/operations/fork-host-releases.md).
 services-update runs the updaters listed in hosts.json \`services\` (each waits for its own service
 to be idle and prints a JSON result) and runs an automatic idle-gated CLI update across all
-configured hosts and the local Mac (pass --with-clis to skip the idle gate, or --no-clis to run
-only hosts.json services); exit 3 means one held, 1 that one failed.
+configured hosts and the local Mac (pass --with-clis to skip the idle gate, --no-clis to run
+only hosts.json services, or --full-aiup to include agent-browser/agent-desktop/opencode/aiup);
+exit 3 means one held, 1 that one failed.
 cli-update updates PATH-installed coding-agent CLIs across selected hosts (plus the local Mac when
 --all or no host is given, or \`local\`/\`mac\` for Mac only): runs \`agy update\` when \`agy\` is on
-PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\` when managed by \`aiup\`,
+PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\`/\`claude\` when managed by \`aiup\`
+(pass --full-aiup to also converge \`agent-browser\`, \`agent-desktop\`, \`opencode\`, and \`aiup\`),
 reporting per-host before -> after, current, or skipped summaries; --dry-run changes nothing.
 nvidia-status fetches the free public NVIDIA NIM model catalog, compares live coding/reasoning
 models against local ~/.pi/agent/models-store.json (and configured fleet hosts unless --local),
@@ -264,8 +269,11 @@ async function config(): Promise<ResolvedHostConfig> {
     );
     const source = hosts[from.host];
     requireState(
-      record(raw) && record(source) && raw.os === "win32" && source.os === "win32",
-      "archiveFrom is supported only between Windows hosts.",
+      record(raw) &&
+        record(source) &&
+        raw.os === source.os &&
+        (raw.os === "win32" || raw.os === "linux"),
+      "archiveFrom is supported only between hosts of the same OS (win32 or linux).",
     );
     requireState(
       source.archiveFrom === undefined && source.requireArchive !== true,
@@ -544,6 +552,132 @@ async function writeResultFile(file: string, commit: string, targetVersion: stri
   }
 }
 
+async function packLocalDistBundle(sha: string): Promise<string | undefined> {
+  if (process.env.T3CODE_SHIP_DIST === "0") {
+    writeOut("dist-bundle: disabled via T3CODE_SHIP_DIST=0; hosts will compile locally.");
+    return undefined;
+  }
+  const webDistDir = NodePath.join(ROOT, "apps", "web", "dist");
+  const serverDistDir = NodePath.join(ROOT, "apps", "server", "dist");
+  const webIndex = NodePath.join(webDistDir, "index.html");
+  const serverEntry = NodePath.join(serverDistDir, "bin.mjs");
+  const distShaFile = NodePath.join(serverDistDir, ".t3-dist-sha");
+  try {
+    const [webStat, serverStat, shaRaw] = await Promise.all([
+      NodeFSP.stat(webIndex),
+      NodeFSP.stat(serverEntry),
+      NodeFSP.readFile(distShaFile, "utf8"),
+    ]);
+    if (!webStat.isFile() || !serverStat.isFile() || shaRaw.trim() !== sha) {
+      writeOut(
+        `dist-bundle: local Mac dist missing or .t3-dist-sha mismatch for ${sha.slice(0, 12)}; hosts will compile locally.`,
+      );
+      return undefined;
+    }
+  } catch {
+    writeOut(
+      `dist-bundle: local Mac dist not available for ${sha.slice(0, 12)}; hosts will compile locally.`,
+    );
+    return undefined;
+  }
+
+  const sha12 = sha.slice(0, 12);
+  await NodeFSP.mkdir(DIST_CACHE_DIR, { recursive: true, mode: 0o700 });
+  const stageDir = NodePath.join(DIST_CACHE_DIR, `stage-${sha12}-${process.pid}`);
+  const tarballPath = NodePath.join(DIST_CACHE_DIR, `dist-${sha12}.tar.gz`);
+  await NodeFSP.rm(stageDir, { recursive: true, force: true });
+  await NodeFSP.rm(tarballPath, { force: true });
+  try {
+    await NodeFSP.mkdir(stageDir, { mode: 0o700 });
+    await NodeFSP.writeFile(NodePath.join(stageDir, ".t3-dist-sha"), `${sha}\n`, {
+      mode: 0o600,
+    });
+    await NodeFSP.symlink(webDistDir, NodePath.join(stageDir, "web-dist"));
+    await NodeFSP.symlink(serverDistDir, NodePath.join(stageDir, "server-dist"));
+    await run(
+      "tar",
+      [
+        "-czLf",
+        tarballPath,
+        "--exclude=*.map",
+        "--exclude=server-dist/client",
+        "--exclude=server-dist/client/*",
+        "-C",
+        stageDir,
+        ".t3-dist-sha",
+        "web-dist",
+        "server-dist",
+      ],
+      { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+    );
+    return tarballPath;
+  } catch (error) {
+    await NodeFSP.rm(tarballPath, { force: true }).catch(() => undefined);
+    writeOut(
+      `dist-bundle: failed to pack local Mac dist (${hostFailureReason(error instanceof Error ? error.message : String(error))}); hosts will compile locally.`,
+    );
+    return undefined;
+  } finally {
+    await NodeFSP.rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function shipDistBundleToBuildHosts(
+  cfg: ResolvedHostConfig,
+  primaryBuildHosts: readonly string[],
+  sha: string,
+): Promise<Map<string, string>> {
+  const reuseDistByHost = new Map<string, string>();
+  if (primaryBuildHosts.length === 0) {
+    return reuseDistByHost;
+  }
+  const localTarball = await packLocalDistBundle(sha);
+  if (localTarball === undefined) {
+    return reuseDistByHost;
+  }
+  const sha12 = sha.slice(0, 12);
+  writeOut(
+    `dist-bundle: shipping precompiled JS bundle (${sha12}) to ${primaryBuildHosts.join(", ")}.`,
+  );
+  try {
+    await Promise.all(
+      primaryBuildHosts.map(async (name) => {
+        const host = cfg.hosts[name]!;
+        const hp = hostPath(host);
+        const remoteTarball = hp.join(host.cacheDir, `dist-${sha12}.tar.gz`);
+        try {
+          await sftp(
+            host.ssh,
+            [
+              ["-mkdir", sftpPath(host.os, host.cacheDir)],
+              ["put", localTarball, sftpPath(host.os, remoteTarball)],
+            ],
+            DIST_CACHE_DIR,
+          );
+          const extracted = await remote(host, cfg.repository, {
+            action: "extract-dist",
+            sha,
+          });
+          requireState(
+            record(extracted) &&
+              typeof extracted.reuseDistDir === "string" &&
+              extracted.reuseDistDir.length > 0,
+            `${name} returned an unexpected extract-dist result.`,
+          );
+          reuseDistByHost.set(name, extracted.reuseDistDir);
+        } catch (error) {
+          writeOut(
+            `${name}: dist-bundle upload/extract skipped (${hostFailureReason(error instanceof Error ? error.message : String(error))}); falling back to local compilation.`,
+          );
+        }
+      }),
+    );
+  } finally {
+    await NodeFSP.rm(localTarball, { force: true }).catch(() => undefined);
+  }
+  return reuseDistByHost;
+}
+
 async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: string) {
   const hosts = Object.keys(cfg.hosts);
   const failures: string[] = [];
@@ -664,6 +798,9 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         : undefined,
     }));
 
+    const primaryBuildHosts = hosts.filter((name) => cfg.hosts[name]!.archiveFrom === undefined);
+    const reuseDistByHost = await shipDistBundleToBuildHosts(cfg, primaryBuildHosts, plan.sha);
+
     const build = async (name: string) => {
       const host = cfg.hosts[name]!;
       requireState(
@@ -676,12 +813,14 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         os: cfg.hosts[receiver]!.os,
         cacheDir: cfg.hosts[receiver]!.cacheDir,
       }));
+      const reuseDistDir = reuseDistByHost.get(name);
       writeOut(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
       return journal.step(name, "build-and-stage", () =>
         remote(host, cfg.repository, {
           action: "build-and-stage",
           version: plan.targetVersion,
           sha: plan.sha,
+          ...(reuseDistDir !== undefined ? { reuseDistDir } : {}),
           ...(deliverTo.length > 0 && plan.launcherProtocol !== undefined
             ? { deliverTo, launcherProtocol: plan.launcherProtocol }
             : {}),
@@ -689,11 +828,7 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       );
     };
     // Each host builds in its own checkout, so one slow host should not hold the others back.
-    const builds = new Map(
-      hosts
-        .filter((name) => cfg.hosts[name]!.archiveFrom === undefined)
-        .map((name) => [name, build(name)] as const),
-    );
+    const builds = new Map(primaryBuildHosts.map((name) => [name, build(name)] as const));
     const strictNeedsRecovery = new Set<string>();
     // Coalesce at most one locked redeliver-archive run per source across all of its
     // requireArchive receivers once each has reported its check-staged eligibility.
@@ -1167,8 +1302,10 @@ async function stageHost(cfg: ResolvedHostConfig, targetName: string, sha: strin
   const targetHost = cfg.hosts[targetName]!;
   const from = targetHost.archiveFrom;
   requireState(
-    targetHost.os === "win32" && from !== undefined && targetHost.requireArchive === true,
-    `${targetName}: stage-host is supported only for Windows archiveFrom receivers with requireArchive: true.`,
+    (targetHost.os === "win32" || targetHost.os === "linux") &&
+      from !== undefined &&
+      targetHost.requireArchive === true,
+    `${targetName}: stage-host is supported only for Windows or Linux archiveFrom receivers with requireArchive: true.`,
   );
   const sourceName = from.host;
   requireState(
@@ -1177,10 +1314,10 @@ async function stageHost(cfg: ResolvedHostConfig, targetName: string, sha: strin
   );
   const sourceHost = cfg.hosts[sourceName]!;
   requireState(
-    sourceHost.os === "win32" &&
+    sourceHost.os === targetHost.os &&
       sourceHost.archiveFrom === undefined &&
       sourceHost.requireArchive !== true,
-    `${targetName}: archiveFrom source ${sourceName} is not a valid Windows archive builder.`,
+    `${targetName}: archiveFrom source ${sourceName} is not a valid same-OS archive builder.`,
   );
 
   const strictPrefix = `${targetName}: archive required from ${sourceName} (local fallback disabled): `;
@@ -1208,7 +1345,7 @@ async function stageHost(cfg: ResolvedHostConfig, targetName: string, sha: strin
       targetHost.cacheDir,
       deliveryDir(plan.targetVersion),
     );
-    const expectedArchive = archiveName(plan.targetVersion, "win32-x64");
+    const expectedArchive = archiveName(plan.targetVersion, `${targetHost.os}-x64`);
 
     journal.plan([
       {
@@ -2472,9 +2609,7 @@ async function generateReceipt(
     .sort(compareVersions)
     .at(-1);
   const fleetTargetVersion =
-    fleetResult && typeof fleetResult.targetVersion === "string"
-      ? fleetResult.targetVersion
-      : null;
+    fleetResult && typeof fleetResult.targetVersion === "string" ? fleetResult.targetVersion : null;
   const fleetCommit =
     fleetResult && typeof fleetResult.commit === "string" ? fleetResult.commit : null;
   const versionForTitle = fleetTargetVersion ?? nightlyTag ?? headShort;
@@ -2520,7 +2655,9 @@ async function generateReceipt(
     ? `, Cold Archive \`${formatBytes(localReport.coldArchiveBytes)}\``
     : "";
   const localRss =
-    localReport.t3ServerRssMb !== null ? `, T3 RSS \`${Math.round(localReport.t3ServerRssMb)} MB\`` : "";
+    localReport.t3ServerRssMb !== null
+      ? `, T3 RSS \`${Math.round(localReport.t3ServerRssMb)} MB\``
+      : "";
   hostLines.push(
     `  - \`${localReport.hostname}\` (darwin, ${localReport.cpuCores}c): local Mac${localRss}, RAM \`${(localReport.freeRamBytes / 1024 ** 3).toFixed(1)} / ${(localReport.totalRamBytes / 1024 ** 3).toFixed(1)} GB\`, DB \`${localReport.dbExists ? formatBytes(localTotalDb) : "absent"}\` (\`${localHealth}\`)${localArchive}.`,
   );
@@ -2603,7 +2740,8 @@ async function generateReceipt(
     const detail = typeof item.detail === "string" && item.detail ? ` — ${item.detail}` : "";
     serviceSummaries.push(`\`${item.name}\`: ${item.state}${ver}${detail}`);
     if (/hermes/i.test(item.name)) {
-      const hVer = typeof item.to === "string" ? item.to : typeof item.from === "string" ? item.from : null;
+      const hVer =
+        typeof item.to === "string" ? item.to : typeof item.from === "string" ? item.from : null;
       hermesBadge = hVer ? `Hermes \`${hVer}\` (${item.state})` : `Hermes (${item.state})`;
     }
   }
@@ -2875,6 +3013,7 @@ async function main() {
   let writeReceipt = false;
   let withClis = false;
   let noClis = false;
+  let fullAiup = false;
   let localOnly = false;
   let receiptSummary: string | undefined;
   let receiptWrite = false;
@@ -2908,6 +3047,12 @@ async function main() {
       withClis = true;
     } else if (arg === "--no-clis" && command === "services-update" && !noClis && !withClis) {
       noClis = true;
+    } else if (
+      arg === "--full-aiup" &&
+      (command === "cli-update" || command === "services-update") &&
+      !fullAiup
+    ) {
+      fullAiup = true;
     } else if (arg === "--sessions" && command === "doctor" && !includeSessions) {
       includeSessions = true;
     } else if (arg === "--resources" && command === "doctor" && !includeResources) {
@@ -3001,6 +3146,7 @@ async function main() {
     (hostCommand && all === Boolean(hostName)) ||
     ((command === "doctor" || command === "cli-update") && all && Boolean(hostName)) ||
     (command === "doctor" && !postMonty && (jsonOutput || soakSeconds !== undefined)) ||
+    (command === "services-update" && noClis && fullAiup) ||
     (command === "build-local" && !expectSha) ||
     (command === "stage-host" && (!hostName || !expectSha))
   ) {
@@ -3028,6 +3174,7 @@ async function main() {
     process.exitCode = await servicesUpdate(list, cfg.hosts, SERVICES_RESULT_FILE, {
       withClis: !noClis,
       idleGate: !withClis,
+      ...(fullAiup ? { fullAiup: true } : {}),
     });
     return;
   }
@@ -3046,6 +3193,7 @@ async function main() {
       dryRun,
       idleGate: false,
       includeLocal,
+      ...(fullAiup ? { fullAiup: true } : {}),
     });
     return;
   }
@@ -3086,7 +3234,9 @@ async function main() {
       runReceipt: (opts) =>
         generateReceipt(
           cfg,
-          opts.summary === undefined ? { write: opts.write } : { summary: opts.summary, write: opts.write },
+          opts.summary === undefined
+            ? { write: opts.write }
+            : { summary: opts.summary, write: opts.write },
         ),
     });
     return;

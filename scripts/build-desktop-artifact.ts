@@ -13,8 +13,10 @@ import Plist from "plist";
 import {
   createPackageWithOptions,
   extractAll,
+  extractFile, // Fork add-on(upstream-sync)
   getRawHeader,
   statFile,
+  uncache, // Fork add-on(upstream-sync)
   type DirectoryRecord,
 } from "@electron/asar";
 
@@ -1000,6 +1002,7 @@ interface StagePackageJson {
   readonly buildVersion: string;
   readonly t3codeCommitHash: string;
   readonly t3codeDatabaseMigrations?: typeof databaseMigrationManifest; // Fork add-on(upstream-sync)
+  readonly t3codeOverlayBaseHash?: string; // Fork add-on(upstream-sync)
   readonly t3codeWebAuthn?: MacWebAuthnEntitlements;
   readonly private: true;
   readonly packageManager: string;
@@ -2408,10 +2411,7 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
 // Fork add-on(upstream-sync): fast local Mac builds skip unpacking 150+ MB of static web client
 // assets and desktop resources during the bundle self-check while still validating the asar header
 // and running `node --no-global-search-paths apps/server/dist/bin.mjs --version` in isolation.
-const FAST_SELF_CHECK_SKIPPED_DIRS = new Set([
-  "apps/server/dist/client",
-  "apps/desktop/resources",
-]);
+const FAST_SELF_CHECK_SKIPPED_DIRS = new Set(["apps/server/dist/client", "apps/desktop/resources"]);
 
 function isAsarDirectoryEntry(entry: unknown): entry is DirectoryRecord {
   return typeof entry === "object" && entry !== null && "files" in entry;
@@ -2428,9 +2428,7 @@ function isAsarLinkEntry(
   );
 }
 
-function isAsarFileEntry(
-  entry: unknown,
-): entry is {
+function isAsarFileEntry(entry: unknown): entry is {
   readonly offset?: string;
   readonly size: number;
   readonly unpacked?: boolean;
@@ -2575,6 +2573,547 @@ async function extractAsarForSelfCheck(
   }
 }
 
+// Fork add-on(upstream-sync): APFS copy-on-write Mac `.app` overlay fast-path helpers.
+const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v1"; // Fork add-on(upstream-sync)
+const MAC_OVERLAY_VERSION_PATTERN = /^[0-9A-Za-z._+-]+$/u; // Fork add-on(upstream-sync)
+const ASAR_UNPACK_GLOB_METACHARS = /[\\*?[\]{}(),]/; // Fork add-on(upstream-sync)
+
+function canonicalJsonString(value: unknown): string {
+  // Fork add-on(upstream-sync)
+  if (Array.isArray(value)) {
+    // Fork add-on(upstream-sync)
+    return `[${value.map((item) => canonicalJsonString(item)).join(",")}]`; // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+  if (typeof value === "object" && value !== null) {
+    // Fork add-on(upstream-sync)
+    const entries = Object.entries(value as Record<string, unknown>) // Fork add-on(upstream-sync)
+      .filter(([, entryValue]) => entryValue !== undefined) // Fork add-on(upstream-sync)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)); // Fork add-on(upstream-sync)
+    return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonString(entryValue)}`).join(",")}}`; // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+  return JSON.stringify(value); // Fork add-on(upstream-sync)
+} // Fork add-on(upstream-sync)
+
+const resolveGitTreeHash = Effect.fn("resolveGitTreeHash")(function* (
+  // Fork add-on(upstream-sync)
+  repoRoot: string, // Fork add-on(upstream-sync)
+  treeSpec: string, // Fork add-on(upstream-sync)
+) {
+  // Fork add-on(upstream-sync)
+  const result = yield* spawnAndCollectOutput(
+    // Fork add-on(upstream-sync)
+    ChildProcess.make("git", ["rev-parse", treeSpec], { cwd: repoRoot }), // Fork add-on(upstream-sync)
+  ).pipe(
+    // Fork add-on(upstream-sync)
+    Effect.orElseSucceed(() => ({ stdout: "", stderr: "", exitCode: 1 })), // Fork add-on(upstream-sync)
+  ); // Fork add-on(upstream-sync)
+  if (result.exitCode !== 0) return undefined; // Fork add-on(upstream-sync)
+  const hash = result.stdout.trim(); // Fork add-on(upstream-sync)
+  return /^[0-9a-f]{40,64}$/iu.test(hash) ? hash.toLowerCase() : undefined; // Fork add-on(upstream-sync)
+}); // Fork add-on(upstream-sync)
+
+const computeMacOverlayBaseHash = Effect.fn("computeMacOverlayBaseHash")(function* (input: {
+  // Fork add-on(upstream-sync)
+  readonly repoRoot: string; // Fork add-on(upstream-sync)
+  readonly electronVersion: string; // Fork add-on(upstream-sync)
+  readonly arch: typeof BuildArch.Type; // Fork add-on(upstream-sync)
+  readonly signed: boolean; // Fork add-on(upstream-sync)
+  readonly productName: string; // Fork add-on(upstream-sync)
+  readonly workspaceCatalog: Readonly<Record<string, string>>; // Fork add-on(upstream-sync)
+  readonly workspaceOverrides: Readonly<Record<string, string>>; // Fork add-on(upstream-sync)
+  readonly workspacePatchedDependencies: Readonly<Record<string, string>>; // Fork add-on(upstream-sync)
+}) {
+  // Fork add-on(upstream-sync)
+  const fs = yield* FileSystem.FileSystem; // Fork add-on(upstream-sync)
+  const path = yield* Path.Path; // Fork add-on(upstream-sync)
+  let resourceMonitorFingerprint = yield* resolveGitTreeHash(
+    // Fork add-on(upstream-sync)
+    input.repoRoot, // Fork add-on(upstream-sync)
+    "HEAD:native/resource-monitor", // Fork add-on(upstream-sync)
+  ); // Fork add-on(upstream-sync)
+  if (resourceMonitorFingerprint === undefined) {
+    // Fork add-on(upstream-sync)
+    const executableName = resourceMonitorExecutableName("mac"); // Fork add-on(upstream-sync)
+    const rustTargets = resolveResourceMonitorRustTargets("mac", input.arch); // Fork add-on(upstream-sync)
+    const binaryParts: string[] = []; // Fork add-on(upstream-sync)
+    for (const rustTarget of rustTargets) {
+      // Fork add-on(upstream-sync)
+      const binaryPath = path.join(
+        // Fork add-on(upstream-sync)
+        input.repoRoot, // Fork add-on(upstream-sync)
+        "native/resource-monitor/target", // Fork add-on(upstream-sync)
+        rustTarget, // Fork add-on(upstream-sync)
+        "release", // Fork add-on(upstream-sync)
+        executableName, // Fork add-on(upstream-sync)
+      ); // Fork add-on(upstream-sync)
+      const bytes = yield* fs // Fork add-on(upstream-sync)
+        .readFile(binaryPath) // Fork add-on(upstream-sync)
+        .pipe(Effect.orElseSucceed(() => undefined)); // Fork add-on(upstream-sync)
+      if (bytes !== undefined) {
+        // Fork add-on(upstream-sync)
+        const digest = NodeCrypto.createHash("sha256").update(bytes).digest("hex"); // Fork add-on(upstream-sync)
+        binaryParts.push(`${rustTarget}:${String(bytes.byteLength)}:${digest}`); // Fork add-on(upstream-sync)
+      } else {
+        // Fork add-on(upstream-sync)
+        binaryParts.push(`${rustTarget}:missing`); // Fork add-on(upstream-sync)
+      } // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    resourceMonitorFingerprint = binaryParts.join("|"); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+  const appleSpeechTreeHash = // Fork add-on(upstream-sync)
+    (yield* resolveGitTreeHash(input.repoRoot, "HEAD:native/apple-speech")) ?? "missing"; // Fork add-on(upstream-sync)
+  const macModifierPairTreeHash = // Fork add-on(upstream-sync)
+    (yield* resolveGitTreeHash(input.repoRoot, "HEAD:native/mac-modifier-pair")) ?? "missing"; // Fork add-on(upstream-sync)
+  const pnpmLockBytes = yield* fs // Fork add-on(upstream-sync)
+    .readFile(path.join(input.repoRoot, "pnpm-lock.yaml")) // Fork add-on(upstream-sync)
+    .pipe(Effect.orElseSucceed(() => new Uint8Array(0))); // Fork add-on(upstream-sync)
+  const pnpmLockSha256 = NodeCrypto.createHash("sha256").update(pnpmLockBytes).digest("hex"); // Fork add-on(upstream-sync)
+  const devDeps: Record<string, unknown> = desktopPackageJson.devDependencies; // Fork add-on(upstream-sync)
+  const devDepsElectron = typeof devDeps.electron === "string" ? devDeps.electron : ""; // Fork add-on(upstream-sync)
+  const payload = canonicalJsonString({
+    // Fork add-on(upstream-sync)
+    format: MAC_OVERLAY_FORMAT_VERSION, // Fork add-on(upstream-sync)
+    electronVersion: input.electronVersion || devDepsElectron, // Fork add-on(upstream-sync)
+    arch: input.arch, // Fork add-on(upstream-sync)
+    signed: input.signed, // Fork add-on(upstream-sync)
+    appId: DESKTOP_APP_ID, // Fork add-on(upstream-sync)
+    productName: input.productName, // Fork add-on(upstream-sync)
+    packageName: Fork.REMOTE_APP_DISTRIBUTION.packageName, // Fork add-on(upstream-sync)
+    resourceMonitor: resourceMonitorFingerprint, // Fork add-on(upstream-sync)
+    appleSpeech: appleSpeechTreeHash, // Fork add-on(upstream-sync)
+    macModifierPair: macModifierPairTreeHash, // Fork add-on(upstream-sync)
+    pnpmLockSha256, // Fork add-on(upstream-sync)
+    desktopDependencies: desktopPackageJson.dependencies, // Fork add-on(upstream-sync)
+    serverDependencies: serverPackageJson.dependencies, // Fork add-on(upstream-sync)
+    workspaceCatalog: input.workspaceCatalog, // Fork add-on(upstream-sync)
+    workspaceOverrides: input.workspaceOverrides, // Fork add-on(upstream-sync)
+    workspacePatchedDependencies: input.workspacePatchedDependencies, // Fork add-on(upstream-sync)
+  }); // Fork add-on(upstream-sync)
+  return NodeCrypto.createHash("sha256").update(payload).digest("hex"); // Fork add-on(upstream-sync)
+}); // Fork add-on(upstream-sync)
+
+async function extractBaseNodeModulesFromAsar(
+  // Fork add-on(upstream-sync)
+  baseAsarPath: string, // Fork add-on(upstream-sync)
+  overlayStageDir: string, // Fork add-on(upstream-sync)
+  path: Path.Path, // Fork add-on(upstream-sync)
+): Promise<readonly string[]> {
+  // Fork add-on(upstream-sync)
+  const { header, headerSize } = getRawHeader(baseAsarPath); // Fork add-on(upstream-sync)
+  const dataStart = 8 + headerSize; // Fork add-on(upstream-sync)
+  const unpackedRoot = `${baseAsarPath}.unpacked`; // Fork add-on(upstream-sync)
+  const nodeModulesEntry = lookupAsarEntry(header, ["node_modules"]); // Fork add-on(upstream-sync)
+  if (!isAsarDirectoryEntry(nodeModulesEntry)) {
+    // Fork add-on(upstream-sync)
+    throw new Error(`Base archive ${baseAsarPath} is missing node_modules.`); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
+  const dirsToCreate: string[] = [path.join(overlayStageDir, "node_modules")]; // Fork add-on(upstream-sync)
+  const unpackedRelPaths: string[] = []; // Fork add-on(upstream-sync)
+  const filesToExtract: Array<{
+    // Fork add-on(upstream-sync)
+    readonly relPath: string; // Fork add-on(upstream-sync)
+    readonly targetPath: string; // Fork add-on(upstream-sync)
+    readonly offset: number; // Fork add-on(upstream-sync)
+    readonly size: number; // Fork add-on(upstream-sync)
+    readonly unpacked: boolean; // Fork add-on(upstream-sync)
+    readonly executable: boolean; // Fork add-on(upstream-sync)
+  }> = []; // Fork add-on(upstream-sync)
+  const symlinksToCreate: Array<{
+    // Fork add-on(upstream-sync)
+    readonly relPath: string; // Fork add-on(upstream-sync)
+    readonly targetPath: string; // Fork add-on(upstream-sync)
+    readonly link: string; // Fork add-on(upstream-sync)
+  }> = []; // Fork add-on(upstream-sync)
+
+  const ensureWithinStage = (targetPath: string, label: string): void => {
+    // Fork add-on(upstream-sync)
+    const rel = path.relative(overlayStageDir, targetPath); // Fork add-on(upstream-sync)
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      // Fork add-on(upstream-sync)
+      throw new Error(
+        `Refusing to extract ${label}: target ${targetPath} escapes ${overlayStageDir}.`,
+      ); // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+  }; // Fork add-on(upstream-sync)
+
+  const walk = (directory: DirectoryRecord, parentRel: string): void => {
+    // Fork add-on(upstream-sync)
+    for (const [name, entry] of Object.entries(directory.files)) {
+      // Fork add-on(upstream-sync)
+      const relPath = `${parentRel}/${name}`; // Fork add-on(upstream-sync)
+      const targetPath = path.resolve(overlayStageDir, relPath); // Fork add-on(upstream-sync)
+      ensureWithinStage(targetPath, relPath); // Fork add-on(upstream-sync)
+      if (isAsarDirectoryEntry(entry)) {
+        // Fork add-on(upstream-sync)
+        dirsToCreate.push(targetPath); // Fork add-on(upstream-sync)
+        walk(entry, relPath); // Fork add-on(upstream-sync)
+      } else if (isAsarLinkEntry(entry)) {
+        // Fork add-on(upstream-sync)
+        symlinksToCreate.push({ relPath, targetPath, link: entry.link }); // Fork add-on(upstream-sync)
+        if (entry.unpacked === true) unpackedRelPaths.push(relPath); // Fork add-on(upstream-sync)
+      } else if (isAsarFileEntry(entry)) {
+        // Fork add-on(upstream-sync)
+        filesToExtract.push({
+          // Fork add-on(upstream-sync)
+          relPath, // Fork add-on(upstream-sync)
+          targetPath, // Fork add-on(upstream-sync)
+          offset: Number.parseInt(entry.offset ?? "0", 10), // Fork add-on(upstream-sync)
+          size: entry.size, // Fork add-on(upstream-sync)
+          unpacked: entry.unpacked === true, // Fork add-on(upstream-sync)
+          executable: entry.executable === true, // Fork add-on(upstream-sync)
+        }); // Fork add-on(upstream-sync)
+        if (entry.unpacked === true) unpackedRelPaths.push(relPath); // Fork add-on(upstream-sync)
+      } // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+  }; // Fork add-on(upstream-sync)
+
+  walk(nodeModulesEntry, "node_modules"); // Fork add-on(upstream-sync)
+
+  for (const dirPath of dirsToCreate) {
+    // Fork add-on(upstream-sync)
+    await NodeFSP.mkdir(dirPath, { recursive: true }); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
+  const fh = await NodeFSP.open(baseAsarPath, "r"); // Fork add-on(upstream-sync)
+  try {
+    // Fork add-on(upstream-sync)
+    for (const file of filesToExtract) {
+      // Fork add-on(upstream-sync)
+      if (file.unpacked) {
+        // Fork add-on(upstream-sync)
+        const unpackedSrc = path.join(unpackedRoot, file.relPath); // Fork add-on(upstream-sync)
+        await NodeFSP.copyFile(unpackedSrc, file.targetPath, NodeFS.constants.COPYFILE_FICLONE); // Fork add-on(upstream-sync)
+      } else if (file.size <= 0) {
+        // Fork add-on(upstream-sync)
+        await NodeFSP.writeFile(file.targetPath, Buffer.alloc(0)); // Fork add-on(upstream-sync)
+      } else {
+        // Fork add-on(upstream-sync)
+        const buffer = Buffer.allocUnsafe(file.size); // Fork add-on(upstream-sync)
+        let bytesRead = 0; // Fork add-on(upstream-sync)
+        while (bytesRead < file.size) {
+          // Fork add-on(upstream-sync)
+          const chunk = await fh.read(
+            // Fork add-on(upstream-sync)
+            buffer, // Fork add-on(upstream-sync)
+            bytesRead, // Fork add-on(upstream-sync)
+            file.size - bytesRead, // Fork add-on(upstream-sync)
+            dataStart + file.offset + bytesRead, // Fork add-on(upstream-sync)
+          ); // Fork add-on(upstream-sync)
+          if (chunk.bytesRead === 0) {
+            // Fork add-on(upstream-sync)
+            throw new Error(`Unexpected EOF while reading ${file.relPath} from ${baseAsarPath}.`); // Fork add-on(upstream-sync)
+          } // Fork add-on(upstream-sync)
+          bytesRead += chunk.bytesRead; // Fork add-on(upstream-sync)
+        } // Fork add-on(upstream-sync)
+        await NodeFSP.writeFile(file.targetPath, buffer); // Fork add-on(upstream-sync)
+      } // Fork add-on(upstream-sync)
+      if (file.executable) {
+        // Fork add-on(upstream-sync)
+        await NodeFSP.chmod(file.targetPath, 0o755); // Fork add-on(upstream-sync)
+      } // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+  } finally {
+    // Fork add-on(upstream-sync)
+    await fh.close(); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
+  for (const link of symlinksToCreate) {
+    // Fork add-on(upstream-sync)
+    const normalizedLink = link.link.replace(/^[/\\]+/u, ""); // Fork add-on(upstream-sync)
+    const resolvedLinkTarget = path.resolve(overlayStageDir, normalizedLink); // Fork add-on(upstream-sync)
+    ensureWithinStage(resolvedLinkTarget, `${link.relPath} -> ${link.link}`); // Fork add-on(upstream-sync)
+    await NodeFSP.mkdir(path.dirname(link.targetPath), { recursive: true }); // Fork add-on(upstream-sync)
+    await NodeFSP.rm(link.targetPath, { recursive: true, force: true }); // Fork add-on(upstream-sync)
+    const relativeTarget = path.relative(path.dirname(link.targetPath), resolvedLinkTarget); // Fork add-on(upstream-sync)
+    await NodeFSP.symlink(relativeTarget, link.targetPath); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
+  return unpackedRelPaths; // Fork add-on(upstream-sync)
+} // Fork add-on(upstream-sync)
+
+class MacOverlayFastPathError extends Schema.TaggedError<MacOverlayFastPathError>()(
+  // Fork add-on(upstream-sync)
+  "MacOverlayFastPathError", // Fork add-on(upstream-sync)
+  { detail: Schema.String }, // Fork add-on(upstream-sync)
+) {
+  // Fork add-on(upstream-sync)
+  override get message() {
+    // Fork add-on(upstream-sync)
+    return this.detail; // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+} // Fork add-on(upstream-sync)
+
+const decodeOverlayBasePackageJson = Schema.decodeUnknownEffect(
+  // Fork add-on(upstream-sync)
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)), // Fork add-on(upstream-sync)
+); // Fork add-on(upstream-sync)
+
+const tryMacApfsOverlayFastPath = Effect.fn("tryMacApfsOverlayFastPath")(function* (input: {
+  // Fork add-on(upstream-sync)
+  readonly repoRoot: string; // Fork add-on(upstream-sync)
+  readonly stageRoot: string; // Fork add-on(upstream-sync)
+  readonly outputDir: string; // Fork add-on(upstream-sync)
+  readonly arch: "arm64" | "x64"; // Fork add-on(upstream-sync)
+  readonly appVersion: string; // Fork add-on(upstream-sync)
+  readonly productName: string; // Fork add-on(upstream-sync)
+  readonly commitHash: string; // Fork add-on(upstream-sync)
+  readonly overlayBaseHash: string; // Fork add-on(upstream-sync)
+  readonly databaseMigrations: // Fork add-on(upstream-sync)
+    | { readonly databaseMigrationManifest: typeof databaseMigrationManifest } // Fork add-on(upstream-sync)
+    | undefined; // Fork add-on(upstream-sync)
+  readonly distDirs: {
+    // Fork add-on(upstream-sync)
+    readonly desktopDist: string; // Fork add-on(upstream-sync)
+    readonly desktopResources: string; // Fork add-on(upstream-sync)
+    readonly serverDist: string; // Fork add-on(upstream-sync)
+  }; // Fork add-on(upstream-sync)
+  readonly verbose: boolean; // Fork add-on(upstream-sync)
+}) {
+  // Fork add-on(upstream-sync)
+  const fs = yield* FileSystem.FileSystem; // Fork add-on(upstream-sync)
+  const path = yield* Path.Path; // Fork add-on(upstream-sync)
+  const installedBaseApp = path.join("/Applications", `${input.productName}.app`); // Fork add-on(upstream-sync)
+  const baseAsarPath = path.join(installedBaseApp, "Contents/Resources/app.asar"); // Fork add-on(upstream-sync)
+  if (!(yield* fs.exists(baseAsarPath).pipe(Effect.orElseSucceed(() => false)))) {
+    // Fork add-on(upstream-sync)
+    yield* Effect.log(
+      // Fork add-on(upstream-sync)
+      `[desktop-artifact] APFS overlay skipped: ${installedBaseApp} not found; using full electron-builder.`, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+    return null; // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
+  const macOutDir = path.join(input.outputDir, `mac-${input.arch}`); // Fork add-on(upstream-sync)
+  const clonedAppPath = path.join(macOutDir, `${input.productName}.app`); // Fork add-on(upstream-sync)
+  const overlayStageDir = path.join(input.stageRoot, "overlay-stage"); // Fork add-on(upstream-sync)
+
+  return yield* Effect.gen(function* () {
+    // Fork add-on(upstream-sync)
+    const basePkgRaw = yield* Effect.try({
+      // Fork add-on(upstream-sync)
+      try: () => extractFile(baseAsarPath, "package.json").toString("utf8"), // Fork add-on(upstream-sync)
+      catch: (cause) =>
+        // Fork add-on(upstream-sync)
+        new MacOverlayFastPathError({
+          // Fork add-on(upstream-sync)
+          detail: `Could not read package.json from ${baseAsarPath}: ${String(cause)}`, // Fork add-on(upstream-sync)
+        }), // Fork add-on(upstream-sync)
+    }); // Fork add-on(upstream-sync)
+    const basePkg = yield* decodeOverlayBasePackageJson(basePkgRaw).pipe(
+      // Fork add-on(upstream-sync)
+      Effect.mapError(
+        // Fork add-on(upstream-sync)
+        (cause) =>
+          // Fork add-on(upstream-sync)
+          new MacOverlayFastPathError({
+            // Fork add-on(upstream-sync)
+            detail: `Invalid package.json in ${baseAsarPath}: ${String(cause)}`, // Fork add-on(upstream-sync)
+          }), // Fork add-on(upstream-sync)
+      ), // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+    if (basePkg.name !== Fork.REMOTE_APP_DISTRIBUTION.packageName) {
+      // Fork add-on(upstream-sync)
+      yield* Effect.log(
+        // Fork add-on(upstream-sync)
+        `[desktop-artifact] APFS overlay skipped: ${installedBaseApp} package name mismatch; using full electron-builder.`, // Fork add-on(upstream-sync)
+      ); // Fork add-on(upstream-sync)
+      return null; // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    if (basePkg.t3codeOverlayBaseHash !== input.overlayBaseHash) {
+      // Fork add-on(upstream-sync)
+      yield* Effect.log(
+        // Fork add-on(upstream-sync)
+        `[desktop-artifact] APFS overlay cache miss (base hash changed or absent); running full electron-builder to stamp ${input.overlayBaseHash.slice(0, 12)}.`, // Fork add-on(upstream-sync)
+      ); // Fork add-on(upstream-sync)
+      return null; // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    if (!MAC_OVERLAY_VERSION_PATTERN.test(input.appVersion)) {
+      // Fork add-on(upstream-sync)
+      return yield* new MacOverlayFastPathError({
+        // Fork add-on(upstream-sync)
+        detail: `Unsafe appVersion for Info.plist update: ${input.appVersion}`, // Fork add-on(upstream-sync)
+      }); // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+
+    yield* Effect.log(
+      // Fork add-on(upstream-sync)
+      `[desktop-artifact] APFS overlay cache HIT (${input.overlayBaseHash.slice(0, 12)}); cloning ${installedBaseApp} with cp -cR...`, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+
+    yield* fs.remove(macOutDir, { recursive: true, force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    yield* fs.makeDirectory(macOutDir, { recursive: true }); // Fork add-on(upstream-sync)
+    yield* runCommand(
+      // Fork add-on(upstream-sync)
+      ChildProcess.make("cp", ["-cR", installedBaseApp, clonedAppPath]), // Fork add-on(upstream-sync)
+      { label: "cp -cR APFS clone installed .app", verbose: input.verbose }, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+
+    yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    yield* fs.makeDirectory(path.join(overlayStageDir, "apps/desktop"), { recursive: true }); // Fork add-on(upstream-sync)
+    yield* fs.makeDirectory(path.join(overlayStageDir, "apps/server"), { recursive: true }); // Fork add-on(upstream-sync)
+
+    const unpackedRelPaths = yield* Effect.tryPromise({
+      // Fork add-on(upstream-sync)
+      try: () => extractBaseNodeModulesFromAsar(baseAsarPath, overlayStageDir, path), // Fork add-on(upstream-sync)
+      catch: (cause) =>
+        // Fork add-on(upstream-sync)
+        new MacOverlayFastPathError({
+          // Fork add-on(upstream-sync)
+          detail: `Could not extract base node_modules: ${String(cause)}`, // Fork add-on(upstream-sync)
+        }), // Fork add-on(upstream-sync)
+    }); // Fork add-on(upstream-sync)
+    for (const relPath of unpackedRelPaths) {
+      // Fork add-on(upstream-sync)
+      if (ASAR_UNPACK_GLOB_METACHARS.test(relPath)) {
+        // Fork add-on(upstream-sync)
+        return yield* new MacOverlayFastPathError({
+          // Fork add-on(upstream-sync)
+          detail: `Unpacked node_modules path contains glob metacharacters: ${relPath}`, // Fork add-on(upstream-sync)
+        }); // Fork add-on(upstream-sync)
+      } // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    const unpackGlob = // Fork add-on(upstream-sync)
+      unpackedRelPaths.length === 0 // Fork add-on(upstream-sync)
+        ? undefined // Fork add-on(upstream-sync)
+        : unpackedRelPaths.length === 1 // Fork add-on(upstream-sync)
+          ? `**/${unpackedRelPaths[0]!}` // Fork add-on(upstream-sync)
+          : `{${unpackedRelPaths.map((relPath) => `**/${relPath}`).join(",")}}`; // Fork add-on(upstream-sync)
+
+    yield* fs.copy(
+      input.distDirs.desktopDist,
+      path.join(overlayStageDir, "apps/desktop/dist-electron"),
+    ); // Fork add-on(upstream-sync)
+    yield* fs.copy(
+      input.distDirs.desktopResources,
+      path.join(overlayStageDir, "apps/desktop/resources"),
+    ); // Fork add-on(upstream-sync)
+    yield* fs // Fork add-on(upstream-sync)
+      .remove(path.join(overlayStageDir, "apps/desktop/resources/browser-secret"), {
+        // Fork add-on(upstream-sync)
+        recursive: true, // Fork add-on(upstream-sync)
+        force: true, // Fork add-on(upstream-sync)
+      }) // Fork add-on(upstream-sync)
+      .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    yield* fs.copy(input.distDirs.serverDist, path.join(overlayStageDir, "apps/server/dist")); // Fork add-on(upstream-sync)
+
+    const overlayPackageJson: Record<string, unknown> = {
+      // Fork add-on(upstream-sync)
+      ...basePkg, // Fork add-on(upstream-sync)
+      version: input.appVersion, // Fork add-on(upstream-sync)
+      buildVersion: input.appVersion, // Fork add-on(upstream-sync)
+      t3codeCommitHash: input.commitHash, // Fork add-on(upstream-sync)
+      t3codeSourceRepositoryPath: input.repoRoot, // Fork add-on(upstream-sync)
+      t3codeOverlayBaseHash: input.overlayBaseHash, // Fork add-on(upstream-sync)
+    }; // Fork add-on(upstream-sync)
+    if (input.databaseMigrations !== undefined) {
+      // Fork add-on(upstream-sync)
+      overlayPackageJson.t3codeDatabaseMigrations = // Fork add-on(upstream-sync)
+        input.databaseMigrations.databaseMigrationManifest; // Fork add-on(upstream-sync)
+    } else {
+      // Fork add-on(upstream-sync)
+      delete overlayPackageJson.t3codeDatabaseMigrations; // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    const overlayPackageJsonString = yield* encodeJsonString(overlayPackageJson); // Fork add-on(upstream-sync)
+    yield* fs.writeFileString(
+      // Fork add-on(upstream-sync)
+      path.join(overlayStageDir, "package.json"), // Fork add-on(upstream-sync)
+      `${overlayPackageJsonString}\n`, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+
+    const clonedResourcesDir = path.join(clonedAppPath, "Contents/Resources"); // Fork add-on(upstream-sync)
+    const clonedAsarPath = path.join(clonedResourcesDir, "app.asar"); // Fork add-on(upstream-sync)
+    yield* fs.remove(clonedAsarPath, { force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    yield* fs
+      .remove(`${clonedAsarPath}.unpacked`, { recursive: true, force: true })
+      .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    yield* fs // Fork add-on(upstream-sync)
+      .remove(path.join(clonedResourcesDir, "server-compile-cache"), {
+        // Fork add-on(upstream-sync)
+        recursive: true, // Fork add-on(upstream-sync)
+        force: true, // Fork add-on(upstream-sync)
+      }) // Fork add-on(upstream-sync)
+      .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+
+    yield* Effect.tryPromise({
+      // Fork add-on(upstream-sync)
+      try: async () => {
+        // Fork add-on(upstream-sync)
+        await createPackageWithOptions(overlayStageDir, clonedAsarPath, {
+          // Fork add-on(upstream-sync)
+          dot: true, // Fork add-on(upstream-sync)
+          ...(unpackGlob !== undefined ? { unpack: unpackGlob } : {}), // Fork add-on(upstream-sync)
+          globOptions: {
+            // Fork add-on(upstream-sync)
+            cwd: overlayStageDir, // Fork add-on(upstream-sync)
+            ignore: ["**/*.map", "**/*.d.cts"], // Fork add-on(upstream-sync)
+          }, // Fork add-on(upstream-sync)
+        }); // Fork add-on(upstream-sync)
+        uncache(clonedAsarPath); // Fork add-on(upstream-sync)
+      }, // Fork add-on(upstream-sync)
+      catch: (cause) =>
+        // Fork add-on(upstream-sync)
+        new MacOverlayFastPathError({
+          // Fork add-on(upstream-sync)
+          detail: `Failed to pack overlay app.asar: ${String(cause)}`, // Fork add-on(upstream-sync)
+        }), // Fork add-on(upstream-sync)
+    }); // Fork add-on(upstream-sync)
+
+    const infoPlistPath = path.join(clonedAppPath, "Contents/Info.plist"); // Fork add-on(upstream-sync)
+    yield* runCommand(
+      // Fork add-on(upstream-sync)
+      ChildProcess.make("/usr/libexec/PlistBuddy", [
+        // Fork add-on(upstream-sync)
+        "-c", // Fork add-on(upstream-sync)
+        `Set :CFBundleShortVersionString ${input.appVersion}`, // Fork add-on(upstream-sync)
+        "-c", // Fork add-on(upstream-sync)
+        `Set :CFBundleVersion ${input.appVersion}`, // Fork add-on(upstream-sync)
+        infoPlistPath, // Fork add-on(upstream-sync)
+      ]), // Fork add-on(upstream-sync)
+      { label: "PlistBuddy update Info.plist version", verbose: input.verbose }, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+
+    yield* runCommand(
+      // Fork add-on(upstream-sync)
+      ChildProcess.make("codesign", [
+        // Fork add-on(upstream-sync)
+        "--force", // Fork add-on(upstream-sync)
+        "--sign", // Fork add-on(upstream-sync)
+        "-", // Fork add-on(upstream-sync)
+        "--requirements", // Fork add-on(upstream-sync)
+        `=designated => identifier "${DESKTOP_APP_ID}"`, // Fork add-on(upstream-sync)
+        clonedAppPath, // Fork add-on(upstream-sync)
+      ]), // Fork add-on(upstream-sync)
+      { label: "codesign ad-hoc macOS overlay bundle", verbose: input.verbose }, // Fork add-on(upstream-sync)
+    ); // Fork add-on(upstream-sync)
+
+    yield* verifyPackagedBundleIsSelfContained({
+      // Fork add-on(upstream-sync)
+      asarPath: clonedAsarPath, // Fork add-on(upstream-sync)
+      verbose: input.verbose, // Fork add-on(upstream-sync)
+    }); // Fork add-on(upstream-sync)
+
+    yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    return macOutDir; // Fork add-on(upstream-sync)
+  }).pipe(
+    // Fork add-on(upstream-sync)
+    Effect.catch(
+      (error) =>
+        // Fork add-on(upstream-sync)
+        Effect.gen(function* () {
+          // Fork add-on(upstream-sync)
+          yield* fs.remove(macOutDir, { recursive: true, force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+          yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore); // Fork add-on(upstream-sync)
+          yield* Effect.logWarning(
+            // Fork add-on(upstream-sync)
+            `[desktop-artifact] APFS overlay fast-path failed (${String(error)}); falling back to electron-builder.`, // Fork add-on(upstream-sync)
+          ); // Fork add-on(upstream-sync)
+          return null; // Fork add-on(upstream-sync)
+        }), // Fork add-on(upstream-sync)
+    ), // Fork add-on(upstream-sync)
+  ); // Fork add-on(upstream-sync)
+}); // Fork add-on(upstream-sync)
+
 export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBundleIsSelfContained")(
   function* (input: { readonly asarPath: string; readonly verbose: boolean }) {
     // A PR preview's bundle is untrusted and this job may hold signing secrets, so never run it.
@@ -2592,10 +3131,14 @@ export const verifyPackagedBundleIsSelfContained = Effect.fn("verifyPackagedBund
     });
     const probeApp = path.join(probeRoot, "app");
     // Fork add-on(upstream-sync): fast selective extraction on local Mac builds or when explicitly requested.
+    const fastLocalPackageEnv = yield* Config.String("T3CODE_FAST_LOCAL_PACKAGE").pipe(
+      Config.withDefault(""),
+    );
+    const stampMigrationsEnv = yield* Config.String("T3CODE_STAMP_MIGRATIONS").pipe(
+      Config.withDefault(""),
+    );
     const fastLocalPackage =
-      process.env.T3CODE_FAST_LOCAL_PACKAGE === "1" ||
-      (process.env.T3CODE_FAST_LOCAL_PACKAGE !== "0" &&
-        process.env.T3CODE_STAMP_MIGRATIONS === "1");
+      fastLocalPackageEnv === "1" || (fastLocalPackageEnv !== "0" && stampMigrationsEnv === "1");
     if (fastLocalPackage) {
       const hostPlatform = yield* HostProcess.Platform;
       yield* Effect.tryPromise({
@@ -4432,8 +4975,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const bundledClientEntry = path.join(distDirs.serverDist, "client/index.html");
 
   // A reused server bundle may have different migrations. Only stamp fresh Mac builds or caller-verified builds.
+  const stampMigrations = // Fork add-on(upstream-sync)
+    (yield* Config.String("T3CODE_STAMP_MIGRATIONS").pipe(Config.withDefault(""))) === "1"; // Fork add-on(upstream-sync)
+  const fastLocalPackageFlag = // Fork add-on(upstream-sync)
+    (yield* Config.String("T3CODE_FAST_LOCAL_PACKAGE").pipe(Config.withDefault(""))) === "1"; // Fork add-on(upstream-sync)
   const databaseMigrations = // Fork add-on(upstream-sync)
-    options.platform === "mac" && (!options.skipBuild || process.env.T3CODE_STAMP_MIGRATIONS === "1") // Fork add-on(upstream-sync)
+    options.platform === "mac" && (!options.skipBuild || stampMigrations) // Fork add-on(upstream-sync)
       ? yield* Effect.promise(() => import("../apps/server/src/persistence/ForkMigrations.ts")) // Fork add-on(upstream-sync)
       : undefined; // Fork add-on(upstream-sync)
 
@@ -4516,6 +5063,56 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
   yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
   yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+
+  // Fork add-on(upstream-sync): stamp Mac overlay compatibility hash and fast-path APFS CoW `.app` overlay when valid.
+  const macOverlayBaseHash = // Fork add-on(upstream-sync)
+    options.platform === "mac" // Fork add-on(upstream-sync)
+      ? yield* computeMacOverlayBaseHash({
+          // Fork add-on(upstream-sync)
+          repoRoot, // Fork add-on(upstream-sync)
+          electronVersion, // Fork add-on(upstream-sync)
+          arch: options.arch, // Fork add-on(upstream-sync)
+          signed: options.signed, // Fork add-on(upstream-sync)
+          productName: resolveDesktopProductName(appVersion), // Fork add-on(upstream-sync)
+          workspaceCatalog, // Fork add-on(upstream-sync)
+          workspaceOverrides, // Fork add-on(upstream-sync)
+          workspacePatchedDependencies, // Fork add-on(upstream-sync)
+        }) // Fork add-on(upstream-sync)
+      : undefined; // Fork add-on(upstream-sync)
+  if (
+    // Fork add-on(upstream-sync)
+    macOverlayBaseHash !== undefined && // Fork add-on(upstream-sync)
+    options.platform === "mac" && // Fork add-on(upstream-sync)
+    options.target === "dir" && // Fork add-on(upstream-sync)
+    !options.signed && // Fork add-on(upstream-sync)
+    hostPlatform === "darwin" && // Fork add-on(upstream-sync)
+    (options.arch === "arm64" || options.arch === "x64") && // Fork add-on(upstream-sync)
+    fastLocalPackageFlag // Fork add-on(upstream-sync)
+  ) {
+    // Fork add-on(upstream-sync)
+    const overlayArtifactDir = yield* tryMacApfsOverlayFastPath({
+      // Fork add-on(upstream-sync)
+      repoRoot, // Fork add-on(upstream-sync)
+      stageRoot, // Fork add-on(upstream-sync)
+      outputDir: options.outputDir, // Fork add-on(upstream-sync)
+      arch: options.arch, // Fork add-on(upstream-sync)
+      appVersion, // Fork add-on(upstream-sync)
+      productName: resolveDesktopProductName(appVersion), // Fork add-on(upstream-sync)
+      commitHash, // Fork add-on(upstream-sync)
+      overlayBaseHash: macOverlayBaseHash, // Fork add-on(upstream-sync)
+      databaseMigrations, // Fork add-on(upstream-sync)
+      distDirs, // Fork add-on(upstream-sync)
+      verbose: options.verbose, // Fork add-on(upstream-sync)
+    }); // Fork add-on(upstream-sync)
+    if (overlayArtifactDir !== null) {
+      // Fork add-on(upstream-sync)
+      yield* Effect.log("[desktop-artifact] Done (APFS overlay fast-path). Artifacts:").pipe(
+        // Fork add-on(upstream-sync)
+        Effect.annotateLogs({ artifacts: [overlayArtifactDir] }), // Fork add-on(upstream-sync)
+      ); // Fork add-on(upstream-sync)
+      return; // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {
@@ -4663,6 +5260,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     t3codeCommitHash: commitHash,
     ...(databaseMigrations // Fork add-on(upstream-sync)
       ? { t3codeDatabaseMigrations: databaseMigrations.databaseMigrationManifest } // Fork add-on(upstream-sync)
+      : {}), // Fork add-on(upstream-sync)
+    ...(macOverlayBaseHash !== undefined // Fork add-on(upstream-sync)
+      ? { t3codeOverlayBaseHash: macOverlayBaseHash } // Fork add-on(upstream-sync)
       : {}), // Fork add-on(upstream-sync)
     // Read by apps/desktop/src/preview/Passkeys.ts; must match the signed entitlements.
     ...(macWebAuthn ? { t3codeWebAuthn: macWebAuthn } : {}),

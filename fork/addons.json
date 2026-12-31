@@ -13,9 +13,7 @@
     {
       "name": "contracts exports",
       "registry": "packages/contracts/src/forkExports.ts",
-      "hookedFrom": [
-        "packages/contracts/package.json"
-      ],
+      "hookedFrom": ["packages/contracts/package.json"],
       "addons": [
         "other-agents",
         "hermes",
@@ -37,9 +35,7 @@
     {
       "name": "WebSocket RPC definitions",
       "registry": "packages/contracts/src/forkRpcs.ts",
-      "hookedFrom": [
-        "packages/contracts/src/rpc.ts"
-      ],
+      "hookedFrom": ["packages/contracts/src/rpc.ts"],
       "addons": [
         "other-agents",
         "hermes",
@@ -55,21 +51,13 @@
     {
       "name": "server capability flags",
       "registry": "packages/contracts/src/forkCapabilities.ts",
-      "hookedFrom": [
-        "packages/contracts/src/environment.ts"
-      ],
-      "addons": [
-        "existing-checkout",
-        "thread-retention",
-        "host-backups"
-      ]
+      "hookedFrom": ["packages/contracts/src/environment.ts"],
+      "addons": ["existing-checkout", "thread-retention", "host-backups"]
     },
     {
       "name": "server settings",
       "registry": "packages/contracts/src/forkServerSettings.ts",
-      "hookedFrom": [
-        "packages/contracts/src/settings.ts"
-      ],
+      "hookedFrom": ["packages/contracts/src/settings.ts"],
       "addons": [
         "agent-instructions",
         "save-to-notes",
@@ -82,23 +70,13 @@
     {
       "name": "client RPC guards",
       "registry": "packages/contracts/src/forkClientRpcScopes.ts",
-      "hookedFrom": [
-        "packages/contracts/src/clientRpcPermissions.ts"
-      ],
-      "addons": [
-        "other-agents",
-        "hermes",
-        "save-to-notes",
-        "maintenance-queue",
-        "thread-retention"
-      ]
+      "hookedFrom": ["packages/contracts/src/clientRpcPermissions.ts"],
+      "addons": ["other-agents", "hermes", "save-to-notes", "maintenance-queue", "thread-retention"]
     },
     {
       "name": "WebSocket RPC handlers",
       "registry": "apps/server/src/forkRpcHandlers.ts",
-      "hookedFrom": [
-        "apps/server/src/ws.ts"
-      ],
+      "hookedFrom": ["apps/server/src/ws.ts"],
       "addons": [
         "other-agents",
         "hermes",
@@ -114,9 +92,7 @@
     {
       "name": "server RPC scopes",
       "registry": "apps/server/src/auth/forkRpcScopes.ts",
-      "hookedFrom": [
-        "apps/server/src/auth/RpcAuthorization.ts"
-      ],
+      "hookedFrom": ["apps/server/src/auth/RpcAuthorization.ts"],
       "addons": [
         "other-agents",
         "hermes",
@@ -132,32 +108,19 @@
     {
       "name": "server background workers",
       "registry": "apps/server/src/forkServerLayers.ts",
-      "hookedFrom": [
-        "apps/server/src/server.ts"
-      ],
-      "addons": [
-        "agent-instructions",
-        "thread-retention",
-        "retired-models"
-      ]
+      "hookedFrom": ["apps/server/src/server.ts"],
+      "addons": ["agent-instructions", "thread-retention", "retired-models"]
     },
     {
       "name": "orchestration services",
       "registry": "apps/server/src/orchestration-v2/forkRuntimeLayers.ts",
-      "hookedFrom": [
-        "apps/server/src/orchestration-v2/runtimeLayer.ts"
-      ],
-      "addons": [
-        "other-agents",
-        "hermes"
-      ]
+      "hookedFrom": ["apps/server/src/orchestration-v2/runtimeLayer.ts"],
+      "addons": ["other-agents", "hermes"]
     },
     {
       "name": "web root hosts",
       "registry": "apps/web/src/forkRootHosts.tsx",
-      "hookedFrom": [
-        "apps/web/src/routes/__root.tsx"
-      ],
+      "hookedFrom": ["apps/web/src/routes/__root.tsx"],
       "addons": [
         "command-center",
         "core",
@@ -176,20 +139,13 @@
         "apps/web/src/components/sidebar/SidebarThreadRow.tsx",
         "apps/web/src/components/usage/UsagePage.tsx"
       ],
-      "addons": [
-        "compact-cards",
-        "usage-by-model"
-      ]
+      "addons": ["compact-cards", "usage-by-model"]
     },
     {
       "name": "composer banners",
       "registry": "apps/web/src/forkComposerBanners.ts",
-      "hookedFrom": [
-        "apps/web/src/components/ChatView.tsx"
-      ],
-      "addons": [
-        "other-agents"
-      ]
+      "hookedFrom": ["apps/web/src/components/ChatView.tsx"],
+      "addons": ["other-agents"]
     },
     {
       "name": "thread menu",
@@ -198,104 +154,55 @@
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/hooks/useThreadActionMenu.ts"
       ],
-      "addons": [
-        "other-agents",
-        "fleet-worker-routing",
-        "save-to-notes",
-        "thread-export"
-      ]
+      "addons": ["other-agents", "fleet-worker-routing", "save-to-notes", "thread-export"]
     },
     {
       "name": "context menu icons",
       "registry": "apps/web/src/forkContextMenuIcons.ts",
-      "hookedFrom": [
-        "apps/web/src/contextMenuFallback.ts"
-      ],
-      "addons": [
-        "other-agents",
-        "thread-export"
-      ]
+      "hookedFrom": ["apps/web/src/contextMenuFallback.ts"],
+      "addons": ["other-agents", "thread-export"]
     },
     {
       "name": "desktop IPC handlers",
       "registry": "apps/desktop/src/fork/ipcHandlers.ts",
-      "hookedFrom": [
-        "apps/desktop/src/ipc/DesktopIpcHandlers.ts"
-      ],
-      "addons": [
-        "maintenance-queue",
-        "upstream-sync",
-        "host-releases"
-      ]
+      "hookedFrom": ["apps/desktop/src/ipc/DesktopIpcHandlers.ts"],
+      "addons": ["maintenance-queue", "upstream-sync", "host-releases"]
     },
     {
       "name": "desktop preload bridge",
       "registry": "apps/desktop/src/fork/preloadBridge.ts",
-      "hookedFrom": [
-        "apps/desktop/src/preload.ts"
-      ],
-      "addons": [
-        "maintenance-queue",
-        "upstream-sync",
-        "host-releases"
-      ]
+      "hookedFrom": ["apps/desktop/src/preload.ts"],
+      "addons": ["maintenance-queue", "upstream-sync", "host-releases"]
     },
     {
       "name": "desktop layers",
       "registry": "apps/desktop/src/fork/layers.ts",
-      "hookedFrom": [
-        "apps/desktop/src/main.ts"
-      ],
-      "addons": [
-        "upstream-sync",
-        "host-releases"
-      ]
+      "hookedFrom": ["apps/desktop/src/main.ts"],
+      "addons": ["upstream-sync", "host-releases"]
     },
     {
       "name": "archived page sections",
       "registry": "apps/web/src/forkArchivedPanel.tsx",
-      "hookedFrom": [
-        "apps/web/src/routes/_chat.settings.archived.tsx"
-      ],
-      "addons": [
-        "other-agents",
-        "hermes",
-        "thread-retention"
-      ]
+      "hookedFrom": ["apps/web/src/routes/_chat.settings.archived.tsx"],
+      "addons": ["other-agents", "hermes", "thread-retention"]
     },
     {
       "name": "own-workspace drivers",
       "registry": "apps/web/src/forkOwnWorkspaceDrivers.ts",
-      "hookedFrom": [
-        "apps/web/src/components/chat/ThreadSessionInsightsSection.tsx"
-      ],
-      "addons": [
-        "hermes"
-      ]
+      "hookedFrom": ["apps/web/src/components/chat/ThreadSessionInsightsSection.tsx"],
+      "addons": ["hermes"]
     },
     {
       "name": "session insights readers",
       "registry": "apps/server/src/forkInsightsReaders.ts",
-      "hookedFrom": [
-        "apps/server/src/sessionInsights/SessionInsights.ts"
-      ],
-      "addons": [
-        "hermes"
-      ]
+      "hookedFrom": ["apps/server/src/sessionInsights/SessionInsights.ts"],
+      "addons": ["hermes"]
     },
     {
       "name": "RPC span labels",
       "registry": "apps/server/src/observability/forkRpcAggregates.ts",
-      "hookedFrom": [
-        "apps/server/src/observability/RpcInstrumentation.ts"
-      ],
-      "addons": [
-        "other-agents",
-        "hermes",
-        "save-to-notes",
-        "thread-export",
-        "session-search"
-      ]
+      "hookedFrom": ["apps/server/src/observability/RpcInstrumentation.ts"],
+      "addons": ["other-agents", "hermes", "save-to-notes", "thread-export", "session-search"]
     },
     {
       "name": "fork migrations",
@@ -304,38 +211,24 @@
         "apps/server/src/persistence/ProjectLinks.ts",
         "apps/server/src/persistence/SessionInsightsReports.ts"
       ],
-      "addons": [
-        "session-details",
-        "project-links"
-      ]
+      "addons": ["session-details", "project-links"]
     },
     {
       "name": "desktop artifact build",
       "registry": "scripts/lib/fork-desktop-artifact.ts",
-      "hookedFrom": [
-        "scripts/build-desktop-artifact.ts"
-      ],
-      "addons": [
-        "identity",
-        "upstream-sync"
-      ]
+      "hookedFrom": ["scripts/build-desktop-artifact.ts"],
+      "addons": ["identity", "upstream-sync"]
     },
     {
       "name": "desktop application menu",
       "registry": "apps/desktop/src/fork/menu.ts",
-      "hookedFrom": [
-        "apps/desktop/src/window/DesktopApplicationMenu.ts"
-      ],
-      "addons": [
-        "upstream-sync"
-      ]
+      "hookedFrom": ["apps/desktop/src/window/DesktopApplicationMenu.ts"],
+      "addons": ["upstream-sync"]
     },
     {
       "name": "sidebar extensions",
       "registry": "apps/web/src/sidebar-compact/ForkSidebarExtensions.tsx",
-      "hookedFrom": [
-        "apps/web/src/components/Sidebar.tsx"
-      ],
+      "hookedFrom": ["apps/web/src/components/Sidebar.tsx"],
       "addons": [
         "command-center",
         "compact-cards",
@@ -354,19 +247,9 @@
       "title": "Fork core",
       "summary": "Shared plumbing the add-ons plug into: one registry per extension point (see extensionPoints), the fork migration ledger, and the fork's docs front doors. It depends on no add-on.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "docs/internals/fork-add-ons.md",
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/internals/fork-add-ons.md", "docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "build",
-        "ci",
-        "contracts",
-        "desktop",
-        "server",
-        "web"
-      ],
+      "surfaces": ["build", "ci", "contracts", "desktop", "server", "web"],
       "files": [
         ".github/README.md",
         "apps/desktop/src/fork/channels.ts",
@@ -463,19 +346,9 @@
       "title": "Other Agents",
       "summary": "Follow, continue and hand back Claude Code, Codex, Grok, Pi and Antigravity sessions started outside T3.",
       "upstream": "Nothing like it; outside agents is the reverse, another app driving T3 threads.",
-      "docs": [
-        "docs/user/other-agents.md",
-        "docs/internals/external-sessions.md"
-      ],
-      "dependsOn": [
-        "core",
-        "session-details"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/other-agents.md", "docs/internals/external-sessions.md"],
+      "dependsOn": ["core", "session-details"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/external-sessions/ExternalSessionSource.ts",
         "apps/server/src/external-sessions/ExternalSessions.ts",
@@ -538,21 +411,9 @@
       "title": "Hermes Agent",
       "summary": "A Hermes Agent provider, local or remote, with its own sidebar section.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/hermes.md",
-        "docs/internals/hermes.md"
-      ],
-      "dependsOn": [
-        "core",
-        "model-brand-names",
-        "other-agents",
-        "session-details"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/hermes.md", "docs/internals/hermes.md"],
+      "dependsOn": ["core", "model-brand-names", "other-agents", "session-details"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/hermes/HermesMcpBridge.ts",
         "apps/server/src/hermes/HermesSessions.ts",
@@ -624,12 +485,8 @@
         "pnpm-lock.yaml": "generated; rebuilt from upstream's copy plus fork manifests"
       },
       "data": {
-        "settings": [
-          "hermes provider instance settings (provider-hermes/settings)"
-        ],
-        "wire": [
-          "hermes driver kind and default model"
-        ]
+        "settings": ["hermes provider instance settings (provider-hermes/settings)"],
+        "wire": ["hermes driver kind and default model"]
       }
     },
     {
@@ -638,19 +495,9 @@
       "title": "OpenBot archive",
       "summary": "Read-only historical OpenBot usage stats and Other Agents archive over openbot.db, with zero live provider polling or sending.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/openbot.md",
-        "docs/internals/openbot.md"
-      ],
-      "dependsOn": [
-        "core",
-        "other-agents"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/openbot.md", "docs/internals/openbot.md"],
+      "dependsOn": ["core", "other-agents"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/external-sessions/openbotSource.ts",
         "docs/internals/openbot.md",
@@ -683,12 +530,8 @@
         "pnpm-lock.yaml": "generated; rebuilt from upstream's copy plus fork manifests"
       },
       "data": {
-        "settings": [
-          "openbot provider instance settings (provider-openbot/settings)"
-        ],
-        "wire": [
-          "openbot driver kind"
-        ]
+        "settings": ["openbot provider instance settings (provider-openbot/settings)"],
+        "wire": ["openbot driver kind"]
       }
     },
     {
@@ -697,16 +540,9 @@
       "title": "Agent instructions",
       "summary": "Delegation, worker models, worker balancing by subscription pace, presets and agent rules as settings, globally or per project.",
       "upstream": "Project settings and t3.json, but no delegation rules or worker models.",
-      "docs": [
-        "docs/user/agent-instructions.md"
-      ],
+      "docs": ["docs/user/agent-instructions.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "shared",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "shared", "web"],
       "files": [
         "apps/server/src/agent-instructions/AgentInstructionsSync.ts",
         "apps/server/src/agent-instructions/DelegationPolicy.ts",
@@ -783,27 +619,16 @@
       "title": "Tool-loop guard",
       "summary": "Detects verbatim period 1-8 repeated tool-call cycles on delegated workers (advisory by default, opt-in safe turn interrupt).",
       "upstream": "Retry watch covers failure loops only, not repeating successful read loops.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core"
-      ],
-      "surfaces": [
-        "contracts",
-        "server"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core"],
+      "surfaces": ["contracts", "server"],
       "files": [
         "apps/server/src/tool-loop-guard/ToolLoopGuard.ts",
         "packages/contracts/src/toolLoopGuard.ts"
       ],
-      "hooks": [
-        "apps/server/src/orchestration-v2/ProviderSessionManager.ts"
-      ],
+      "hooks": ["apps/server/src/orchestration-v2/ProviderSessionManager.ts"],
       "data": {
-        "settings": [
-          "toolLoopGuardMode (off | advisory | interrupt, default advisory)"
-        ]
+        "settings": ["toolLoopGuardMode (off | advisory | interrupt, default advisory)"]
       }
     },
     {
@@ -812,17 +637,9 @@
       "title": "Save to notes",
       "summary": "Files a thread into a notes folder as a summary or a full copy.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/save-and-export-threads.md"
-      ],
-      "dependsOn": [
-        "thread-export"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/save-and-export-threads.md"],
+      "dependsOn": ["thread-export"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/save-to-notes/SaveToNotes.ts",
         "apps/server/src/save-to-notes/SaveToNotesRpc.ts",
@@ -839,10 +656,7 @@
         "docs/user/README.md"
       ],
       "data": {
-        "settings": [
-          "notesDirectory",
-          "savedThreadsDirectory"
-        ]
+        "settings": ["notesDirectory", "savedThreadsDirectory"]
       }
     },
     {
@@ -851,15 +665,9 @@
       "title": "Export a thread",
       "summary": "Saves a thread's full server record as Markdown or JSON.",
       "upstream": "Copy thread copies a link, not the record.",
-      "docs": [
-        "docs/user/save-and-export-threads.md"
-      ],
+      "docs": ["docs/user/save-and-export-threads.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/thread-export/ThreadExport.ts",
         "apps/server/src/thread-export/ThreadExportRpc.ts",
@@ -870,9 +678,7 @@
         "apps/web/src/thread-export/threadExport.ts",
         "packages/contracts/src/threadExport.ts"
       ],
-      "hooks": [
-        "docs/user/README.md"
-      ]
+      "hooks": ["docs/user/README.md"]
     },
     {
       "id": "session-details",
@@ -880,18 +686,9 @@
       "title": "Session details",
       "summary": "Session, context, connectors and outputs of any session in the thread details card.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/session-details.md",
-        "docs/internals/session-insights.md"
-      ],
-      "dependsOn": [
-        "core"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/session-details.md", "docs/internals/session-insights.md"],
+      "dependsOn": ["core"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/orchestration-v2/Adapters/claudeInsightsHooks.ts",
         "apps/server/src/orchestration-v2/Adapters/claudeSessionInsights.ts",
@@ -945,9 +742,7 @@
           "001_SessionInsightsReports: table session_insights_reports",
           "002_SessionInsightsOutputs: outputs on session_insights_reports"
         ],
-        "rpc": [
-          "sessionInsights.get"
-        ]
+        "rpc": ["sessionInsights.get"]
       }
     },
     {
@@ -956,17 +751,9 @@
       "title": "Compact cards",
       "summary": "Outlined, smaller sidebar thread cards that always name their machine.",
       "upstream": "Cards 78 pixels tall at full text size.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "fleet-worker-routing",
-        "other-agents",
-        "subagent-tree"
-      ],
-      "surfaces": [
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["fleet-worker-routing", "other-agents", "subagent-tree"],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/fork-sidebar/ThreadCardMeta.tsx",
         "apps/web/src/fork-ux/ChatHeaderHostPill.tsx",
@@ -995,18 +782,9 @@
       "title": "Subagent tree",
       "summary": "Subagents nest under their thread in the sidebar and the Lineage panel.",
       "upstream": "An Agents view lists subagents; none nest in the sidebar.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core",
-        "other-agents"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "other-agents"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/orchestration-v2/forkOmittedSubagents.ts",
         "apps/web/src/subagents/SidebarSubagentRows.tsx",
@@ -1031,9 +809,7 @@
         "packages/contracts/src/orchestrationV2.ts"
       ],
       "data": {
-        "wire": [
-          "omittedSubagents on the orchestration v2 shell snapshot"
-        ]
+        "wire": ["omittedSubagents on the orchestration v2 shell snapshot"]
       }
     },
     {
@@ -1042,18 +818,9 @@
       "title": "Session search",
       "summary": "Command palette search across T3 threads and other agents' sessions.",
       "upstream": "The palette searches T3 threads and their messages across machines, not other agents' sessions.",
-      "docs": [
-        "docs/internals/session-search.md",
-        "docs/user/other-agents.md"
-      ],
-      "dependsOn": [
-        "other-agents"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/internals/session-search.md", "docs/user/other-agents.md"],
+      "dependsOn": ["other-agents"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/session-search/SessionSearch.ts",
         "apps/server/src/session-search/SessionSearchRpc.ts",
@@ -1067,10 +834,7 @@
         "docs/internals/session-search.md",
         "packages/contracts/src/sessionSearch.ts"
       ],
-      "hooks": [
-        "apps/web/src/components/CommandPalette.tsx",
-        "apps/web/src/components/Sidebar.tsx"
-      ]
+      "hooks": ["apps/web/src/components/CommandPalette.tsx", "apps/web/src/components/Sidebar.tsx"]
     },
     {
       "id": "maintenance-queue",
@@ -1078,19 +842,9 @@
       "title": "Maintenance queue",
       "summary": "Updates run at once through one queue; a provider update closes its idle sessions first, and the app's own restart waits for sessions running on this machine.",
       "upstream": "Update everything and Continue threads after restarts; no idle-session closing for provider updates.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core",
-        "hermes"
-      ],
-      "surfaces": [
-        "contracts",
-        "desktop",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "hermes"],
+      "surfaces": ["contracts", "desktop", "server", "web"],
       "files": [
         "apps/desktop/src/updates/DesktopUpdateGate.ts",
         "apps/desktop/src/updates/UpdateGateIpc.ts",
@@ -1122,15 +876,9 @@
       "title": "Existing checkouts",
       "summary": "Add a machine's existing checkout instead of cloning, and find checkouts on other machines.",
       "upstream": "Add to another machine always clones.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/existing-checkout/ExistingCheckout.ts",
         "apps/server/src/existing-checkout/ExistingCheckoutRpc.ts",
@@ -1146,9 +894,7 @@
         "apps/web/src/lib/addProjectToMachine.ts"
       ],
       "data": {
-        "wire": [
-          "capabilities existingCheckout, existingCheckoutFolder"
-        ]
+        "wire": ["capabilities existingCheckout, existingCheckoutFolder"]
       }
     },
     {
@@ -1157,17 +903,9 @@
       "title": "Project links",
       "summary": "Link folder projects across machines into one project.",
       "upstream": "Git projects group across machines by repository; folders do not.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/persistence/ForkMigrations/003_ProjectLinks.ts",
         "apps/server/src/persistence/ProjectLinks.ts",
@@ -1186,12 +924,8 @@
         "packages/contracts/src/project.ts"
       ],
       "data": {
-        "migrations": [
-          "003_ProjectLinks: table fork_project_links"
-        ],
-        "wire": [
-          "linkKey on project, orchestration project and application events"
-        ]
+        "migrations": ["003_ProjectLinks: table fork_project_links"],
+        "wire": ["linkKey on project, orchestration project and application events"]
       }
     },
     {
@@ -1200,13 +934,9 @@
       "title": "All projects settings scope",
       "summary": "Applying a setting under All projects clears matching per-project overrides while preserving project-owned content (scripts, instructions, MCP servers).",
       "upstream": "Settings -> Projects does not clear project overrides on All projects edits.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
       "hooks": [
         "apps/web/src/components/settings/ProjectsSettings.tsx",
@@ -1219,19 +949,11 @@
       "title": "Project icons everywhere",
       "summary": "A checkout with no icon of its own shows the icon chosen for the same project on another machine.",
       "upstream": "An icon is written to the checkouts connected when it is picked; later ones show a monogram.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/project-icons/inheritedProjectIcon.ts"
-      ],
-      "hooks": [
-        "apps/web/src/components/ProjectFavicon.tsx"
-      ]
+      "surfaces": ["web"],
+      "files": ["apps/web/src/project-icons/inheritedProjectIcon.ts"],
+      "hooks": ["apps/web/src/components/ProjectFavicon.tsx"]
     },
     {
       "id": "thread-retention",
@@ -1239,15 +961,9 @@
       "title": "Thread retention",
       "summary": "Settled and archived threads clean themselves up.",
       "upstream": "Auto-settle and worktree cleanup, but no automatic archive or delete of threads.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/host-health/HostResourcesService.ts",
         "apps/server/src/orchestration-v2/toolImageStore.ts",
@@ -1274,12 +990,8 @@
         "apps/web/src/components/settings/settingsSearch.ts"
       ],
       "data": {
-        "settings": [
-          "thread retention fields (threadRetention.ts)"
-        ],
-        "wire": [
-          "capability threadRetention"
-        ]
+        "settings": ["thread retention fields (threadRetention.ts)"],
+        "wire": ["capability threadRetention"]
       }
     },
     {
@@ -1288,15 +1000,9 @@
       "title": "Session lifetime",
       "summary": "A setting for how many days paired apps and linked environments stay signed in; ten years by default, under Settings → Maintenance.",
       "upstream": "Fixed at 30 days.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/auth/forkSessionLifetime.ts",
         "apps/web/src/session-lifetime/SessionLifetimeSettings.tsx",
@@ -1308,9 +1014,7 @@
         "apps/web/src/components/settings/SettingsPanels.tsx"
       ],
       "data": {
-        "settings": [
-          "sessionLifetimeDays (sessionLifetime.ts)"
-        ]
+        "settings": ["sessionLifetimeDays (sessionLifetime.ts)"]
       }
     },
     {
@@ -1319,28 +1023,18 @@
       "title": "Host backups",
       "summary": "A host's Backups… menu item lists the backups the fork's host tooling keeps and the version each would restore.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/host-backups/HostBackups.ts",
         "apps/server/src/host-backups/HostBackupsRpc.ts",
         "apps/web/src/host-release/HostBackupsDialog.tsx",
         "packages/contracts/src/hostBackups.ts"
       ],
-      "hooks": [
-        "apps/web/src/components/settings/SavedEnvironmentRows.tsx"
-      ],
+      "hooks": ["apps/web/src/components/settings/SavedEnvironmentRows.tsx"],
       "data": {
-        "wire": [
-          "capability hostBackups"
-        ]
+        "wire": ["capability hostBackups"]
       }
     },
     {
@@ -1349,13 +1043,9 @@
       "title": "All environments in provider settings",
       "summary": "Settings → Providers on All environments applies each provider change on every connected environment with the same provider, and shows where they differ.",
       "upstream": "All environments for other server settings, not for Providers.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/components/settings/AllEnvironmentsProviders.tsx",
         "apps/web/src/fork-settings/ForkProviderSettingsHooks.tsx"
@@ -1391,13 +1081,9 @@
       "title": "All environments in secrets settings",
       "summary": "Settings -> Secrets on All environments creates, updates, and removes secret providers across every connected machine with per-host status.",
       "upstream": "Secrets edits one machine at a time.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/secrets/AllEnvironmentsSecretProviders.tsx",
         "apps/web/src/secrets/useAllEnvironmentsSecrets.ts"
@@ -1414,14 +1100,9 @@
       "title": "Provider runtime updates",
       "summary": "Installs and updates Antigravity managed runtimes during Update everything and from Settings -> Providers, and reads Antigravity usage from userHome fallback.",
       "upstream": "Version advisory covers updating an installed runtime only.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server",
-        "web"
-      ],
+      "surfaces": ["server", "web"],
       "files": [
         "apps/web/src/components/providerRuntimeUpdates.logic.ts",
         "apps/web/src/components/providerRuntimeUpdates.ts"
@@ -1438,19 +1119,10 @@
       "title": "Claude Code sign-in from Settings on every machine",
       "summary": "Claude Code's in-app sign-in keeps the old login until the new one lands (running threads untouched), Claude Code reports when its login ends, and All environments lists every machine's sign-in with its own Sign in button and Sign in again everywhere.",
       "upstream": "In-app Claude Code sign-in stops running sessions while it runs and does not report when the login ends.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "all-environments-providers"
-      ],
-      "surfaces": [
-        "server",
-        "web"
-      ],
-      "files": [
-        "apps/server/src/provider/ClaudeLoginExpiry.ts"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["all-environments-providers"],
+      "surfaces": ["server", "web"],
+      "files": ["apps/server/src/provider/ClaudeLoginExpiry.ts"],
       "hooks": [
         "apps/server/src/provider/ClaudeAuth.ts",
         "apps/server/src/provider/CodexChatGptAuth.ts",
@@ -1459,9 +1131,7 @@
         "packages/provider-core/src/server/providerAuthFlow.ts"
       ],
       "data": {
-        "wire": [
-          "optional loginExpiresAt on provider auth status"
-        ]
+        "wire": ["optional loginExpiresAt on provider auth status"]
       }
     },
     {
@@ -1470,13 +1140,9 @@
       "title": "Remote pairing",
       "summary": "Pair a phone with any connected machine.",
       "upstream": "Sharing & access creates pairing links for any connected machine; this is a row-menu shortcut to the same thing.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/remote-pairing/RemotePairingDialog.tsx",
         "packages/client-runtime/src/state/remotePairing.ts"
@@ -1495,17 +1161,9 @@
       "title": "Usage by model",
       "summary": "Usage shows one row per model across harnesses.",
       "upstream": "Usage has a model breakdown.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "model-brand-names"
-      ],
-      "surfaces": [
-        "server",
-        "shared",
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["model-brand-names"],
+      "surfaces": ["server", "shared", "web"],
       "files": [
         "apps/web/src/components/usage/UsageModelBreakdown.tsx",
         "apps/web/src/components/usage/usageModelRows.ts",
@@ -1530,18 +1188,10 @@
       "title": "Usage over a year or all time",
       "summary": "Usage periods for 1 year and all time, forever retention by default, and zero-loss historical usage for disabled or removed providers (Claude, OpenBot, Grok).",
       "upstream": "Usage shows at most 90 days and keeps 92 days of history by default.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "shared",
-        "web"
-      ],
-      "files": [
-        "packages/shared/src/forkUsageAllTime.ts"
-      ],
+      "surfaces": ["contracts", "shared", "web"],
+      "files": ["packages/shared/src/forkUsageAllTime.ts"],
       "hooks": [
         "apps/server/src/usage/UsageService.ts",
         "apps/web/src/components/settings/KeybindingsSettings.logic.ts",
@@ -1558,12 +1208,8 @@
         "packages/shared/package.json": "exports ./forkUsageAllTime"
       },
       "data": {
-        "settings": [
-          "usageHistoryRetentionDays defaults to \"unlimited\" instead of 92"
-        ],
-        "wire": [
-          "usage.period.year and usage.period.all keybinding commands"
-        ]
+        "settings": ["usageHistoryRetentionDays defaults to \"unlimited\" instead of 92"],
+        "wire": ["usage.period.year and usage.period.all keybinding commands"]
       }
     },
     {
@@ -1572,19 +1218,11 @@
       "title": "Usage pace",
       "summary": "Pace for weekly and monthly usage windows.",
       "upstream": "Subscription limits without a pace.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "shared"
-      ],
-      "files": [
-        "packages/shared/src/forkUsagePeriods.ts"
-      ],
-      "hooks": [
-        "packages/shared/src/usageLimits.ts"
-      ]
+      "surfaces": ["shared"],
+      "files": ["packages/shared/src/forkUsagePeriods.ts"],
+      "hooks": ["packages/shared/src/usageLimits.ts"]
     },
     {
       "id": "codex-hidden-models",
@@ -1592,17 +1230,10 @@
       "title": "Codex hidden models",
       "summary": "A switch that lists the models Codex keeps out of its picker.",
       "upstream": "Models Codex hides stay hidden.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server"
-      ],
-      "files": [
-        "packages/contracts/src/forkCodexSettings.ts"
-      ],
+      "surfaces": ["contracts", "server"],
+      "files": ["packages/contracts/src/forkCodexSettings.ts"],
       "hooks": [
         "apps/server/src/provider/CodexChatGptModels.ts",
         "apps/server/src/provider/CodexProvider.ts",
@@ -1610,9 +1241,7 @@
         "packages/contracts/src/settings.ts"
       ],
       "data": {
-        "settings": [
-          "Codex provider: show hidden models"
-        ]
+        "settings": ["Codex provider: show hidden models"]
       }
     },
     {
@@ -1621,19 +1250,10 @@
       "title": "Retired models",
       "summary": "Threads on a retired model move to its successor.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "shared",
-        "web"
-      ],
-      "files": [
-        "apps/server/src/provider/ModelReferenceRepair.ts"
-      ],
+      "surfaces": ["contracts", "server", "shared", "web"],
+      "files": ["apps/server/src/provider/ModelReferenceRepair.ts"],
       "hooks": [
         "apps/web/src/components/chat/ModelListRow.tsx",
         "apps/web/src/components/chat/ModelPickerContent.tsx",
@@ -1650,17 +1270,10 @@
       "title": "MCP hub",
       "summary": "`t3 mcp token` and `t3 mcp stdio` for agents without OAuth.",
       "upstream": "OAuth only for outside agents; t3 thread for scripts on the host.",
-      "docs": [
-        "docs/user/mcp-hub.md"
-      ],
+      "docs": ["docs/user/mcp-hub.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/cli/forkMcp.ts",
-        "docs/user/mcp-hub.md"
-      ],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/cli/forkMcp.ts", "docs/user/mcp-hub.md"],
       "hooks": [
         "apps/server/src/binCli.ts",
         "apps/server/src/cli/connect.ts",
@@ -1673,23 +1286,11 @@
       "title": "Multi-select menu",
       "summary": "Selected threads get the whole thread menu.",
       "upstream": "A shorter menu for several selected threads.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "other-agents",
-        "save-to-notes",
-        "thread-export"
-      ],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/fork-sidebar/useBulkThreadMenu.ts"
-      ],
-      "hooks": [
-        "apps/web/src/components/Sidebar.tsx"
-      ]
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["other-agents", "save-to-notes", "thread-export"],
+      "surfaces": ["web"],
+      "files": ["apps/web/src/fork-sidebar/useBulkThreadMenu.ts"],
+      "hooks": ["apps/web/src/components/Sidebar.tsx"]
     },
     {
       "id": "collapsible-details",
@@ -1697,19 +1298,11 @@
       "title": "Collapsible details",
       "summary": "Thread details sections collapse and remember it.",
       "upstream": "Thread details sections do not collapse.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/components/chat/ThreadDetailsSectionToggle.tsx"
-      ],
-      "hooks": [
-        "apps/web/src/components/chat/ThreadDetailsSection.tsx"
-      ]
+      "surfaces": ["web"],
+      "files": ["apps/web/src/components/chat/ThreadDetailsSectionToggle.tsx"],
+      "hooks": ["apps/web/src/components/chat/ThreadDetailsSection.tsx"]
     },
     {
       "id": "no-project-start",
@@ -1717,16 +1310,10 @@
       "title": "No-project start",
       "summary": "New threads start without a project; one No project per machine.",
       "upstream": "Start without a project exists (mod+alt+n); New thread opens the project picker.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/fork-sidebar/useScratchThreadClick.ts"
-      ],
+      "surfaces": ["web"],
+      "files": ["apps/web/src/fork-sidebar/useScratchThreadClick.ts"],
       "hooks": [
         "apps/web/src/components/CommandPaletteLookups.ts",
         "apps/web/src/components/Sidebar.tsx",
@@ -1741,16 +1328,10 @@
       "title": "Default project",
       "summary": "New thread and its shortcut start in a project you choose in Settings → Projects, on this device.",
       "upstream": "New thread opens the project picker; no default project on desktop.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/default-project/defaultProject.tsx"
-      ],
+      "surfaces": ["web"],
+      "files": ["apps/web/src/default-project/defaultProject.tsx"],
       "hooks": [
         "apps/web/src/components/Sidebar.tsx",
         "apps/web/src/components/settings/ProjectSettingsPanel.tsx",
@@ -1763,13 +1344,9 @@
       "title": "Status colors",
       "summary": "Status colors mean the same thing everywhere.",
       "upstream": "Some screens color the same status differently, such as an unused pairing link in amber.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
       "hooks": [
         "apps/web/src/components/Sidebar.logic.ts",
@@ -1785,18 +1362,10 @@
       "title": "Model brand names",
       "summary": "Providers and models carry their vendors' names.",
       "upstream": "Pi groups show ids such as openai-codex, and a model named after its group is shortened.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server",
-        "shared",
-        "web"
-      ],
-      "files": [
-        "packages/shared/src/modelBrandNames.ts"
-      ],
+      "surfaces": ["server", "shared", "web"],
+      "files": ["packages/shared/src/modelBrandNames.ts"],
       "hooks": [
         "apps/web/src/components/chat/providerIconUtils.ts",
         "packages/client-runtime/src/state/subagentDisplay.ts",
@@ -1813,13 +1382,9 @@
       "title": "Renamed hosts",
       "summary": "Machines renamed after pairing keep their new name.",
       "upstream": "A saved environment keeps the name it had when it was saved.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/connection/forkHostLabels.tsx",
         "packages/client-runtime/src/connection/forkRelabel.ts"
@@ -1835,14 +1400,9 @@
       "title": "Tailscale HTTPS",
       "summary": "Settings → Sharing & access says when the tailnet has HTTPS certificates turned off.",
       "upstream": "Only the t3 pair command says that certificates are off.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "desktop",
-        "web"
-      ],
+      "surfaces": ["desktop", "web"],
       "files": [],
       "hooks": [
         "apps/desktop/src/backend/DesktopServerExposure.ts",
@@ -1856,16 +1416,10 @@
       "title": "Removable providers",
       "summary": "Built-in providers other than Codex (including Claude) can be removed from Settings -> Providers while preserving all historical usage and sessions.",
       "upstream": "Built-in providers cannot be deleted.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/fork-settings/removableProviders.ts"
-      ],
+      "surfaces": ["web"],
+      "files": ["apps/web/src/fork-settings/removableProviders.ts"],
       "hooks": [
         "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
         "packages/client-runtime/src/providerInstanceSettings.ts",
@@ -1878,16 +1432,10 @@
       "title": "VPN addresses",
       "summary": "Full-tunnel VPN addresses are not offered as LAN addresses.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/environment/vpnTunnelInterfaces.ts"
-      ],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/environment/vpnTunnelInterfaces.ts"],
       "hooks": [
         "apps/server/src/environment/DirectEndpoints.ts",
         "apps/server/src/startupAccess.ts"
@@ -1899,17 +1447,11 @@
       "title": "Antigravity helper warnings",
       "summary": "The Antigravity browser helper runs with --no-warnings, so Node's proxy warning no longer fails the install preflight.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
+      "surfaces": ["server"],
       "files": [],
-      "hooks": [
-        "apps/server/src/provider/antigravityAuthSupport.ts"
-      ]
+      "hooks": ["apps/server/src/provider/antigravityAuthSupport.ts"]
     },
     {
       "id": "bootstrap-retry",
@@ -1917,17 +1459,11 @@
       "title": "Auth bootstrap retry",
       "summary": "Retries a settling desktop backend's 500 during auth bootstrap.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
-      "hooks": [
-        "apps/web/src/environments/primary/auth.ts"
-      ]
+      "hooks": ["apps/web/src/environments/primary/auth.ts"]
     },
     {
       "id": "clipboard-focus",
@@ -1935,17 +1471,11 @@
       "title": "Clipboard focus",
       "summary": "Copying works when the window is unfocused.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
-      "hooks": [
-        "apps/web/src/hooks/useCopyToClipboard.ts"
-      ]
+      "hooks": ["apps/web/src/hooks/useCopyToClipboard.ts"]
     },
     {
       "id": "route-crash-escape",
@@ -1953,17 +1483,11 @@
       "title": "Route crash escape",
       "summary": "Leave a crashing route instead of being stuck on it.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
-      "hooks": [
-        "apps/web/src/routes/__root.tsx"
-      ]
+      "hooks": ["apps/web/src/routes/__root.tsx"]
     },
     {
       "id": "codex-child-archive",
@@ -1971,19 +1495,11 @@
       "title": "Codex subagents stay unarchived",
       "summary": "A finished delegated Codex subagent keeps its parent's state in Codex instead of being archived there.",
       "upstream": "Upstream archives a delegated child in Codex once its parent has the result.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/orchestration-v2/forkDelegatedChildArchive.ts"
-      ],
-      "hooks": [
-        "apps/server/src/orchestration-v2/ProviderSessionManager.ts"
-      ]
+      "surfaces": ["server"],
+      "files": ["apps/server/src/orchestration-v2/forkDelegatedChildArchive.ts"],
+      "hooks": ["apps/server/src/orchestration-v2/ProviderSessionManager.ts"]
     },
     {
       "id": "antigravity-served-model",
@@ -1991,19 +1507,11 @@
       "title": "Antigravity serving variants",
       "summary": "Usage counts Antigravity's `-s` serving variants, such as gemini-4-neon-s, as their model, so Gemini 4 Neon shows as one row instead of three.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/provider/Drivers/forkAntigravityServedModel.ts"
-      ],
-      "hooks": [
-        "apps/server/src/provider/Drivers/antigravityUsageReader.ts"
-      ]
+      "surfaces": ["server"],
+      "files": ["apps/server/src/provider/Drivers/forkAntigravityServedModel.ts"],
+      "hooks": ["apps/server/src/provider/Drivers/antigravityUsageReader.ts"]
     },
     {
       "id": "grok-history-usage",
@@ -2011,19 +1519,11 @@
       "title": "Grok CLI usage",
       "summary": "Usage asks to read Grok CLI history whenever a machine has some, and a usage grant alone makes it count.",
       "upstream": "Not fixed upstream: Grok usage is read only for a retired grok instance that was switched on before retirement.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/usage/forkGrokHistoryUsage.ts"
-      ],
-      "hooks": [
-        "apps/server/src/usage/UsageService.ts"
-      ]
+      "surfaces": ["server"],
+      "files": ["apps/server/src/usage/forkGrokHistoryUsage.ts"],
+      "hooks": ["apps/server/src/usage/UsageService.ts"]
     },
     {
       "id": "grok-zero-usage",
@@ -2031,17 +1531,11 @@
       "title": "Grok zero usage",
       "summary": "An omitted Grok percentage still shows as 0% used.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
+      "surfaces": ["server"],
       "files": [],
-      "hooks": [
-        "apps/server/src/usage/cliproxyApi.ts"
-      ]
+      "hooks": ["apps/server/src/usage/cliproxyApi.ts"]
     },
     {
       "id": "limit-bar-contrast",
@@ -2049,13 +1543,9 @@
       "title": "Limit bar contrast",
       "summary": "Usage limit bars keep a provider accent visible when it is close to the theme background.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
       "hooks": [
         "apps/web/src/components/usage/UsageLimits.tsx",
@@ -2068,19 +1558,11 @@
       "title": "Update through wrapper scripts",
       "summary": "A launcher script that wraps a package-manager install names it with a `t3-update-target:` line, so provider updates reach the install instead of going manual-only.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "packages/provider-core/src/server/updateTarget.ts"
-      ],
-      "hooks": [
-        "packages/provider-core/src/server/maintenanceResolver.ts"
-      ]
+      "surfaces": ["server"],
+      "files": ["packages/provider-core/src/server/updateTarget.ts"],
+      "hooks": ["packages/provider-core/src/server/maintenanceResolver.ts"]
     },
     {
       "id": "telemetry-check-failure",
@@ -2088,17 +1570,11 @@
       "title": "Telemetry check failure",
       "summary": "A failed telemetry endpoint check shows Check failed instead of Not checked.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
-      "hooks": [
-        "apps/web/src/components/settings/TelemetryExportSettings.tsx"
-      ]
+      "hooks": ["apps/web/src/components/settings/TelemetryExportSettings.tsx"]
     },
     {
       "id": "link-wake-limit",
@@ -2106,17 +1582,11 @@
       "title": "Link wake limit",
       "summary": "Linked environment lists wait 10 seconds for a machine, so an idle relayed one isn't shown as not answering.",
       "upstream": "Waits 3 seconds.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
+      "surfaces": ["server"],
       "files": [],
-      "hooks": [
-        "apps/server/src/peer/PeerLinks.ts"
-      ]
+      "hooks": ["apps/server/src/peer/PeerLinks.ts"]
     },
     {
       "id": "scheduled-tasks-error",
@@ -2124,17 +1594,11 @@
       "title": "Scheduled tasks error",
       "summary": "A failed delivery list shows its error without a stuck loading line.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "web"
-      ],
+      "surfaces": ["web"],
       "files": [],
-      "hooks": [
-        "apps/web/src/components/settings/ScheduledTasksSettings.tsx"
-      ]
+      "hooks": ["apps/web/src/components/settings/ScheduledTasksSettings.tsx"]
     },
     {
       "id": "serve-efficiency",
@@ -2142,21 +1606,20 @@
       "title": "Serve efficiency",
       "summary": "Shares Tailscale status probes, throttles healthy Pi/Claude/Tailscale intervals, skips unchanged provider cache writes & unchanged MCP list announcements, throttles client shell persistence & foreground resubscribes, reports Windows process CPU during stalls, and caches Windows Antigravity launcher probes.",
       "upstream": "Not fixed upstream.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
+        "apps/server/src/orchestration-v2/CheckpointServiceHooks.ts",
         "apps/server/src/peer/handoff/HandoffGitHooks.ts",
+        "apps/server/src/peer/handoff/ThreadHandoffHooks.ts",
+        "apps/server/src/provider/acp/AntigravityChildWorkHooks.ts",
+        "apps/server/src/scheduledTasks/ScheduledTaskServiceHooks.ts",
         "apps/server/src/vcs/GitVcsDriverHooks.ts",
         "apps/server/src/vcs/checkpointCaptureIndexHooks.ts",
         "apps/web/src/fork-ux/ZeroGpuIdleHost.tsx",
-        "apps/web/src/fork-ux/zeroGpuIdle.css"
+        "apps/web/src/fork-ux/zeroGpuIdle.css",
+        "packages/provider-acp/src/server/acpAdapterEfficiencyHooks.ts"
       ],
       "hooks": [
         "apps/desktop/src/app/DesktopApp.ts",
@@ -2221,9 +1684,7 @@
         }
       ],
       "data": {
-        "wire": [
-          "optional processCpu on ServerEventLoopStall"
-        ]
+        "wire": ["optional processCpu on ServerEventLoopStall"]
       }
     },
     {
@@ -2232,17 +1693,9 @@
       "title": "Identity",
       "summary": "App id, profile, link scheme and app name, so the fork installs beside official T3 Code.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "docs/internals/fork-add-ons.md#identity"
-      ],
-      "dependsOn": [
-        "core"
-      ],
-      "surfaces": [
-        "build",
-        "desktop",
-        "shared"
-      ],
+      "docs": ["docs/internals/fork-add-ons.md#identity"],
+      "dependsOn": ["core"],
+      "surfaces": ["build", "desktop", "shared"],
       "files": [
         "apps/desktop/src/remote-apps/RemoteAppDistribution.ts",
         "packages/shared/src/branding.ts",
@@ -2270,15 +1723,9 @@
       "title": "ndev artwork",
       "summary": "The fork's app and web icons.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "assets/ndev/README.md"
-      ],
+      "docs": ["assets/ndev/README.md"],
       "dependsOn": [],
-      "surfaces": [
-        "build",
-        "desktop",
-        "web"
-      ],
+      "surfaces": ["build", "desktop", "web"],
       "files": [
         "apps/web/public/icon-192.png",
         "apps/web/public/icon-512.png",
@@ -2363,16 +1810,10 @@
       "title": "Keychain-free secrets",
       "summary": "On macOS, saved connections use a file key, so updates stop asking for the keychain password.",
       "upstream": "Saved connections use the macOS keychain.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "desktop"
-      ],
-      "files": [
-        "apps/desktop/src/fork/fileSafeStorage.ts"
-      ],
+      "surfaces": ["desktop"],
+      "files": ["apps/desktop/src/fork/fileSafeStorage.ts"],
       "hooks": [
         "apps/desktop/src/app/DesktopConnectionCatalogStore.ts",
         "apps/desktop/src/electron/ElectronSafeStorage.ts",
@@ -2385,22 +1826,9 @@
       "title": "Upstream sync",
       "summary": "Merges new upstream nightlies and upstream main into the source checkout, with repair agents for conflicts and build breaks, and rebuilds the app from it. Never pushes upstream.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "docs/user/fork-updating.md",
-        "docs/internals/local-source-updates.md"
-      ],
-      "dependsOn": [
-        "core",
-        "identity",
-        "maintenance-queue",
-        "other-agents"
-      ],
-      "surfaces": [
-        "build",
-        "contracts",
-        "desktop",
-        "web"
-      ],
+      "docs": ["docs/user/fork-updating.md", "docs/internals/local-source-updates.md"],
+      "dependsOn": ["core", "identity", "maintenance-queue", "other-agents"],
+      "surfaces": ["build", "contracts", "desktop", "web"],
       "files": [
         "apps/desktop/src/updates/CheckoutBuildLock.ts",
         "apps/desktop/src/updates/ForkDesktopUpdates.ts",
@@ -2430,9 +1858,7 @@
         "scripts/build-desktop-artifact.ts"
       ],
       "data": {
-        "wire": [
-          "desktop update state sourceUpdate"
-        ]
+        "wire": ["desktop update state sourceUpdate"]
       }
     },
     {
@@ -2441,21 +1867,9 @@
       "title": "Host releases",
       "summary": "Connected hosts run fork builds: release source, HTTPS mirrors, version facts, local-build background update gating and runtime retention.",
       "upstream": "Servers update from upstream's releases.",
-      "docs": [
-        "docs/operations/fork-host-releases.md",
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core",
-        "upstream-sync"
-      ],
-      "surfaces": [
-        "contracts",
-        "desktop",
-        "server",
-        "shared",
-        "web"
-      ],
+      "docs": ["docs/operations/fork-host-releases.md", "docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "upstream-sync"],
+      "surfaces": ["contracts", "desktop", "server", "shared", "web"],
       "files": [
         "apps/desktop/src/updates/HostReleaseIpc.ts",
         "apps/desktop/src/updates/HostReleasePublisher.ts",
@@ -2579,9 +1993,7 @@
         }
       ],
       "data": {
-        "wire": [
-          "server facts releaseSource, startedAt, forkBuild"
-        ]
+        "wire": ["server facts releaseSource, startedAt, forkBuild"]
       }
     },
     {
@@ -2590,18 +2002,9 @@
       "title": "TJN fleet",
       "summary": "The owner's multi-host build and backup scripts; off without a private host list, and not useful to other people.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "docs/operations/fork-host-releases.md"
-      ],
-      "dependsOn": [
-        "host-releases"
-      ],
-      "surfaces": [
-        "build",
-        "desktop",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/operations/fork-host-releases.md"],
+      "dependsOn": ["host-releases"],
+      "surfaces": ["build", "desktop", "server", "web"],
       "files": [
         "scripts/lib/tjn-hosts/nvidia.ts",
         "scripts/lib/tjn-hosts/postMonty.ts",
@@ -2610,7 +2013,8 @@
         "scripts/lib/tjn-hosts/runs.ts",
         "scripts/lib/tjn-hosts/services.ts",
         "scripts/tjn-build-host-archive.ts",
-        "scripts/tjn-hosts.ts"
+        "scripts/tjn-hosts.ts",
+        "scripts/tjn-mac-server-launchd.ts"
       ],
       "hooks": [
         ".gitignore",
@@ -2626,19 +2030,11 @@
       "title": "Push-safe Git actions",
       "summary": "When TJN_REPO_SYNC_RUNNER is set, routes T3 Git pushes for owned repos through repo-sync push-safe (auto-pulling all fleet hosts) and blocks non-owned pushes.",
       "upstream": "Fork-only owner workflow.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
-      "files": [
-        "apps/server/src/vcs/forkPushSafe.ts"
-      ],
-      "hooks": [
-        "apps/server/src/git/GitManager.ts"
-      ]
+      "surfaces": ["server"],
+      "files": ["apps/server/src/vcs/forkPushSafe.ts"],
+      "hooks": ["apps/server/src/git/GitManager.ts"]
     },
     {
       "id": "owner-policy",
@@ -2649,9 +2045,7 @@
       "dependsOn": [],
       "surfaces": [],
       "files": [],
-      "hooks": [
-        "AGENTS.md"
-      ]
+      "hooks": ["AGENTS.md"]
     },
     {
       "id": "no-grok",
@@ -2694,20 +2088,14 @@
       "title": "Antigravity skill counts",
       "summary": "A best-effort daily count of the skills Antigravity opens in T3, kept in local files for the owner's own skill tuning; only skill names are written.",
       "upstream": "Fork-only by nature.",
-      "docs": [
-        "docs/internals/antigravity.md"
-      ],
+      "docs": ["docs/internals/antigravity.md"],
       "dependsOn": [],
-      "surfaces": [
-        "server"
-      ],
+      "surfaces": ["server"],
       "files": [
         "apps/server/src/provider/Drivers/forkAntigravitySkillUsage.ts",
         "docs/internals/antigravity.md"
       ],
-      "hooks": [
-        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts"
-      ]
+      "hooks": ["apps/server/src/orchestration-v2/Adapters/AntigravityAdapter.ts"]
     },
     {
       "id": "fleet-worker-routing",
@@ -2715,30 +2103,17 @@
       "title": "Fleet worker routing",
       "summary": "Opt-in load-aware routing of read-only delegated workers to idle linked fleet hosts holding the same project checkout.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "agent-instructions",
-        "project-links"
-      ],
-      "surfaces": [
-        "contracts",
-        "server",
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["agent-instructions", "project-links"],
+      "surfaces": ["contracts", "server", "web"],
       "files": [
         "apps/server/src/agent-instructions/DelegationCache.ts",
         "apps/server/src/agent-instructions/FleetWorkerRouting.ts",
         "apps/web/src/fork-environments/sendToBestHost.ts"
       ],
-      "hooks": [
-        "apps/server/src/mcp/OrchestratorMcpService.ts"
-      ],
+      "hooks": ["apps/server/src/mcp/OrchestratorMcpService.ts"],
       "data": {
-        "settings": [
-          "fleetWorkerRoutingEnabled (default false)"
-        ]
+        "settings": ["fleetWorkerRoutingEnabled (default false)"]
       }
     },
     {
@@ -2747,24 +2122,13 @@
       "title": "Other Agents completion alerts",
       "summary": "Non-intrusive toast and OS notification when an external CLI/IDE session finishes or needs input.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core",
-        "other-agents"
-      ],
-      "surfaces": [
-        "web"
-      ],
-      "files": [
-        "apps/web/src/external-sessions/ExternalSessionAlertsHost.tsx"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "other-agents"],
+      "surfaces": ["web"],
+      "files": ["apps/web/src/external-sessions/ExternalSessionAlertsHost.tsx"],
       "hooks": [],
       "data": {
-        "storage": [
-          "localStorage t3.fork.otherAgentsAlerts (default enabled)"
-        ]
+        "storage": ["localStorage t3.fork.otherAgentsAlerts (default enabled)"]
       }
     },
     {
@@ -2773,19 +2137,13 @@
       "title": "Active Now Command Center",
       "summary": "Calm zero-polling Mod+Shift+A modal showing active threads/agents across all connected hosts, recent completions needing eyes, and live provider quota headroom.",
       "upstream": "Nothing like it.",
-      "docs": [
-        "docs/user/fork-behavior.md"
-      ],
-      "dependsOn": [
-        "core",
-        "other-agents"
-      ],
-      "surfaces": [
-        "web"
-      ],
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core", "other-agents"],
+      "surfaces": ["web"],
       "files": [
         "apps/web/src/command-center/CommandCenterHost.tsx",
-        "apps/web/src/command-center/CommandCenterModal.tsx"
+        "apps/web/src/command-center/CommandCenterModal.tsx",
+        "apps/web/src/fork-ux/FullMontyTelemetryStrip.tsx"
       ],
       "hooks": []
     }
