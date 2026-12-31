@@ -95,8 +95,11 @@ import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
-import { lineageIndentStyle, nestSubagentLineage } from "../../subagents/lineageTree"; // Fork add-on(subagent-tree)
-import { useSubagentDescendantShells } from "../../subagents/lineageTree"; // Fork add-on(subagent-tree)
+import {
+  lineageIndentStyle,
+  nestSubagentLineage,
+  useSubagentDescendantShells,
+} from "../../subagents/lineageTree"; // Fork add-on(subagent-tree)
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -139,7 +142,7 @@ function resolveThreadLineageWindow<Row>(
 }
 
 function ThreadLineageRowList(props: {
-  readonly compact: boolean; // Fork add-on(subagent-tree)
+  readonly compact?: boolean | undefined; // Fork add-on(subagent-tree)
   readonly hiddenCount: number;
   readonly onShowMore: () => void;
   readonly children: ReactNode;
@@ -209,7 +212,7 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
   readonly rows: ReadonlyArray<Row>;
   readonly expanded: boolean;
-  readonly compact: boolean; // Fork add-on(subagent-tree)
+  readonly compact?: boolean | undefined; // Fork add-on(subagent-tree)
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly children: (rows: ReadonlyArray<Row>) => ReactNode;
 }) {
@@ -826,9 +829,9 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     label: string | null;
     rows: ReadonlyArray<LineageRow>;
     expanded: boolean;
-    compact: boolean; // Fork add-on(subagent-tree)
+    compact?: boolean | undefined; // Fork add-on(subagent-tree)
   }> = [
-    { id: "related", label: null, rows: related, expanded: true, compact: false }, // Fork add-on(subagent-tree)
+    { id: "related", label: null, rows: related, expanded: true },
     {
       id: "active",
       label: null,
@@ -1141,13 +1144,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
             <ThreadDetailsControl
               size="sm"
               variant="ghost"
-              part={
-                workflowGroup
-                  ? "agentPrimary" // Fork add-on(subagent-tree)
-                  : compact
-                    ? "agentLine"
-                    : "row" /* Fork add-on(subagent-tree) */
-              }
+              part={workflowGroup ? "agentPrimary" : compact ? "agentLine" : "row"} // Fork add-on(subagent-tree)
               {...openProps}
             />
           }
@@ -1364,11 +1361,7 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           }
         >
           {delegatedFrom === undefined ? null : (
-            <ThreadLineageRowList
-              compact={false /* Fork add-on(subagent-tree) */}
-              hiddenCount={0}
-              onShowMore={() => {}}
-            >
+            <ThreadLineageRowList hiddenCount={0} onShowMore={() => {}}>
               <DelegatedFromRow
                 childRef={ref}
                 delegatedFrom={delegatedFrom}
@@ -1422,7 +1415,6 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
             label={null}
             rows={sideChats}
             expanded
-            compact={false /* Fork add-on(subagent-tree) */}
           >
             {(visibleRows) => visibleRows.map(renderRelationshipRow)}
           </ThreadLineageGroup>

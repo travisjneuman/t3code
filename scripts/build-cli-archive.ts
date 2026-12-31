@@ -266,6 +266,31 @@ async function copyTreeFast(
   }
 }
 
+async function moveOrCopyStagedDir(
+  contentDir: string,
+  stagedDirOut: string,
+  path: Path.Path,
+): Promise<void> {
+  await NodeFSP.mkdir(path.dirname(stagedDirOut), { recursive: true });
+  try {
+    await NodeFSP.rename(contentDir, stagedDirOut);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "EBUSY" && code !== "EACCES") {
+      throw error;
+    }
+  }
+  try {
+    await copyTreeFast(contentDir, stagedDirOut, path, {
+      allowHardlinkForFile: () => false,
+    });
+  } catch (error) {
+    await NodeFSP.rm(stagedDirOut, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function evictOldCliExternalsCaches(
   cacheBaseDir: string,
   prefix: string,
@@ -599,12 +624,17 @@ const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinD
 );
 
 // Fork add-on(host-releases): skip .map files during traversal and use CoW/hardlink fallback.
-const stageWebClient = Effect.fn("stageWebClient")(function* (source: string, target: string) {
+const stageWebClient = Effect.fn("stageWebClient")(function* (
+  source: string,
+  target: string,
+  allowHardlink = true,
+) {
   const path = yield* Path.Path;
   yield* Effect.tryPromise({
     try: () =>
       copyTreeFast(source, target, path, {
         skipEntry: (name) => name.endsWith(".map"),
+        allowHardlinkForFile: () => allowHardlink,
       }),
     catch: (cause) => new CliArchiveStageError({ operation: "stage web client", cause }),
   });
@@ -1039,6 +1069,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly outputDir: string;
   readonly resourceMonitorDir: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
+  readonly stagedDirOut: Option.Option<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1085,7 +1116,12 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
-  yield* stageWebClient(webClient, path.join(contentDir, "client"));
+  // Direct local staging moves contentDir into versions/<v>, so avoid hardlinking mutable web dist files.
+  yield* stageWebClient(
+    webClient,
+    path.join(contentDir, "client"),
+    Option.isNone(input.stagedDirOut),
+  );
   yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
   yield* stageRuntimeExternals({
     repoRoot,
@@ -1194,6 +1230,41 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
   const stat = yield* fs.stat(archivePath);
   yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
+  const rawStagedDirOut = Option.getOrUndefined(input.stagedDirOut);
+  if (rawStagedDirOut !== undefined) {
+    const trimmedStagedDirOut = rawStagedDirOut.trim();
+    if (trimmedStagedDirOut.length === 0) {
+      return yield* new CliArchiveStageError({
+        operation: "export staged runtime directory",
+        cause: "--staged-dir-out must not be empty.",
+      });
+    }
+    const resolvedStagedDirOut = path.resolve(trimmedStagedDirOut);
+    const relToStage = path.relative(stageRoot, resolvedStagedDirOut);
+    if (
+      relToStage === "" ||
+      (!path.isAbsolute(relToStage) &&
+        relToStage !== ".." &&
+        !relToStage.startsWith(`..${path.sep}`))
+    ) {
+      return yield* new CliArchiveStageError({
+        operation: "export staged runtime directory",
+        cause: `--staged-dir-out (${resolvedStagedDirOut}) must be outside temporary stageRoot.`,
+      });
+    }
+    if (yield* fs.exists(resolvedStagedDirOut)) {
+      return yield* new CliArchiveStageError({
+        operation: "export staged runtime directory",
+        cause: `Staged output directory already exists: ${resolvedStagedDirOut}`,
+      });
+    }
+    yield* Effect.tryPromise({
+      try: () => moveOrCopyStagedDir(contentDir, resolvedStagedDirOut, path),
+      catch: (cause) =>
+        new CliArchiveStageError({ operation: "export staged runtime directory", cause }),
+    });
+    yield* Effect.log(`[cli-archive] Exported staged runtime to ${resolvedStagedDirOut}.`);
+  }
   return archivePath;
 });
 
@@ -1215,6 +1286,12 @@ const command = Command.make(
     notarySubmissionFile: Flag.String("notary-submission-file").pipe(
       Flag.withDescription(
         "macOS: submit for notarization without waiting and write the submission id here. Publish only after await-notarization succeeds.",
+      ),
+      Flag.optional,
+    ),
+    stagedDirOut: Flag.String("staged-dir-out").pipe(
+      Flag.withDescription(
+        "Move the assembled runtime directory here after packing the archive for direct local staging.",
       ),
       Flag.optional,
     ),

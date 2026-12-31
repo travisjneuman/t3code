@@ -60,7 +60,8 @@ const parseWindows = (store: Record<string, unknown> | null): Map<string, number
 };
 
 /** The context window Pi's catalog lists for a provider's model, or null. */
-export const piContextWindow = Effect.fn("PiInsights.piContextWindow")(function* (
+// Hot per-session helper called from PiSource.summarize: avoid flooding server.trace.ndjson.
+export const piContextWindow = Effect.fnUntraced(function* (
   provider: string | null,
   model: string | null,
 ) {

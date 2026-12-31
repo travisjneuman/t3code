@@ -133,7 +133,8 @@ export const makeCopilotSource = (): ExternalSessionSource => {
 
       return found;
     }),
-    summarize: Effect.fn("CopilotSource.summarize")(function* (sessionPath) {
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (sessionPath: string) {
       const filePath = transcriptFor(sessionPath);
       const head = yield* readLines(filePath, { maxBytes: HEAD_BYTES });
       if (head === null) return [];

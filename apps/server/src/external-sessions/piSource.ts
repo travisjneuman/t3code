@@ -94,7 +94,8 @@ export const makePiSource = (): ExternalSessionSource => {
       }
       return found;
     }),
-    summarize: Effect.fn("PiSource.summarize")(function* (path) {
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (path: string) {
       const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
       if (head === null) return [];
       const tail =

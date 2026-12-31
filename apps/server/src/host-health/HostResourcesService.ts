@@ -119,6 +119,12 @@ function formatByteSummary(bytes: number): string {
   return `${value.toFixed(digits)} ${units[index]}`;
 }
 
+function formatAutoVacuumMode(autoVacuum: number): string {
+  if (autoVacuum === 2) return "INCREMENTAL";
+  if (autoVacuum === 1) return "FULL";
+  return "NONE";
+}
+
 function isRebuildableFts5VirtualTable(name: string, definitionSql: string): boolean {
   if (name.length === 0 || CONTENTLESS_MESSAGE_SEARCH_TABLES.has(name)) return false;
   const lowerName = name.toLowerCase();
@@ -453,9 +459,9 @@ const make = Effect.gen(function* () {
             })
           : { vacuumedPages: 0, interruptedByLock: false, abortedForActiveWork: false };
 
-      const checkpointBusy = yield* runWalCheckpoint(
-        vacuum.abortedForActiveWork ? "PASSIVE" : "TRUNCATE",
-      );
+      const usePassiveCheckpoint =
+        vacuum.abortedForActiveWork || (options.abortIfBusy && !(yield* isServerIdleForVacuum));
+      const checkpointBusy = yield* runWalCheckpoint(usePassiveCheckpoint ? "PASSIVE" : "TRUNCATE");
       yield* runOptimize;
 
       // Ensure the next hostResources read reports fresh sizes immediately.
@@ -464,18 +470,23 @@ const make = Effect.gen(function* () {
       const after = yield* readDatabaseFileSizes;
       const afterBytes = after.dbBytes + after.walBytes;
       const freedBytes = Math.max(0, options.beforeBytes - afterBytes);
+      const beforeLabel = formatByteSummary(options.beforeBytes);
+      const afterLabel = formatByteSummary(afterBytes);
+      const modeTag = `[auto_vacuum=${formatAutoVacuumMode(options.autoVacuum)}]`;
 
       const parts: Array<string> = [];
       if (freedBytes > 0) {
         parts.push(
-          `Reclaimed ${formatByteSummary(freedBytes)} live (now ${formatByteSummary(afterBytes)}).`,
+          `Reclaimed ${formatByteSummary(freedBytes)} live (${beforeLabel} -> ${afterLabel}) ${modeTag}.`,
         );
       } else if (vacuum.vacuumedPages > 0) {
         parts.push(
-          `Freed ${vacuum.vacuumedPages} pages and checkpointed WAL (now ${formatByteSummary(afterBytes)}).`,
+          `Freed ${vacuum.vacuumedPages} pages and checkpointed WAL (${beforeLabel} -> ${afterLabel}) ${modeTag}.`,
         );
       } else {
-        parts.push(`Checkpoint and optimize complete (now ${formatByteSummary(afterBytes)}).`);
+        parts.push(
+          `Checkpoint and optimize complete (${beforeLabel} -> ${afterLabel}) ${modeTag}.`,
+        );
       }
       if (options.fullVacuumSkipReason !== undefined) {
         parts.push(options.fullVacuumSkipReason);
@@ -560,10 +571,13 @@ const make = Effect.gen(function* () {
         freelistBytesAfter: after.freelistBytes,
       });
 
+      const beforeLabel = formatByteSummary(beforeBytes);
+      const afterLabel = formatByteSummary(afterBytes);
+      const modeTag = `[auto_vacuum=${formatAutoVacuumMode(after.autoVacuum)}]`;
       const message =
         freedBytes > 0
-          ? `Reclaimed ${formatByteSummary(freedBytes)} via full VACUUM + INCREMENTAL (now ${formatByteSummary(afterBytes)}).`
-          : `Full VACUUM + INCREMENTAL complete (now ${formatByteSummary(afterBytes)}).`;
+          ? `Reclaimed ${formatByteSummary(freedBytes)} via full VACUUM (${beforeLabel} -> ${afterLabel}) ${modeTag}.`
+          : `Full VACUUM complete (${beforeLabel} -> ${afterLabel}) ${modeTag}.`;
 
       return {
         beforeBytes,

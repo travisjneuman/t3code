@@ -185,7 +185,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
     string,
     { size: number; mtimeMs: number; byId: Map<string, string> }
   >();
-  const threadName = Effect.fn("CodexSource.threadName")(function* (id: string) {
+  // Hot per-session helper called from summarize: avoid flooding server.trace.ndjson.
+  const threadName = Effect.fnUntraced(function* (id: string) {
     for (const { index } of stores) {
       const stat = yield* statSizeMtime(index);
       if (stat === null) continue;
@@ -215,7 +216,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
 
   // A rollout's head never changes once its first prompt is written.
   const heads = new Map<string, CodexHead>();
-  const readHead = Effect.fn("CodexSource.readHead")(function* (path: string) {
+  // Hot per-session helper called from summarize: avoid flooding server.trace.ndjson.
+  const readHead = Effect.fnUntraced(function* (path: string) {
     const cached = heads.get(path);
     if (cached !== undefined) return cached;
     const slice = yield* readLines(path, { maxBytes: HEAD_BYTES });
@@ -268,7 +270,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
   });
 
   const tails = new Map<string, CodexTail>();
-  const readTail = Effect.fn("CodexSource.readTail")(function* (path: string) {
+  // Hot per-session helper called from summarize: avoid flooding server.trace.ndjson.
+  const readTail = Effect.fnUntraced(function* (path: string) {
     const cached = tails.get(path);
     if (cached !== undefined) {
       const appended = yield* readLines(path, { from: cached.end, maxBytes: APPEND_BYTES });
@@ -323,7 +326,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
     discover: Effect.fn("CodexSource.discover")(function* (sinceMs) {
       const found: Array<string> = [];
       const seenIds = new Set<string>();
-      const collectFile = Effect.fn("CodexSource.collectFile")(function* (
+      // Hot per-file loop inside CodexSource.discover: keep outer discover span only.
+      const collectFile = Effect.fnUntraced(function* (
         path: string,
         name: string,
         markEvenIfOld: boolean,
@@ -339,10 +343,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
           found.push(path);
         }
       });
-      const scanDatedTree = Effect.fn("CodexSource.scanDatedTree")(function* (
-        root: string,
-        markEvenIfOld: boolean,
-      ) {
+      // Directory-walk helper inside CodexSource.discover: keep outer discover span only.
+      const scanDatedTree = Effect.fnUntraced(function* (root: string, markEvenIfOld: boolean) {
         for (const year of yield* listDirectory(root)) {
           if (!/^\d{4}$/.test(year)) continue;
           for (const month of yield* listDirectory(NodePath.join(root, year))) {
@@ -368,7 +370,8 @@ export const makeCodexSource = (): ExternalSessionSource => {
       }
       return found;
     }),
-    summarize: Effect.fn("CodexSource.summarize")(function* (path) {
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (path: string) {
       const head = yield* readHead(path);
       if (head === null || head === "hidden") return head ?? [];
       const tail = yield* readTail(path);

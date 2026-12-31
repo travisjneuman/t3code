@@ -24,6 +24,7 @@ export { isServiceUpdateTarget } from "./cloud/serviceProtocol.ts";
 const UPDATE_IN_PROGRESS_MARKER_FILE = "desktop-update-in-progress";
 const UPDATE_IN_PROGRESS_TTL_MS = 60_000;
 const UPDATE_IN_PROGRESS_POLL_MS = 1_000;
+const HOME_OWNED_EXIT_CODE = 78;
 const ZERO_MIGRATION_PREFLIGHT_TIMEOUT_MS = 15_000;
 const CRASH_LOOP_WINDOW_MS = 60_000;
 const CRASH_LOOP_THRESHOLD = 2;
@@ -483,7 +484,11 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
     },
 
     async handleActiveExit(version, exitCode, exitSignal, stopSignal) {
-      if (await waitForUpdateInProgress(baseDir, stopSignal, log)) {
+      if (
+        exitCode === HOME_OWNED_EXIT_CODE &&
+        isHomeOwnershipLockedSync(baseDir) &&
+        (await waitForUpdateInProgress(baseDir, stopSignal, log))
+      ) {
         if (stopSignal.aborted) return true;
         const nextState = await readState().catch(() => getState());
         setState(nextState);
@@ -494,7 +499,9 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
         await onResumeAfterUpdate(nextState);
         return true;
       }
-      await recordUnexpectedActiveExit(version, exitCode, exitSignal);
+      if (exitSignal !== "SIGTERM") {
+        await recordUnexpectedActiveExit(version, exitCode, exitSignal);
+      }
       return false;
     },
   };

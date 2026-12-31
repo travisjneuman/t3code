@@ -7,17 +7,16 @@ import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-/* Fork add-on(agent-instructions) */ import {
-  AgentThreadPresetControl, // Fork add-on(agent-instructions)
-  AgentThreadPresetMenuItems, // Fork add-on(agent-instructions)
-} from "../../agent-instructions/AgentThreadPresetControl"; // Fork add-on(agent-instructions)
+import {
+  resolveForkComposerControls,
+  type ForkComposerControlsProps,
+} from "./forkComposerControlsHooks"; // Fork add-on(core)
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
   type RuntimeModeOption,
 } from "./ComposerFooterControls";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas"; // Fork add-on(agent-instructions)
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -44,56 +43,57 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 // Model and effort share one trigger; it stays filled while its popup is open.
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
-export function ComposerControlsBar(props: {
-  environmentId: EnvironmentId;
-  workspaceCwd: string | null;
-  routeKind: ChatComposerProps["routeKind"];
-  routeThreadRef: ChatComposerProps["routeThreadRef"];
-  draftId: ChatComposerProps["draftId"];
-  selectedProvider: ProviderDriverKind;
-  selectedInstanceId: ProviderInstanceId;
-  selectedModel: string;
-  selectedProviderModels: ServerProvider["models"];
-  composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
-  reportedModelSelection: ChatComposerProps["reportedModelSelection"];
-  promptUltrathink: PromptUltrathink;
-  onPromptEdit: (edit: (prompt: string) => string) => void;
-  effortDisplay: EffortDisplay;
-  /** The strip under a new thread names the permissions, so the row does not repeat them. */
-  permissionsShownInStrip: boolean;
-  compatibleRuntimeMode: RuntimeMode;
-  defaultRuntimeMode: RuntimeMode | undefined;
-  compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
-  handleRuntimeModeChange: (mode: RuntimeMode) => void;
-  composerControlsCollapsed: boolean;
-  composerControlsHidden: boolean;
-  restingHiddenBlockCount: number;
-  iconOnlyBlockCount: number;
-  showProviderUnavailable: boolean;
-  providerSetupInstanceId: ProviderInstanceId | undefined;
-  onOpenProviderSetup: ChatComposerProps["onOpenProviderSetup"];
-  onAddProvider: (() => void) | undefined;
-  providerCatalogPending: boolean;
-  isSendBusy: boolean;
-  multipleModelsEnabled: boolean;
-  multipleModelSelections: ChatComposerProps["multipleModelSelections"];
-  onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
-  selectedModelSelection: ModelSelection;
-  onProviderModelSelect: ChatComposerProps["onProviderModelSelect"];
-  activeThreadModelSelection: ChatComposerProps["activeThreadModelSelection"];
-  selectedModelForPickerWithCustomFallback: string;
-  lockedProvider: ChatComposerProps["lockedProvider"];
-  lockedContinuationGroupKey: string | null;
-  providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
-  keybindings: ChatComposerProps["keybindings"];
-  modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<AppModelOption>>;
-  terminalOpen: boolean;
-  modelPickerOpen: StoreApi<boolean>;
-  modelPickerIconClassName: string | undefined;
-  getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
-  modelPickerTriggerLabel?: string; // Fork add-on(hermes)
-  activeThreadId: ThreadId | null; // Fork add-on(agent-instructions)
-}) {
+export function ComposerControlsBar(
+  props: {
+    environmentId: EnvironmentId;
+    workspaceCwd: string | null;
+    routeKind: ChatComposerProps["routeKind"];
+    routeThreadRef: ChatComposerProps["routeThreadRef"];
+    draftId: ChatComposerProps["draftId"];
+    selectedProvider: ProviderDriverKind;
+    selectedInstanceId: ProviderInstanceId;
+    selectedModel: string;
+    selectedProviderModels: ServerProvider["models"];
+    composerModelOptions: ReturnType<typeof useComposerProviderModel>["composerModelOptions"];
+    reportedModelSelection: ChatComposerProps["reportedModelSelection"];
+    promptUltrathink: PromptUltrathink;
+    onPromptEdit: (edit: (prompt: string) => string) => void;
+    effortDisplay: EffortDisplay;
+    /** The strip under a new thread names the permissions, so the row does not repeat them. */
+    permissionsShownInStrip: boolean;
+    compatibleRuntimeMode: RuntimeMode;
+    defaultRuntimeMode: RuntimeMode | undefined;
+    compatibleRuntimeModeOptions: ReadonlyArray<RuntimeModeOption>;
+    handleRuntimeModeChange: (mode: RuntimeMode) => void;
+    composerControlsCollapsed: boolean;
+    composerControlsHidden: boolean;
+    restingHiddenBlockCount: number;
+    iconOnlyBlockCount: number;
+    showProviderUnavailable: boolean;
+    providerSetupInstanceId: ProviderInstanceId | undefined;
+    onOpenProviderSetup: ChatComposerProps["onOpenProviderSetup"];
+    onAddProvider: (() => void) | undefined;
+    providerCatalogPending: boolean;
+    isSendBusy: boolean;
+    multipleModelsEnabled: boolean;
+    multipleModelSelections: ChatComposerProps["multipleModelSelections"];
+    onMultipleModelSelectionsChange: ChatComposerProps["onMultipleModelSelectionsChange"];
+    selectedModelSelection: ModelSelection;
+    onProviderModelSelect: ChatComposerProps["onProviderModelSelect"];
+    activeThreadModelSelection: ChatComposerProps["activeThreadModelSelection"];
+    selectedModelForPickerWithCustomFallback: string;
+    lockedProvider: ChatComposerProps["lockedProvider"];
+    lockedContinuationGroupKey: string | null;
+    providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+    keybindings: ChatComposerProps["keybindings"];
+    modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<AppModelOption>>;
+    terminalOpen: boolean;
+    modelPickerOpen: StoreApi<boolean>;
+    modelPickerIconClassName: string | undefined;
+    getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  } & ForkComposerControlsProps,
+) {
+  // Fork add-on(core)
   const {
     environmentId,
     routeKind,
@@ -137,8 +137,6 @@ export function ComposerControlsBar(props: {
     modelPickerOpen,
     modelPickerIconClassName,
     getModelDisabledReason,
-    modelPickerTriggerLabel, // Fork add-on(hermes)
-    activeThreadId, // Fork add-on(agent-instructions)
   } = props;
   const pickerOpen = useStore(modelPickerOpen);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dismiss the portaled menu before hidden composer controls paint
@@ -178,38 +176,34 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
-  const agentPresetControl =
-    activeThreadId ? ( // Fork add-on(agent-instructions)
-      <AgentThreadPresetControl // Fork add-on(agent-instructions)
-        environmentId={environmentId} // Fork add-on(agent-instructions)
-        threadId={activeThreadId} // Fork add-on(agent-instructions)
-        size={controlSize} // Fork add-on(agent-instructions)
-        hidden={composerControlsHidden || hiddenRestingBlockIds.length > 0} // Fork add-on(agent-instructions): only the mode block overflows.
-      /> // Fork add-on(agent-instructions)
-    ) : null; // Fork add-on(agent-instructions)
-  const restingBlockDefs = showModeBlock
+  const baseRestingBlocks = showModeBlock
     ? [
         {
           id: "mode",
           content: (
-            /* Fork add-on(agent-instructions) */ <>
-              <ComposerFooterModeControls
-                runtimeMode={compatibleRuntimeMode}
-                runtimeModeOptions={compatibleRuntimeModeOptions}
-                size={controlSize}
-                hidden={composerControlsHidden || restingHiddenBlockCount > 0}
-                accessDisplay={accessDisplay}
-                emphasized={!accessMatchesDefault}
-                onRuntimeModeChange={handleRuntimeModeChange}
-              />
-              {agentPresetControl /* Fork add-on(agent-instructions) */}{" "}
-            </> // Fork add-on(agent-instructions)
+            <ComposerFooterModeControls
+              runtimeMode={compatibleRuntimeMode}
+              runtimeModeOptions={compatibleRuntimeModeOptions}
+              size={controlSize}
+              hidden={composerControlsHidden || restingHiddenBlockCount > 0}
+              accessDisplay={accessDisplay}
+              emphasized={!accessMatchesDefault}
+              onRuntimeModeChange={handleRuntimeModeChange}
+            />
           ),
         },
       ]
-    : agentPresetControl // Fork add-on(agent-instructions)
-      ? [{ id: "agent-preset", content: agentPresetControl }] // Fork add-on(agent-instructions)
-      : [];
+    : [];
+  const { restingBlockDefs, modelPickerProps, overflowMenuContent } = resolveForkComposerControls({
+    // Fork add-on(core)
+    environmentId,
+    activeThreadId: props.activeThreadId,
+    modelPickerTriggerLabel: props.modelPickerTriggerLabel,
+    controlSize,
+    composerControlsHidden,
+    hasHiddenRestingBlocks: hiddenRestingBlockIds.length > 0,
+    baseRestingBlocks,
+  });
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -240,9 +234,9 @@ export function ComposerControlsBar(props: {
       instanceEntries={providerInstanceEntries}
       keybindings={keybindings}
       modelOptionsByInstance={modelOptionsByInstance}
-      {...(modelPickerTriggerLabel !== undefined // Fork add-on(hermes)
-        ? { triggerLabel: modelPickerTriggerLabel } // Fork add-on(hermes)
-        : {})} // Fork add-on(hermes)
+      {
+        ...modelPickerProps /* Fork add-on(hermes) */
+      }
       size={controlSize}
       triggerClassName={cn(
         "group/model-trigger",
@@ -337,14 +331,7 @@ export function ComposerControlsBar(props: {
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
-            forkMenuContent /* Fork add-on(agent-instructions) */={
-              activeThreadId && hiddenRestingBlockIds.length > 0 ? ( // Fork add-on(agent-instructions)
-                <AgentThreadPresetMenuItems // Fork add-on(agent-instructions)
-                  environmentId={environmentId} // Fork add-on(agent-instructions)
-                  threadId={activeThreadId} // Fork add-on(agent-instructions)
-                /> // Fork add-on(agent-instructions)
-              ) : undefined // Fork add-on(agent-instructions)
-            } // Fork add-on(agent-instructions)
+            forkMenuContent={overflowMenuContent /* Fork add-on(agent-instructions) */}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>

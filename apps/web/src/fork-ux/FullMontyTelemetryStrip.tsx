@@ -398,126 +398,140 @@ function TelemetryHostRow({
           }`;
 
   return (
-    <div
-      className={cn(
-        "flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 py-2 text-xs sm:flex-nowrap",
-        heavyDb && "bg-warning/6",
-      )}
-    >
-      {/* Host identity + version chip */}
-      <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-44 sm:flex-none">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full"
-          style={{ backgroundColor: accentColor }}
-        />
-        <span className="min-w-0 truncate font-medium text-foreground">{environment.label}</span>
-        {runtimeVersion !== null ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span
-                  className={cn(
-                    "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight tabular-nums",
-                    versionChipClass,
-                  )}
-                >
-                  {parityStatus === "updating"
-                    ? "updating"
-                    : parityStatus === "failed"
-                      ? "failed"
-                      : formatShortVersionChip(runtimeVersion)}
-                </span>
-              }
-            />
-            <TooltipPopup>{describeRuntimeVersion(runtimeVersion)}</TooltipPopup>
-          </Tooltip>
-        ) : null}
-      </div>
-
-      {/* Compact single-line DB + Cold Archive + RSS metrics */}
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs tabular-nums sm:justify-end">
-        {data !== null ? (
-          <>
+    <div className={cn("flex flex-col gap-1 px-3 py-2 text-xs", heavyDb && "bg-warning/6")}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
+        {/* Host identity + version chip */}
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-44 sm:flex-none">
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: accentColor }}
+          />
+          <span className="min-w-0 truncate font-medium text-foreground">{environment.label}</span>
+          {runtimeVersion !== null ? (
             <Tooltip>
               <TooltipTrigger
                 render={
                   <span
                     className={cn(
-                      "inline-flex items-center gap-1",
-                      heavyDb ? "font-medium text-warning-foreground" : "text-foreground",
+                      "shrink-0 rounded border px-1 py-px font-mono text-3xs leading-tight tabular-nums",
+                      versionChipClass,
                     )}
                   >
-                    <span className="font-sans text-3xs text-muted-foreground">DB</span>
-                    <span>{formatBytes(data.dbBytes)}</span>
-                    {data.walBytes >= COMPACT_WAL_THRESHOLD_BYTES ? (
-                      <span className="text-3xs text-warning-foreground">
-                        +{formatBytes(data.walBytes)} WAL
-                      </span>
-                    ) : null}
-                    {overFourGb ? (
-                      <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
-                        &gt;4 GB
-                      </span>
-                    ) : null}
+                    {parityStatus === "updating"
+                      ? "updating"
+                      : parityStatus === "failed"
+                        ? "failed"
+                        : formatShortVersionChip(runtimeVersion)}
                   </span>
                 }
               />
-              <TooltipPopup>
-                DB: {formatBytes(data.dbBytes)} · WAL: {formatBytes(data.walBytes)}
-              </TooltipPopup>
+              <TooltipPopup>{describeRuntimeVersion(runtimeVersion)}</TooltipPopup>
             </Tooltip>
+          ) : null}
+        </div>
+
+        {/* Compact single-line DB + Cold Archive + RSS metrics */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-2xs tabular-nums sm:justify-end">
+          {data !== null ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1",
+                        heavyDb ? "font-medium text-warning-foreground" : "text-foreground",
+                      )}
+                    >
+                      <span className="font-sans text-3xs text-muted-foreground">DB</span>
+                      <span>{formatBytes(data.dbBytes)}</span>
+                      {data.walBytes >= COMPACT_WAL_THRESHOLD_BYTES ? (
+                        <span className="text-3xs text-warning-foreground">
+                          +{formatBytes(data.walBytes)} WAL
+                        </span>
+                      ) : null}
+                      {overFourGb ? (
+                        <span className="rounded border border-warning/35 bg-warning/15 px-1 py-px font-sans text-3xs leading-none text-warning-foreground">
+                          &gt;4 GB
+                        </span>
+                      ) : null}
+                    </span>
+                  }
+                />
+                <TooltipPopup>
+                  DB: {formatBytes(data.dbBytes)} · WAL: {formatBytes(data.walBytes)} ·
+                  Auto-compacts &amp; cold-archives when idle
+                </TooltipPopup>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="font-sans text-3xs">Cold</span>
+                      <span className="text-foreground/85">{formatCompactColdArchive(data)}</span>
+                    </span>
+                  }
+                />
+                <TooltipPopup>{coldArchiveTitle}</TooltipPopup>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span className="inline-flex items-center gap-1 text-muted-foreground">
+                      <span className="font-sans text-3xs">RSS</span>
+                      <span className="text-foreground/85">{formatBytes(data.rssBytes)}</span>
+                    </span>
+                  }
+                />
+                <TooltipPopup>
+                  T3 Server RSS: {formatBytes(data.rssBytes)} · Free RAM:{" "}
+                  {formatBytes(data.freeMemBytes)} / {formatBytes(data.totalMemBytes)}
+                </TooltipPopup>
+              </Tooltip>
+            </>
+          ) : query.error !== null ? (
+            <span className="truncate font-sans text-2xs text-muted-foreground">
+              Metrics unavailable
+            </span>
+          ) : (
+            <span className="font-sans text-2xs text-muted-foreground">Sampling…</span>
+          )}
+        </div>
+
+        {/* 1-click safe online DB compaction */}
+        <div className="flex shrink-0 items-center">
+          {data !== null && canCompact ? (
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <span className="inline-flex items-center gap-1 text-muted-foreground">
-                    <span className="font-sans text-3xs">Cold</span>
-                    <span className="text-foreground/85">{formatCompactColdArchive(data)}</span>
-                  </span>
-                }
-              />
-              <TooltipPopup>{coldArchiveTitle}</TooltipPopup>
-            </Tooltip>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <span className="inline-flex items-center gap-1 text-muted-foreground">
-                    <span className="font-sans text-3xs">RSS</span>
-                    <span className="text-foreground/85">{formatBytes(data.rssBytes)}</span>
-                  </span>
+                  <Button
+                    type="button"
+                    size="micro"
+                    variant={heavyDb ? "warning-outline" : "outline"}
+                    disabled={compacting}
+                    onClick={() => void handleCompact()}
+                    aria-label={`Compact SQLite database on ${environment.label}`}
+                  >
+                    <HardDriveIcon aria-hidden className="size-3" />
+                    {compacting ? "Compacting…" : "Compact"}
+                  </Button>
                 }
               />
               <TooltipPopup>
-                T3 Server RSS: {formatBytes(data.rssBytes)} · Free RAM:{" "}
-                {formatBytes(data.freeMemBytes)} / {formatBytes(data.totalMemBytes)}
+                Runs full VACUUM + INCREMENTAL when idle, or online incremental reclaim if busy.
               </TooltipPopup>
             </Tooltip>
-          </>
-        ) : query.error !== null ? (
-          <span className="truncate font-sans text-2xs text-muted-foreground">
-            Metrics unavailable
-          </span>
-        ) : (
-          <span className="font-sans text-2xs text-muted-foreground">Sampling…</span>
-        )}
+          ) : null}
+        </div>
       </div>
 
-      {/* 1-click idle DB compaction */}
-      <div className="flex shrink-0 items-center">
-        {data !== null && canCompact ? (
-          <Button
-            type="button"
-            size="micro"
-            variant={heavyDb ? "warning-outline" : "outline"}
-            disabled={compacting}
-            onClick={() => void handleCompact()}
-            aria-label={`Compact SQLite database on ${environment.label}`}
-          >
-            <HardDriveIcon aria-hidden className="size-3" />
-            {compacting ? "Compacting…" : "Compact"}
-          </Button>
-        ) : null}
-      </div>
+      {overFourGb && canCompact ? (
+        <p className="text-3xs leading-snug text-muted-foreground">
+          Safe while agents work: runs full VACUUM + INCREMENTAL when idle, or online incremental
+          reclaim if busy.
+        </p>
+      ) : null}
     </div>
   );
 }

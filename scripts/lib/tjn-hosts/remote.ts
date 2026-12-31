@@ -1074,6 +1074,108 @@ async function downloadVerified(base: string, name: string, file: string) {
   requireState((await hashFile(file)) === sha256, "Release archive checksum mismatch.");
   return sha256;
 }
+// Runs post-extraction invariants and publishes `versions/<target>` complete or not at all.
+async function publishRuntimeDir(
+  host: Host,
+  target: string,
+  staged: string,
+  sameFilesystem: boolean,
+  sourceSha?: string,
+  verify?: (extracted: string) => Promise<void>,
+) {
+  const dir = path.join(versionsPath(host), target);
+  requireState(!(await exists(dir)), "Version directory already exists; refusing to overwrite it.");
+  await plainFile(path.join(staged, host.os === "win32" ? "t3.exe" : "t3"));
+  await verify?.(staged);
+  if (sourceSha !== undefined) {
+    await fs.writeFile(path.join(staged, ".fork-source-sha"), `${sourceSha}\n`, {
+      flag: "wx",
+      mode: 0o444,
+      flush: true,
+    });
+  }
+  if (sameFilesystem) {
+    await fs.writeFile(path.join(staged, ".install-complete"), target + "\n", {
+      flag: "wx",
+      flush: true,
+    });
+    await fs.rename(staged, dir);
+  } else {
+    // A cache on another volume cannot be renamed. Publish the sentinel only after the copy completes.
+    await fs.mkdir(dir);
+    try {
+      await fs.cp(staged, dir, { recursive: true, force: false, errorOnExist: true });
+      await fs.writeFile(path.join(dir, ".install-complete"), target + "\n", {
+        flag: "wx",
+        flush: true,
+      });
+    } catch (error) {
+      // An incomplete version dir would block the next rollback and prune; this one is ours.
+      await fs.rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+  await installed(host, target);
+}
+async function verifyStagedTree(staged: string) {
+  await realDirectory(staged);
+  const entries = await fs.readdir(staged, { recursive: true, withFileTypes: true });
+  requireState(entries.length > 0, "Staged runtime directory is empty.");
+  for (const entry of entries) {
+    requireState(
+      !entry.isSymbolicLink(),
+      "Staged runtime contains symbolic links; refusing direct staging.",
+    );
+    if (!entry.isFile() && !entry.isDirectory()) {
+      const stat = await fs.lstat(path.join(entry.parentPath, entry.name));
+      requireState(
+        !stat.isSymbolicLink() && (stat.isFile() || stat.isDirectory()),
+        "Staged runtime contains special files; refusing direct staging.",
+      );
+    }
+  }
+  requireState(
+    !(await exists(path.join(staged, ".install-complete"))) &&
+      !(await exists(path.join(staged, ".fork-source-sha"))),
+    "Staged runtime already contains install sentinel files.",
+  );
+}
+// Directly stages a pre-assembled local runtime directory without decompressing the archive back onto the build host.
+async function installStagedDir(
+  host: Host,
+  target: string,
+  cache: string,
+  stagedDir: string,
+  sourceSha?: string,
+  verify?: (extracted: string) => Promise<void>,
+) {
+  requireState(
+    sourceSha === undefined || /^[a-f0-9]{40}$/.test(sourceSha),
+    "Invalid installed source SHA.",
+  );
+  const dir = path.join(versionsPath(host), target);
+  requireState(!(await exists(dir)), "Version directory already exists; refusing to overwrite it.");
+  await realDirectory(versionsPath(host));
+  await realDirectory(cache);
+  await realDirectory(stagedDir);
+  requireState(
+    samePath(host, path.dirname(path.resolve(stagedDir)), path.resolve(cache)),
+    "Staged runtime directory is outside the named version cache.",
+  );
+  const sameFilesystem =
+    (await fs.stat(cache, { bigint: true })).dev ===
+    (await fs.stat(versionsPath(host), { bigint: true })).dev;
+  const staging = path.join(cache, `.staging-${target}`);
+  requireState(!(await exists(staging)), "Staging directory already exists.");
+  await fs.rename(stagedDir, staging);
+  try {
+    await verifyStagedTree(staging);
+    await publishRuntimeDir(host, target, staging, sameFilesystem, sourceSha, verify);
+  } catch (error) {
+    await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 // Extracts a checked archive inside its cache, then publishes `versions/<target>` complete or not at all.
 async function installArchive(
   host: Host,
@@ -1141,37 +1243,7 @@ async function installArchive(
   const extracted = path.join(cache, "extracted");
   await fs.mkdir(extracted);
   await run(tar, ["-xf", archive, "-C", extracted, "--strip-components=1"]);
-  await plainFile(path.join(extracted, host.os === "win32" ? "t3.exe" : "t3"));
-  await verify?.(extracted);
-  if (sourceSha !== undefined) {
-    await fs.writeFile(path.join(extracted, ".fork-source-sha"), `${sourceSha}\n`, {
-      flag: "wx",
-      mode: 0o444,
-      flush: true,
-    });
-  }
-  if (sameFilesystem) {
-    await fs.writeFile(path.join(extracted, ".install-complete"), target + "\n", {
-      flag: "wx",
-      flush: true,
-    });
-    await fs.rename(extracted, dir);
-  } else {
-    // A cache on another volume cannot be renamed. Publish the sentinel only after the copy completes.
-    await fs.mkdir(dir);
-    try {
-      await fs.cp(extracted, dir, { recursive: true, force: false, errorOnExist: true });
-      await fs.writeFile(path.join(dir, ".install-complete"), target + "\n", {
-        flag: "wx",
-        flush: true,
-      });
-    } catch (error) {
-      // An incomplete version dir would block the next rollback and prune; this one is ours.
-      await fs.rm(dir, { recursive: true, force: true });
-      throw error;
-    }
-  }
-  await installed(host, target);
+  await publishRuntimeDir(host, target, extracted, sameFilesystem, sourceSha, verify);
 }
 async function downloadUpstream(host: Host, target: string) {
   const dir = path.join(versionsPath(host), target);
@@ -1663,6 +1735,7 @@ async function buildArchive(request: Request, outDir?: string) {
     await realDirectory(reuseDistDir);
     activeReuseDistDir = reuseDistDir;
   }
+  const stagedDirOut = path.join(out, "staged-runtime");
   const args = [
     ...host.node.slice(1),
     "scripts/tjn-build-host-archive.ts",
@@ -1672,8 +1745,12 @@ async function buildArchive(request: Request, outDir?: string) {
     request.sha,
     "--out",
     out,
-    ...(activeReuseDistDir !== undefined ? ["--reuse-dist", activeReuseDistDir] : []),
+    "--staged-dir-out",
+    stagedDirOut,
   ];
+  if (activeReuseDistDir !== undefined) {
+    args.push("--reuse-dist", activeReuseDistDir);
+  }
   try {
     const options = { cwd: host.checkout, log, env: { ...process.env, ...host.env } };
     if (host.os === "win32") {
@@ -1748,9 +1825,22 @@ async function buildArchive(request: Request, outDir?: string) {
     (await git("status", "--porcelain")) === "" && (await git("rev-parse", "HEAD")) === request.sha,
     "Builder left a dirty or changed checkout.",
   );
+  let stagedDir: string | undefined;
+  if (
+    typeof result.stagedDir === "string" &&
+    result.stagedDir.length > 0 &&
+    samePath(host, path.resolve(result.stagedDir), path.resolve(stagedDirOut)) &&
+    (await exists(stagedDirOut))
+  ) {
+    await realDirectory(stagedDirOut);
+    stagedDir = stagedDirOut;
+  }
+  const timings = record(result.timings) ? result.timings : undefined;
   return {
     archive: result.archive,
     sha256: result.sha256,
+    stagedDir,
+    timings,
     portableCpu: result.portableCpu === true && cpuFindingCount === 0 && cpuFindings?.length === 0,
     cpuFindingCount,
     cpuFindings: cpuFindings ?? ["builder reported no CPU flag scan"],
@@ -2068,6 +2158,26 @@ async function removeDeliveryCache(host: Host, target: string) {
     await fs.rm(cache, { recursive: true });
   }
 }
+async function installLocalBuild(
+  host: Host,
+  target: string,
+  cache: string,
+  built: BuiltArchive,
+  sourceSha: string,
+): Promise<"direct" | "archive"> {
+  if (built.stagedDir !== undefined) {
+    try {
+      await installStagedDir(host, target, cache, built.stagedDir, sourceSha);
+      return "direct";
+    } catch (error) {
+      if (await exists(path.join(versionsPath(host), target))) {
+        throw error;
+      }
+    }
+  }
+  await installArchive(host, target, cache, built.archive, sourceSha);
+  return "archive";
+}
 async function stageBuild(request: Request) {
   const { host } = request;
   const { target, sha } = stageTarget(request);
@@ -2099,11 +2209,23 @@ async function stageBuild(request: Request) {
   }
   try {
     const result = await buildArchive(request);
-    // Overlap local extraction/install with SFTP delivery to sibling receivers; wait for both to
+    // Overlap local staging with SFTP delivery to sibling receivers; wait for both to
     // settle before `finally` removes the intermediate cache directory.
+    let stageMs = 0;
+    let deliverMs = 0;
     const [installOutcome, deliveryOutcome] = await Promise.allSettled([
-      installArchive(host, target, cache, result.archive, sha),
-      deliverArchive(request, target, cache, result),
+      (async () => {
+        const startMs = Date.now();
+        const mode = await installLocalBuild(host, target, cache, result, sha);
+        stageMs = Date.now() - startMs;
+        return mode;
+      })(),
+      (async () => {
+        const startMs = Date.now();
+        const deliveries = await deliverArchive(request, target, cache, result);
+        deliverMs = Date.now() - startMs;
+        return deliveries;
+      })(),
     ]);
     if (installOutcome.status === "rejected") {
       throw installOutcome.reason;
@@ -2111,13 +2233,21 @@ async function stageBuild(request: Request) {
     if (deliveryOutcome.status === "rejected") {
       throw deliveryOutcome.reason;
     }
+    const timings: Record<string, unknown> = {};
+    if (result.timings !== undefined) {
+      Object.assign(timings, result.timings);
+    }
+    timings.stageMs = stageMs;
+    timings.deliverMs = deliverMs;
+    timings.stageMode = installOutcome.value;
     return {
       targetVersion: target,
       status: "staged",
       deliveries: deliveryOutcome.value,
+      timings,
     };
   } finally {
-    await fs.rm(cache, { recursive: true, force: true });
+    await fs.rm(cache, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
 // Removes deliver-<target> only when it is a real directory holding nothing outside this

@@ -90,11 +90,7 @@ function useMaintenanceQueueChecks(): void {
     });
     // Fork add-on(serve-efficiency)
     const onInterval = () => {
-      if (
-        document.hidden &&
-        getQueuedUpdates().length === 0 &&
-        getDesktopUpdateGateState().queuedAt === null
-      ) {
+      if (getQueuedUpdates().length === 0 && getDesktopUpdateGateState().queuedAt === null) {
         return;
       }
       check();

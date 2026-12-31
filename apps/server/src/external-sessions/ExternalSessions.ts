@@ -633,7 +633,8 @@ const make = Effect.gen(function* () {
       }
     });
 
-    const summarizePath = Effect.fn("ExternalSessions.summarizePath")(function* (
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    const summarizePath = Effect.fnUntraced(function* (
       source: ExternalSessionSource,
       path: string,
     ) {
@@ -690,39 +691,46 @@ const make = Effect.gen(function* () {
       return false;
     };
     const shouldPollNow = (now: number) => subscriberCount > 0 || hasRunningSession(now);
-    const watchRoot = (
-      source: ExternalSessionSource,
-      root: ExternalSessionSource["roots"][number],
-    ) =>
-      fileSystem.watch(root.path, { recursive: root.recursive }).pipe(
-        Stream.mapEffect((event) =>
-          provide(source.sessionPathsFor(NodePath.resolve(root.path, event.path))),
-        ),
-        Stream.runForEach((paths) =>
-          Effect.gen(function* () {
-            if (paths.length === 0) return;
-            for (const path of paths) pending.set(path, source);
-            yield* Queue.offer(wake, undefined);
-            yield* wakePolling; // Fork add-on(serve-efficiency)
-          }),
-        ),
-        // A missing store just means that agent is not installed here.
-        Effect.ignore,
+    // Long-lived root watcher loop; untraced to avoid perpetual open spans on idle watchers.
+    const watchRoot = Effect.fnUntraced(
+      function* (source: ExternalSessionSource, root: ExternalSessionSource["roots"][number]) {
+        // Skip watch/rediscovery churn on missing optional store roots until they appear.
+        const existedBefore = yield* fileSystem
+          .exists(root.path)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (existedBefore) {
+          yield* fileSystem.watch(root.path, { recursive: root.recursive }).pipe(
+            Stream.mapEffect((event) =>
+              provide(source.sessionPathsFor(NodePath.resolve(root.path, event.path))),
+            ),
+            Stream.runForEach((paths) =>
+              Effect.gen(function* () {
+                if (paths.length === 0) return;
+                for (const path of paths) pending.set(path, source);
+                yield* Queue.offer(wake, undefined);
+                yield* wakePolling; // Fork add-on(serve-efficiency)
+              }),
+            ),
+            // A missing store just means that agent is not installed here.
+            Effect.ignore,
+          );
+        }
         // A watcher can also stop when the OS drops it. Start it again after a
-        // pause, then re-read the source so a change made meanwhile still lands.
-        Effect.andThen(Effect.sleep(WATCH_RESTART_DELAY)),
-        Effect.andThen(
-          Effect.gen(function* () {
-            const paths = yield* discover(source);
-            for (const path of paths) pending.set(path, source);
-            if (paths.length > 0) {
-              yield* Queue.offer(wake, undefined);
-              yield* wakePolling; // Fork add-on(serve-efficiency)
-            }
-          }),
-        ),
-        Effect.forever,
-      );
+        // pause, then re-read the source only if the root existed or just appeared.
+        yield* Effect.sleep(WATCH_RESTART_DELAY);
+        const existsAfter = yield* fileSystem
+          .exists(root.path)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (!existedBefore && !existsAfter) return;
+        const paths = yield* discover(source);
+        for (const path of paths) pending.set(path, source);
+        if (paths.length > 0) {
+          yield* Queue.offer(wake, undefined);
+          yield* wakePolling; // Fork add-on(serve-efficiency)
+        }
+      },
+      (effect) => Effect.forever(effect),
+    );
     yield* Effect.forEach(
       sources.flatMap((source) => source.roots.map((root) => watchRoot(source, root))),
       (watch) => Effect.forkScoped(watch),
@@ -765,7 +773,9 @@ const make = Effect.gen(function* () {
     const pollHeldOpen = Effect.gen(function* () {
       const watched = new Map<string, ExternalSessionSource>();
       for (const entry of entries.values()) {
-        if (entry.source.writesHeldOpen) watched.set(entry.path, entry.source);
+        if (entry.source.writesHeldOpen && entry.source.transcriptPath(entry.path) !== null) {
+          watched.set(entry.path, entry.source);
+        }
       }
       for (const path of heldOpenMtimes.keys()) {
         if (!watched.has(path)) heldOpenMtimes.delete(path);

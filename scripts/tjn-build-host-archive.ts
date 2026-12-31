@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeURL from "node:url";
 import * as NodeUtil from "node:util";
 
@@ -23,7 +24,7 @@ const PACKAGE_VERSION_PATTERN = /("version":\s*")[^"]*(")/u;
 const VERSION_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-nightly\.\d{8}\.(0|[1-9]\d*))?$/u;
 const USAGE =
-  "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir> [--reuse-dist <dir>]";
+  "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir> [--reuse-dist <dir>] [--staged-dir-out <dir>]";
 const REUSE_DIST_CONCURRENCY = 32;
 const REUSE_HASHED_ASSET_PATTERN = /^(?:client\/)?assets\/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)+$/u;
 const DELTA_HASHED_ASSET_NAME_PATTERN = /^[^/\\]+-[A-Za-z0-9_-]{8,}(?:\.[^/\\]+)+$/u;
@@ -456,6 +457,7 @@ async function main() {
       "expect-sha": { type: "string" },
       out: { type: "string" },
       "reuse-dist": { type: "string" },
+      "staged-dir-out": { type: "string" },
     },
     strict: true,
     allowPositionals: false,
@@ -463,6 +465,7 @@ async function main() {
   const version = values.version;
   const expectedSha = values["expect-sha"];
   const reuseDistInput = values["reuse-dist"];
+  const stagedDirOutInput = values["staged-dir-out"];
   requireState(
     version && VERSION_PATTERN.test(version),
     `${USAGE}\nExpected an exact stable or nightly version.`,
@@ -479,6 +482,12 @@ async function main() {
     requireState(
       reuseDistInput.length > 0 && NodePath.isAbsolute(reuseDistInput),
       `${USAGE}\n--reuse-dist must be an absolute directory.`,
+    );
+  }
+  if (stagedDirOutInput !== undefined) {
+    requireState(
+      stagedDirOutInput.length > 0 && NodePath.isAbsolute(stagedDirOutInput),
+      `${USAGE}\n--staged-dir-out must be an absolute directory.`,
     );
   }
   // oxlint-disable-next-line t3code/no-global-process-runtime -- runs before `vp i`, so HostProcess is not installed yet.
@@ -505,6 +514,23 @@ async function main() {
     requireState(
       !contains(realRepoRoot, realReuseDistDir) && !contains(realReuseDistDir, realRepoRoot),
       "--reuse-dist must be outside the checkout, not an ancestor of it or a link into it.",
+    );
+  }
+  const stagedDirOut =
+    stagedDirOutInput !== undefined ? NodePath.resolve(stagedDirOutInput) : undefined;
+  if (stagedDirOut !== undefined) {
+    const realStagedDirOut = await physicalPath(stagedDirOut);
+    requireState(
+      !contains(realRepoRoot, realStagedDirOut) && !contains(realStagedDirOut, realRepoRoot),
+      "--staged-dir-out must be outside the checkout, not an ancestor of it or a link into it.",
+    );
+    requireState(
+      contains(realOutputDir, realStagedDirOut) && realStagedDirOut !== realOutputDir,
+      "--staged-dir-out must be a subdirectory inside --out.",
+    );
+    requireState(
+      !(await exists(stagedDirOut)),
+      "The requested --staged-dir-out already exists; refusing to overwrite it.",
     );
   }
   // Match cliArchiveFileName in scripts/build-cli-archive.ts without loading its
@@ -600,6 +626,13 @@ async function main() {
   let started = false;
   let sha256: string | undefined;
   let cpuFindings: string[] | undefined;
+  const buildStartMs = NodePerfHooks.performance.now();
+  let installMs = 0;
+  let distMs = 0;
+  let monitorMs = 0;
+  let buildExeMs = 0;
+  let archiveMs = 0;
+  let hashMs = 0;
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
   try {
@@ -705,6 +738,7 @@ async function main() {
       return hash.digest("hex");
     }
 
+    const installStartMs = NodePerfHooks.performance.now();
     const modulesYamlFile = NodePath.join(repoRoot, "node_modules", ".modules.yaml");
     const installHashFile = NodePath.join(repoRoot, "node_modules", ".t3-install-hash");
     const installHash = await computeInstallHash();
@@ -728,6 +762,7 @@ async function main() {
       await requireCleanCheckout();
       await NodeFSP.writeFile(installHashFile, `${installHash}\n`, "utf8");
     }
+    installMs = NodePerfHooks.performance.now() - installStartMs;
     for (const file of RELEASE_PACKAGE_FILES) {
       const target = NodePath.join(repoRoot, file);
       const bytes = await NodeFSP.readFile(target);
@@ -745,6 +780,7 @@ async function main() {
     const lockfile = NodePath.join(repoRoot, "pnpm-lock.yaml");
     originals.set(lockfile, await NodeFSP.readFile(lockfile));
 
+    const distStartMs = NodePerfHooks.performance.now();
     let reusedPrecompiledDist = false;
     if (reuseDistDir !== undefined) {
       const precompiledWebDist = NodePath.join(reuseDistDir, "web-dist");
@@ -806,6 +842,8 @@ async function main() {
     if (!reusedPrecompiledDist) {
       await vp(["run", "--filter", "t3", "build"]);
     }
+    distMs = NodePerfHooks.performance.now() - distStartMs;
+    const monitorStartMs = NodePerfHooks.performance.now();
     const monitorName = `t3-resource-monitor${extension}`;
     const monitorBinary = NodePath.join(cargoTargetDir, rustTarget, "release", monitorName);
     const monitorHashFile = NodePath.join(cargoTargetDir, ".t3-monitor-hash");
@@ -830,42 +868,56 @@ async function main() {
       await NodeFSP.mkdir(cargoTargetDir, { recursive: true });
       await NodeFSP.writeFile(monitorHashFile, `${monitorTreeHash}\n`, "utf8");
     }
+    monitorMs = NodePerfHooks.performance.now() - monitorStartMs;
     // cli.ts invokes vp pack, which selects the managed Node version from this
     // environment variable. Never pass --target: Windows cross-downloads use tar.
+    const buildExeStartMs = NodePerfHooks.performance.now();
     await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
       env: { ...env, VP_NODE_VERSION: seaNodeVersion },
     });
+    buildExeMs = NodePerfHooks.performance.now() - buildExeStartMs;
+    const archiveStartMs = NodePerfHooks.performance.now();
     const monitorDir = NodePath.join(scratch, "resource-monitor");
     const monitorStage = NodePath.join(monitorDir, platformKey);
     await NodeFSP.mkdir(monitorStage, { recursive: true });
     await NodeFSP.copyFile(monitorBinary, NodePath.join(monitorStage, monitorName));
-    await run(
-      process.execPath,
-      [
-        "scripts/build-cli-archive.ts",
-        "--platform",
-        platform,
-        "--arch",
-        "x64",
-        "--version",
-        version,
-        "--resource-monitor-dir",
-        monitorDir,
-        "--output-dir",
-        outputDir,
-      ],
-      { env },
-    );
+    const archiveArgs = [
+      "scripts/build-cli-archive.ts",
+      "--platform",
+      platform,
+      "--arch",
+      "x64",
+      "--version",
+      version,
+      "--resource-monitor-dir",
+      monitorDir,
+      "--output-dir",
+      outputDir,
+    ];
+    if (stagedDirOut !== undefined) {
+      archiveArgs.push("--staged-dir-out", stagedDirOut);
+    }
+    await run(process.execPath, archiveArgs, { env });
     const stat = await NodeFSP.lstat(archive);
     requireState(
       stat.isFile() && stat.size > 0,
       "Build did not produce a regular, nonempty archive.",
     );
+    if (stagedDirOut !== undefined) {
+      const stagedStat = await NodeFSP.lstat(stagedDirOut);
+      requireState(
+        stagedStat.isDirectory() && !stagedStat.isSymbolicLink(),
+        "Build did not produce a staged runtime directory.",
+      );
+    }
+    archiveMs = NodePerfHooks.performance.now() - archiveStartMs;
+    const hashStartMs = NodePerfHooks.performance.now();
     const hash = NodeCrypto.createHash("sha256");
     for await (const chunk of NodeFS.createReadStream(archive)) {
       hash.update(chunk);
     }
     sha256 = hash.digest("hex");
+    hashMs = NodePerfHooks.performance.now() - hashStartMs;
   } catch (error) {
     failures.push(error);
   } finally {
@@ -905,20 +957,38 @@ async function main() {
   }
   requireState(sha256, "Build did not produce an archive checksum.");
   requireState(cpuFindings, "Build did not scan its CPU flags.");
+  const totalMs = NodePerfHooks.performance.now() - buildStartMs;
+  const timings = {
+    installMs: Math.round(installMs),
+    distMs: Math.round(distMs),
+    monitorMs: Math.round(monitorMs),
+    buildExeMs: Math.round(buildExeMs),
+    archiveMs: Math.round(archiveMs),
+    hashMs: Math.round(hashMs),
+    totalMs: Math.round(totalMs),
+  };
+  const formatSec = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+  // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+  console.error(
+    `[build-timing] install=${formatSec(timings.installMs)} dist=${formatSec(timings.distMs)} monitor=${formatSec(timings.monitorMs)} build-exe=${formatSec(timings.buildExeMs)} archive=${formatSec(timings.archiveMs)} hash=${formatSec(timings.hashMs)} total=${formatSec(timings.totalMs)}`,
+  );
   // This must remain the final stdout line: the coordinator reads it from its
   // build log, checks the local archive checksum, installs it, and removes the build cache.
   // portableCpu gates whether another host may take this archive; it never fails this build.
   const bounded = boundFindings(cpuFindings);
+  const receipt: Record<string, unknown> = {
+    archive,
+    sha256,
+    portableCpu: bounded.count === 0,
+    cpuFindingCount: bounded.count,
+    cpuFindings: bounded.findings,
+    timings,
+  };
+  if (stagedDirOut !== undefined) {
+    receipt.stagedDir = stagedDirOut;
+  }
   // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
-  console.log(
-    JSON.stringify({
-      archive,
-      sha256,
-      portableCpu: bounded.count === 0,
-      cpuFindingCount: bounded.count,
-      cpuFindings: bounded.findings,
-    }),
-  );
+  console.log(JSON.stringify(receipt));
 }
 
 main().catch((error: unknown) => {

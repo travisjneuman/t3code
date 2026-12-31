@@ -106,7 +106,8 @@ export const makeGrokSource = (): ExternalSessionSource => {
       }
       return found;
     }),
-    summarize: Effect.fn("GrokSource.summarize")(function* (path) {
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (path: string) {
       const summary = parseJsonObject((yield* readText(NodePath.join(path, "summary.json"))) ?? "");
       const info = asRecord(summary?.info);
       const id = asString(info?.id) ?? NodePath.basename(path);

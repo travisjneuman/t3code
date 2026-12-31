@@ -234,7 +234,8 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
       { path: projects, recursive: true },
       { path: registry, recursive: false },
     ]),
-    sessionPathsFor: Effect.fn("ClaudeSource.sessionPathsFor")(function* (changed) {
+    // Hot per-watch-event path mapper: avoid flooding server.trace.ndjson.
+    sessionPathsFor: Effect.fnUntraced(function* (changed: string) {
       if (isSessionPath(changed)) return [changed];
       const projects = registryToProjects.get(NodePath.dirname(changed));
       if (projects === undefined || !changed.endsWith(".json")) return [];
@@ -265,7 +266,8 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
       }
       return found;
     }),
-    summarize: Effect.fn("ClaudeSource.summarize")(function* (path) {
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (path: string) {
       const head = yield* readLines(path, { maxBytes: HEAD_BYTES });
       if (head === null) return [];
       const tail =

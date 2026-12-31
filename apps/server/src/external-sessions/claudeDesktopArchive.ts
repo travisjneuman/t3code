@@ -27,6 +27,7 @@ const SESSION_FILE = /^local_[\w-]+\.json$/;
 const RESCAN_MS = 10 * 1000;
 // These files run to tens of kilobytes; a much larger one is not a session record.
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_CACHED_FILES = 4_000;
 
 const claudeAppDataDir = (): string => {
   const home = NodeOS.homedir();
@@ -108,6 +109,7 @@ const sessionRecord = (text: string): SessionRecord | null => {
 
 interface CachedFile {
   readonly mtimeMs: number;
+  readonly size: number;
   readonly record: SessionRecord | null;
 }
 
@@ -152,29 +154,28 @@ export const make = Effect.gen(function* () {
   let current: Scan = { archived: new Map(), localIds: new Map(), metadata: new Map() };
   let scannedAt = Number.NEGATIVE_INFINITY;
 
-  const readRecord = Effect.fn("ClaudeDesktopArchive.readRecord")(
+  // Hot per-file loop during periodic archive scans: avoid flooding server.trace.ndjson.
+  const readRecord = Effect.fnUntraced(
     function* (path: string) {
       const info = yield* fileSystem.stat(path);
       if (info.type !== "File") return null;
       const mtimeMs = Option.match(info.mtime, { onNone: () => 0, onSome: (d) => d.getTime() });
+      const size = Number(info.size);
       const cached = files.get(path);
-      if (cached !== undefined && cached.mtimeMs === mtimeMs) return cached;
+      if (cached !== undefined && cached.mtimeMs === mtimeMs && cached.size === size) {
+        return { file: cached, changed: false } as const;
+      }
       const record =
-        Number(info.size) > MAX_FILE_BYTES
-          ? null
-          : sessionRecord(yield* fileSystem.readFileString(path));
-      return { mtimeMs, record };
+        size > MAX_FILE_BYTES ? null : sessionRecord(yield* fileSystem.readFileString(path));
+      return { file: { mtimeMs, size, record }, changed: true } as const;
     },
     Effect.orElseSucceed(() => null),
   );
 
   const scan = Effect.gen(function* () {
     const seen = new Set<string>();
-    const archived = new Map<string, number>();
-    const localIds = new Map<string, string>();
-    const localMtimes = new Map<string, number>();
-    const metadata = new Map<string, ClaudeDesktopSessionMetadata>();
-    const metadataMtimes = new Map<string, number>();
+    const entries: Array<{ readonly name: string; readonly file: CachedFile }> = [];
+    let anyChanged = false;
     // `<account>/<organization>/local_<id>.json`; anything else is skipped.
     for (const account of yield* listDirectory(root)) {
       for (const organization of yield* listDirectory(NodePath.join(root, account))) {
@@ -182,26 +183,50 @@ export const make = Effect.gen(function* () {
         for (const name of yield* listDirectory(dir)) {
           if (!SESSION_FILE.test(name)) continue;
           const path = NodePath.join(dir, name);
-          const file = yield* readRecord(path);
-          if (file === null) continue;
+          const result = yield* readRecord(path);
+          if (result === null) continue;
           seen.add(path);
-          files.set(path, file);
-          if (file.record === null) continue;
-          const { cliSessionId, archived: isArchived } = file.record;
-          if (file.mtimeMs >= (metadataMtimes.get(cliSessionId) ?? -1)) {
-            metadataMtimes.set(cliSessionId, file.mtimeMs);
-            metadata.set(cliSessionId, file.record.metadata);
+          if (result.changed) {
+            anyChanged = true;
+            if (!files.has(path) && files.size >= MAX_CACHED_FILES) {
+              const oldest = files.keys().next().value;
+              if (oldest !== undefined) files.delete(oldest);
+            }
+            files.set(path, result.file);
           }
-          if (isArchived) {
-            archived.set(cliSessionId, Math.max(archived.get(cliSessionId) ?? 0, file.mtimeMs));
-          } else if (file.mtimeMs >= (localMtimes.get(cliSessionId) ?? -1)) {
-            localMtimes.set(cliSessionId, file.mtimeMs);
-            localIds.set(cliSessionId, name.slice(0, -".json".length));
-          }
+          entries.push({ name, file: result.file });
         }
       }
     }
-    for (const path of files.keys()) if (!seen.has(path)) files.delete(path);
+    for (const path of files.keys()) {
+      if (!seen.has(path)) {
+        files.delete(path);
+        anyChanged = true;
+      }
+    }
+    if (!anyChanged && scannedAt !== Number.NEGATIVE_INFINITY) {
+      scannedAt = yield* Clock.currentTimeMillis;
+      return current;
+    }
+    const archived = new Map<string, number>();
+    const localIds = new Map<string, string>();
+    const localMtimes = new Map<string, number>();
+    const metadata = new Map<string, ClaudeDesktopSessionMetadata>();
+    const metadataMtimes = new Map<string, number>();
+    for (const { name, file } of entries) {
+      if (file.record === null) continue;
+      const { cliSessionId, archived: isArchived } = file.record;
+      if (file.mtimeMs >= (metadataMtimes.get(cliSessionId) ?? -1)) {
+        metadataMtimes.set(cliSessionId, file.mtimeMs);
+        metadata.set(cliSessionId, file.record.metadata);
+      }
+      if (isArchived) {
+        archived.set(cliSessionId, Math.max(archived.get(cliSessionId) ?? 0, file.mtimeMs));
+      } else if (file.mtimeMs >= (localMtimes.get(cliSessionId) ?? -1)) {
+        localMtimes.set(cliSessionId, file.mtimeMs);
+        localIds.set(cliSessionId, name.slice(0, -".json".length));
+      }
+    }
     current = { archived, localIds, metadata };
     scannedAt = yield* Clock.currentTimeMillis;
     return current;

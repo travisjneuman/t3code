@@ -104,7 +104,8 @@ export const makeClaudeContextWindow = () => {
   >();
 
   // Re-stats a file at most every few seconds; re-parses it only when its mtime moves.
-  const readSettings = Effect.fn("ClaudeContextWindow.readSettings")(function* (path: string) {
+  // Hot per-settings-file helper called from summarize: avoid flooding server.trace.ndjson.
+  const readSettings = Effect.fnUntraced(function* (path: string) {
     const now = yield* Clock.currentTimeMillis;
     const known = files.get(path);
     if (known !== undefined && now - known.checkedAtMs < RESTAT_MS) return known.settings;
@@ -129,10 +130,8 @@ export const makeClaudeContextWindow = () => {
    * The session's window, or null when neither a setting nor the catalog
    * knows it. `cwd` adds the project's own settings files.
    */
-  const resolve = Effect.fn("ClaudeContextWindow.resolve")(function* (
-    model: string | null,
-    cwd: string | null,
-  ) {
+  // Hot per-session helper called from ClaudeSource.summarize: avoid flooding server.trace.ndjson.
+  const resolve = Effect.fnUntraced(function* (model: string | null, cwd: string | null) {
     // Highest precedence first, as the CLI merges them.
     const paths = [managedSettingsPath()];
     if (cwd !== null) {

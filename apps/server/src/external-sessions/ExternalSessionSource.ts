@@ -257,7 +257,8 @@ const NEWLINE = 0x0a;
 const SCAN_CHUNK_BYTES = 1024 * 1024;
 
 /** `length` bytes from `start`, fewer at the end of the file. */
-const readRange = Effect.fn("ExternalSessionSource.readRange")(function* (
+// Hot per-chunk I/O helper: keep outer batch span only to avoid flooding server.trace.ndjson.
+const readRange = Effect.fnUntraced(function* (
   file: FileSystem.File,
   start: number,
   length: number,
@@ -373,7 +374,8 @@ export const readPrefix = (
     }),
   ).pipe(Effect.orElseSucceed(() => null));
 
-export const readText = Effect.fn("ExternalSessionSource.readText")(
+// Hot per-file I/O helper: keep outer batch span only to avoid flooding server.trace.ndjson.
+export const readText = Effect.fnUntraced(
   function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     return yield* fs.readFileString(path);
@@ -381,7 +383,8 @@ export const readText = Effect.fn("ExternalSessionSource.readText")(
   Effect.orElseSucceed(() => null),
 );
 
-export const statMtimeMs = Effect.fn("ExternalSessionSource.statMtimeMs")(
+// Hot per-file stat helper: called on every poll/discovery entry; avoid flooding server.trace.ndjson.
+export const statMtimeMs = Effect.fnUntraced(
   function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     const info = yield* fs.stat(path);
@@ -391,7 +394,8 @@ export const statMtimeMs = Effect.fn("ExternalSessionSource.statMtimeMs")(
 );
 
 /** Size and mtime together, for a cache keyed on both; null when unreadable. */
-export const statSizeMtime = Effect.fn("ExternalSessionSource.statSizeMtime")(
+// Hot per-file stat helper: keep outer batch span only to avoid flooding server.trace.ndjson.
+export const statSizeMtime = Effect.fnUntraced(
   function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     const info = yield* fs.stat(path);
@@ -415,7 +419,8 @@ export const isProcessAlive = (pid: unknown): boolean => {
   }
 };
 
-export const listDirectory = Effect.fn("ExternalSessionSource.listDirectory")(
+// Hot per-directory helper: keep outer batch span only to avoid flooding server.trace.ndjson.
+export const listDirectory = Effect.fnUntraced(
   function* (path: string) {
     const fs = yield* FileSystem.FileSystem;
     return yield* fs.readDirectory(path);

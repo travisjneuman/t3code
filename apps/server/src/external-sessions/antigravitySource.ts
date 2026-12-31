@@ -52,6 +52,46 @@ interface StoredAntigravityEntry {
   readonly transcriptPath: string | null;
 }
 
+interface CachedRootState {
+  readonly fingerprint: string | null;
+  readonly paths: ReadonlyArray<string>;
+  readonly entries: ReadonlyMap<
+    string,
+    { readonly fingerprint: string; readonly entry: StoredAntigravityEntry }
+  >;
+}
+
+const statFileStamp = (filePath: string): string | null => {
+  try {
+    const stat = NodeFS.statSync(filePath);
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+  } catch {
+    return null;
+  }
+};
+
+const statDatabaseFingerprint = (databasePath: string): string | null => {
+  const main = statFileStamp(databasePath);
+  if (main === null) return null;
+  const wal = statFileStamp(`${databasePath}-wal`) ?? "none";
+  return `${main}|${wal}`;
+};
+
+const entryFingerprint = (entry: StoredAntigravityEntry): string => {
+  const { info, transcriptPath } = entry;
+  return [
+    info.id,
+    info.title,
+    info.cwd ?? "",
+    info.origin ?? "",
+    String(info.updatedAtMs),
+    info.busy ? "1" : "0",
+    info.parentId ?? "",
+    String(info.details.stepCount ?? ""),
+    transcriptPath ?? "",
+  ].join("\u0000");
+};
+
 const firstWorkspace = (value: unknown): string | null => {
   try {
     const uris: unknown = JSON.parse(typeof value === "string" ? value : "[]");
@@ -189,7 +229,10 @@ export interface AntigravitySourceOptions {
 const readRootEntries = (
   spec: AntigravityRootSpec,
   titleCache: Map<string, string>,
-): ReadonlyArray<{ readonly sessionPath: string; readonly entry: StoredAntigravityEntry }> => {
+): ReadonlyArray<{
+  readonly sessionPath: string;
+  readonly entry: StoredAntigravityEntry;
+}> | null => {
   let database: NodeSqlite.DatabaseSync | undefined;
   try {
     database = new NodeSqlite.DatabaseSync(spec.database, { readOnly: true });
@@ -275,7 +318,7 @@ const readRootEntries = (
     }
     return out;
   } catch {
-    return [];
+    return null;
   } finally {
     database?.close();
   }
@@ -316,36 +359,84 @@ export const makeAntigravitySource = (
   const specs = [...rootByPath.values()];
   const usage = makeAntigravityUsage(specs.map((spec) => spec.conversationsDir));
   const entriesByPath = new Map<string, StoredAntigravityEntry>();
+  const rootStates = new Map<string, CachedRootState>();
   const titleCache = new Map<string, string>();
 
-  const reloadRoot = (spec: AntigravityRootSpec): ReadonlyArray<string> => {
+  const reloadRoot = (
+    spec: AntigravityRootSpec,
+    mode: "all" | "changed",
+  ): ReadonlyArray<string> => {
+    const dbFingerprint = statDatabaseFingerprint(spec.database);
+    const previous = rootStates.get(spec.root);
+    if (dbFingerprint === null) {
+      if (previous !== undefined && previous.paths.length > 0) {
+        for (const [oldPath, oldRecord] of previous.entries) {
+          if (entriesByPath.get(oldPath) === oldRecord.entry) entriesByPath.delete(oldPath);
+        }
+        rootStates.set(spec.root, { fingerprint: null, paths: [], entries: new Map() });
+        return mode === "changed" ? previous.paths : [];
+      }
+      if (previous === undefined) {
+        rootStates.set(spec.root, { fingerprint: null, paths: [], entries: new Map() });
+      }
+      return [];
+    }
+    if (previous !== undefined && previous.fingerprint === dbFingerprint) {
+      return mode === "all" ? previous.paths : [];
+    }
     const items = readRootEntries(spec, titleCache);
+    if (items === null) {
+      return mode === "all" ? (previous?.paths ?? []) : [];
+    }
+    const nextEntries = new Map<
+      string,
+      { readonly fingerprint: string; readonly entry: StoredAntigravityEntry }
+    >();
     const paths: Array<string> = [];
+    const addedOrUpdated: Array<string> = [];
     for (const { sessionPath, entry } of items) {
+      const fp = entryFingerprint(entry);
+      nextEntries.set(sessionPath, { fingerprint: fp, entry });
       entriesByPath.set(sessionPath, entry);
       paths.push(sessionPath);
+      if (previous?.entries.get(sessionPath)?.fingerprint !== fp) {
+        addedOrUpdated.push(sessionPath);
+      }
     }
-    return paths;
+    const removed: Array<string> = [];
+    if (previous !== undefined) {
+      for (const [oldPath, oldRecord] of previous.entries) {
+        if (!nextEntries.has(oldPath)) {
+          if (entriesByPath.get(oldPath) === oldRecord.entry) entriesByPath.delete(oldPath);
+          removed.push(oldPath);
+        }
+      }
+    }
+    rootStates.set(spec.root, { fingerprint: dbFingerprint, paths, entries: nextEntries });
+    // Removed paths run before added/updated so path transitions (db#id -> transcript) keep the new entry.
+    return mode === "all" ? paths : [...removed, ...addedOrUpdated];
   };
 
   return {
     driver: ProviderDriverKind.make("antigravity"),
     roots: specs.map((spec) => ({ path: spec.root, recursive: false })),
     writesHeldOpen: true,
-    sessionPathsFor: Effect.fn("AntigravitySource.sessionPathsFor")((changed) => {
-      const spec = rootByPath.get(NodePath.dirname(changed));
-      const basename = NodePath.basename(changed);
-      // SQLite readers can update the shared WAL index and trigger their own reloads.
-      if (spec !== undefined && basename !== `${DATABASE}-shm` && basename.startsWith(DATABASE)) {
-        return Effect.succeed(reloadRoot(spec));
-      }
-      if (basename === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
-        return Effect.succeed([changed]);
-      }
-      return Effect.succeed([]);
-    }),
-    discover: () => Effect.succeed(specs.flatMap(reloadRoot)),
-    summarize: Effect.fn("AntigravitySource.summarize")(function* (sessionPath) {
+    sessionPathsFor: (changed) =>
+      Effect.sync(() => {
+        const spec = rootByPath.get(NodePath.dirname(changed));
+        const basename = NodePath.basename(changed);
+        // SQLite readers can update the shared WAL index and trigger their own reloads.
+        if (spec !== undefined && basename !== `${DATABASE}-shm` && basename.startsWith(DATABASE)) {
+          return reloadRoot(spec, "changed");
+        }
+        if (basename === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
+          return [changed];
+        }
+        return [];
+      }),
+    discover: () => Effect.sync(() => specs.flatMap((spec) => reloadRoot(spec, "all"))),
+    // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
+    summarize: Effect.fnUntraced(function* (sessionPath: string) {
       const entry = entriesByPath.get(sessionPath);
       if (entry === undefined) return [];
       const { info } = entry;

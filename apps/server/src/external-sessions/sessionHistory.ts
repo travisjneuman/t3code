@@ -24,7 +24,8 @@ const CODEX_START_SLACK_MS = 365 * DAY_MS;
 // One session id names one file; more matches than this are not that session.
 const MAX_ID_MATCHES = 4;
 
-const dayDirs = Effect.fn("SessionHistory.dayDirs")(function* (root: string, oldestMs: number) {
+// Directory-walk helper inside SessionHistory.codexSessionPaths: keep outer batch span only.
+const dayDirs = Effect.fnUntraced(function* (root: string, oldestMs: number) {
   const oldestIso = DateTime.formatIso(DateTime.makeUnsafe(oldestMs));
   const oldestKey =
     Number(oldestIso.slice(0, 4)) * 10_000 +
@@ -60,7 +61,8 @@ const codexSessionPaths = Effect.fn("SessionHistory.codexSessionPaths")(function
 ) {
   const paths: Array<string> = [];
   const seenIds = new Set<string>();
-  const addCandidate = Effect.fn("SessionHistory.addCandidate")(function* (candidatePath: string) {
+  // Hot per-file loop inside SessionHistory.codexSessionPaths: keep outer batch span only.
+  const addCandidate = Effect.fnUntraced(function* (candidatePath: string) {
     for (const resolved of yield* source.sessionPathsFor(candidatePath)) {
       const id = CODEX_ROLLOUT_ID.exec(NodePath.basename(resolved))?.[1]?.toLowerCase();
       if (id !== undefined) {

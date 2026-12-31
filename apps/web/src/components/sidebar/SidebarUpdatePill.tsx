@@ -6,15 +6,7 @@ import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import * as Schema from "effect/Schema";
 import { ArrowUpCircleIcon, TriangleAlertIcon } from "lucide-react";
 import { getMessages, msg, T, useGT, useMessages } from "gt-react";
-import {
-  type ComponentProps,
-  type ReactNode,
-  useEffect, // Fork add-on(host-releases): one-press Update.
-  useEffectEvent, // Fork add-on(host-releases): one-press Update.
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ComponentProps, type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -42,9 +34,11 @@ import {
   shouldShowArm64IntelBuildWarning,
 } from "../desktopUpdate.logic";
 import { showDesktopUpdateDownloadedToast } from "../desktopUpdate.toast";
-import { queueDesktopInstallWhileBusy } from "../../maintenance-queue/desktopGate"; // Fork add-on(maintenance-queue)
-import { useRefreshHostUpdateTarget } from "../../host-release/hostRelease"; // Fork add-on(host-releases)
-import { hostReleaseCheckFailureNotice, useHostReleaseCheck } from "../../host-release/hostRelease"; // Fork add-on(host-releases): release check states.
+import {
+  queueDesktopInstallWhileBusy,
+  useForkHostUpdateRun,
+  useForkHostUpdateState,
+} from "./forkSidebarUpdatePillHooks"; // Fork add-on(core)
 import { providerUpdateCheckFailedAtom, useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -311,8 +305,6 @@ function SidebarUpdateControl() {
   const [providerCheck, setProviderCheck] = useState<"button" | "dialog" | null>(null);
   const isCheckingProviders = providerCheck === "button";
   const [isConfirmingEverything, setIsConfirmingEverything] = useState(false);
-  const [runRequest, setRunRequest] = useState(0); // Fork add-on(host-releases): one-press Update.
-  const startedRunRequest = useRef(0); // Fork add-on(host-releases)
   const [checkAnimationKey, setCheckAnimationKey] = useState(0);
   const [releaseNotesPopoverHandle] = useState(() => PopoverCreateHandle());
   const suppressReleaseNotesFocusOpen = useRef(false);
@@ -347,14 +339,20 @@ function SidebarUpdateControl() {
     undefined,
     isConfirmingEverything && action === "download",
   );
-  const refreshHost = useRefreshHostUpdateTarget(); // Fork add-on(host-releases)
-  const hostCheckNotice = hostReleaseCheckFailureNotice(useHostReleaseCheck(), messages); // Fork add-on(host-releases): release check states.
   const checkProviderUpdates = useCheckProviderUpdates();
   const providerCheckFailed = useAtomValue(providerUpdateCheckFailedAtom);
   // With nothing else to update, the button still opens the dialog that says why a server is behind.
   const showsRefusalOnly =
     everything.hasRefusedServer && !everything.hasUpdates && action === "none";
   const runsEverything = (everything.hasUpdates || showsRefusalOnly) && !isDownloading;
+  const forkHostUpdate = useForkHostUpdateState({
+    // Fork add-on(host-releases)
+    messages,
+    runsEverything,
+    isSourceUpdate: state?.sourceUpdate === true,
+    setProviderCheck,
+    checkProviderUpdates,
+  });
   // A local update alone still confirms through the dialog when it would leave servers behind.
   const confirmsEverything =
     runsEverything ||
@@ -389,7 +387,7 @@ function SidebarUpdateControl() {
         : gt`Update available`
       : showCheckIcon
         ? gt`Checking for updates…`
-        : (hostCheckNotice ?? idleTooltip?.title ?? gt`Check for updates`); // Fork add-on(host-releases): release check states.
+        : (forkHostUpdate.hostCheckNotice ?? idleTooltip?.title ?? gt`Check for updates`); // Fork add-on(host-releases): release check states.
   const disabled = showCheckIcon
     ? true
     : runsEverything
@@ -414,17 +412,7 @@ function SidebarUpdateControl() {
   const handleAction = async () => {
     const bridge = window.desktopBridge;
     if (isInteractionDisabled) return;
-    refreshHost(); // Fork add-on(host-releases)
-
-    // Fork add-on(host-releases): a source build's Update is the whole fleet release, so it skips the dialog.
-    if (runsEverything && state?.sourceUpdate === true) { // Fork add-on(host-releases)
-      setProviderCheck("button"); // Fork add-on(host-releases)
-      void checkProviderUpdates({ quiet: true }).finally(() => { // Fork add-on(host-releases)
-        setProviderCheck(null); // Fork add-on(host-releases)
-        setRunRequest((request) => request + 1); // Fork add-on(host-releases)
-      }); // Fork add-on(host-releases)
-      return; // Fork add-on(host-releases)
-    } // Fork add-on(host-releases)
+    if (forkHostUpdate.handleBeforeAction()) return; // Fork add-on(host-releases)
     if (confirmsEverything) {
       // A screen reader's press can move focus to the dialog without Base UI closing the popover.
       setReleaseNotesOpen(false);
@@ -525,15 +513,7 @@ function SidebarUpdateControl() {
     setIsActionPending(false);
   };
 
-  const startRequestedRun = useEffectEvent(() => { // Fork add-on(host-releases)
-    if (runsEverything) void runEverything(); // Fork add-on(host-releases)
-  }); // Fork add-on(host-releases)
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fork add-on(host-releases): starts the one-press run once the provider re-check has rendered fresh update rows.
-  useEffect(() => { // Fork add-on(host-releases)
-    if (runRequest === startedRunRequest.current) return; // Fork add-on(host-releases)
-    startedRunRequest.current = runRequest; // Fork add-on(host-releases)
-    startRequestedRun(); // Fork add-on(host-releases)
-  }, [runRequest]); // Fork add-on(host-releases)
+  useForkHostUpdateRun(forkHostUpdate.runRequest, runsEverything, runEverything); // Fork add-on(host-releases)
 
   const handleCheckAnimationIteration = () => {
     setIsCheckAnimationLatched(

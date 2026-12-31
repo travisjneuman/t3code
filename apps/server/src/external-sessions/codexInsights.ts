@@ -77,7 +77,8 @@ const MAX_SCANS = 200;
  * is scanned again from the start. Progress is kept per chunk, so an
  * interrupted call loses nothing. Null when the file cannot be read.
  */
-export const scanForward = Effect.fn("CodexInsights.scanForward")(function* <S>(
+// Hot per-file incremental scanner inside outer insights/outputs spans: avoid nested trace spam.
+export const scanForward = Effect.fnUntraced(function* <S>(
   scans: ForwardScans<S>,
   path: string,
   initial: () => S,
@@ -125,7 +126,8 @@ export type JsonFiles<T> = Map<string, { readonly mtimeMs: number; readonly valu
  * What `pick` keeps of a small JSON object file (null when it is missing or
  * not an object), parsed again only when the file's mtime changes.
  */
-export const readJsonFile = Effect.fn("CodexInsights.readJsonFile")(function* <T>(
+// Hot per-file cached JSON helper: keep outer span only to avoid flooding server.trace.ndjson.
+export const readJsonFile = Effect.fnUntraced(function* <T>(
   cache: JsonFiles<T>,
   path: string,
   pick: (file: Record<string, unknown> | null) => T,
