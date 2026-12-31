@@ -1,4 +1,3 @@
-import type { RunId } from "@t3tools/contracts/baseSchemas"; // Fork add-on(session-details)
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { EditorId } from "@t3tools/contracts/editor";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
@@ -14,7 +13,6 @@ import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
 import { T } from "gt-react";
-import { Var } from "gt-react"; // Fork add-on(hermes)
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
@@ -23,7 +21,6 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
-import { ThreadSessionDetails } from "./ThreadSessionInsightsSection"; // Fork add-on(session-details)
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -57,12 +54,18 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
-import { applyHermesWorkspaceVisibility } from "../../fork-chat/hermesChatPresentation"; // Fork add-on(hermes)
+import {
+  applyHermesWorkspaceVisibility,
+  ForkThreadDetailsSessionSection,
+  renderForkHermesWorkspaceBlock,
+  type ForkThreadDetailsPanelProps,
+} from "./forkThreadDetailsHooks"; // Fork add-on(core)
 
-interface ThreadDetailsPanelProps extends Pick<
-  ComponentProps<typeof ThreadDetailsCard>,
-  "anchor" | "handle"
-> {
+interface ThreadDetailsPanelProps
+  extends
+    Pick<ComponentProps<typeof ThreadDetailsCard>, "anchor" | "handle">,
+    ForkThreadDetailsPanelProps {
+  // Fork add-on(session-details, hermes)
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -104,11 +107,6 @@ interface ThreadDetailsPanelProps extends Pick<
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
   taskList: TaskListPlan | null;
-  onCompactContext?: () => void; // Fork add-on(session-details): Present when the provider can compact on request; the button follows the composer's.
-  compactDisabled?: boolean; // Fork add-on(session-details)
-  compactDisabledReason?: string | null; // Fork add-on(session-details)
-  onOpenTurnDiff?: (runId: RunId, filePath?: string) => void; // Fork add-on(session-details)
-  hermesMachine?: string; // Fork add-on(hermes): Hermes works on this machine, not in the project's workspace.
 }
 
 const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId) =>
@@ -119,7 +117,6 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 );
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
-  const localWorkspace = props.hermesMachine === undefined; // Fork add-on(hermes)
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
@@ -134,7 +131,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
-    localWorkspace && props.isServerThread && props.worktreePath !== null // Fork add-on(hermes): Hermes has no T3 task folder.
+    props.hermesMachine === undefined && props.isServerThread && props.worktreePath !== null // Fork add-on(hermes): Hermes has no T3 task folder.
       ? filesystemEnvironment.taskFolder({
           environmentId: props.environmentId,
           input: { worktreePath: props.worktreePath },
@@ -230,7 +227,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
-        applyHermesWorkspaceVisibility(show, localWorkspace); // Fork add-on(hermes)
+        applyHermesWorkspaceVisibility(show, props.hermesMachine === undefined); // Fork add-on(hermes)
         const runContextProps = {
           layout: "panel",
           availableEnvironments: props.availableEnvironments,
@@ -255,13 +252,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               panelSection="workspace"
               machineRowHidden={!show.environment}
             />
-          ) : props.hermesMachine !== undefined ? ( // Fork add-on(hermes)
-            <p className="px-1.5 py-1 text-muted-foreground text-sm" /* Fork add-on(hermes) */>
-              <T /* Fork add-on(hermes) */>
-                Runs on <Var>{props.hermesMachine}</Var>, in Hermes's own workspace
-              </T>
-            </p> // Fork add-on(hermes)
-          ) : null,
+          ) : (
+            renderForkHermesWorkspaceBlock(props.hermesMachine) // Fork add-on(hermes)
+          ),
           openIn: show.openIn ? (
             <OpenInPicker
               openFavoriteEditorShortcutLabel={shortcutLabelForCommand(
@@ -381,18 +374,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           <>
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} />
-              {density === "full" && !props.draftId ? ( // Fork add-on(session-details)
-                <ThreadSessionDetails // Fork add-on(session-details)
-                  environmentId={props.environmentId} // Fork add-on(session-details)
-                  threadId={props.threadId} // Fork add-on(session-details)
-                  workspaceRoot={props.gitCwd ?? undefined} // Fork add-on(session-details)
-                  contextWindow={props.usage.contextWindow} // Fork add-on(session-details)
-                  onCompactContext={props.onCompactContext} // Fork add-on(session-details)
-                  compactDisabled={props.compactDisabled ?? true} // Fork add-on(session-details)
-                  compactDisabledReason={props.compactDisabledReason ?? null} // Fork add-on(session-details)
-                  onOpenTurnDiff={props.onOpenTurnDiff} // Fork add-on(session-details)
-                /> // Fork add-on(session-details)
-              ) : /* Fork add-on(session-details) */ null}
+              <ForkThreadDetailsSessionSection
+                density={density}
+                panelProps={props} /* Fork add-on(session-details) */
+              />
 
               {/* Shown only when no section above has content, so an emptied card can be refilled.
                   `:not(:empty)` instead of `>*` makes WebKit restyle the page for each added icon. */}

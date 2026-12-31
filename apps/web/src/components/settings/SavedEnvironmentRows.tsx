@@ -54,11 +54,12 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Button, InlineButton } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import {
+  FleetHealthSection,
   ForkEnvironmentRowDialogs,
   ForkEnvironmentRowMenuItems,
-  useForkEnvironmentRowExtras,
-} from "~/host-release/ForkEnvironmentRowExtras"; // Fork add-on(host-releases, host-backups, remote-pairing)
-import { FleetHealthSection } from "~/fork-environments/FleetHealthSection"; // Fork add-on(thread-retention)
+  ForkEnvironmentStatusDot,
+  useForkSavedEnvironmentRow,
+} from "./forkSavedEnvironmentRowsHooks"; // Fork add-on(core)
 import { resolveServerSelfUpdateCapability, supportsDesktopAppUpdate } from "~/versionSkew";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
@@ -99,61 +100,52 @@ type SavedBackendListRowProps = {
   initialRoutesOpen?: boolean;
 };
 
-// Fork add-on(status-colors): a status dot, so a live connection reads as on at a glance.
-const IDLE_STATUS_DOT = "bg-muted-foreground/40"; // Fork add-on(status-colors): connection status dots.
-
 export function savedBackendStatus(
   environment: EnvironmentPresentation,
   resolve: MessageResolver = mSource,
 ): {
   readonly text: string;
   readonly tone: "muted" | "error";
-  readonly dotClassName: string; // Fork add-on(status-colors): connection status dots.
 } {
   if (!environment.entry.enabled && environment.connection.phase !== "unsupported")
     return {
       text: resolve(msg({ context: "environment switched off" })`Off`),
       tone: "muted",
-      dotClassName: IDLE_STATUS_DOT,
-    }; // Fork add-on(status-colors): connection status dots.
+    };
   const { connection } = environment;
   const error = connectionErrorText(connection, resolve);
   switch (connection.phase) {
     case "connected":
-      return { text: resolve(msg("Connected")), tone: "muted", dotClassName: "bg-success" }; // Fork add-on(status-colors): connection status dots.
+      return { text: resolve(msg("Connected")), tone: "muted" };
     case "connecting":
-      return { text: resolve(msg("Connecting")), tone: "muted", dotClassName: "bg-info" }; // Fork add-on(status-colors): connection status dots.
+      return { text: resolve(msg("Connecting")), tone: "muted" };
     case "reconnecting":
       if (connection.awaitingApproval) {
         return {
           text: error ?? resolve(msg("Waiting for approval")),
           tone: "muted",
-          dotClassName: "bg-warning",
-        }; // Fork add-on(status-colors): connection status dots.
+        };
       }
       return {
         text: error ? resolve(msg`Reconnecting: ${{ error }}`) : resolve(msg("Reconnecting")),
         tone: "error",
-        dotClassName: "bg-warning", // Fork add-on(status-colors): connection status dots.
       };
     case "unsupported":
       return {
         text: resolve(msg("Client not supported")),
         tone: "muted",
-        dotClassName: IDLE_STATUS_DOT,
-      }; // Fork add-on(status-colors): connection status dots.
+      };
     case "error":
       return {
         text: error
           ? resolve(msg`Connection failed: ${{ error }}`)
           : resolve(msg("Connection failed")),
         tone: "error",
-        dotClassName: "bg-destructive", // Fork add-on(status-colors): connection status dots.
       };
     case "offline":
-      return { text: resolve(msg("Offline")), tone: "muted", dotClassName: IDLE_STATUS_DOT }; // Fork add-on(status-colors): connection status dots.
+      return { text: resolve(msg("Offline")), tone: "muted" };
     case "available":
-      return { text: resolve(msg("Not connected")), tone: "muted", dotClassName: IDLE_STATUS_DOT }; // Fork add-on(status-colors): connection status dots.
+      return { text: resolve(msg("Not connected")), tone: "muted" };
   }
 }
 
@@ -227,8 +219,7 @@ export function SavedBackendListRow({
     copyTraceIdToClipboard(traceId, { traceId });
   };
   const { copyToClipboard: copyMcpUrl } = useCopyMcpUrl();
-  const forkExtras = useForkEnvironmentRowExtras(environment, isConnected); // Fork add-on(host-releases, host-backups, remote-pairing)
-  const versionMismatch = forkExtras.versionMismatch; // Fork add-on(host-releases)
+  const { forkExtras, versionMismatch } = useForkSavedEnvironmentRow(environment, isConnected); // Fork add-on(host-releases, host-backups, remote-pairing)
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
@@ -309,14 +300,10 @@ export function SavedBackendListRow({
       dimmed={!enabled}
       subtitle={
         <span className="flex min-w-0 items-center gap-1">
-          <span // Fork add-on(status-colors)
-            aria-hidden // Fork add-on(status-colors)
-            className /* Fork add-on(status-colors) */={cn(
-              "me-0.5 size-1.5 shrink-0 rounded-full", // Fork add-on(status-colors)
-              resumingServerUpdate ? "bg-info" : status.dotClassName, // Fork add-on(status-colors)
-            )} // Fork add-on(status-colors)
+          <ForkEnvironmentStatusDot
+            environment={environment}
+            resumingServerUpdate={resumingServerUpdate} /* Fork add-on(status-colors) */
           />
-          {" " /* Fork add-on(status-colors) */}
           <Tooltip>
             {/* The status can change while the tooltip is open, and base-ui only
                 re-measures the popup when the trigger's payload changes. */}
@@ -435,8 +422,11 @@ export function SavedBackendListRow({
               />
             </div>
           )}
-          {initialRoutesOpen ? <FleetHealthSection onlyEnvironmentId={environmentId} /> : null}{" "}
-          {/* Fork add-on(thread-retention) */}
+          {initialRoutesOpen ? (
+            <FleetHealthSection
+              onlyEnvironmentId={environmentId} /* Fork add-on(thread-retention) */
+            />
+          ) : null}
         </>
       }
     >
@@ -560,16 +550,18 @@ export function SavedBackendListRow({
               <T>Copy trace ID</T>
             </MenuItem>
           ) : null}
-          <ForkEnvironmentRowMenuItems extras={forkExtras} />{" "}
-          {/* Fork add-on(host-backups, remote-pairing) */}
+          <ForkEnvironmentRowMenuItems
+            extras={forkExtras} /* Fork add-on(host-backups, remote-pairing) */
+          />
           <MenuSeparator />
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
             {isRemoving ? gt`Removing…` : gt`Remove from this device…`}
           </MenuItem>
         </MenuPopup>
       </Menu>
-      <ForkEnvironmentRowDialogs extras={forkExtras} />{" "}
-      {/* Fork add-on(host-backups, remote-pairing) */}
+      <ForkEnvironmentRowDialogs
+        extras={forkExtras} /* Fork add-on(host-backups, remote-pairing) */
+      />
       <RenameEnvironmentDialog
         open={renameOpen}
         onOpenChange={setRenameOpen}

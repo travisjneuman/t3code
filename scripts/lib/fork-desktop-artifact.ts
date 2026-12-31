@@ -826,6 +826,34 @@ export const tryMacApfsOverlayFastPath = Effect.fn(
   );
 });
 
+// Stamp `.t3-dist-sha` after direct Mac desktop builds so `tjn-hosts build-local` hits the delta fast-path.
+const stampMacCompiledDistSha = Effect.fn("fork.desktopArtifact.stampMacCompiledDistSha")(
+  function* (repoRoot: string, serverDistDir: string) {
+    const forkBuild = (yield* Config.String("T3CODE_FORK_BUILD").pipe(Config.withDefault("")))
+      .trim()
+      .toLowerCase();
+    if (!/^[0-9a-f]{12}$/u.test(forkBuild)) return;
+
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const webDistDir = path.join(repoRoot, "apps/web/dist");
+    const [hasServerEntry, hasWebIndex] = yield* Effect.all([
+      fs.exists(path.join(serverDistDir, "bin.mjs")).pipe(Effect.orElseSucceed(() => false)),
+      fs.exists(path.join(webDistDir, "index.html")).pipe(Effect.orElseSucceed(() => false)),
+    ]);
+    if (!hasServerEntry || !hasWebIndex) return;
+
+    const fullSha = yield* resolveGitTreeHash(repoRoot, "HEAD");
+    if (fullSha === undefined || fullSha.slice(0, 12) !== forkBuild) return;
+
+    for (const distDir of [serverDistDir, webDistDir]) {
+      yield* fs
+        .writeFileString(path.join(distDir, ".t3-dist-sha"), `${fullSha}\n`)
+        .pipe(Effect.ignore);
+    }
+  },
+);
+
 export const prepareOrRunMacOverlayFastPath = Effect.fn(
   "fork.desktopArtifact.prepareOrRunMacOverlayFastPath",
 )(function* <ERun, RRun, EVerify, RVerify>(input: {
@@ -869,6 +897,8 @@ export const prepareOrRunMacOverlayFastPath = Effect.fn(
   if (input.options.platform !== "mac") {
     return { overlayBaseHash: undefined, completed: false } as const;
   }
+
+  yield* stampMacCompiledDistSha(input.repoRoot, input.distDirs.serverDist).pipe(Effect.ignore);
 
   const fastLocalPackageFlag =
     (yield* Config.String("T3CODE_FAST_LOCAL_PACKAGE").pipe(Config.withDefault(""))) === "1";

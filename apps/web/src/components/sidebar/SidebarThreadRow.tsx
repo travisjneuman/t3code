@@ -170,11 +170,13 @@ import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
-import { ContinuedFromLine } from "../../external-sessions/handBack"; // Fork add-on(other-agents): external-session hand back.
-import { SubagentToggle } from "../../subagents/SidebarSubagentRows"; // Fork add-on(subagent-tree)
-import { forkSlots } from "../../forkSlots"; // Fork add-on(core)
-import { THREAD_CARD_LAYOUT } from "../../sidebar-compact/threadCardLayout"; // Fork add-on(compact-cards)
-import { hostAccentColor } from "../../fork-ux/hostColors"; // Fork add-on(compact-cards)
+import {
+  ForkContinuedFromLine,
+  ForkHostAccentDot,
+  ForkSubagentToggle,
+  ForkThreadCardMetaLine,
+  THREAD_CARD_LAYOUT,
+} from "./forkSidebarThreadRowHooks"; // Fork add-on(core)
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
@@ -455,10 +457,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        <ContinuedFromLine // Fork add-on(other-agents)
-          threadId={thread.id} // Fork add-on(other-agents)
-          environmentId={thread.environmentId} // Fork add-on(other-agents)
-        />
+        <ForkContinuedFromLine thread={thread} /* Fork add-on(other-agents) */ />
         {previousProviderNames.length > 0 ? (
           <div className="flex min-w-0 items-center gap-2">
             <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
@@ -1752,11 +1751,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
           >
             {environmentIcon}
-            <span // Fork add-on(compact-cards)
-              aria-hidden
-              className="size-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: hostAccentColor(props.environmentLabel) }}
-            />
+            <ForkHostAccentDot label={props.environmentLabel} /* Fork add-on(compact-cards) */ />
             <span className="min-w-0 truncate" dir={textDirection(props.environmentLabel)}>
               {props.environmentLabel}
             </span>
@@ -2079,9 +2074,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {outline && shows("projectIcon") ? projectFavicon : null}
-            <SubagentToggle // Fork add-on(subagent-tree)
-              threadKey={threadKey} // Fork add-on(subagent-tree)
-              count={props.subagentCount} // Fork add-on(subagent-tree)
+            <ForkSubagentToggle
+              threadKey={threadKey}
+              count={props.subagentCount} /* Fork add-on(subagent-tree) */
             />
             {draftIndicator}
             {title}
@@ -2439,23 +2434,18 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {titleLineItems}
             </div>
           )}
-          {
-            forkSlots.threadCardMeta && titleLine !== "bottom" ? ( // Fork add-on(core): the slot stands in for the meta line, never the title's line.
-              <forkSlots.threadCardMeta // Fork add-on(core)
-                thread={thread} // Fork add-on(core)
-                threadKey={threadKey} // Fork add-on(core)
-                subagentCount={props.subagentCount} // Fork add-on(subagent-tree)
-                environmentLabel={props.environmentLabel} // Fork add-on(core)
-                environmentMachine={props.environmentMachine} // Fork add-on(core)
-                terminalStatusIcon={terminalStatusIcon} // Fork add-on(core)
-                prBadge={prBadge} // Fork add-on(core)
-                providerStack={providerIcon} // Fork add-on(core)
-              /> // Fork add-on(core)
-            ) : (
-              // Fork add-on(core)
-              metaLine
-            ) /* Fork add-on(core) */
-          }
+          <ForkThreadCardMetaLine // Fork add-on(core)
+            titleLine={titleLine}
+            metaLine={metaLine}
+            thread={thread}
+            threadKey={threadKey}
+            subagentCount={props.subagentCount}
+            environmentLabel={props.environmentLabel}
+            environmentMachine={props.environmentMachine}
+            terminalStatusIcon={terminalStatusIcon}
+            prBadge={prBadge}
+            providerStack={providerIcon}
+          />
         </div>
       </ThreadHoverCardTrigger>
     </li>

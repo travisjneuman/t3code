@@ -93,14 +93,13 @@ export interface OpenBotScannedDir {
 
 // Count ALL local sessions from every built-in driver (enabled, disabled, or removed from
 // providerInstances) unless usageAccess is explicitly "denied".
-export const resolveAllTimeUsageInstances = Effect.fn("UsageService.usageInstances")(function* <
-  Config,
->(
+export const resolveAllTimeUsageInstances = Effect.fnUntraced(function* <Config>(
   driver: ProviderDriver<Config, unknown, unknown>,
   settings: ServerSettingsValue,
   hostEnvironment: NodeJS.ProcessEnv,
   access: "allowed" | "unasked" = "allowed",
 ) {
+  if (access === "unasked") return [];
   const entries = Object.entries(settings.providerInstances).filter(
     ([, instance]) => instance.driver === driver.driverKind,
   );
@@ -113,9 +112,7 @@ export const resolveAllTimeUsageInstances = Effect.fn("UsageService.usageInstanc
   }
   const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
   return yield* Effect.forEach(
-    entries.filter(([, instance]) =>
-      access === "allowed" ? instance.usageAccess !== "denied" : false,
-    ),
+    entries.filter(([, instance]) => instance.usageAccess !== "denied"),
     Effect.fnUntraced(function* ([id, instance]) {
       const instanceConfig: ProviderUsageInstance<Config> = {
         instanceId: ProviderInstanceId.make(id),
@@ -127,6 +124,17 @@ export const resolveAllTimeUsageInstances = Effect.fn("UsageService.usageInstanc
     }),
   );
 });
+
+// Settled scans whose only "partial" signal comes from parsed malformed transcript lines can
+// safely populate summaryCache and persistedSummaries; transient read failures still bypass cache.
+export function isSettledUsageSource(
+  source: UsageSource,
+  rawStatus: UsageSource["status"] | undefined,
+): boolean {
+  if (source.refreshing === true || source.status === "failed") return false;
+  if (source.status === "partial") return rawStatus === undefined || rawStatus === "ok";
+  return true;
+}
 
 export function cachedUsageProviders(fileCache: ScanCache): ReadonlySet<UsageProviderKind> {
   const cachedProviders = new Set<UsageProviderKind>();
@@ -148,145 +156,151 @@ export function hasAllTimeAllowedUsage(
 
 // Scan all non-denied Grok homes (plus default ~/.grok/sessions) and recover cached transcript
 // directories for providers removed from settings.providerInstances unless explicitly denied.
-export const withAllTimeTranscriptSources = Effect.fn("UsageService.withAllTimeTranscriptSources")(
-  function* (input: {
-    readonly sources: ReadonlyArray<TranscriptSourceGroup>;
-    readonly settings: ServerSettingsValue;
-    readonly hostEnvironment: NodeJS.ProcessEnv;
-    readonly fileCache: ScanCache;
-    readonly sourceCache: ReadonlyMap<string, CachedSourceEntry>;
-    readonly transcriptFormats: ReadonlyMap<UsageProviderKind, TranscriptUsageFormat<unknown>>;
-    readonly grokFormat: TranscriptUsageFormat<unknown>;
-    readonly path: Path.Path;
-    readonly isWithinDirectory: (filePath: string, dir: string) => boolean;
-  }) {
-    const {
-      settings,
-      hostEnvironment,
-      fileCache,
-      sourceCache,
-      transcriptFormats,
-      grokFormat,
-      path,
-      isWithinDirectory,
-    } = input;
-    const sources: Array<TranscriptSourceGroup> = [...input.sources];
+export const withAllTimeTranscriptSources = Effect.fnUntraced(function* (input: {
+  readonly sources: ReadonlyArray<TranscriptSourceGroup>;
+  readonly settings: ServerSettingsValue;
+  readonly hostEnvironment: NodeJS.ProcessEnv;
+  readonly fileCache: ScanCache;
+  readonly sourceCache: ReadonlyMap<string, CachedSourceEntry>;
+  readonly transcriptFormats: ReadonlyMap<UsageProviderKind, TranscriptUsageFormat<unknown>>;
+  readonly grokFormat: TranscriptUsageFormat<unknown>;
+  readonly path: Path.Path;
+  readonly isWithinDirectory: (filePath: string, dir: string) => boolean;
+}) {
+  const {
+    settings,
+    hostEnvironment,
+    fileCache,
+    sourceCache,
+    transcriptFormats,
+    grokFormat,
+    path,
+    isWithinDirectory,
+  } = input;
+  const sources: Array<TranscriptSourceGroup> = [...input.sources];
 
-    const grokInstances = Object.values(settings.providerInstances).filter(
-      (instance) => instance.driver === "grok",
-    );
-    const grokAllDenied =
-      grokInstances.length > 0 &&
-      grokInstances.every((instance) => instance.usageAccess === "denied");
-    const grokHomeEntries = grokAllDenied
-      ? []
-      : grokInstances.filter((instance) => instance.usageAccess !== "denied");
-    const grokDirectories = yield* Effect.forEach(
-      grokHomeEntries.length > 0 ? grokHomeEntries : [{ environment: undefined }],
-      Effect.fnUntraced(function* (instance) {
-        const environment = yield* mergeProviderInstanceEnvironment(
-          instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
-          hostEnvironment,
-        );
-        const home = yield* HostProcess.HomeDirectory;
-        return {
-          dir: path.resolve(
-            expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
-            "sessions",
-          ),
-          fileName: "updates.jsonl",
-        };
-      }),
-    );
-    sources.push({ provider: "grok", format: grokFormat, directories: grokDirectories });
-
-    const providerDenied = (provider: UsageProviderKind): boolean => {
-      const driverKind = driverKindByProvider.get(provider);
-      if (driverKind === undefined) return false;
-      const instances = Object.values(settings.providerInstances).filter(
-        (instance) => instance.driver === driverKind,
+  const grokInstances = Object.values(settings.providerInstances).filter(
+    (instance) => instance.driver === "grok",
+  );
+  const grokAllDenied =
+    grokInstances.length > 0 &&
+    grokInstances.every((instance) => instance.usageAccess === "denied");
+  const grokHomeEntries = grokAllDenied
+    ? []
+    : grokInstances.filter((instance) => instance.usageAccess !== "denied");
+  const grokDirectories = yield* Effect.forEach(
+    grokHomeEntries.length > 0 ? grokHomeEntries : [{ environment: undefined }],
+    Effect.fnUntraced(function* (instance) {
+      const environment = yield* mergeProviderInstanceEnvironment(
+        instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
+        hostEnvironment,
       );
-      return (
-        instances.length > 0 && instances.every((instance) => instance.usageAccess === "denied")
-      );
-    };
-    const cachedPathsByProvider = new Map<UsageProviderKind, Array<string>>();
-    for (const [filePath, entry] of fileCache) {
-      if (!transcriptFormats.has(entry.provider)) continue;
-      const list = cachedPathsByProvider.get(entry.provider);
-      if (list === undefined) cachedPathsByProvider.set(entry.provider, [filePath]);
-      else list.push(filePath);
-    }
-    for (const [provider, cachedPaths] of cachedPathsByProvider) {
-      if (cachedPaths.length === 0 || providerDenied(provider)) continue;
-      const format = transcriptFormats.get(provider);
-      if (format === undefined) continue;
-      const sourceIndex = sources.findIndex((candidate) => candidate.provider === provider);
-      const existingEntry = sourceIndex === -1 ? undefined : sources[sourceIndex];
-      const existingRoots = new Set<string>();
-      for (const dirEntry of existingEntry?.directories ?? []) {
-        existingRoots.add(dirEntry.dir);
-        for (const root of dirEntry.transcriptDirs ?? []) existingRoots.add(root);
-      }
-      const recovered: Array<TranscriptSourceDirectoryEntry> = [];
-      const addRecovered = (dir: string, transcriptDirs?: readonly string[]) => {
-        if (existingRoots.has(dir)) return;
-        existingRoots.add(dir);
-        for (const root of transcriptDirs ?? []) existingRoots.add(root);
-        recovered.push({
-          dir,
-          ...(transcriptDirs === undefined ? {} : { transcriptDirs }),
-          ...(provider === "grok" ? { fileName: "updates.jsonl" } : {}),
-        });
+      const home = yield* HostProcess.HomeDirectory;
+      return {
+        dir: path.resolve(
+          expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
+          "sessions",
+        ),
+        fileName: "updates.jsonl",
       };
-      const prefix = `${provider}\0`;
-      for (const [sourceKey, cachedSource] of sourceCache) {
-        if (!sourceKey.startsWith(prefix)) continue;
-        const originalDir = sourceKey.slice(prefix.length);
-        const roots = cachedSource.transcriptDirs
-          ? Object.values(cachedSource.transcriptDirs)
-          : undefined;
-        const checkRoots = roots && roots.length > 0 ? roots : [cachedSource.dir, originalDir];
-        if (cachedPaths.some((fp) => checkRoots.some((root) => isWithinDirectory(fp, root)))) {
-          addRecovered(originalDir, roots);
-        }
-      }
-      const isCovered = (filePath: string) =>
-        [...existingRoots].some((root) => isWithinDirectory(filePath, root));
-      if (cachedPaths.some((fp) => !isCovered(fp))) {
-        const home = yield* HostProcess.HomeDirectory;
-        if (provider === "claude") {
-          const claudeHome =
-            hostEnvironment.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
-          const defaultDir = path.resolve(expandHomePath(claudeHome, home), "projects");
-          if (cachedPaths.some((fp) => isWithinDirectory(fp, defaultDir))) {
-            addRecovered(defaultDir);
-          }
-        } else if (provider === "grok") {
-          const grokHome = hostEnvironment.GROK_HOME?.trim() || path.join(home, ".grok");
-          const defaultDir = path.resolve(expandHomePath(grokHome, home), "sessions");
-          if (cachedPaths.some((fp) => isWithinDirectory(fp, defaultDir))) {
-            addRecovered(defaultDir);
-          }
-        }
-      }
-      for (const filePath of cachedPaths) {
-        if (!isCovered(filePath)) addRecovered(path.dirname(filePath));
-      }
-      if (recovered.length > 0) {
-        if (existingEntry === undefined) {
-          sources.push({ provider, format, directories: recovered });
-        } else {
-          sources[sourceIndex] = {
-            ...existingEntry,
-            directories: [...existingEntry.directories, ...recovered],
-          };
-        }
+    }),
+  );
+  sources.push({ provider: "grok", format: grokFormat, directories: grokDirectories });
+
+  const providerDenied = (provider: UsageProviderKind): boolean => {
+    const driverKind = driverKindByProvider.get(provider);
+    if (driverKind === undefined) return false;
+    const instances = Object.values(settings.providerInstances).filter(
+      (instance) => instance.driver === driverKind,
+    );
+    return instances.length > 0 && instances.every((instance) => instance.usageAccess === "denied");
+  };
+  // Deduplicate cached transcript paths by parent directory so root coverage checks scale with
+  // folder count rather than total cached transcript file count.
+  const cachedDirsByProvider = new Map<UsageProviderKind, Set<string>>();
+  for (const [filePath, entry] of fileCache) {
+    if (!transcriptFormats.has(entry.provider)) continue;
+    const dir = path.dirname(filePath);
+    const dirs = cachedDirsByProvider.get(entry.provider);
+    if (dirs === undefined) cachedDirsByProvider.set(entry.provider, new Set([dir]));
+    else dirs.add(dir);
+  }
+  for (const [provider, cachedDirSet] of cachedDirsByProvider) {
+    if (cachedDirSet.size === 0 || providerDenied(provider)) continue;
+    const format = transcriptFormats.get(provider);
+    if (format === undefined) continue;
+    const cachedDirs = [...cachedDirSet];
+    const sourceIndex = sources.findIndex((candidate) => candidate.provider === provider);
+    const existingEntry = sourceIndex === -1 ? undefined : sources[sourceIndex];
+    const existingRoots = new Set<string>();
+    const existingRootsList: Array<string> = [];
+    const rememberRoot = (root: string) => {
+      if (existingRoots.has(root)) return;
+      existingRoots.add(root);
+      existingRootsList.push(root);
+    };
+    for (const dirEntry of existingEntry?.directories ?? []) {
+      rememberRoot(dirEntry.dir);
+      for (const root of dirEntry.transcriptDirs ?? []) rememberRoot(root);
+    }
+    const recovered: Array<TranscriptSourceDirectoryEntry> = [];
+    const addRecovered = (dir: string, transcriptDirs?: readonly string[]) => {
+      if (existingRoots.has(dir)) return;
+      rememberRoot(dir);
+      for (const root of transcriptDirs ?? []) rememberRoot(root);
+      recovered.push({
+        dir,
+        ...(transcriptDirs === undefined ? {} : { transcriptDirs }),
+        ...(provider === "grok" ? { fileName: "updates.jsonl" } : {}),
+      });
+    };
+    const prefix = `${provider}\0`;
+    for (const [sourceKey, cachedSource] of sourceCache) {
+      if (!sourceKey.startsWith(prefix)) continue;
+      const originalDir = sourceKey.slice(prefix.length);
+      const roots = cachedSource.transcriptDirs
+        ? Object.values(cachedSource.transcriptDirs)
+        : undefined;
+      const checkRoots = roots && roots.length > 0 ? roots : [cachedSource.dir, originalDir];
+      if (cachedDirs.some((dir) => checkRoots.some((root) => isWithinDirectory(dir, root)))) {
+        addRecovered(originalDir, roots);
       }
     }
-    return sources;
-  },
-);
+    const isCovered = (dir: string) =>
+      existingRootsList.some((root) => isWithinDirectory(dir, root));
+    const uncoveredDirs = cachedDirs.filter((dir) => !isCovered(dir));
+    if (uncoveredDirs.length > 0) {
+      const home = yield* HostProcess.HomeDirectory;
+      if (provider === "claude") {
+        const claudeHome = hostEnvironment.CLAUDE_CONFIG_DIR?.trim() || path.join(home, ".claude");
+        const defaultDir = path.resolve(expandHomePath(claudeHome, home), "projects");
+        if (uncoveredDirs.some((dir) => isWithinDirectory(dir, defaultDir))) {
+          addRecovered(defaultDir);
+        }
+      } else if (provider === "grok") {
+        const grokHome = hostEnvironment.GROK_HOME?.trim() || path.join(home, ".grok");
+        const defaultDir = path.resolve(expandHomePath(grokHome, home), "sessions");
+        if (uncoveredDirs.some((dir) => isWithinDirectory(dir, defaultDir))) {
+          addRecovered(defaultDir);
+        }
+      }
+      for (const dir of uncoveredDirs) {
+        if (!isCovered(dir)) addRecovered(dir);
+      }
+    }
+    if (recovered.length > 0) {
+      if (existingEntry === undefined) {
+        sources.push({ provider, format, directories: recovered });
+      } else {
+        sources[sourceIndex] = {
+          ...existingEntry,
+          directories: [...existingEntry.directories, ...recovered],
+        };
+      }
+    }
+  }
+  return sources;
+});
 
 // Keep reading historical OpenBot usage even when OpenBot is removed as a live driver
 // and/or removed from settings.providerInstances (zero polling).

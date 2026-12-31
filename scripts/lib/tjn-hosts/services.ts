@@ -1,8 +1,7 @@
-// Fork add-on(fleet-service-updates): runs the service updaters listed in the private hosts.json
-// `services` array and updates PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`, `claude`)
-// across configured hosts and the local Mac. Each service updater owns its own idle gate, lock and
-// restart, and prints one JSON line `{state, from, to, detail}` last on stdout, with state
-// updated | current | held | failed.
+// Fork add-on(fleet-service-updates): runs the service updaters listed in hosts.json `services`
+// and updates PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`) across configured hosts
+// and the local Mac. Each service updater owns its idle gate, lock and restart, and prints one
+// JSON line `{state, from, to, detail}` last on stdout (updated | current | held | failed).
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- tjn-hosts runs as plain Node without an Effect runtime.
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
@@ -92,11 +91,11 @@ const fullAiupScope = new NodeAsyncHooks.AsyncLocalStorage<boolean>();
 export function withFullAiupDefault<T>(enabled: boolean, fn: () => T): T {
   return fullAiupScope.run(enabled, fn);
 }
-// Per-host CLI update ceiling (agy + aiup update + claude update + version probes).
+// Per-host CLI update ceiling (agy + aiup update + version probes).
 const CLI_HOST_TIMEOUT_MS = 12 * 60 * 1000;
 const STATES: readonly string[] = ["updated", "current", "held", "failed"];
 const CLI_STATES: readonly string[] = ["updated", "current", "skipped", "held", "failed"];
-export const DEFAULT_CLI_TOOLS: readonly CliToolName[] = ["agy", "codex", "pi", "claude"];
+export const DEFAULT_CLI_TOOLS: readonly CliToolName[] = ["agy", "codex", "pi"];
 export const EXTENDED_AIUP_CLI_TOOLS: readonly CliToolName[] = [
   "agent-browser",
   "agent-desktop",
@@ -107,7 +106,7 @@ export const FULL_CLI_TOOLS: readonly CliToolName[] = [
   ...DEFAULT_CLI_TOOLS,
   ...EXTENDED_AIUP_CLI_TOOLS,
 ];
-const CLI_TOOLS: readonly CliToolName[] = FULL_CLI_TOOLS;
+const CLI_TOOLS: readonly CliToolName[] = [...FULL_CLI_TOOLS, "claude"];
 const line = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && !/[\r\n\0]/.test(value);
 
@@ -279,9 +278,9 @@ function runService(service: Service, hosts: Record<string, Host>): Promise<Outc
 }
 
 // Self-contained Node payload executed locally on Mac and remotely over SSH on Linux/Windows hosts.
-// Updates PATH-installed `agy` (via `agy update`), aiup-managed tools (via `aiup only`, probing
-// `sudo -n true` on POSIX to omit `--no-sudo` when passwordless sudo works), `aiup self-update
-// --plain`, and native `claude update` without hanging or printing secrets.
+// Updates PATH-installed `agy` (`agy update`), aiup-managed tools (`aiup only`, omitting `--no-sudo`
+// when passwordless sudo works on POSIX), and `aiup self-update --plain` (plus native `claude update`
+// if explicitly requested) without hanging or printing secrets.
 const CLI_UPDATE_PAYLOAD = `
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
@@ -293,7 +292,7 @@ const dryRun = Boolean(request.dryRun);
 const idleGate = Boolean(request.idleGate);
 const requestedTools = Array.isArray(request.tools)
   ? request.tools.filter((name) => typeof name === "string")
-  : ["agy", "codex", "pi", "claude"];
+  : ["agy", "codex", "pi"];
 const isWin = process.platform === "win32";
 const home = os.homedir();
 

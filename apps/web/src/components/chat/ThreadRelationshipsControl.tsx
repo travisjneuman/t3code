@@ -45,7 +45,6 @@ import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  ArrowRightIcon,
   BotIcon,
   ChevronDownIcon,
   CornerLeftUpIcon,
@@ -53,8 +52,6 @@ import {
   MessagesSquareIcon,
   MoreHorizontalIcon,
   PanelRightIcon,
-  PlusIcon,
-  SquareIcon,
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -96,10 +93,13 @@ import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import {
-  lineageIndentStyle,
-  nestSubagentLineage,
+  ForkLineageShowMoreButton,
+  ForkRelationshipRowContent,
+  ForkStopSubagentButton,
+  forkLineageRowItemProps,
+  resolveForkLineageGroups,
   useSubagentDescendantShells,
-} from "../../subagents/lineageTree"; // Fork add-on(subagent-tree)
+} from "./forkThreadRelationshipsHooks"; // Fork add-on(subagent-tree)
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -125,8 +125,6 @@ import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
-  THREAD_DETAILS_PANEL_AGENT_LINE_CLASS, // Fork add-on(subagent-tree)
-  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./threadDetailsPanelStyles";
 
@@ -168,28 +166,14 @@ function ThreadLineageRowList(props: {
         {props.children}
       </ul>
       {props.hiddenCount > 0 ? (
-        <button
-          type="button"
-          onClick={showMore}
-          className={
-            props.compact // Fork add-on(subagent-tree)
-              ? cn(
-                  THREAD_DETAILS_PANEL_AGENT_LINE_CLASS,
-                  "text-muted-foreground/70 hover:text-foreground/80",
-                )
-              : `flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-sm font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`
-          }
+        <ForkLineageShowMoreButton
+          compact={props.compact}
+          onClick={showMore} /* Fork add-on(subagent-tree) */
         >
-          <PlusIcon
-            aria-hidden
-            className={
-              props.compact ? "size-3 shrink-0" : "size-4 shrink-0" /* Fork add-on(subagent-tree) */
-            }
-          />
           <T>
             Show <Var>{Math.min(props.hiddenCount, THREAD_LINEAGE_PAGE_COUNT)}</Var> more
           </T>
-        </button>
+        </ForkLineageShowMoreButton>
       ) : null}
     </>
   );
@@ -779,7 +763,6 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     if (edge.kind !== "subagent" || isParent) return "related";
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
-  const lineage = nestSubagentLineage(graph, projection, props.threadId, active, previous); // Fork add-on(subagent-tree)
   const hasOmittedAppOwnedChild = (rows: ReadonlyArray<ThreadRelationshipWalkRow>) =>
     rows.some(({ threadId, edge }) => {
       if (edge.kind !== "subagent" || isParentThreadRelationship(edge, props.threadId)) {
@@ -824,38 +807,19 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     [...remoteByChild.values()].map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
-  const groups: ReadonlyArray<{
-    id: string;
-    label: string | null;
-    rows: ReadonlyArray<LineageRow>;
-    expanded: boolean;
-    compact?: boolean | undefined; // Fork add-on(subagent-tree)
-  }> = [
-    { id: "related", label: null, rows: related, expanded: true },
-    {
-      id: "active",
-      label: null,
-      rows: [...lineage.active, ...remoteActive], // Fork add-on(subagent-tree)
-      expanded: true,
-      compact: true, // Fork add-on(subagent-tree)
-    },
-    {
-      id: "previous",
-      label: gt`Previous agents`,
-      rows: [...lineage.previous, ...remotePrevious], // Fork add-on(subagent-tree)
-      expanded: previousExpanded,
-      compact: true, // Fork add-on(subagent-tree)
-    },
-  ];
-  const runningCount =
-    (projection?.subagents.filter(
-      (agent) =>
-        agent.childThreadId === null &&
-        agent.remoteChild === undefined &&
-        agent.status === "running",
-    ).length ?? 0) +
-    lineage.active.filter(({ edge }) => edge.status === "running").length + // Fork add-on(subagent-tree)
-    remoteActive.filter(({ remote }) => remote.status === "running").length;
+  const { groups, runningCount } = resolveForkLineageGroups({
+    // Fork add-on(subagent-tree)
+    graph,
+    projection,
+    currentThreadId: props.threadId,
+    related,
+    active,
+    previous,
+    remoteActive,
+    remotePrevious,
+    previousLabel: gt`Previous agents`,
+    previousExpanded,
+  });
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -1088,53 +1052,25 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
       <LineageTooltipContent title={threadTitle} hint={hint} />
     );
     const relationshipContent = (
-      <>
-        <ThreadRelationshipIcon
-          driver={isSubagent && !isParent ? providerDriver : undefined}
-          provider={provider}
-          providerEntries={providerEntries}
-          fallbackIcon={RelationshipIcon}
-          status={rowStatus}
-          compact={compact /* Fork add-on(subagent-tree) */}
-        />
-        <span className="min-w-0 flex-1">
-          <span
-            className={
-              compact // Fork add-on(subagent-tree)
-                ? "block truncate text-left"
-                : "block truncate text-left text-sm font-medium leading-4 text-foreground/85"
-            }
-            dir={textDirection(threadTitle)}
-          >
-            {threadTitle}
-          </span>
-        </span>
-        {agent ? null : (
-          <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-        )}
-        {agent &&
-        !failed &&
-        !parked &&
-        (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
-          <span
-            className={
-              `shrink-0 ${compact ? "" : "text-2xs"} font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}` /* Fork add-on(subagent-tree) */
-            }
-          >
-            <AgentElapsed environmentId={props.environmentId} agent={agent} compact />
-          </span>
-        ) : !isMergeTarget ? (
-          <span
-            className={
-              workflowGroup
-                ? "sr-only"
-                : `shrink-0 ${compact ? "" : "text-2xs"} ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}` // Fork add-on(subagent-tree)
-            }
-          >
-            {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
-          </span>
-        ) : null}
-      </>
+      <ForkRelationshipRowContent // Fork add-on(subagent-tree)
+        isSubagent={isSubagent}
+        isParent={isParent}
+        compact={compact}
+        providerDriver={providerDriver}
+        provider={provider}
+        providerEntries={providerEntries}
+        fallbackIcon={RelationshipIcon}
+        rowStatus={rowStatus}
+        threadTitle={threadTitle}
+        agent={agent}
+        failed={failed}
+        parked={parked}
+        canStopWorkflow={canStopWorkflow}
+        trailingVisibilityClass={trailingVisibilityClass}
+        environmentId={props.environmentId}
+        isMergeTarget={isMergeTarget}
+        hasWorkflowGroup={workflowGroup !== undefined}
+      />
     );
     const relationshipLink = (
       <Tooltip>
@@ -1178,9 +1114,8 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
     return (
       <li
         key={threadId}
-        style={lineageIndentStyle(depth) /* Fork add-on(subagent-tree) */}
-        className={
-          `group relative flex items-center ${compact ? "h-5 rounded-md" : "h-8 rounded-lg"}` /* Fork add-on(subagent-tree) */
+        {
+          ...forkLineageRowItemProps(depth, compact) /* Fork add-on(subagent-tree) */
         }
       >
         {isMergeTarget ? (
@@ -1241,45 +1176,13 @@ export const ThreadRelationshipsPanel = memo(function ThreadRelationshipsPanel(p
           relationshipLink
         )}
         {canStop && agent ? (
-          <div
-            className={
-              `pointer-events-none absolute ${compact ? "right-0.5" : "right-1"} top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100` /* Fork add-on(subagent-tree) */
-            }
-          >
-            <SharedTooltipTrigger
-              render={
-                <ThreadDetailsControl
-                  size="icon-xs"
-                  variant="ghost"
-                  part={compact ? "agentIcon" : "icon" /* Fork add-on(subagent-tree) */}
-                  tone="destructive"
-                  aria-label={gt`Stop subagent ${{ threadTitle }}`}
-                  disabled={stoppingId !== null}
-                  onClick={() => void stopSubagent(threadId, agent)}
-                />
-              }
-              label={
-                <>
-                  <T>Stop subagent</T>
-                </>
-              }
-              side="left"
-            >
-              {stoppingId === threadId ? (
-                <Spinner
-                  aria-hidden
-                  size={compact ? "2xs" : "xs" /* Fork add-on(subagent-tree) */}
-                />
-              ) : (
-                <SquareIcon
-                  aria-hidden
-                  className={
-                    `${compact ? "size-2.5" : "size-3"} fill-current` /* Fork add-on(subagent-tree) */
-                  }
-                />
-              )}
-            </SharedTooltipTrigger>
-          </div>
+          <ForkStopSubagentButton // Fork add-on(subagent-tree)
+            compact={compact}
+            threadTitle={threadTitle}
+            stopping={stoppingId === threadId}
+            disabled={stoppingId !== null}
+            onStop={() => void stopSubagent(threadId, agent)}
+          />
         ) : null}
       </li>
     );

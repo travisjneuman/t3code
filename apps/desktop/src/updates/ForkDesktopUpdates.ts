@@ -370,22 +370,27 @@ export const makeLocalSource = Effect.gen(function* () {
       ),
     );
 
-  const settleRecoveryOnReady = SubscriptionRef.changes(desktopState.primaryBackendStartup).pipe(
-    Stream.filter((startup) => startup._tag === "Ready"),
-    Stream.runForEach(() =>
-      LocalSourceUpdates.settleDatabaseRecovery(environment.stateDir).pipe(
-        recoveryLock.withPermits(1),
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.flatMap((recovery) =>
-          recovery === "absent"
-            ? Effect.void
-            : logUpdaterInfo("checked the update's database recovery copy", { recovery }),
-        ),
-        Effect.catch((error) => logUpdaterWarning(error.message, { errorTag: error._tag })),
-        Effect.andThen(settlePreviousAppBundle),
-      ),
+  const settleRecoveryOnce = LocalSourceUpdates.settleDatabaseRecovery(environment.stateDir).pipe(
+    recoveryLock.withPermits(1),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.flatMap((recovery) =>
+      recovery === "absent"
+        ? Effect.void
+        : logUpdaterInfo("checked the update's database recovery copy", { recovery }),
     ),
+    Effect.catch((error) => logUpdaterWarning(error.message, { errorTag: error._tag })),
+    Effect.andThen(settlePreviousAppBundle),
   );
+
+  const settleRecoveryOnReady = Effect.gen(function* () {
+    if ((yield* SubscriptionRef.get(desktopState.primaryBackendStartup))._tag === "Ready") {
+      yield* settleRecoveryOnce;
+    }
+    yield* SubscriptionRef.changes(desktopState.primaryBackendStartup).pipe(
+      Stream.filter((startup) => startup._tag === "Ready"),
+      Stream.runForEach(() => settleRecoveryOnce),
+    );
+  });
 
   const installDownloadedUpdate = (expectedVersion?: string) =>
     Effect.scoped(
@@ -553,7 +558,7 @@ export const makeLocalSource = Effect.gen(function* () {
       yield* logUpdaterInfo("using local source update mode", {
         repositoryPath: Option.getOrUndefined(localSourceUpdates.repositoryPath),
       });
-      yield* Effect.forkScoped(settleRecoveryOnReady);
+      yield* Effect.forkScoped(settleRecoveryOnReady, { startImmediately: true });
       // Detached local-server mode never starts the embedded primary backend,
       // so settleRecoveryOnReady never fires; clean up previous-app.bundle once ready.
       if (!settings.localEnvironmentEnabled) {

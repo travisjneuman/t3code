@@ -26,13 +26,8 @@ import * as HttpClient from "effect/http/HttpClient";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
-  CLI_RELEASE_REPOSITORY_ENV, // Fork add-on(host-releases)
-  cliReleaseRepositoryOf, // Fork add-on(host-releases)
-  cliReleaseRepositoryProblem, // Fork add-on(host-releases)
-  cliReleaseBaseUrlProblem, // Fork add-on(host-releases): HTTPS-only release mirrors.
   cliReleaseChannelOf,
   crossesReleaseTrack,
-  shouldSkipForkBackgroundCheck, // Fork add-on(host-releases)
 } from "@t3tools/shared/cliRelease";
 
 import packageJson from "../../package.json" with { type: "json" };
@@ -55,7 +50,7 @@ import {
 } from "./pinnedRuntime.ts";
 import { readAlwaysOn } from "./alwaysOn.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
-import { FORK_BUILD } from "./runtimeVersion.ts"; // Fork add-on(host-releases)
+import * as SelfUpdateHooks from "./selfUpdateHooks.ts"; // Fork add-on(host-releases)
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
 import {
@@ -184,15 +179,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const arch = yield* HostProcess.Architecture;
-  const environment = yield* HostProcess.Environment; // Fork add-on(host-releases)
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
   const releaseBaseUrl =
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
-  const releaseRepositoryOverride = /* Fork add-on(host-releases) */ Option.getOrUndefined(
-    yield* Config.String(CLI_RELEASE_REPOSITORY_ENV).pipe(Config.option), // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
+  const forkHooks = yield* SelfUpdateHooks.make(releaseBaseUrl, mirror, policy); // Fork add-on(host-releases)
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const installing = yield* Ref.make(false);
   const refusedUpdates = yield* RefusedUpdates;
@@ -253,17 +245,7 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
     }
-    const mirrorProblem = cliReleaseBaseUrlProblem(releaseBaseUrl); // Fork add-on(host-releases): HTTPS-only release mirrors.
-    if (mirrorProblem) return yield* failWith(mirrorProblem); // Fork add-on(host-releases)
-    const repositoryProblem = /* Fork add-on(host-releases) */ cliReleaseRepositoryProblem(
-      releaseRepositoryOverride, // Fork add-on(host-releases)
-      releaseBaseUrl, // Fork add-on(host-releases)
-    ); // Fork add-on(host-releases)
-    if (repositoryProblem) return yield* failWith(repositoryProblem); // Fork add-on(host-releases)
-    const releaseRepository = /* Fork add-on(host-releases) */ cliReleaseRepositoryOf(
-      releaseRepositoryOverride, // Fork add-on(host-releases)
-      releaseBaseUrl, // Fork add-on(host-releases)
-    ); // Fork add-on(host-releases)
+    const releaseRepository = yield* forkHooks.resolveReleaseRepository(failWith); // Fork add-on(host-releases)
     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
     // one request may hand off to the launcher.
     const stageOnly = input.stageOnly === true;
@@ -352,21 +334,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   });
 
   const channel = cliReleaseChannelOf(packageJson.version);
-  const skipForkCheck = /* Fork add-on(host-releases) */ shouldSkipForkBackgroundCheck({
-    forkBuild: FORK_BUILD, // Fork add-on(host-releases)
-    channel, // Fork add-on(host-releases)
-    hasManagedMirror: mirror !== undefined, // Fork add-on(host-releases)
-    updatesPolicy: policy.document?.limits?.updates, // Fork add-on(host-releases)
-    releaseBaseUrl, // Fork add-on(host-releases)
-    releaseRepository: releaseRepositoryOverride, // Fork add-on(host-releases)
-    environment, // Fork add-on(host-releases)
-  }); // Fork add-on(host-releases)
   if (
     capability === "boot-service" &&
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&
     channel !== "preview" &&
-    !skipForkCheck && // Fork add-on(host-releases)
+    !forkHooks.skipBackgroundCheck(channel) && // Fork add-on(host-releases)
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {
     let staged: string | undefined;

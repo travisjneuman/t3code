@@ -124,7 +124,7 @@ only hosts.json services, or --full-aiup to include agent-browser/agent-desktop/
 exit 3 means one held, 1 that one failed.
 cli-update updates PATH-installed coding-agent CLIs across selected hosts (plus the local Mac when
 --all or no host is given, or \`local\`/\`mac\` for Mac only): runs \`agy update\` when \`agy\` is on
-PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\`/\`claude\` when managed by \`aiup\`
+PATH, and runs \`aiup only --no-install --no-sudo --plain\` for \`codex\`/\`pi\` when managed by \`aiup\`
 (pass --full-aiup to also converge \`agent-browser\`, \`agent-desktop\`, \`opencode\`, and \`aiup\`),
 reporting per-host before -> after, current, or skipped summaries; --dry-run changes nothing.
 nvidia-status fetches the free public NVIDIA NIM model catalog, compares live coding/reasoning
@@ -581,6 +581,61 @@ function parseDistManifest(raw: unknown): Record<string, number> {
   return assets;
 }
 
+const RUNTIME_VERSION_CHUNK_PATTERN = /^runtimeVersion(?:-[A-Za-z0-9_-]+)?\.mjs$/u;
+
+function hasCompiledForkBuildMarker(source: string, sha12: string): boolean {
+  return (
+    source.includes("T3_SERVICE_LAUNCHER_VERSION") &&
+    (source.includes(`\`${sha12}\``) ||
+      source.includes(`"${sha12}"`) ||
+      source.includes(`'${sha12}'`))
+  );
+}
+
+async function verifyLocalDistFallbackForSha(
+  sha: string,
+  serverDistDir: string,
+  webDistDir: string,
+): Promise<boolean> {
+  if (!/^[a-f0-9]{40}$/u.test(sha)) {
+    return false;
+  }
+  const sha12 = sha.slice(0, 12);
+  try {
+    const [headSha, dirtyTracked] = await Promise.all([
+      git("rev-parse", "HEAD"),
+      git("status", "--porcelain", "--untracked-files=no", "--", "apps", "packages"),
+    ]);
+    if (headSha.trim() !== sha || dirtyTracked.trim().length > 0) {
+      return false;
+    }
+
+    const distEntries = await NodeFSP.readdir(serverDistDir);
+    const runtimeVersionChunks = distEntries.filter((entry) =>
+      RUNTIME_VERSION_CHUNK_PATTERN.test(entry),
+    );
+    const markerTargets =
+      runtimeVersionChunks.length > 0
+        ? runtimeVersionChunks.map((entry) => NodePath.join(serverDistDir, entry))
+        : [NodePath.join(serverDistDir, "bin.mjs")];
+
+    const contents = await Promise.all(
+      markerTargets.map((filePath) => NodeFSP.readFile(filePath, "utf8")),
+    );
+    if (!contents.every((source) => hasCompiledForkBuildMarker(source, sha12))) {
+      return false;
+    }
+
+    await Promise.all([
+      NodeFSP.writeFile(NodePath.join(serverDistDir, ".t3-dist-sha"), `${sha}\n`),
+      NodeFSP.writeFile(NodePath.join(webDistDir, ".t3-dist-sha"), `${sha}\n`),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function hasLocalDistForSha(sha: string): Promise<boolean> {
   if (process.env.T3CODE_SHIP_DIST === "0") {
     writeOut("dist-bundle: disabled via T3CODE_SHIP_DIST=0; hosts will compile locally.");
@@ -591,23 +646,43 @@ async function hasLocalDistForSha(sha: string): Promise<boolean> {
   const webIndex = NodePath.join(webDistDir, "index.html");
   const serverEntry = NodePath.join(serverDistDir, "bin.mjs");
   const distShaFile = NodePath.join(serverDistDir, ".t3-dist-sha");
+  const sha12 = sha.slice(0, 12);
   try {
-    const [webStat, serverStat, shaRaw] = await Promise.all([
+    const [webStat, serverStat] = await Promise.all([
       NodeFSP.stat(webIndex),
       NodeFSP.stat(serverEntry),
-      NodeFSP.readFile(distShaFile, "utf8"),
     ]);
-    if (!webStat.isFile() || !serverStat.isFile() || shaRaw.trim() !== sha) {
+    if (!webStat.isFile() || !serverStat.isFile()) {
       writeOut(
-        `dist-bundle: local Mac dist missing or .t3-dist-sha mismatch for ${sha.slice(0, 12)}; hosts will compile locally.`,
+        `dist-bundle: local Mac dist missing or .t3-dist-sha mismatch for ${sha12}; hosts will compile locally.`,
+      );
+      return false;
+    }
+  } catch {
+    writeOut(`dist-bundle: local Mac dist not available for ${sha12}; hosts will compile locally.`);
+    return false;
+  }
+
+  try {
+    const shaRaw = await NodeFSP.readFile(distShaFile, "utf8");
+    if (shaRaw.trim() !== sha) {
+      writeOut(
+        `dist-bundle: local Mac dist missing or .t3-dist-sha mismatch for ${sha12}; hosts will compile locally.`,
       );
       return false;
     }
     return true;
-  } catch {
-    writeOut(
-      `dist-bundle: local Mac dist not available for ${sha.slice(0, 12)}; hosts will compile locally.`,
-    );
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" &&
+      (await verifyLocalDistFallbackForSha(sha, serverDistDir, webDistDir))
+    ) {
+      writeOut(
+        `dist-bundle: verified local Mac dist for ${sha12} from compiled fork build marker and stamped .t3-dist-sha.`,
+      );
+      return true;
+    }
+    writeOut(`dist-bundle: local Mac dist not available for ${sha12}; hosts will compile locally.`);
     return false;
   }
 }

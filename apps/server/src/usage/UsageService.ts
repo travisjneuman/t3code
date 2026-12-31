@@ -698,7 +698,8 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const ensureRates = Effect.fn("UsageService.ensureRates")(function* (force: boolean) {
+  const ensureRates = Effect.fnUntraced(function* (force: boolean) {
+    // Fork add-on(serve-efficiency)
     yield* loadSavedRates;
     const now = yield* Clock.currentTimeMillis;
     const maxAgeMs = force ? RATES_REFRESH_FLOOR_MS : RATES_TTL_MS;
@@ -762,7 +763,8 @@ export const make = Effect.gen(function* () {
   // that long. A scan that meets a model the table does not list refetches early: once per model against
   // a fresh table, with loadRates keeping RATES_REFRESH_FLOOR_MS between attempts.
   const checkedUnlistedModels = new Set<string>();
-  const refreshForUnlistedModels = Effect.fn("UsageService.refreshForUnlistedModels")(function* (
+  const refreshForUnlistedModels = Effect.fnUntraced(function* (
+    // Fork add-on(serve-efficiency)
     models: ReadonlySet<string>,
   ) {
     const unlisted = [...models].filter(
@@ -805,7 +807,8 @@ export const make = Effect.gen(function* () {
   ) => UsageServiceHooks.resolveAllTimeUsageInstances(driver, settings, hostEnvironment, access);
 
   // Enabled instances nobody has answered for yet. Finding a transcript folder only resolves paths.
-  const accessRequests = Effect.fn("UsageService.accessRequests")(function* (
+  const accessRequests = Effect.fnUntraced(function* (
+    // Fork add-on(serve-efficiency)
     settings: ServerSettingsValue,
   ) {
     const requests: Array<UsageAccessRequest> = [];
@@ -1060,7 +1063,14 @@ export const make = Effect.gen(function* () {
       let decoded = snapshot.files;
       let complete = snapshot.complete;
       if (snapshot.id !== undefined) {
-        const loaded = scanCacheBase(snapshot.id, decoded, snapshot.paths);
+        const changesStat = yield* statFingerprint(changesPath); // Fork add-on(serve-efficiency)
+        const loaded = scanCacheBase(
+          snapshot.id,
+          decoded,
+          snapshot.paths,
+          undefined,
+          changesStat.size,
+        ); // Fork add-on(serve-efficiency)
         if (complete) base = loaded;
         const changes = yield* readDocument(changesPath);
         if (changes !== null && changes !== "unreadable") {
@@ -2696,8 +2706,9 @@ export const make = Effect.gen(function* () {
       scanFileCacheVersion === fileCacheVersion &&
       pendingAccessRequests.length === 0 &&
       !sources.some(
-        (source) =>
-          source.refreshing === true || source.status === "partial" || source.status === "failed",
+        (source, index) =>
+          // Fork add-on(serve-efficiency)
+          !UsageServiceHooks.isSettledUsageSource(source, scannedDirs[index]?.status), // Fork add-on(serve-efficiency)
       );
     if (isSettledSummary) {
       rememberSummary(
@@ -2719,7 +2730,8 @@ export const make = Effect.gen(function* () {
     return { summary, fromMemory };
   });
 
-  const readWindow = Effect.fn("UsageService.readWindow")(function* (
+  const readWindow = Effect.fnUntraced(function* (
+    // Fork add-on(serve-efficiency)
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
     provisional: boolean,

@@ -480,6 +480,7 @@ export function scanCacheBase(
   files: ScanCache,
   paths = [...files.keys()],
   maxChangesBytes = SCAN_CACHE_MAX_CHANGES_BYTES,
+  initialChangesBytes = 0, // Fork add-on(serve-efficiency)
 ) {
   const indexes = new Map(paths.map((path, index) => [path, index]));
   const entries = new WeakSet(files.values());
@@ -511,7 +512,7 @@ export function scanCacheBase(
         }
       }
       if (
-        changedBytes >= maxChangesBytes ||
+        initialChangesBytes + changedBytes >= maxChangesBytes || // Fork add-on(serve-efficiency)
         (totalRows - unchangedRows) * 4 >= totalRows ||
         (baseRows - unchangedRows) * 4 >= baseRows
       ) {
