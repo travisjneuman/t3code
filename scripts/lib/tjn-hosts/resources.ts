@@ -5,6 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import {
   powershellArgs,
@@ -21,6 +22,9 @@ import {
 
 export const RESOURCE_THRESHOLDS = {
   dbBytes: 4 * 1024 ** 3,
+  walBytes: 50 * 1024 ** 2,
+  freelistBytes: 256 * 1024 ** 2,
+  nonIncrementalDbBytes: 256 * 1024 ** 2,
   extents: 200_000,
   freeRamBytes: 2 * 1024 ** 3,
 } as const;
@@ -116,6 +120,8 @@ export interface HostResourceReport {
   readonly dbExists: boolean;
   readonly dbBytes: number;
   readonly walBytes: number;
+  readonly autoVacuum: 0 | 1 | 2 | null;
+  readonly freelistBytes: number | null;
   readonly extents: number | null;
   readonly coldArchiveBytes: number;
   readonly coldArchiveExists: boolean;
@@ -296,6 +302,38 @@ function readRuntimePid(t3Home: string): number | null {
   return null;
 }
 
+function readLocalSqliteMeta(dbPath: string): {
+  readonly autoVacuum: 0 | 1 | 2 | null;
+  readonly freelistBytes: number | null;
+} {
+  try {
+    const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const avRow = db.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum?: unknown } | undefined;
+      const psRow = db.prepare("PRAGMA page_size").get() as { page_size?: unknown } | undefined;
+      const flRow = db.prepare("PRAGMA freelist_count").get() as
+        | { freelist_count?: unknown }
+        | undefined;
+      const rawAv = avRow === undefined ? null : Number(avRow.auto_vacuum);
+      const autoVacuum: 0 | 1 | 2 | null = rawAv === 0 || rawAv === 1 || rawAv === 2 ? rawAv : null;
+      const pageSize = psRow === undefined ? Number.NaN : Number(psRow.page_size);
+      const freelistCount = flRow === undefined ? Number.NaN : Number(flRow.freelist_count);
+      const freelistBytes =
+        Number.isFinite(pageSize) &&
+        pageSize > 0 &&
+        Number.isFinite(freelistCount) &&
+        freelistCount >= 0
+          ? pageSize * freelistCount
+          : null;
+      return { autoVacuum, freelistBytes };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { autoVacuum: null, freelistBytes: null };
+  }
+}
+
 export function probeLocalResources(
   t3Home = NodePath.join(NodeOS.homedir(), ".t3"),
 ): HostResourceReport {
@@ -328,6 +366,9 @@ export function probeLocalResources(
   } catch {
     // Absent WAL.
   }
+  const sqliteMeta = dbExists
+    ? readLocalSqliteMeta(dbPath)
+    : { autoVacuum: null, freelistBytes: null };
 
   let coldArchiveExists = false;
   let coldArchiveBytes = 0;
@@ -372,6 +413,8 @@ export function probeLocalResources(
     dbExists,
     dbBytes,
     walBytes,
+    autoVacuum: sqliteMeta.autoVacuum,
+    freelistBytes: sqliteMeta.freelistBytes,
     extents: null,
     coldArchiveBytes,
     coldArchiveExists,
@@ -556,6 +599,34 @@ function probeWindowsDynamic(pid) {
   }
 }
 
+async function readSqliteMeta(dbPath) {
+  try {
+    const sqlite = await import("node:sqlite");
+    const db = new sqlite.DatabaseSync(dbPath, { readOnly: true, timeout: 2000 });
+    try {
+      const avRow = db.prepare("PRAGMA auto_vacuum").get();
+      const psRow = db.prepare("PRAGMA page_size").get();
+      const flRow = db.prepare("PRAGMA freelist_count").get();
+      const rawAv = avRow === undefined ? null : Number(avRow.auto_vacuum);
+      const autoVacuum = rawAv === 0 || rawAv === 1 || rawAv === 2 ? rawAv : null;
+      const pageSize = psRow === undefined ? Number.NaN : Number(psRow.page_size);
+      const freelistCount = flRow === undefined ? Number.NaN : Number(flRow.freelist_count);
+      const freelistBytes =
+        Number.isFinite(pageSize) &&
+        pageSize > 0 &&
+        Number.isFinite(freelistCount) &&
+        freelistCount >= 0
+          ? pageSize * freelistCount
+          : null;
+      return { autoVacuum, freelistBytes };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { autoVacuum: null, freelistBytes: null };
+  }
+}
+
 try {
   const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
   const t3Home = payload.t3Home;
@@ -572,6 +643,9 @@ try {
   try {
     walBytes = NodeFS.statSync(walPath).size;
   } catch {}
+  const sqliteMeta = dbExists
+    ? await readSqliteMeta(dbPath)
+    : { autoVacuum: null, freelistBytes: null };
 
   let coldArchiveExists = false;
   let coldArchiveBytes = 0;
@@ -620,6 +694,8 @@ try {
       dbExists,
       dbBytes,
       walBytes,
+      autoVacuum: sqliteMeta.autoVacuum,
+      freelistBytes: sqliteMeta.freelistBytes,
       extents,
       coldArchiveBytes,
       coldArchiveExists,
@@ -645,7 +721,17 @@ export async function probeHostResources(host: Host): Promise<HostResourceReport
       typeof parsed.dbBytes === "number",
     "Invalid host resource probe response.",
   );
-  return parsed as unknown as HostResourceReport;
+  return {
+    ...(parsed as unknown as HostResourceReport),
+    autoVacuum:
+      parsed.autoVacuum === 0 || parsed.autoVacuum === 1 || parsed.autoVacuum === 2
+        ? parsed.autoVacuum
+        : null,
+    freelistBytes:
+      typeof parsed.freelistBytes === "number" && Number.isFinite(parsed.freelistBytes)
+        ? parsed.freelistBytes
+        : null,
+  };
 }
 
 export function formatBytes(bytes: number): string {
@@ -666,12 +752,52 @@ function formatExtents(extents: number | null): string {
   return String(extents);
 }
 
-function evaluateFlags(report: HostResourceReport): string[] {
-  const flags: string[] = [];
-  const totalDb = report.dbBytes + report.walBytes;
-  if (totalDb > RESOURCE_THRESHOLDS.dbBytes) {
-    flags.push(`DB>${formatGb(RESOURCE_THRESHOLDS.dbBytes).replace(".0 ", "")}`);
+interface DbCompactionIssue {
+  readonly flag: string;
+  readonly reason: string;
+}
+
+function evaluateDbCompactionIssues(report: HostResourceReport): DbCompactionIssue[] {
+  if (!report.dbExists) return [];
+  const issues: DbCompactionIssue[] = [];
+  if (report.walBytes >= RESOURCE_THRESHOLDS.walBytes) {
+    issues.push({
+      flag: "WAL>=50MB",
+      reason: `WAL is ${formatBytes(report.walBytes)} (>= 50 MB)`,
+    });
   }
+  if (report.freelistBytes !== null && report.freelistBytes >= RESOURCE_THRESHOLDS.freelistBytes) {
+    issues.push({
+      flag: "FREELIST>=256MB",
+      reason: `freelist has ${formatBytes(report.freelistBytes)} reclaimable (>= 256 MB)`,
+    });
+  }
+  if (
+    report.autoVacuum !== null &&
+    report.autoVacuum !== 2 &&
+    report.dbBytes >= RESOURCE_THRESHOLDS.nonIncrementalDbBytes
+  ) {
+    const mode = report.autoVacuum === 0 ? "NONE" : "FULL";
+    issues.push({
+      flag: "AUTO_VACUUM!=INC",
+      reason: `auto_vacuum=${mode} on ${formatBytes(report.dbBytes)} DB (expected INCREMENTAL)`,
+    });
+  }
+  if (
+    report.autoVacuum === null &&
+    report.freelistBytes === null &&
+    report.dbBytes > RESOURCE_THRESHOLDS.dbBytes
+  ) {
+    issues.push({
+      flag: `DB>${formatGb(RESOURCE_THRESHOLDS.dbBytes).replace(".0 ", "")}`,
+      reason: `statev2.sqlite is ${formatBytes(report.dbBytes)} (> 4 GB; pragma probe unavailable)`,
+    });
+  }
+  return issues;
+}
+
+export function evaluateFlags(report: HostResourceReport): string[] {
+  const flags = evaluateDbCompactionIssues(report).map((issue) => issue.flag);
   if (report.extents !== null && report.extents > RESOURCE_THRESHOLDS.extents) {
     flags.push("EXT>200k");
   }
@@ -749,16 +875,17 @@ export function formatResourcesTable(rows: readonly ResourceRow[]): string {
     const rssText = r.t3ServerRssMb !== null ? `${Math.round(r.t3ServerRssMb)} MB` : "-";
     const ramText = `${formatGb(r.freeRamBytes)} / ${formatGb(r.totalRamBytes)}`;
     const archiveText = r.coldArchiveExists ? formatBytes(r.coldArchiveBytes) : "-";
+    const dbIssues = evaluateDbCompactionIssues(r);
     const flags = evaluateFlags(r);
     const alerts: string[] = [];
-    if (totalDb > RESOURCE_THRESHOLDS.dbBytes) {
+    if (dbIssues.length > 0) {
       alerts.push(
-        `${row.name}: statev2.sqlite + WAL is ${formatBytes(totalDb)} (> 4 GB) — consider \`node scripts/tjn-hosts.ts compact ${row.name} --confirm-idle\``,
+        `${row.name}: statev2.sqlite compaction recommended (${dbIssues.map((issue) => issue.reason).join("; ")}) - consider \`node scripts/tjn-hosts.ts compact ${row.name} --confirm-idle\``,
       );
     }
     if (r.extents !== null && r.extents > RESOURCE_THRESHOLDS.extents) {
       alerts.push(
-        `${row.name}: statev2.sqlite has ${r.extents.toLocaleString("en-US")} btrfs extents (> 200k) — offline VACUUM recommended`,
+        `${row.name}: statev2.sqlite has ${r.extents.toLocaleString("en-US")} btrfs extents (> 200k) - offline VACUUM recommended`,
       );
     }
     if (r.freeRamBytes < RESOURCE_THRESHOLDS.freeRamBytes) {

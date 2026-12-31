@@ -21,7 +21,7 @@ import {
   resolveDefaultProjectRef,
 } from "../hooks/useHandleNewThread";
 import { createScratchProjectActions } from "../hooks/useScratchProject";
-import { startInDefaultProject } from "../default-project/defaultProject"; // Fork add-on(default-project)
+import { createForkChatNewThreadHandler } from "./forkChatRouteCommandsHooks"; // Fork add-on(core)
 import { getClientSettings } from "../hooks/useSettings";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
 import { readNewThreadProjectRef } from "../lib/newThreadProject";
@@ -129,6 +129,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.preventDefault();
     event.stopPropagation();
   };
+  const tryForkNewThread = createForkChatNewThreadHandler(claim, handleNewThread, scratch); // Fork add-on(core)
 
   const startNewLocal: CommandHandler = (event) => {
     claim(event);
@@ -181,24 +182,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         const { activeThread, activeDraftThread } = readThreadContext();
         const visibleGroups = pickableProjectGroups(groups);
         const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
-        // Fork add-on(no-project-start): like the sidebar's New thread button, start in No project.
-        // Fork add-on(default-project): the shortcut starts in the chosen default project.
-        const startedInDefaultProject = startInDefaultProject( // Fork add-on(default-project)
-          groups, // Fork add-on(default-project)
-          { activeThread, activeDraftThread, handleNewThread }, // Fork add-on(default-project)
-          appAtomRegistry.get(primaryEnvironmentIdAtom), // Fork add-on(default-project)
-        ); // Fork add-on(default-project)
-        if (startedInDefaultProject) return claim(event); // Fork add-on(default-project)
-        const scratchTarget = scratch.scratchEnvironmentId( // Fork add-on(no-project-start)
-          activeThread?.environmentId ?? // Fork add-on(no-project-start)
-            activeDraftThread?.environmentId ?? // Fork add-on(no-project-start)
-            appAtomRegistry.get(primaryEnvironmentIdAtom), // Fork add-on(no-project-start)
-        ); // Fork add-on(no-project-start)
-        if (scratchTarget !== null) { // Fork add-on(no-project-start)
-          claim(event); // Fork add-on(no-project-start)
-          void scratch.startScratchThread(scratchTarget); // Fork add-on(no-project-start)
-          return; // Fork add-on(no-project-start)
-        } // Fork add-on(no-project-start)
+        if (tryForkNewThread(event, groups, activeThread, activeDraftThread)) return; // Fork add-on(core)
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
           scopedProjectGroups:

@@ -33,7 +33,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { BUILT_IN_USAGE_DRIVERS } from "../provider/builtInDrivers.ts";
-import type { CachedFile, ScanCache } from "./usageScanCache.ts";
+import { SCAN_CACHE_MAX_CHANGES_BYTES, type CachedFile, type ScanCache } from "./usageScanCache.ts";
 import { readDirectoryVolumeId } from "./usageTranscriptReader.ts";
 
 const FILE_CACHE_IDLE_EVICT_MS = 10 * 60 * 1000;
@@ -471,4 +471,17 @@ export const makeFileCacheIdleEvict = Effect.fnUntraced(function* (deps: FileCac
     schedule,
     interrupt,
   };
+});
+
+// Proactively compact pre-existing oversized `.changes` journals (>4 MiB) on load so they do not
+// linger on disk until a future dirty transcript scan occurs.
+export const scheduleOversizedChangesCompaction = Effect.fnUntraced(function* (input: {
+  readonly changesBytes: number;
+  readonly changesReadable: boolean;
+  readonly markDirty: () => void;
+  readonly schedulePersist: Effect.Effect<void>;
+}) {
+  if (!input.changesReadable || input.changesBytes < SCAN_CACHE_MAX_CHANGES_BYTES) return;
+  input.markDirty();
+  yield* input.schedulePersist;
 });

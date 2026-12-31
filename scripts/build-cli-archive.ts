@@ -152,17 +152,37 @@ async function runWithConcurrency<T>(
   );
 }
 
+const REFLINK_UNSUPPORTED_ERRNOS: ReadonlySet<string> = new Set([
+  // Fork add-on(host-releases)
+  "ENOSYS", // Fork add-on(host-releases)
+  "ENOTSUP", // Fork add-on(host-releases)
+  "EOPNOTSUPP", // Fork add-on(host-releases)
+  "EINVAL", // Fork add-on(host-releases)
+  "EXDEV", // Fork add-on(host-releases)
+]); // Fork add-on(host-releases)
+// oxlint-disable-next-line t3code/no-global-process-runtime -- Skip failing FICLONE syscalls on Windows NTFS. // Fork add-on(host-releases)
+let reflinkSupported = process.platform !== "win32"; // Fork add-on(host-releases)
+
 async function copyFileFast(
   sourcePath: string,
   targetPath: string,
   allowHardlink: boolean,
 ): Promise<void> {
-  try {
-    await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
-    return;
-  } catch {
-    // Reflink/CoW is unsupported on ext4, NTFS, or across filesystems; fall through.
-  }
+  if (reflinkSupported) {
+    // Fork add-on(host-releases)
+    try {
+      await NodeFSP.copyFile(sourcePath, targetPath, NodeFS.constants.COPYFILE_FICLONE_FORCE);
+      return;
+    } catch (error) {
+      // Fork add-on(host-releases)
+      const code = (error as NodeJS.ErrnoException).code; // Fork add-on(host-releases)
+      if (code !== undefined && REFLINK_UNSUPPORTED_ERRNOS.has(code)) {
+        // Fork add-on(host-releases)
+        reflinkSupported = false; // Fork add-on(host-releases)
+      } // Fork add-on(host-releases)
+      // Reflink/CoW is unsupported on ext4, NTFS, or across filesystems; fall through.
+    }
+  } // Fork add-on(host-releases)
   if (allowHardlink) {
     try {
       await NodeFSP.link(sourcePath, targetPath);
@@ -974,8 +994,18 @@ const changesEveryRelease = (name: string) =>
 const changesOften = (name: string) => /^node_modules\/@cursor(\/|$)/.test(name);
 
 const MaxCompressionConfig = Config.String("T3CODE_MAX_COMPRESSION").pipe(Config.option);
+const FastArchiveConfig = Config.String("T3CODE_FAST_ARCHIVE").pipe(Config.option); // Fork add-on(host-releases)
+
+const isFastArchiveExplicit = Effect.fn("isFastArchiveExplicit")(function* () {
+  // Fork add-on(host-releases)
+  const raw = yield* FastArchiveConfig.pipe(Effect.orElseSucceed(() => Option.none<string>())); // Fork add-on(host-releases)
+  return Option.getOrUndefined(raw)?.trim(); // Fork add-on(host-releases)
+}); // Fork add-on(host-releases)
 
 const isFastCompression = Effect.fn("isFastCompression")(function* () {
+  const fastArchive = yield* isFastArchiveExplicit(); // Fork add-on(host-releases)
+  if (fastArchive === "1") return true; // Fork add-on(host-releases)
+  if (fastArchive === "0") return false; // Fork add-on(host-releases)
   const raw = yield* MaxCompressionConfig.pipe(Effect.orElseSucceed(() => Option.none<string>()));
   return Option.getOrUndefined(raw)?.trim() !== "1";
 });
@@ -1179,7 +1209,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
     // writes zip nor accepts a drive-letter path.
     const tarPath = windowsSystemTar();
-    const fastOk = fastCompression
+    let fastOk = fastCompression // Fork add-on(host-releases)
       ? yield* tryCommand(
           ChildProcess.make(tarPath, [
             "-a",
@@ -1194,6 +1224,25 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
           ]),
         )
       : false;
+    if (!fastOk && fastCompression && (yield* isFastArchiveExplicit()) === "1") {
+      // Fork add-on(host-releases)
+      yield* fs.remove(archivePath, { force: true }); // Fork add-on(host-releases)
+      fastOk = yield* tryCommand(
+        // Fork add-on(host-releases)
+        ChildProcess.make(tarPath, [
+          // Fork add-on(host-releases)
+          "-a", // Fork add-on(host-releases)
+          "-c", // Fork add-on(host-releases)
+          "--options", // Fork add-on(host-releases)
+          "zip:compression=store", // Fork add-on(host-releases)
+          "-f", // Fork add-on(host-releases)
+          archivePath, // Fork add-on(host-releases)
+          "-C", // Fork add-on(host-releases)
+          stageRoot, // Fork add-on(host-releases)
+          stem, // Fork add-on(host-releases)
+        ]), // Fork add-on(host-releases)
+      ); // Fork add-on(host-releases)
+    } // Fork add-on(host-releases)
     if (!fastOk) {
       yield* fs.remove(archivePath, { force: true });
       yield* runCommand(

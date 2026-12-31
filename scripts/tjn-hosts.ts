@@ -31,7 +31,6 @@ import {
 } from "./lib/tjn-hosts/remote.ts";
 import {
   COMPACT_SQL,
-  RESOURCE_THRESHOLDS,
   compactHost,
   compactPreflight,
   formatBytes,
@@ -41,6 +40,7 @@ import {
   probeHostDbBreakdown,
   probeHostResources,
   probeLocalDbBreakdown,
+  evaluateFlags,
   probeLocalResources,
   type CompactPreflight,
   type DbBreakdownRow,
@@ -2855,13 +2855,7 @@ async function doctor(
 }
 
 function healthStatusLabel(report: HostResourceReport): string {
-  const flags: string[] = [];
-  const totalDb = report.dbBytes + report.walBytes;
-  if (totalDb > RESOURCE_THRESHOLDS.dbBytes) flags.push("DB>4GB");
-  if (report.extents !== null && report.extents > RESOURCE_THRESHOLDS.extents) {
-    flags.push("EXT>200k");
-  }
-  if (report.freeRamBytes < RESOURCE_THRESHOLDS.freeRamBytes) flags.push("RAM<2GB");
+  const flags = evaluateFlags(report);
   return flags.length === 0 ? "OK" : `WARN: ${flags.join(", ")}`;
 }
 

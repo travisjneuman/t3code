@@ -1062,8 +1062,11 @@ export const make = Effect.gen(function* () {
       const snapshot = decodeSnapshot(document, pool);
       let decoded = snapshot.files;
       let complete = snapshot.complete;
+      let loadedChangesBytes = 0; // Fork add-on(serve-efficiency)
+      let loadedChangesReadable = false; // Fork add-on(serve-efficiency)
       if (snapshot.id !== undefined) {
         const changesStat = yield* statFingerprint(changesPath); // Fork add-on(serve-efficiency)
+        loadedChangesBytes = changesStat.size; // Fork add-on(serve-efficiency)
         const loaded = scanCacheBase(
           snapshot.id,
           decoded,
@@ -1073,6 +1076,7 @@ export const make = Effect.gen(function* () {
         ); // Fork add-on(serve-efficiency)
         if (complete) base = loaded;
         const changes = yield* readDocument(changesPath);
+        loadedChangesReadable = changes !== null && changes !== "unreadable"; // Fork add-on(serve-efficiency)
         if (changes !== null && changes !== "unreadable") {
           const patch = decodeSnapshot(changes, pool);
           if (patch.id === snapshot.id) {
@@ -1143,6 +1147,15 @@ export const make = Effect.gen(function* () {
             coveredSince.set(key, since);
         }
       }
+      // Fork add-on(serve-efficiency)
+      yield* UsageServiceHooks.scheduleOversizedChangesCompaction({
+        changesBytes: loadedChangesBytes,
+        changesReadable: loadedChangesReadable,
+        markDirty: () => {
+          cacheDirty = true;
+        },
+        schedulePersist,
+      });
     }),
   );
 

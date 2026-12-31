@@ -50,7 +50,6 @@ import { type ReactNode, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { HermesInstanceSettings } from "../../hermes/HermesSettingsSection"; // Fork add-on(hermes)
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { useManagedPolicy } from "../../state/managedPolicy";
@@ -65,7 +64,7 @@ import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { PROVIDER_PRESENTATION } from "../usage/usageProviders";
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
-import { ModelPreferencesScopeNote } from "./AllEnvironmentsProviders"; // Fork add-on(all-environments-providers)
+import { ForkProviderInstanceModelsSlot } from "./forkProviderInstanceDetailHooks"; // Fork add-on(core)
 import {
   type CustomModelSave,
   customModelsKey,
@@ -755,39 +754,38 @@ export function ProviderInstanceDetail({
         />
       ) : null}
 
-      {instance.driver === "hermes" ? ( // Fork add-on(hermes): Hermes lists its models in its own section.
-        <HermesInstanceSettings // Fork add-on(hermes)
-          environmentId={environmentId} // Fork add-on(hermes)
-          instanceId={instanceId} // Fork add-on(hermes)
-          instance={instance} // Fork add-on(hermes)
-          models={providerModelsForDisplay(provider?.models, customModels)} // Fork add-on(hermes)
-          onUpdate={onUpdate} // Fork add-on(hermes)
-          hiddenModels={hiddenModels} // Fork add-on(hermes)
-          onHiddenModelsChange={onHiddenModelsChange} // Fork add-on(hermes)
-          readOnly={readOnly} // Fork add-on(hermes)
-          canWritePreferences={canWriteSettings} // Fork add-on(hermes)
-        /> // Fork add-on(hermes)
-      ) : driverOption !== undefined ? ( // Fork add-on(hermes)
-        <ProviderModelsSection
-          canManageCustomModels={!readOnly}
-          canWritePreferences={canWriteSettings}
-          instanceId={instanceId}
-          driverKind={isProviderDriverKind(instance.driver) ? instance.driver : null}
-          models={providerModelsForDisplay(provider?.models, customModels)}
-          customModels={customModels}
-          hiddenModels={hiddenModels}
-          favoriteModels={favoriteModels}
-          modelOrder={modelOrder}
-          onChange={updateCustomModels}
-          onHiddenModelsChange={onHiddenModelsChange}
-          onFavoriteModelsChange={onFavoriteModelsChange}
-          onToggleFavorite={onToggleFavorite}
-          onModelOrderChange={onModelOrderChange}
-        />
-      ) : null}
-      {driverOption !== undefined ? ( // Fork add-on(all-environments-providers)
-        <ModelPreferencesScopeNote environmentId={environmentId} /> // Fork add-on(all-environments-providers)
-      ) : null /* Fork add-on(all-environments-providers) */}
+      <ForkProviderInstanceModelsSlot // Fork add-on(core)
+        environmentId={environmentId}
+        instanceId={instanceId}
+        instance={instance}
+        hasDriverOption={driverOption !== undefined}
+        provider={provider}
+        customModels={customModels}
+        onUpdate={onUpdate}
+        hiddenModels={hiddenModels}
+        onHiddenModelsChange={onHiddenModelsChange}
+        readOnly={readOnly}
+        canWriteSettings={canWriteSettings}
+      >
+        {driverOption !== undefined ? (
+          <ProviderModelsSection
+            canManageCustomModels={!readOnly}
+            canWritePreferences={canWriteSettings}
+            instanceId={instanceId}
+            driverKind={isProviderDriverKind(instance.driver) ? instance.driver : null}
+            models={providerModelsForDisplay(provider?.models, customModels)}
+            customModels={customModels}
+            hiddenModels={hiddenModels}
+            favoriteModels={favoriteModels}
+            modelOrder={modelOrder}
+            onChange={updateCustomModels}
+            onHiddenModelsChange={onHiddenModelsChange}
+            onFavoriteModelsChange={onFavoriteModelsChange}
+            onToggleFavorite={onToggleFavorite}
+            onModelOrderChange={onModelOrderChange}
+          />
+        ) : null}
+      </ForkProviderInstanceModelsSlot>
     </>
   );
 }

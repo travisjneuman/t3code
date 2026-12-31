@@ -129,7 +129,7 @@ import {
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
-import * as HermesMcpBridge from "../hermes/HermesMcpBridge.ts"; // Fork add-on(hermes)
+import * as ForkHooks from "./forkMcpHttpServerHooks.ts"; // Fork add-on(core)
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
@@ -379,40 +379,10 @@ const withLinkLabel = (
 const FORGE_LOOKUP_WAIT = Duration.seconds(1);
 const FORGE_LOOKUP_WAIT_NANOS = Duration.toNanosUnsafe(FORGE_LOOKUP_WAIT);
 
-// Fork add-on(serve-efficiency): only tool-discovery requests consult `hiddenWithoutForge`; skip
-// forge lookups on normal `tools/call`, `ping`, notifications, and non-POST requests.
-const messageNeedsForgeLookup = (message: unknown): boolean => {
-  if (!Predicate.isReadonlyObject(message)) return false;
-  const method = message.method;
-  if (method === "tools/list" || method === "initialize") return true;
-  if (method === "tools/call") {
-    const params = message.params;
-    return Predicate.isReadonlyObject(params) && params.name === McpToolExposure.TOOL_SEARCH;
-  }
-  return false;
-};
-
-const requestNeedsForgeLookup = Effect.fnUntraced(function* (
-  request: HttpServerRequest.HttpServerRequest,
-) {
-  if (request.method !== "POST") return false;
-  const headerMethod = request.headers["mcp-method"]?.trim();
-  if (headerMethod !== undefined && headerMethod.length > 0) {
-    if (headerMethod === "tools/list" || headerMethod === "initialize") return true;
-    if (headerMethod !== "tools/call") return false;
-    const headerName = request.headers["mcp-name"]?.trim();
-    if (headerName !== undefined && headerName.length > 0) {
-      return headerName === McpToolExposure.TOOL_SEARCH;
-    }
-  }
-  const body = yield* Effect.orElseSucceed(request.json, () => undefined);
-  return Array.isArray(body) ? body.some(messageNeedsForgeLookup) : messageNeedsForgeLookup(body);
-});
-
 const makeMcpAuthMiddleware = Effect.gen(function* () {
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
-  const hermesBridge = yield* Effect.serviceOption(HermesMcpBridge.HermesMcpBridge); // Fork add-on(hermes)
+  const resolveHermesBridge = yield* ForkHooks.makeHermesBridgeResolver; // Fork add-on(hermes)
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const runtimeModeCeiling = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
@@ -562,24 +532,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   ) {
     const authorization = request.headers.authorization;
     const token = parseBearerToken(request) ?? "";
-    let invocation = // Fork add-on(hermes)
+    const invocation =
       (yield* registry.resolve(token)) ??
       (Option.isSome(clients) && token.length > 0
         ? yield* clients.value.authenticate(request)
-        : undefined);
-    // Fork add-on(hermes): A Hermes instance's bridge key acts as its running thread.
-    const bridged = // Fork add-on(hermes)
-      !invocation && Option.isSome(hermesBridge) && looksLikeProviderToken(token) // Fork add-on(hermes)
-        ? yield* hermesBridge.value.resolve(token) // Fork add-on(hermes)
-        : undefined; // Fork add-on(hermes)
-    if (bridged !== undefined /* Fork add-on(hermes) */) {
-      const refused = // Fork add-on(hermes)
-        bridged.refusal === undefined // Fork add-on(hermes)
-          ? undefined // Fork add-on(hermes)
-          : yield* HermesMcpBridge.refuseUnboundRequest(request, bridged.refusal); // Fork add-on(hermes)
-      if (refused !== undefined) return refused; // Fork add-on(hermes)
-      invocation = bridged.scope; // Fork add-on(hermes)
-    } // Fork add-on(hermes)
+        : undefined) ?? // Fork add-on(hermes)
+      (yield* resolveHermesBridge(request, token)); // Fork add-on(hermes)
+    if (HttpServerResponse.isHttpServerResponse(invocation)) return invocation; // Fork add-on(hermes)
     if (!invocation) {
       yield* Effect.logWarning("rejected MCP request with an unusable credential", {
         reason:
@@ -609,7 +568,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     }
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
-      limited.thread === undefined || !(yield* requestNeedsForgeLookup(request)) // Fork add-on(serve-efficiency)
+      limited.thread === undefined || !(yield* ForkHooks.requestNeedsForgeLookup(request)) // Fork add-on(serve-efficiency)
         ? undefined
         : yield* lookupForge(limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);

@@ -19,10 +19,8 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
   CLI_RELEASE_CHECKSUMS_FILE,
-  cliArchiveFileName,
   cliArchivePlatformKey,
   cliArchiveTarCommand,
-  cliReleaseAssetUrl,
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
   type CliArchivePlatformKey,
@@ -33,7 +31,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
 import * as ProcessRunner from "../processRunner.ts";
-import * as PinnedRuntimeGuards from "./pinnedRuntimeGuards.ts"; // Fork add-on(host-releases): download size cap.
+import * as ForkHooks from "./forkPinnedRuntimeHooks.ts"; // Fork add-on(host-releases)
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 import {
   compareExactServiceVersions,
@@ -55,7 +53,6 @@ const TRICKLE_DESCRIPTION = "download stayed below the minimum throughput";
 const PINNED_RUNTIME_ARCHIVE_FILE = "t3-runtime-archive";
 // Separate layers share one install lock across this process.
 const pinnedRuntimeInstallLock = Semaphore.makeUnsafe(1);
-const releaseVersionOf = (version: string) => version.split("+", 1)[0] ?? version; // Fork add-on(host-releases): a fork build (`<version>+<build>`) ships in that nightly's release.
 
 export interface PinnedRuntimePaths {
   readonly versionDir: string;
@@ -153,13 +150,9 @@ interface PinnedRuntimeInstallInput {
 // GitHub release downloads intermittently answer 5xx during incidents; a retry usually lands.
 const DOWNLOAD_RETRY = { times: 3, schedule: Schedule.exponential("2 seconds") } as const;
 
-type DownloadFailure =
-  | HttpClientError.HttpClientError
-  | Cause.TimeoutError
-  | PinnedRuntimeGuards.ReleaseAssetTooLargeError; // Fork add-on(host-releases): download size cap.
+type DownloadFailure = HttpClientError.HttpClientError | Cause.TimeoutError;
 
 const isTransientDownloadFailure = (error: DownloadFailure): boolean => {
-  if (error._tag === "ReleaseAssetTooLargeError") return false; // Fork add-on(host-releases): download size cap.
   // A slow link stalls past the bound and then recovers; the retry resumes from the bytes held.
   if (error._tag === "TimeoutError") return true;
   // Body bytes are read raw, so a DecodeError is a body that failed after the host answered.
@@ -174,7 +167,6 @@ const isTransientDownloadFailure = (error: DownloadFailure): boolean => {
 // instead of spending the retry budget meant for failures.
 const isTrickle = (error: DownloadFailure): boolean =>
   error._tag !== "TimeoutError" &&
-  error._tag !== "ReleaseAssetTooLargeError" && // Fork add-on(host-releases): download size cap.
   error.reason._tag === "DecodeError" &&
   error.reason.description === TRICKLE_DESCRIPTION;
 
@@ -277,7 +269,6 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
   onProgress?: (progress: PinnedRuntimeProgress) => void,
   headers?: Readonly<Record<string, string>>,
 ) {
-  const errorStep = (cause: unknown) => PinnedRuntimeGuards.releaseAssetErrorStep(step, cause); // Fork add-on(host-releases): download size cap.
   // Bytes from earlier attempts outlive the retry so a stalled download resumes with Range.
   let chunks: Array<Uint8Array> = [];
   let received = 0;
@@ -307,7 +298,7 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
     Effect.flatMap(
       Effect.fn(function* (response) {
         if (response.status === 416) return concatChunks(chunks, received);
-        yield* PinnedRuntimeGuards.checkReleaseAssetLength(response); // Fork add-on(host-releases): download size cap.
+        yield* ForkHooks.checkReleaseAssetLength(response); // Fork add-on(host-releases)
         const contentRange =
           response.status === 206
             ? CONTENT_RANGE.exec(response.headers["content-range"] ?? "")
@@ -344,7 +335,7 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
             duration: PINNED_RUNTIME_DOWNLOAD_STALL_TIMEOUT,
             orElse: () => Stream.fail(new Cause.TimeoutError()),
           }),
-          Stream.tap(PinnedRuntimeGuards.releaseAssetByteCap(received)), // Fork add-on(host-releases): download size cap.
+          Stream.tap(ForkHooks.releaseAssetByteCap(received)), // Fork add-on(host-releases)
           Stream.runForEach((chunk) =>
             Effect.gen(function* () {
               chunks.push(chunk);
@@ -402,12 +393,11 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
         return concatChunks(chunks, received);
       }),
     ),
-    Effect.retry({ while: isTrickle }),
-    Effect.retry({ ...DOWNLOAD_RETRY, while: isTransientDownloadFailure }),
+    ForkHooks.retryGuardedDownload(DOWNLOAD_RETRY, isTrickle, isTransientDownloadFailure), // Fork add-on(host-releases)
     Effect.mapError(
       (cause) =>
         new PinnedRuntimeInstallError({
-          step: cause._tag === "TimeoutError" ? `${step} (timed out)` : errorStep(cause), // Fork add-on(host-releases): download size cap.
+          step: ForkHooks.downloadErrorStep(step, cause), // Fork add-on(host-releases)
           httpStatus:
             HttpClientError.isHttpClientError(cause) && cause.reason._tag === "StatusCodeError"
               ? cause.reason.response.status
@@ -454,12 +444,7 @@ const fetchNamedReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_named_relea
     }
     return yield* fetchReleaseAsset(
       input.httpClient,
-      cliReleaseAssetUrl(
-        releaseVersionOf(input.version), // Fork add-on(host-releases)
-        fileName,
-        input.releaseBaseUrl,
-        input.releaseRepository, // Fork add-on(host-releases)
-      ),
+      ForkHooks.releaseAssetUrl(input, fileName), // Fork add-on(host-releases)
       step,
       resume,
       onProgress,
@@ -544,8 +529,7 @@ const publishedArchive = Effect.fn("cloud.pinned_runtime.published_archive")(fun
   input: PinnedRuntimeInstallInput,
   platformKey: CliArchivePlatformKey,
 ) {
-  const releaseVersion = releaseVersionOf(input.version); // Fork add-on(host-releases)
-  const fileName = cliArchiveFileName(releaseVersion, platformKey); // Fork add-on(host-releases)
+  const { releaseVersion, fileName } = ForkHooks.releaseTarget(input.version, platformKey); // Fork add-on(host-releases)
   const canUseGithubApi = input.releaseBaseUrl === undefined && input.githubToken !== undefined;
   let releaseAssets: ReadonlyMap<string, string> | undefined;
   const fetchChecksumsFromApi = Effect.gen(function* () {

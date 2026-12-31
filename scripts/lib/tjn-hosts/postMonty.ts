@@ -254,6 +254,14 @@ const HTTP_HEALTH_TIMEOUT_MS = 2500;
 const INITIAL_PROBE_RETRY_MAX = 2;
 const INITIAL_PROBE_RETRY_DELAY_MS = 2500;
 const DAY_MS = 86_400_000;
+const DARWIN_APP_INFO_PLIST_PATH = "/Applications/ndev.t3code.app/Contents/Info.plist";
+const HOST_FLEET_BUILD_RESULT_PATH = NodePath.join(
+  NodeOS.homedir(),
+  "Library",
+  "Application Support",
+  "t3code-fork",
+  "host-fleet-build-result.json",
+);
 
 function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
   const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
@@ -570,6 +578,83 @@ async function readLocalDatabaseMigrations(t3Home: string): Promise<HostLiveProb
   }
 }
 
+function extractSha12(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return /^[a-f0-9]{7,40}$/i.test(trimmed) ? trimmed.slice(0, 12).toLowerCase() : null;
+}
+
+function readLocalDarwinAppBuildInfo(
+  t3Home: string,
+  fallbackCommit: string | null,
+): { readonly activeVersion: string; readonly forkCommit: string | null } | null {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node local host probe has no Effect runtime.
+  if (process.platform !== "darwin") return null;
+  let appVersion: string | null = null;
+  try {
+    const plistXml = NodeFS.readFileSync(DARWIN_APP_INFO_PLIST_PATH, "utf8");
+    const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i.exec(
+      plistXml,
+    );
+    const extracted = match?.[1]?.trim() ?? "";
+    if (extracted.length > 0) appVersion = extracted;
+  } catch {
+    return null;
+  }
+  if (appVersion === null) return null;
+
+  const plusIdx = appVersion.indexOf("+");
+  if (plusIdx !== -1) {
+    const embeddedCommit = extractSha12(appVersion.slice(plusIdx + 1));
+    return {
+      activeVersion: appVersion,
+      forkCommit: embeddedCommit ?? fallbackCommit,
+    };
+  }
+
+  let commit: string | null = null;
+  try {
+    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "host-release.json"), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (record(parsed) && typeof parsed.build === "string") {
+      const prefix = `${appVersion}@`;
+      if (parsed.build.startsWith(prefix)) {
+        commit = extractSha12(parsed.commit) ?? extractSha12(parsed.build.slice(prefix.length));
+      }
+    }
+  } catch {
+    // Optional host-release.json absent or unreadable.
+  }
+
+  if (commit === null) {
+    try {
+      const raw = NodeFS.readFileSync(HOST_FLEET_BUILD_RESULT_PATH, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (record(parsed) && typeof parsed.targetVersion === "string") {
+        const prefix = `${appVersion}+`;
+        if (parsed.targetVersion === appVersion || parsed.targetVersion.startsWith(prefix)) {
+          commit =
+            extractSha12(parsed.commit) ??
+            (parsed.targetVersion.startsWith(prefix)
+              ? extractSha12(parsed.targetVersion.slice(prefix.length))
+              : null);
+        }
+      }
+    } catch {
+      // Optional host-fleet-build-result.json absent or unreadable.
+    }
+  }
+
+  if (commit === null) {
+    commit = fallbackCommit;
+  }
+
+  return {
+    activeVersion: commit !== null ? `${appVersion}+${commit}` : appVersion,
+    forkCommit: commit,
+  };
+}
+
 function readLocalRuntimeSnapshot(t3Home: string): {
   activeVersion: string | null;
   forkCommit: string | null;
@@ -620,6 +705,12 @@ function readLocalRuntimeSnapshot(t3Home: string): {
   if (forkCommit === null && activeVersion !== null) {
     const plus = activeVersion.indexOf("+");
     if (plus !== -1) forkCommit = activeVersion.slice(plus + 1, plus + 13);
+  }
+
+  const darwinApp = readLocalDarwinAppBuildInfo(t3Home, forkCommit);
+  if (darwinApp !== null) {
+    activeVersion = darwinApp.activeVersion;
+    forkCommit = darwinApp.forkCommit;
   }
 
   let crashBundleCount = 0;

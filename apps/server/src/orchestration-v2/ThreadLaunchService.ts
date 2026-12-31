@@ -83,6 +83,7 @@ import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import * as ForkHooks from "./forkThreadLaunchHooks.ts"; // Fork add-on(hermes)
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -1628,24 +1629,7 @@ const make = Effect.gen(function* () {
     );
   });
 
-  // Fork add-on(hermes): Hermes works in its own folder, so a new
-  // thread on it lives in the Scratch project whatever project it began in.
-  const hermesInScratch /* Fork add-on(hermes) */ = Effect.fn("ThreadLaunchService.hermesInScratch")(
-    /* Fork add-on(hermes) */ function* (
-      input: ThreadLaunchInput, // Fork add-on(hermes)
-    ) /* Fork add-on(hermes) */ {
-      if (input.reuseExistingThread === true) return input; // Fork add-on(hermes)
-      const providers = yield* providerRegistry.getProviders; // Fork add-on(hermes)
-      const instance /* Fork add-on(hermes) */ = providers.find(
-        (provider) => provider.instanceId === input.modelSelection.instanceId, // Fork add-on(hermes)
-      ); // Fork add-on(hermes)
-      if (instance?.driver !== "hermes") return input; // Fork add-on(hermes)
-      const { projectId } /* Fork add-on(hermes) */ = yield* managedFolders.ensureScratchProject.pipe(
-        Effect.mapError(mapError(input, "resolve-project")), // Fork add-on(hermes)
-      ); // Fork add-on(hermes)
-      return { ...input, projectId, workspaceStrategy: { type: "root" as const } }; // Fork add-on(hermes)
-    }, // Fork add-on(hermes)
-  ); // Fork add-on(hermes)
+  const hermesInScratch = yield* ForkHooks.makeHermesInScratch(mapError); // Fork add-on(hermes)
 
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
     function* (requested /* Fork add-on(hermes) */) {

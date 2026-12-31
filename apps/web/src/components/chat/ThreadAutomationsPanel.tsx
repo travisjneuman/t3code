@@ -2,14 +2,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react"; // Fork add-on(status-colors)
+import { T, useGT, useMessages, Var } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
-import { CalendarClockIcon, PencilIcon, PlayIcon, Settings2Icon } from "lucide-react";
+import { PencilIcon, PlayIcon, Settings2Icon } from "lucide-react";
 import { useState } from "react";
 import { textDirection } from "~/textDirection";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type ScheduledTask, reportedScheduledRunStatus } from "@t3tools/contracts/scheduledTask";
+import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   isAtomCommandInterrupted,
@@ -28,30 +28,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { readEnvironmentScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import {
-  THREAD_DETAILS_PANEL_ICON_CLASS,
-  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-} from "./threadDetailsPanelStyles";
+import { THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS } from "./threadDetailsPanelStyles";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-
-// Fork add-on(status-colors): theme tokens and a spoken label, matching the settings page.
-const STATUS_DOT_CLASS: Record<ReturnType<typeof reportedScheduledRunStatus>, string> = {
-  never: "bg-muted-foreground/40",
-  running: "bg-info", // Fork add-on(status-colors)
-  queued: "bg-warning", // Fork add-on(status-colors)
-  succeeded: "bg-success", // Fork add-on(status-colors)
-  failed: "bg-destructive",
-};
-
-const LAST_RUN_LABEL: Record<
-  ScheduledTask["lastRunStatus"],
-  string | Msg
-> /* Fork add-on(status-colors) */ = {
-  never: msg("Not run yet"), // Fork add-on(status-colors)
-  running: msg({ context: "scheduled task run status" })`Running`, // Fork add-on(status-colors)
-  succeeded: msg("Last run succeeded"), // Fork add-on(status-colors)
-  failed: msg("Last run failed"), // Fork add-on(status-colors)
-}; // Fork add-on(status-colors)
+import { ForkAutomationStatusIcon } from "./forkThreadAutomationsHooks"; // Fork add-on(status-colors)
 
 function taskScheduleLine(
   task: ScheduledTask,
@@ -196,25 +175,7 @@ export function ThreadAutomationsPanel(props: {
               THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
             )}
           >
-            <SharedTooltipTrigger /* Fork add-on(status-colors): last-run status on hover. */
-              render={
-                <span className="relative inline-flex size-4 shrink-0 items-center justify-center" /> // Fork add-on(status-colors)
-              }
-              label={m(LAST_RUN_LABEL[task.lastRunStatus]) /* Fork add-on(status-colors) */}
-              side="left" // Fork add-on(status-colors)
-            >
-              <CalendarClockIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-              <span
-                className={cn(
-                  "absolute -right-1 -top-1 size-1.5 rounded-full",
-                  STATUS_DOT_CLASS[reportedScheduledRunStatus(task)],
-                )}
-                aria-hidden
-              />
-              <span className="sr-only" /* Fork add-on(status-colors) */>
-                {m(LAST_RUN_LABEL[task.lastRunStatus]) /* Fork add-on(status-colors) */}
-              </span /* Fork add-on(status-colors) */>
-            </SharedTooltipTrigger /* Fork add-on(status-colors) */>
+            <ForkAutomationStatusIcon task={task} /> {/* Fork add-on(status-colors) */}
             <SharedTooltipTrigger
               render={<div className="min-w-0 flex-1" />}
               label={
