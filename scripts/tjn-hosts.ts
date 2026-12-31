@@ -552,10 +552,39 @@ async function writeResultFile(file: string, commit: string, targetVersion: stri
   }
 }
 
-async function packLocalDistBundle(sha: string): Promise<string | undefined> {
+const DIST_HASHED_ASSET_NAME_PATTERN = /^[^/\\]+-[A-Za-z0-9_-]{8,}(?:\.[^/\\]+)+$/u;
+
+function isHashedAssetFileName(name: string): boolean {
+  return (
+    DIST_HASHED_ASSET_NAME_PATTERN.test(name) &&
+    !name.includes("..") &&
+    !name.endsWith(".map") &&
+    !/[\r\n\0]/u.test(name)
+  );
+}
+
+function parseDistManifest(raw: unknown): Record<string, number> {
+  if (!record(raw) || !record(raw.assets)) {
+    return {};
+  }
+  const assets: Record<string, number> = {};
+  for (const [name, size] of Object.entries(raw.assets)) {
+    if (
+      isHashedAssetFileName(name) &&
+      typeof size === "number" &&
+      Number.isSafeInteger(size) &&
+      size >= 0
+    ) {
+      assets[name] = size;
+    }
+  }
+  return assets;
+}
+
+async function hasLocalDistForSha(sha: string): Promise<boolean> {
   if (process.env.T3CODE_SHIP_DIST === "0") {
     writeOut("dist-bundle: disabled via T3CODE_SHIP_DIST=0; hosts will compile locally.");
-    return undefined;
+    return false;
   }
   const webDistDir = NodePath.join(ROOT, "apps", "web", "dist");
   const serverDistDir = NodePath.join(ROOT, "apps", "server", "dist");
@@ -572,15 +601,87 @@ async function packLocalDistBundle(sha: string): Promise<string | undefined> {
       writeOut(
         `dist-bundle: local Mac dist missing or .t3-dist-sha mismatch for ${sha.slice(0, 12)}; hosts will compile locally.`,
       );
-      return undefined;
+      return false;
     }
+    return true;
   } catch {
     writeOut(
       `dist-bundle: local Mac dist not available for ${sha.slice(0, 12)}; hosts will compile locally.`,
     );
-    return undefined;
+    return false;
   }
+}
 
+async function computeOmittedDistAssets(
+  webDistDir: string,
+  hostManifests: readonly Readonly<Record<string, number>>[],
+): Promise<Record<string, number>> {
+  const firstManifest = hostManifests[0];
+  if (
+    firstManifest === undefined ||
+    hostManifests.some((manifest) => Object.keys(manifest).length === 0)
+  ) {
+    return {};
+  }
+  const localAssetsDir = NodePath.join(webDistDir, "assets");
+  try {
+    const dirStat = await NodeFSP.lstat(localAssetsDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return {};
+    }
+    const entries = await NodeFSP.readdir(localAssetsDir, { withFileTypes: true });
+    const omitted: Record<string, number> = {};
+    await Promise.all(
+      entries.map(async (entry) => {
+        if (
+          entry.isDirectory() ||
+          entry.isSymbolicLink() ||
+          !isHashedAssetFileName(entry.name) ||
+          !Object.hasOwn(firstManifest, entry.name)
+        ) {
+          return;
+        }
+        const expectedSize = firstManifest[entry.name];
+        if (expectedSize === undefined) {
+          return;
+        }
+        if (
+          !hostManifests.every(
+            (manifest) =>
+              Object.hasOwn(manifest, entry.name) && manifest[entry.name] === expectedSize,
+          )
+        ) {
+          return;
+        }
+        try {
+          const stat = await NodeFSP.lstat(NodePath.join(localAssetsDir, entry.name));
+          if (stat.isFile() && !stat.isSymbolicLink() && stat.size === expectedSize) {
+            omitted[entry.name] = stat.size;
+          }
+        } catch {
+          // Ignore files that disappeared concurrently; they will not be omitted.
+        }
+      }),
+    );
+    return omitted;
+  } catch {
+    return {};
+  }
+}
+
+interface PackedDistBundle {
+  readonly tarballPath: string;
+  readonly tarballBytes: number;
+  readonly omittedCount: number;
+  readonly savedBytes: number;
+}
+
+async function packLocalDistBundle(
+  sha: string,
+  omittedAssets: Readonly<Record<string, number>>,
+): Promise<PackedDistBundle | undefined> {
+  const webDistDir = NodePath.join(ROOT, "apps", "web", "dist");
+  const serverDistDir = NodePath.join(ROOT, "apps", "server", "dist");
   const sha12 = sha.slice(0, 12);
   await NodeFSP.mkdir(DIST_CACHE_DIR, { recursive: true, mode: 0o700 });
   const stageDir = NodePath.join(DIST_CACHE_DIR, `stage-${sha12}-${process.pid}`);
@@ -592,8 +693,58 @@ async function packLocalDistBundle(sha: string): Promise<string | undefined> {
     await NodeFSP.writeFile(NodePath.join(stageDir, ".t3-dist-sha"), `${sha}\n`, {
       mode: 0o600,
     });
-    await NodeFSP.symlink(webDistDir, NodePath.join(stageDir, "web-dist"));
     await NodeFSP.symlink(serverDistDir, NodePath.join(stageDir, "server-dist"));
+
+    const actuallyOmitted: Record<string, number> = {};
+    let savedBytes = 0;
+    if (Object.keys(omittedAssets).length === 0) {
+      await NodeFSP.symlink(webDistDir, NodePath.join(stageDir, "web-dist"));
+    } else {
+      const stagedWebDist = NodePath.join(stageDir, "web-dist");
+      await NodeFSP.mkdir(stagedWebDist, { mode: 0o700 });
+      const webEntries = await NodeFSP.readdir(webDistDir, { withFileTypes: true });
+      for (const entry of webEntries) {
+        const sourcePath = NodePath.join(webDistDir, entry.name);
+        const stagedPath = NodePath.join(stagedWebDist, entry.name);
+        if (entry.name === "assets" && entry.isDirectory() && !entry.isSymbolicLink()) {
+          await NodeFSP.mkdir(stagedPath, { mode: 0o700 });
+          const assetEntries = await NodeFSP.readdir(sourcePath, { withFileTypes: true });
+          for (const assetEntry of assetEntries) {
+            const assetSourcePath = NodePath.join(sourcePath, assetEntry.name);
+            const expectedSize = Object.hasOwn(omittedAssets, assetEntry.name)
+              ? omittedAssets[assetEntry.name]
+              : undefined;
+            if (expectedSize !== undefined) {
+              const assetStat = await NodeFSP.lstat(assetSourcePath);
+              if (
+                assetStat.isFile() &&
+                !assetStat.isSymbolicLink() &&
+                assetStat.size === expectedSize
+              ) {
+                actuallyOmitted[assetEntry.name] = assetStat.size;
+                savedBytes += assetStat.size;
+                continue;
+              }
+            }
+            await NodeFSP.symlink(assetSourcePath, NodePath.join(stagedPath, assetEntry.name));
+          }
+        } else {
+          await NodeFSP.symlink(sourcePath, stagedPath);
+        }
+      }
+    }
+
+    const omittedCount = Object.keys(actuallyOmitted).length;
+    const tarEntries = [".t3-dist-sha", "web-dist", "server-dist"];
+    if (omittedCount > 0) {
+      await NodeFSP.writeFile(
+        NodePath.join(stageDir, ".t3-delta-assets.json"),
+        `${JSON.stringify({ version: 1, assets: actuallyOmitted })}\n`,
+        { mode: 0o600 },
+      );
+      tarEntries.splice(1, 0, ".t3-delta-assets.json");
+    }
+
     await run(
       "tar",
       [
@@ -604,13 +755,12 @@ async function packLocalDistBundle(sha: string): Promise<string | undefined> {
         "--exclude=server-dist/client/*",
         "-C",
         stageDir,
-        ".t3-dist-sha",
-        "web-dist",
-        "server-dist",
+        ...tarEntries,
       ],
-      { env: { ...process.env, COPYFILE_DISABLE: "1" } },
+      { env: { ...process.env, COPYFILE_DISABLE: "1", GZIP: "-1" } },
     );
-    return tarballPath;
+    const tarballBytes = (await NodeFSP.stat(tarballPath)).size;
+    return { tarballPath, tarballBytes, omittedCount, savedBytes };
   } catch (error) {
     await NodeFSP.rm(tarballPath, { force: true }).catch(() => undefined);
     writeOut(
@@ -631,14 +781,39 @@ async function shipDistBundleToBuildHosts(
   if (primaryBuildHosts.length === 0) {
     return reuseDistByHost;
   }
-  const localTarball = await packLocalDistBundle(sha);
-  if (localTarball === undefined) {
+  if (!(await hasLocalDistForSha(sha))) {
+    return reuseDistByHost;
+  }
+  const hostManifests = await Promise.all(
+    primaryBuildHosts.map(async (name): Promise<Record<string, number>> => {
+      const host = cfg.hosts[name]!;
+      try {
+        const raw = await remote(host, cfg.repository, { action: "dist-manifest" });
+        return parseDistManifest(raw);
+      } catch {
+        return {};
+      }
+    }),
+  );
+  const webDistDir = NodePath.join(ROOT, "apps", "web", "dist");
+  const omittedAssets = await computeOmittedDistAssets(webDistDir, hostManifests);
+  const packed = await packLocalDistBundle(sha, omittedAssets);
+  if (packed === undefined) {
     return reuseDistByHost;
   }
   const sha12 = sha.slice(0, 12);
-  writeOut(
-    `dist-bundle: shipping precompiled JS bundle (${sha12}) to ${primaryBuildHosts.join(", ")}.`,
-  );
+  const formatMb = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+  const sizeMb = formatMb(packed.tarballBytes);
+  if (packed.omittedCount > 0) {
+    const savedMb = formatMb(packed.savedBytes);
+    writeOut(
+      `dist-bundle: shipping ${sizeMb} MB delta (${sha12}, reused ${packed.omittedCount} unchanged hashed assets, saved ${savedMb} MB) to ${primaryBuildHosts.join(", ")}.`,
+    );
+  } else {
+    writeOut(
+      `dist-bundle: shipping ${sizeMb} MB full bundle (${sha12}) to ${primaryBuildHosts.join(", ")}.`,
+    );
+  }
   try {
     await Promise.all(
       primaryBuildHosts.map(async (name) => {
@@ -650,7 +825,7 @@ async function shipDistBundleToBuildHosts(
             host.ssh,
             [
               ["-mkdir", sftpPath(host.os, host.cacheDir)],
-              ["put", localTarball, sftpPath(host.os, remoteTarball)],
+              ["put", packed.tarballPath, sftpPath(host.os, remoteTarball)],
             ],
             DIST_CACHE_DIR,
           );
@@ -673,7 +848,7 @@ async function shipDistBundleToBuildHosts(
       }),
     );
   } finally {
-    await NodeFSP.rm(localTarball, { force: true }).catch(() => undefined);
+    await NodeFSP.rm(packed.tarballPath, { force: true }).catch(() => undefined);
   }
   return reuseDistByHost;
 }

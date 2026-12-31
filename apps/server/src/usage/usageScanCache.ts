@@ -144,7 +144,7 @@ interface SerializedFile {
   readonly r: readonly (SerializedRecord | CopyRange)[];
   readonly session?: number;
   readonly t: readonly SerializedRecord[];
-  readonly mr: number;
+  readonly mr?: number;
   readonly mt?: readonly number[];
   readonly fi?: string;
   readonly o: number;
@@ -189,33 +189,49 @@ function serializeFile(
   path: string,
   locations: Map<UsageRecord, CopyRange> | undefined,
 ): SerializedFile {
-  const serializeRecord = (record: UsageRecord): SerializedRecord => [
-    record.timestampMs,
-    intern(tables.models, tables.modelIndex, record.model),
-    intern(tables.sessions, tables.sessionIndex, entry.sessionId ?? record.sessionId),
-    record.totals.uncachedInputTokens,
-    record.totals.cachedInputTokens,
-    record.totals.cacheCreationTokens,
-    record.totals.outputTokens,
-    record.totals.reasoningTokens,
-    record.dedupeKey,
-    record.reportedCostUsd,
-    SPEEDS.indexOf(record.speed),
-    record.rateModel === undefined
-      ? null
-      : intern(tables.models, tables.modelIndex, record.rateModel),
-    ...(record.modelCalls !== undefined && record.modelCalls > 1
-      ? ([
-          record.unresolvedServiceTierTurnId ?? null,
-          record.cacheCreation1hTokens ?? 0,
-          record.modelCalls,
-        ] as const)
-      : record.cacheCreation1hTokens !== undefined
-        ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
-        : record.unresolvedServiceTierTurnId !== undefined
-          ? ([record.unresolvedServiceTierTurnId] as const)
-          : ([] as const)),
-  ];
+  const serializeRecord = (record: UsageRecord): SerializedRecord => {
+    const rateModelIndex =
+      record.rateModel === undefined
+        ? null
+        : intern(tables.models, tables.modelIndex, record.rateModel);
+    const base = [
+      record.timestampMs,
+      intern(tables.models, tables.modelIndex, record.model),
+      intern(tables.sessions, tables.sessionIndex, entry.sessionId ?? record.sessionId),
+      record.totals.uncachedInputTokens,
+      record.totals.cachedInputTokens,
+      record.totals.cacheCreationTokens,
+      record.totals.outputTokens,
+      record.totals.reasoningTokens,
+      record.dedupeKey,
+      record.reportedCostUsd,
+      SPEEDS.indexOf(record.speed),
+    ] as const;
+    if (record.modelCalls !== undefined && record.modelCalls > 1) {
+      return [
+        ...base,
+        rateModelIndex,
+        record.unresolvedServiceTierTurnId ?? null,
+        record.cacheCreation1hTokens ?? 0,
+        record.modelCalls,
+      ];
+    }
+    if (record.cacheCreation1hTokens !== undefined && record.cacheCreation1hTokens > 0) {
+      return [
+        ...base,
+        rateModelIndex,
+        record.unresolvedServiceTierTurnId ?? null,
+        record.cacheCreation1hTokens,
+      ];
+    }
+    if (record.unresolvedServiceTierTurnId !== undefined) {
+      return [...base, rateModelIndex, record.unresolvedServiceTierTurnId];
+    }
+    if (rateModelIndex !== null) {
+      return [...base, rateModelIndex];
+    }
+    return base;
+  };
   // Only reference earlier files in this document. A .changes file must stand alone.
   const rows: (SerializedRecord | CopyRange)[] = [];
   // The original can follow its fork in walk order. Only a single-session
@@ -251,8 +267,9 @@ function serializeFile(
     r: rows,
     ...(session === undefined ? {} : { session }),
     t: entry.tailRecords.map(serializeRecord),
-    mr: entry.malformedRecords.length,
-    ...(entry.malformedRecords.length === 0 ? {} : { mt: entry.malformedRecords }),
+    ...(entry.malformedRecords.length === 0
+      ? {}
+      : { mr: entry.malformedRecords.length, mt: entry.malformedRecords }),
     ...(entry.position.fileId === undefined ? {} : { fi: entry.position.fileId }),
     o: entry.position.resumeOffset,
     gl: entry.position.guardLength,
@@ -417,28 +434,67 @@ export function makeScanCacheReader() {
 type PathRange = [start: number, count: number];
 const isPathOrder = Schema.is(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int])));
 
+// Fork add-on(serve-efficiency): compact `.changes` once its delta exceeds 4 MiB so large caches
+// never accumulate multi-megabyte replay journals under the 25% row ratio threshold.
+export const SCAN_CACHE_MAX_CHANGES_BYTES = 4 * 1024 * 1024;
+
 function rowCount(entry: CachedFile) {
   return 1 + entry.records.length + entry.tailRecords.length + entry.malformedRecords.length;
+}
+
+function estimateRecordBytes(record: UsageRecord): number {
+  let bytes = 64 + (record.dedupeKey === null ? 4 : record.dedupeKey.length + 2);
+  if (record.rateModel !== undefined) bytes += 5;
+  if (record.unresolvedServiceTierTurnId !== undefined) {
+    bytes += record.unresolvedServiceTierTurnId.length + 3;
+  }
+  if (record.cacheCreation1hTokens !== undefined && record.cacheCreation1hTokens > 0) bytes += 8;
+  if (record.modelCalls !== undefined && record.modelCalls > 1) bytes += 4;
+  return bytes;
+}
+
+function estimateEntryBytes(path: string, entry: CachedFile): number {
+  let bytes =
+    path.length +
+    96 +
+    (entry.position.fileId === undefined ? 0 : entry.position.fileId.length + 8) +
+    entry.malformedRecords.length * 14 +
+    (entry.position.state === null ? 0 : 180);
+  for (const record of entry.records) bytes += estimateRecordBytes(record);
+  for (const record of entry.tailRecords) bytes += estimateRecordBytes(record);
+  return bytes;
+}
+
+export function estimateScanCacheBytes(cache: ScanCache): number {
+  let bytes = 256;
+  for (const [path, entry] of cache) bytes += estimateEntryBytes(path, entry);
+  return bytes;
 }
 
 /**
  * File order carries dedupe precedence, so a changes file saves it as ranges over the base paths
  * followed by the paths the changes add. A path in no range was removed.
  */
-export function scanCacheBase(id: string, files: ScanCache, paths = [...files.keys()]) {
+export function scanCacheBase(
+  id: string,
+  files: ScanCache,
+  paths = [...files.keys()],
+  maxChangesBytes = SCAN_CACHE_MAX_CHANGES_BYTES,
+) {
   const indexes = new Map(paths.map((path, index) => [path, index]));
   const entries = new WeakSet(files.values());
   let baseRows = 0;
   for (const entry of files.values()) baseRows += rowCount(entry);
   return {
     id,
-    /** Undefined when the base must be rewritten: a quarter of either side is new or obsolete. */
+    /** Undefined when the base must be rewritten: a quarter of either side changed or delta exceeds byte cap. */
     changes(current: ScanCache) {
       const changes: ScanCache = new Map();
       const order: PathRange[] = [];
       let next = indexes.size;
       let totalRows = 0;
       let unchangedRows = 0;
+      let changedBytes = 0;
       for (const [path, entry] of current) {
         const baseIndex = indexes.get(path);
         const index = baseIndex ?? next++;
@@ -447,10 +503,15 @@ export function scanCacheBase(id: string, files: ScanCache, paths = [...files.ke
         else order.push([index, 1]);
         const rows = rowCount(entry);
         totalRows += rows;
-        if (baseIndex !== undefined && entries.has(entry)) unchangedRows += rows;
-        else changes.set(path, entry);
+        if (baseIndex !== undefined && entries.has(entry)) {
+          unchangedRows += rows;
+        } else {
+          changes.set(path, entry);
+          changedBytes += estimateEntryBytes(path, entry);
+        }
       }
       if (
+        changedBytes >= maxChangesBytes ||
         (totalRows - unchangedRows) * 4 >= totalRows ||
         (baseRows - unchangedRows) * 4 >= baseRows
       ) {

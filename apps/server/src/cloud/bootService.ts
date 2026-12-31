@@ -16,17 +16,11 @@ import * as CliError from "effect/cli/CliError";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Schema from "effect/Schema";
 
-import {
-  CLI_RELEASE_BASE_URL_ENV,
-  CLI_RELEASE_REPOSITORY_ENV, // Fork add-on(host-releases)
-  cliReleaseRepositoryOf, // Fork add-on(host-releases)
-  cliReleaseRepositoryProblem, // Fork add-on(host-releases)
-} from "@t3tools/shared/cliRelease";
+import { CLI_RELEASE_BASE_URL_ENV } from "@t3tools/shared/cliRelease";
 
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { releaseMirrorCheckStep, rotateBootServiceLog } from "./bootServiceGuards.ts"; // Fork add-on(host-releases): mirror check, bounded log.
-import { currentRuntimePaths, syncCurrentRuntime } from "./currentRuntime.ts"; // Fork add-on(host-releases): fixed runtime/current path.
+import * as BootServiceHooks from "./bootServiceHooks.ts"; // Fork add-on(host-releases)
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import { acquireServiceSelectionLock } from "./serviceSelectionLock.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
@@ -983,9 +977,6 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const releaseBaseUrl = Option.getOrUndefined(
     yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option),
   );
-  const releaseRepositoryOverride = /* Fork add-on(host-releases) */ Option.getOrUndefined(
-    yield* Config.String(CLI_RELEASE_REPOSITORY_ENV).pipe(Config.option), // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
   const homeDir = yield* Config.String(platform === "win32" ? "USERPROFILE" : "HOME").pipe(
     Config.withDefault(""),
   );
@@ -1251,7 +1242,17 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     });
   });
   const logPath = yield* resolveBootServiceLogPath(input.logsDir);
-  const currentRuntime = currentRuntimePaths(input.baseDir, platform); // Fork add-on(host-releases): fixed runtime/current path.
+  // Fork add-on(host-releases)
+  const releaseHooks = yield* BootServiceHooks.make({
+    baseDir: input.baseDir,
+    cliVersion: input.cliVersion,
+    platform,
+    fs,
+    logPath,
+    releaseBaseUrl,
+    makeCommandError: (step) => new BootServiceCommandError({ step }),
+    makeInstallError: (cause) => new BootServiceInstallError({ cause }),
+  });
   const resolveTarget = (systemdUnitDir: string | undefined) => {
     const manager = selectBootServiceManager({
       platform,
@@ -1290,7 +1291,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             sentinelPath: path.join(launcherDir, path.basename(runtimePaths.sentinelPath)),
           };
     const plan: BootServicePlan = {
-      program: [currentRuntime.entryPath, "__service-launcher"], // Fork add-on(host-releases): fixed runtime/current path.
+      program: [releaseHooks.currentEntryPath, "__service-launcher"], // Fork add-on(host-releases): fixed runtime/current path.
       baseDir: input.baseDir,
       logPath,
       unitPath,
@@ -1350,7 +1351,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const logFailure = (error: { readonly message: string }) =>
     DateTime.now.pipe(
-      Effect.tap(() => rotateBootServiceLog(fs, logPath)), // Fork add-on(host-releases): bounded service log.
+      Effect.tap(() => releaseHooks.rotateLog), // Fork add-on(host-releases): bounded service log.
       Effect.flatMap((now) =>
         fs.writeFileString(logPath, `${DateTime.formatIso(now)} ${error.message}\n`, { flag: "a" }),
       ),
@@ -1637,22 +1638,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     yield* fs
       .makeDirectory(path.dirname(logPath), { recursive: true })
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
-    yield* rotateBootServiceLog(fs, logPath); // Fork add-on(host-releases): bounded service log.
-    const mirrorStep = releaseMirrorCheckStep(releaseBaseUrl); // Fork add-on(host-releases): HTTPS-only release mirrors.
-    if (mirrorStep) return yield* new BootServiceCommandError({ step: mirrorStep }); // Fork add-on(host-releases)
-    const repositoryProblem = /* Fork add-on(host-releases) */ cliReleaseRepositoryProblem(
-      releaseRepositoryOverride, // Fork add-on(host-releases)
-      releaseBaseUrl, // Fork add-on(host-releases)
-    ); // Fork add-on(host-releases)
-    if (repositoryProblem /* Fork add-on(host-releases) */) {
-      return yield* /* Fork add-on(host-releases) */ new BootServiceCommandError({
-        step: `checking the release repository: ${repositoryProblem}`, // Fork add-on(host-releases)
-      }); // Fork add-on(host-releases)
-    } // Fork add-on(host-releases)
-    const releaseRepository = /* Fork add-on(host-releases) */ cliReleaseRepositoryOf(
-      releaseRepositoryOverride, // Fork add-on(host-releases)
-      releaseBaseUrl, // Fork add-on(host-releases)
-    ); // Fork add-on(host-releases)
+    const releaseRepository = yield* releaseHooks.prepareInstallRelease(); // Fork add-on(host-releases)
 
     if (manager.kind === "systemd") {
       yield* requireSystemdPrerequisites.pipe(Effect.tapError(logFailure));
@@ -1842,19 +1828,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
               return yield* new BootServiceUpdatePendingError();
             }
           }
-          // Fork add-on(host-releases): the unit runs `runtime/current`, so it must exist before the unit names it.
-          // A service left running keeps its copy; its launcher moves it to the new version on its // Fork add-on(host-releases)
-          // next start. // Fork add-on(host-releases)
-          const replaceCurrent = start || !installed; // Fork add-on(host-releases)
-          if (
-            replaceCurrent ||
-            !(yield* fs.exists(currentRuntime.sentinelPath)) /* Fork add-on(host-releases) */
-          ) {
-            /* Fork add-on(host-releases) */ yield* Effect.tryPromise({
-              try: () => syncCurrentRuntime(input.baseDir, input.cliVersion, platform), // Fork add-on(host-releases)
-              catch: (cause) => new BootServiceInstallError({ cause }), // Fork add-on(host-releases)
-            }); // Fork add-on(host-releases)
-          } // Fork add-on(host-releases)
+          yield* releaseHooks.syncCurrentRuntimeIfNeeded({ start, installed }); // Fork add-on(host-releases)
           if (manager.launcherDir !== undefined) yield* publishLauncher;
           const unit = manager.render(plan);
           yield* writeDurably(
@@ -2041,7 +2015,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       runtimeCurrent(launcherPaths),
       fs.readFileString(statePath).pipe(Effect.option),
     ]);
-    const currentEntryExists = yield* fs.exists(currentRuntime.entryPath); // Fork add-on(host-releases)
+    const currentEntryExists = yield* releaseHooks.currentEntryExists; // Fork add-on(host-releases)
     const state = Option.isSome(stateText) ? parseServiceState(stateText.value) : undefined;
     const installedVersion = Option.isSome(stateText)
       ? serviceStateActiveVersion(stateText.value)

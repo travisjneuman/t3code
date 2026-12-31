@@ -554,6 +554,11 @@ export const makeLocalSource = Effect.gen(function* () {
         repositoryPath: Option.getOrUndefined(localSourceUpdates.repositoryPath),
       });
       yield* Effect.forkScoped(settleRecoveryOnReady);
+      // Detached local-server mode never starts the embedded primary backend,
+      // so settleRecoveryOnReady never fires; clean up previous-app.bundle once ready.
+      if (!settings.localEnvironmentEnabled) {
+        yield* Effect.forkScoped(settlePreviousAppBundle);
+      }
       yield* startSourceSyncPoller;
     }).pipe(Effect.withSpan("desktop.updates.configure")),
     setChannel: Effect.fn("desktop.updates.setChannel")(function* (

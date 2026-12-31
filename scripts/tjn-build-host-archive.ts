@@ -26,6 +26,7 @@ const USAGE =
   "Usage: node scripts/tjn-build-host-archive.ts --version V --expect-sha SHA --out <dir> [--reuse-dist <dir>]";
 const REUSE_DIST_CONCURRENCY = 32;
 const REUSE_HASHED_ASSET_PATTERN = /^(?:client\/)?assets\/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)+$/u;
+const DELTA_HASHED_ASSET_NAME_PATTERN = /^[^/\\]+-[A-Za-z0-9_-]{8,}(?:\.[^/\\]+)+$/u;
 const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 
 function requireState(condition: unknown, message: string): asserts condition {
@@ -102,10 +103,130 @@ async function copyOrLinkDistFile(
   await NodeFSP.utimes(targetPath, sourceStat.atime, sourceStat.mtime).catch(() => {});
 }
 
+type DeltaAssetsCheck =
+  | { readonly kind: "none" }
+  | { readonly kind: "verified"; readonly assets: ReadonlySet<string> }
+  | { readonly kind: "invalid"; readonly reason: string };
+
+async function verifyDeltaAssets(
+  reuseDistDir: string,
+  precompiledWebDist: string,
+  repoWebDist: string,
+): Promise<DeltaAssetsCheck> {
+  const deltaFile = NodePath.join(reuseDistDir, ".t3-delta-assets.json");
+  let rawText: string;
+  try {
+    const deltaStat = await NodeFSP.lstat(deltaFile);
+    if (!deltaStat.isFile() || deltaStat.isSymbolicLink()) {
+      return { kind: "invalid", reason: ".t3-delta-assets.json is not a regular file" };
+    }
+    rawText = await NodeFSP.readFile(deltaFile, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { kind: "none" };
+    }
+    return {
+      kind: "invalid",
+      reason: `unreadable .t3-delta-assets.json (${error instanceof Error ? error.message : String(error)})`,
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { kind: "invalid", reason: "malformed JSON in .t3-delta-assets.json" };
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    !("version" in parsed) ||
+    parsed.version !== 1 ||
+    !("assets" in parsed) ||
+    typeof parsed.assets !== "object" ||
+    parsed.assets === null ||
+    Array.isArray(parsed.assets)
+  ) {
+    return { kind: "invalid", reason: "unsupported .t3-delta-assets.json schema" };
+  }
+
+  const entries = Object.entries(parsed.assets as Record<string, unknown>);
+  if (entries.length === 0) {
+    return { kind: "none" };
+  }
+
+  if (!(await isDirectory(NodePath.join(precompiledWebDist, "assets")))) {
+    return { kind: "invalid", reason: "delta bundle is missing web-dist/assets directory" };
+  }
+
+  const repoAssetsDir = NodePath.join(repoWebDist, "assets");
+  try {
+    const webDistStat = await NodeFSP.lstat(repoWebDist);
+    if (!webDistStat.isDirectory() || webDistStat.isSymbolicLink()) {
+      return { kind: "invalid", reason: "apps/web/dist is missing or not a directory" };
+    }
+    const assetsDirStat = await NodeFSP.lstat(repoAssetsDir);
+    if (!assetsDirStat.isDirectory() || assetsDirStat.isSymbolicLink()) {
+      return { kind: "invalid", reason: "apps/web/dist/assets is missing or not a directory" };
+    }
+  } catch {
+    return { kind: "invalid", reason: "apps/web/dist/assets does not exist" };
+  }
+
+  const verified = new Set<string>();
+  const checks = entries.map(async ([name, expectedSize]): Promise<string | undefined> => {
+    if (
+      !DELTA_HASHED_ASSET_NAME_PATTERN.test(name) ||
+      name.includes("/") ||
+      name.includes("\\") ||
+      name.includes("..") ||
+      /[\r\n\0]/u.test(name)
+    ) {
+      return `invalid asset name "${name}"`;
+    }
+    if (
+      typeof expectedSize !== "number" ||
+      !Number.isSafeInteger(expectedSize) ||
+      expectedSize < 0
+    ) {
+      return `invalid expected size for "${name}"`;
+    }
+    const localFile = NodePath.join(repoAssetsDir, name);
+    try {
+      const stat = await NodeFSP.lstat(localFile);
+      if (!stat.isFile() || stat.isSymbolicLink()) {
+        return `asset "${name}" is not a regular file`;
+      }
+      if (stat.size !== expectedSize) {
+        return `asset "${name}" size mismatch (expected ${expectedSize}, got ${stat.size})`;
+      }
+    } catch {
+      return `missing asset "${name}"`;
+    }
+    verified.add(name);
+    return undefined;
+  });
+
+  const errors = (await Promise.all(checks)).filter(
+    (issue): issue is string => issue !== undefined,
+  );
+  if (errors.length > 0) {
+    return {
+      kind: "invalid",
+      reason: `${errors[0]!}${errors.length > 1 ? ` (+${errors.length - 1} more)` : ""}`,
+    };
+  }
+  return { kind: "verified", assets: verified };
+}
+
 async function syncDistDirectory(
   sourceRoot: string,
   targetRoot: string,
-  options?: { readonly preserveTopLevelEntries?: ReadonlySet<string> },
+  options?: {
+    readonly preserveTopLevelEntries?: ReadonlySet<string>;
+    readonly preserveNestedEntries?: ReadonlyMap<string, ReadonlySet<string>>;
+  },
 ): Promise<void> {
   const fileTasks: Array<() => Promise<void>> = [];
 
@@ -122,12 +243,14 @@ async function syncDistDirectory(
 
     const sourceEntries = await NodeFSP.readdir(sourceDir, { withFileTypes: true });
     const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
+    const preservedAtPrefix = options?.preserveNestedEntries?.get(relPrefix);
 
     const targetEntries = await NodeFSP.readdir(targetDir, { withFileTypes: true });
     for (const targetEntry of targetEntries) {
       if (
         !sourceNames.has(targetEntry.name) &&
-        !(relPrefix === "" && options?.preserveTopLevelEntries?.has(targetEntry.name))
+        !(relPrefix === "" && options?.preserveTopLevelEntries?.has(targetEntry.name)) &&
+        !preservedAtPrefix?.has(targetEntry.name)
       ) {
         await NodeFSP.rm(NodePath.join(targetDir, targetEntry.name), {
           recursive: true,
@@ -638,23 +761,41 @@ async function main() {
         (await isDirectory(precompiledWebDist)) &&
         (await isDirectory(precompiledServerDist))
       ) {
-        // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
-        console.error(
-          `Skipping vp run --filter t3 build (reusing precompiled dist from ${reuseDistDir} matching ${expectedSha.slice(0, 12)}).`,
-        );
         const repoWebDist = NodePath.join(repoRoot, "apps/web/dist");
         const repoServerDist = NodePath.join(repoRoot, "apps/server/dist");
-        await syncDistDirectory(precompiledWebDist, repoWebDist);
-        const serverDistHasClient = await exists(
-          NodePath.join(precompiledServerDist, "client/index.html"),
-        );
-        await syncDistDirectory(precompiledServerDist, repoServerDist, {
-          ...(serverDistHasClient ? {} : { preserveTopLevelEntries: new Set(["client"]) }),
-        });
-        if (!serverDistHasClient) {
-          await syncDistDirectory(precompiledWebDist, NodePath.join(repoServerDist, "client"));
+        const deltaCheck = await verifyDeltaAssets(reuseDistDir, precompiledWebDist, repoWebDist);
+        if (deltaCheck.kind === "invalid") {
+          // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+          console.error(
+            `Delta dist verification failed (${deltaCheck.reason}); falling back to vp run --filter t3 build.`,
+          );
+        } else {
+          // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
+          console.error(
+            deltaCheck.kind === "verified"
+              ? `Skipping vp run --filter t3 build (reusing delta dist from ${reuseDistDir} matching ${expectedSha.slice(0, 12)}, preserved ${deltaCheck.assets.size} unchanged hashed assets).`
+              : `Skipping vp run --filter t3 build (reusing precompiled dist from ${reuseDistDir} matching ${expectedSha.slice(0, 12)}).`,
+          );
+          await syncDistDirectory(
+            precompiledWebDist,
+            repoWebDist,
+            deltaCheck.kind === "verified"
+              ? { preserveNestedEntries: new Map([["assets", deltaCheck.assets]]) }
+              : undefined,
+          );
+          const serverDistHasClient = await exists(
+            NodePath.join(precompiledServerDist, "client/index.html"),
+          );
+          await syncDistDirectory(
+            precompiledServerDist,
+            repoServerDist,
+            serverDistHasClient ? undefined : { preserveTopLevelEntries: new Set(["client"]) },
+          );
+          if (!serverDistHasClient) {
+            await syncDistDirectory(repoWebDist, NodePath.join(repoServerDist, "client"));
+          }
+          reusedPrecompiledDist = true;
         }
-        reusedPrecompiledDist = true;
       } else {
         // oxlint-disable-next-line effecttsgo/global-console -- standalone bootstrap before `vp i`; Effect's Console is not installed yet.
         console.error(

@@ -926,14 +926,18 @@ async function checkServicesAndCliParity(
       if (
         record(toolItem) &&
         typeof toolItem.tool === "string" &&
-        Array.isArray(toolItem.shadowedPaths) &&
-        toolItem.shadowedPaths.length > 0
+        Array.isArray(toolItem.shadowedPaths)
       ) {
-        shadowedPaths.push({
-          host: hostItem.host,
-          tool: toolItem.tool,
-          paths: toolItem.shadowedPaths.map((p) => String(p)),
-        });
+        const paths = toolItem.shadowedPaths.filter(
+          (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+        );
+        if (paths.length > 0) {
+          shadowedPaths.push({
+            host: hostItem.host,
+            tool: toolItem.tool,
+            paths,
+          });
+        }
       }
     }
   }
@@ -968,8 +972,13 @@ async function checkServicesAndCliParity(
     );
   }
   if (shadowedPaths.length > 0) {
+    const targets = shadowedPaths.slice(0, 4).map((item) => `${item.host}:${item.tool}`);
+    const extra =
+      shadowedPaths.length > targets.length
+        ? `, +${shadowedPaths.length - targets.length} more`
+        : "";
     parts.push(
-      `${shadowedPaths.length} shadowed PATH warning${shadowedPaths.length === 1 ? "" : "s"}`,
+      `${shadowedPaths.length} shadowed PATH conflict${shadowedPaths.length === 1 ? "" : "s"} (${targets.join(", ")}${extra})`,
     );
   }
 

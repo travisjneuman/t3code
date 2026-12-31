@@ -23,6 +23,7 @@ import * as Effect from "effect/Effect";
 import type { OpenBotSettings } from "../settings.ts";
 import {
   describeLocation,
+  localConfigDir,
   OPENBOT_USAGE_CACHE_FILE_NAME,
   openBotLocationKey,
   query,
@@ -36,6 +37,14 @@ const FAILURE_RETRY_MS = 10 * 60 * 1000;
 const UNREADABLE = "OpenBot's usage could not be read.";
 const NO_USAGE_TABLE = "This OpenBot version does not record token usage.";
 
+interface SourceFileFingerprint {
+  readonly path: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly walSize?: number;
+  readonly walMtimeMs?: number;
+}
+
 interface SourceCache {
   readonly location: OpenBotLocation;
   readonly records: Map<string, UsageRecord>;
@@ -44,12 +53,23 @@ interface SourceCache {
   depthMs: number;
   checkedAtMs: number;
   error: string | null;
+  sourceFingerprint: SourceFileFingerprint | undefined;
+  recordsVersion: number;
+  allRecordsCache: ReadonlyArray<UsageRecord> | undefined;
+  windowMemo:
+    | {
+        readonly version: number;
+        readonly windowStartMs: number;
+        readonly records: ReadonlyArray<UsageRecord>;
+      }
+    | undefined;
 }
 
 interface PersistedSourceEntry {
   readonly location: OpenBotLocation;
   readonly afterRowId: number;
   readonly depthMs: number;
+  readonly sourceFingerprint?: SourceFileFingerprint;
   readonly records: ReadonlyArray<UsageRecord>;
 }
 
@@ -61,11 +81,99 @@ interface PersistedCacheFile {
 const caches = new Map<string, SourceCache>();
 const refreshes = new Map<string, Deferred.Deferred<void>>();
 const loadedStateDirs = new Map<string, Promise<void>>();
+const persistedStateDirs = new Set<string>();
 const pendingPersists = new Map<string, Promise<void>>();
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const str = (value: unknown) => (typeof value === "string" ? value : "");
+
+const parseSourceFingerprint = (value: unknown): SourceFileFingerprint | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.path !== "string" ||
+    typeof value.size !== "number" ||
+    !Number.isFinite(value.size) ||
+    typeof value.mtimeMs !== "number" ||
+    !Number.isFinite(value.mtimeMs)
+  ) {
+    return undefined;
+  }
+  const walSize =
+    typeof value.walSize === "number" && Number.isFinite(value.walSize) ? value.walSize : undefined;
+  const walMtimeMs =
+    typeof value.walMtimeMs === "number" && Number.isFinite(value.walMtimeMs)
+      ? value.walMtimeMs
+      : undefined;
+  return {
+    path: value.path,
+    size: value.size,
+    mtimeMs: value.mtimeMs,
+    ...(walSize !== undefined && walMtimeMs !== undefined ? { walSize, walMtimeMs } : {}),
+  };
+};
+
+const statLocalSourceFingerprint = async (
+  location: OpenBotLocation,
+): Promise<SourceFileFingerprint | null> => {
+  if (location.sshHost) return null;
+  const dbPath = NodePath.join(localConfigDir(location.configDir), "openbot.db");
+  try {
+    const info = await NodeFSP.stat(dbPath);
+    const wal = await NodeFSP.stat(`${dbPath}-wal`).catch(() => null);
+    return {
+      path: dbPath,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ...(wal === null ? {} : { walSize: wal.size, walMtimeMs: wal.mtimeMs }),
+    };
+  } catch {
+    return null;
+  }
+};
+
+const sameSourceFingerprint = (
+  a: SourceFileFingerprint | undefined,
+  b: SourceFileFingerprint | null,
+): boolean =>
+  a !== undefined &&
+  b !== null &&
+  a.path === b.path &&
+  a.size === b.size &&
+  a.mtimeMs === b.mtimeMs &&
+  a.walSize === b.walSize &&
+  a.walMtimeMs === b.walMtimeMs;
+
+const sameUsageRecord = (a: UsageRecord | undefined, b: UsageRecord): boolean =>
+  a !== undefined &&
+  a.timestampMs === b.timestampMs &&
+  a.model === b.model &&
+  a.sessionId === b.sessionId &&
+  a.reportedCostUsd === b.reportedCostUsd &&
+  a.speed === b.speed &&
+  a.dedupeKey === b.dedupeKey &&
+  a.totals.uncachedInputTokens === b.totals.uncachedInputTokens &&
+  a.totals.cachedInputTokens === b.totals.cachedInputTokens &&
+  a.totals.cacheCreationTokens === b.totals.cacheCreationTokens &&
+  a.totals.outputTokens === b.totals.outputTokens &&
+  a.totals.reasoningTokens === b.totals.reasoningTokens;
+
+const memoizedRecords = (held: SourceCache, windowStartMs: number): ReadonlyArray<UsageRecord> => {
+  if (
+    held.windowMemo !== undefined &&
+    held.windowMemo.version === held.recordsVersion &&
+    held.windowMemo.windowStartMs === windowStartMs
+  ) {
+    return held.windowMemo.records;
+  }
+  held.allRecordsCache ??= [...held.records.values()];
+  const records =
+    windowStartMs <= 0
+      ? held.allRecordsCache
+      : held.allRecordsCache.filter((record) => record.timestampMs >= windowStartMs);
+  held.windowMemo = { version: held.recordsVersion, windowStartMs, records };
+  return records;
+};
 
 const recordOf = (row: Record<string, unknown>): UsageRecord | null => {
   const agentId = str(row.agent_id);
@@ -116,8 +224,13 @@ const loadDiskCache = (stateDir: string): Promise<void> => {
       );
       const parsed: unknown = JSON.parse(raw);
       if (!isRecord(parsed) || parsed.version !== 1 || !isRecord(parsed.sources)) return;
+      let loadedAny = false;
       for (const [key, entry] of Object.entries(parsed.sources)) {
-        if (caches.has(key) || !isRecord(entry) || !isRecord(entry.location)) continue;
+        if (caches.has(key)) {
+          loadedAny = true;
+          continue;
+        }
+        if (!isRecord(entry) || !isRecord(entry.location)) continue;
         const sshHost = typeof entry.location.sshHost === "string" ? entry.location.sshHost : "";
         const configDir =
           typeof entry.location.configDir === "string" ? entry.location.configDir : "";
@@ -143,8 +256,14 @@ const loadDiskCache = (stateDir: string): Promise<void> => {
           depthMs,
           checkedAtMs: 0,
           error: null,
+          sourceFingerprint: parseSourceFingerprint(entry.sourceFingerprint),
+          recordsVersion: 0,
+          allRecordsCache: undefined,
+          windowMemo: undefined,
         });
+        loadedAny = true;
       }
+      if (loadedAny) persistedStateDirs.add(stateDir);
     } catch {
       // Missing or unreadable cache is harmless; next scan will read openbot.db.
     }
@@ -165,6 +284,9 @@ const persistDiskCache = (stateDir: string): Promise<void> => {
           location: entry.location,
           afterRowId: entry.afterRowId,
           depthMs: entry.depthMs,
+          ...(entry.sourceFingerprint === undefined
+            ? {}
+            : { sourceFingerprint: entry.sourceFingerprint }),
           records: [...entry.records.values()],
         };
       }
@@ -176,6 +298,7 @@ const persistDiskCache = (stateDir: string): Promise<void> => {
         await NodeFSP.mkdir(stateDir, { recursive: true });
         await NodeFSP.writeFile(tempPath, JSON.stringify(payload), "utf8");
         await NodeFSP.rename(tempPath, targetPath);
+        persistedStateDirs.add(stateDir);
       } catch {
         await NodeFSP.rm(tempPath, { force: true }).catch(() => undefined);
       }
@@ -190,8 +313,26 @@ const readRecords = Effect.fn("openBotUsageReader.readRecords")(function* (
   retentionCutoffMs: number,
   stateDir: string | undefined,
 ) {
-  // A wider window than the cache covers re-reads from the start.
-  if (cache.depthMs > retentionCutoffMs) cache.afterRowId = 0;
+  const hasValidDiskCache = stateDir === undefined || persistedStateDirs.has(stateDir);
+  const localFingerprint = location.sshHost
+    ? null
+    : yield* Effect.promise(() => statLocalSourceFingerprint(location));
+
+  // Short-circuit unchanged or retired local archives without opening SQLite or rewriting JSON.
+  if (!location.sshHost && cache.depthMs <= retentionCutoffMs && hasValidDiskCache) {
+    if (
+      sameSourceFingerprint(cache.sourceFingerprint, localFingerprint) ||
+      (localFingerprint === null && cache.records.size > 0)
+    ) {
+      cache.error = null;
+      return;
+    }
+  }
+
+  // A wider window than the cache covers re-reads from the start using a local cursor.
+  let cursorRowId = cache.depthMs > retentionCutoffMs ? 0 : cache.afterRowId;
+  let mutated = false;
+  let recordsMutated = false;
   const since = DateTime.formatIso(DateTime.makeUnsafe(retentionCutoffMs));
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const [head = [], rows = []] = yield* query(location, [
@@ -207,28 +348,50 @@ const readRecords = Effect.fn("openBotUsageReader.readRecords")(function* (
           WHERE rowid > ? AND occurred_at >= ?
           ORDER BY rowid
           LIMIT ?`,
-        params: [cache.afterRowId, since, PAGE_ROWS],
+        params: [cursorRowId, since, PAGE_ROWS],
       },
     ]);
     const lastRowId = Number(head[0]?.last_row_id ?? 0);
-    if (lastRowId < cache.afterRowId) {
-      // A replaced database starts its rowids over.
-      cache.records.clear();
+    if (cursorRowId > 0 && lastRowId < cursorRowId) {
+      // A replaced database restarts rowids; keep existing historical records losslessly.
+      cursorRowId = 0;
       cache.afterRowId = 0;
+      mutated = true;
       continue;
     }
     for (const row of rows) {
-      cache.afterRowId = Math.max(cache.afterRowId, Number(row.row_id ?? 0));
+      cursorRowId = Math.max(cursorRowId, Number(row.row_id ?? 0));
       const record = recordOf(row);
-      if (record !== null && record.dedupeKey !== null) cache.records.set(record.dedupeKey, record);
+      if (record !== null && record.dedupeKey !== null) {
+        const existing = cache.records.get(record.dedupeKey);
+        if (!sameUsageRecord(existing, record)) {
+          cache.records.set(record.dedupeKey, record);
+          recordsMutated = true;
+          mutated = true;
+        }
+      }
     }
     if (rows.length < PAGE_ROWS) break;
   }
-  for (const [key, record] of cache.records)
-    if (record.timestampMs < retentionCutoffMs) cache.records.delete(key);
-  cache.depthMs = Math.min(cache.depthMs, retentionCutoffMs);
+  if (cursorRowId > cache.afterRowId) {
+    cache.afterRowId = cursorRowId;
+    mutated = true;
+  }
+  const nextDepthMs = Math.min(cache.depthMs, retentionCutoffMs);
+  if (nextDepthMs !== cache.depthMs) {
+    cache.depthMs = nextDepthMs;
+    mutated = true;
+  }
+  if (localFingerprint !== null) {
+    cache.sourceFingerprint = localFingerprint;
+  }
+  if (recordsMutated) {
+    cache.recordsVersion += 1;
+    cache.allRecordsCache = undefined;
+    cache.windowMemo = undefined;
+  }
   cache.error = null;
-  if (stateDir !== undefined) {
+  if (stateDir !== undefined && (mutated || !persistedStateDirs.has(stateDir))) {
     yield* Effect.promise(() => persistDiskCache(stateDir));
   }
 });
@@ -273,6 +436,10 @@ const scanSource = Effect.fn("openBotUsageReader.scanSource")(function* (
       depthMs: Infinity,
       checkedAtMs: 0,
       error: null,
+      sourceFingerprint: undefined,
+      recordsVersion: 0,
+      allRecordsCache: undefined,
+      windowMemo: undefined,
     };
     caches.set(key, cache);
   }
@@ -324,7 +491,7 @@ const scanSource = Effect.fn("openBotUsageReader.scanSource")(function* (
     files: [
       {
         path: dir,
-        records: [...held.records.values()].filter((record) => record.timestampMs >= windowStartMs),
+        records: memoizedRecords(held, windowStartMs),
       },
     ],
     ...(held.error === null || refreshing
@@ -362,9 +529,10 @@ export const openBotUsageReader = {
         cachedLocations.push({ sshHost: config.sshHost, configDir: config.configDir });
       }
     }
+    // Omit stateDir here: loadDiskCache already loaded cachedLocations from openbot-usage-cache-v1.json,
+    // avoiding re-reading and parsing the multi-MB JSON cache on every scan.
     const resolved = yield* resolveOpenBotLocations({
       settings,
-      ...(stateDir === undefined ? {} : { stateDir }),
       cachedLocations,
     });
 

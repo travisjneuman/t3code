@@ -366,40 +366,226 @@ function psQuoteLocal(value) {
   return "'" + String(value).replace(/['\\u2018\\u2019\\u201a\\u201b]/g, "$&$&") + "'";
 }
 
+const WRAPPER_MAX_BYTES = 8192;
+const REVERSE_LAUNCHER_MAX_BYTES = 512;
+const GENERIC_SYSTEM_DIRS = new Set([
+  "/",
+  "/bin",
+  "/sbin",
+  "/usr/bin",
+  "/usr/sbin",
+  "c:/windows",
+  "c:/windows/system32",
+]);
+
+function normalizeSlashes(value) {
+  return String(value).replace(/\\\\/g, "/");
+}
+
+function normalizeDirKey(dirPath) {
+  const resolved = path.resolve(dirPath);
+  return isWin ? resolved.toLowerCase() : resolved;
+}
+
+function resolveRealPath(filePath) {
+  try {
+    return fs.realpathSync(filePath);
+  } catch {
+    return path.resolve(filePath);
+  }
+}
+
+function isKnownWrapperDir(filePath) {
+  const norm = normalizeSlashes(filePath).toLowerCase();
+  return (
+    norm.includes("/aihomeproxy/") ||
+    norm.includes("/agent-accounts/bin/") ||
+    norm.includes("/shims/")
+  );
+}
+
+function readSmallTextFile(filePath, maxBytes) {
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) return null;
+    const buf = fs.readFileSync(filePath);
+    if (buf.length === 0 || buf.length > maxBytes || buf.includes(0)) return null;
+    return buf.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+function isWrapperScriptText(text) {
+  const trimmed = text.trimStart();
+  return (
+    trimmed.startsWith("#!") ||
+    /@echo\\b/i.test(text) ||
+    /\\b(?:exec|call|cmd(?:\\.exe)?)\\s+/i.test(text) ||
+    /(?:^|[\\r\\n])\\s*&\\s+["']?[^\\s"']+/.test(text)
+  );
+}
+
+function bodyContainsPath(normBody, normBodyLower, candidatePath) {
+  if (!candidatePath) return false;
+  const normCand = normalizeSlashes(candidatePath).replace(/\\/+$/, "");
+  if (!normCand) return false;
+  if (isWin) {
+    const candLower = normCand.toLowerCase();
+    if (normBodyLower.includes(candLower)) return true;
+    const winVars = [
+      ["%userprofile%", home],
+      ["%appdata%", toolEnv.APPDATA],
+      ["%localappdata%", toolEnv.LOCALAPPDATA],
+    ];
+    for (const [token, base] of winVars) {
+      if (!base) continue;
+      const normBase = normalizeSlashes(base).replace(/\\/+$/, "").toLowerCase();
+      if (normBase && candLower.startsWith(normBase + "/")) {
+        if (normBodyLower.includes(token + candLower.slice(normBase.length))) return true;
+      }
+    }
+    return false;
+  }
+  if (normBody.includes(normCand)) return true;
+  const normHome = normalizeSlashes(home).replace(/\\/+$/, "");
+  if (normHome && normCand.startsWith(normHome + "/")) {
+    const rel = normCand.slice(normHome.length);
+    if (
+      normBody.includes("$HOME" + rel) ||
+      normBody.includes("$" + "{HOME}" + rel) ||
+      normBody.includes("~" + rel)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Returns "explicit", "generic", or null so PATH-forwarding wrappers only cover one downstream hop.
+function isIntentionalWrapper(wrapperEntry, targetEntry, opts) {
+  const text = readSmallTextFile(wrapperEntry.candidate, opts.maxBytes);
+  if (text === null) return null;
+  const body = text.replace(/^#!.*(?:\\r?\\n|$)/, "");
+  const normBody = normalizeSlashes(body);
+  const normBodyLower = normBody.toLowerCase();
+
+  if (isWrapperScriptText(text)) {
+    const targetPaths = [targetEntry.candidate, targetEntry.real, ...targetEntry.aliases];
+    for (const refPath of targetPaths) {
+      if (bodyContainsPath(normBody, normBodyLower, refPath)) return "explicit";
+      const parentDir = path.dirname(refPath);
+      const parentKey = normalizeSlashes(parentDir).replace(/\\/+$/, "").toLowerCase();
+      if (parentKey && !GENERIC_SYSTEM_DIRS.has(parentKey)) {
+        if (bodyContainsPath(normBody, normBodyLower, parentDir)) return "explicit";
+      }
+    }
+    if (/\\baiup\\b/i.test(body)) return "explicit";
+    if (opts.allowNodeModules && normBodyLower.includes("node_modules")) return "explicit";
+    if (
+      opts.allowTinySystemDelegation &&
+      (normBody.includes("/usr/local/bin/") || normBody.includes("/.local/bin/"))
+    ) {
+      return "explicit";
+    }
+    const stripsPathAndForwards =
+      /(?:^|[\\r\\n;\\s])(?:export\\s+|set\\s+"?)?PATH\\s*=/i.test(body) &&
+      /\\b(?:exec|call|cmd(?:\\.exe)?)\\s+/i.test(body);
+    if (stripsPathAndForwards) return "generic";
+  }
+
+  if (wrapperEntry.aliases.some(isKnownWrapperDir) || isKnownWrapperDir(wrapperEntry.real)) {
+    return "generic";
+  }
+  return null;
+}
+
+function detectShadowedPaths(matches) {
+  if (matches.length <= 1) return [];
+  const unique = [];
+  const byRealKey = new Map();
+  for (const item of matches) {
+    const existing = byRealKey.get(item.realKey);
+    if (existing) {
+      existing.aliases.push(item.candidate);
+      continue;
+    }
+    const entry = {
+      candidate: item.candidate,
+      real: item.real,
+      realKey: item.realKey,
+      aliases: [item.candidate],
+      genericForwardUsed: false,
+    };
+    byRealKey.set(item.realKey, entry);
+    unique.push(entry);
+  }
+  if (unique.length <= 1) return [];
+
+  const chain = [unique[0]];
+  const shadowedPaths = [];
+  for (const item of unique.slice(1)) {
+    let wrappedForward = false;
+    let wrappedReverse = false;
+    for (const known of chain) {
+      const forward = isIntentionalWrapper(known, item, {
+        maxBytes: WRAPPER_MAX_BYTES,
+        allowNodeModules: true,
+        allowTinySystemDelegation: false,
+      });
+      if (forward === "explicit") {
+        wrappedForward = true;
+        break;
+      }
+      if (forward === "generic" && !known.genericForwardUsed) {
+        known.genericForwardUsed = true;
+        wrappedForward = true;
+        break;
+      }
+      const itemInWrapperDir =
+        item.aliases.some(isKnownWrapperDir) || isKnownWrapperDir(item.real);
+      const reverse = isIntentionalWrapper(item, known, {
+        maxBytes: itemInWrapperDir ? WRAPPER_MAX_BYTES : REVERSE_LAUNCHER_MAX_BYTES,
+        allowNodeModules: false,
+        allowTinySystemDelegation: true,
+      });
+      if (reverse !== null) {
+        wrappedReverse = true;
+        break;
+      }
+    }
+    if (wrappedForward) {
+      chain.push(item);
+    } else if (!wrappedReverse) {
+      shadowedPaths.push(item.candidate);
+    }
+  }
+  return shadowedPaths;
+}
+
 function findExecutableInfo(name) {
   const dirs = (toolEnv.PATH || "").split(path.delimiter).filter(Boolean);
   const exts = isWin ? [".exe", ".cmd", ".bat", ".ps1"] : [""];
   const matches = [];
-  const seenCandidates = new Set();
+  const seenDirs = new Set();
   for (const dir of dirs) {
-    // At most one winner per PATH directory so Windows companion .cmd/.ps1 shims do not look shadowed.
-    let matchedInDir = false;
+    const dirKey = normalizeDirKey(dir);
+    // At most one winner per normalized PATH directory so Windows shim pairs never self-shadow.
+    if (seenDirs.has(dirKey)) continue;
     for (const ext of exts) {
       const candidate = path.join(dir, name + ext);
-      const key = isWin ? candidate.toLowerCase() : candidate;
-      if (seenCandidates.has(key)) {
-        matchedInDir = true;
-        break;
-      }
       try {
         const stat = fs.statSync(candidate);
         if (!stat.isFile()) continue;
         if (!isWin) fs.accessSync(candidate, fs.constants.X_OK);
-        seenCandidates.add(key);
-        let real;
-        try {
-          real = fs.realpathSync(candidate);
-        } catch {
-          real = path.resolve(candidate);
-        }
-        matches.push({ candidate, realKey: isWin ? real.toLowerCase() : real });
-        matchedInDir = true;
+        seenDirs.add(dirKey);
+        const real = resolveRealPath(candidate);
+        matches.push({ candidate, real, realKey: isWin ? real.toLowerCase() : real });
         break;
       } catch {
         // Continue searching PATH.
       }
     }
-    if (matchedInDir) continue;
   }
   if (isWin && matches.length === 0) {
     const res = cp.spawnSync("where.exe", [name], {
@@ -409,39 +595,36 @@ function findExecutableInfo(name) {
       windowsHide: true,
     });
     if (res.status === 0 && res.stdout) {
-      const seenDirs = new Set();
+      const byDir = new Map();
       for (const rawLine of res.stdout.split(/\\r?\\n/)) {
         const candidate = rawLine.trim();
         if (!candidate) continue;
         const lower = candidate.toLowerCase();
-        if (!exts.some((ext) => lower.endsWith(ext))) continue;
-        const dirKey = path.dirname(lower);
-        if (seenDirs.has(dirKey)) continue;
+        const extRank = exts.findIndex((ext) => lower.endsWith(ext));
+        if (extRank === -1) continue;
+        const dirKey = normalizeDirKey(path.dirname(candidate));
+        const existing = byDir.get(dirKey);
+        if (existing && existing.extRank <= extRank) continue;
         try {
           if (!fs.statSync(candidate).isFile()) continue;
-          seenDirs.add(dirKey);
-          let real;
-          try {
-            real = fs.realpathSync(candidate);
-          } catch {
-            real = path.resolve(candidate);
-          }
-          matches.push({ candidate, realKey: real.toLowerCase() });
+          const real = resolveRealPath(candidate);
+          byDir.set(dirKey, {
+            extRank,
+            candidate,
+            real,
+            realKey: real.toLowerCase(),
+          });
         } catch {
           // Skip invalid candidate.
         }
       }
+      for (const entry of byDir.values()) {
+        matches.push({ candidate: entry.candidate, real: entry.real, realKey: entry.realKey });
+      }
     }
   }
   if (matches.length === 0) return { primary: null, shadowedPaths: [] };
-  const primary = matches[0];
-  const shadowedPaths = [];
-  for (const item of matches.slice(1)) {
-    if (item.realKey !== primary.realKey) {
-      shadowedPaths.push(item.candidate);
-    }
-  }
-  return { primary: primary.candidate, shadowedPaths };
+  return { primary: matches[0].candidate, shadowedPaths: detectShadowedPaths(matches) };
 }
 
 function findExecutable(name) {
@@ -832,7 +1015,7 @@ async function updateAgy(active) {
   const res = await execTool(agyPath, ["update"], 300_000);
   const afterInfo = findExecutableInfo("agy");
   const after = await readVersion(afterInfo.primary || agyPath);
-  const shadowed = afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : found.shadowedPaths;
+  const shadowed = afterInfo.primary ? afterInfo.shadowedPaths : found.shadowedPaths;
   if (res.timedOut) {
     return withShadowed(
       {
@@ -905,7 +1088,7 @@ async function updateNativeClaude(info, active) {
   const res = await execTool(claudePath, ["update"], 300_000);
   const afterInfo = findExecutableInfo("claude");
   const after = await readVersion(afterInfo.primary || claudePath);
-  const shadowed = afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : info.shadowedPaths;
+  const shadowed = afterInfo.primary ? afterInfo.shadowedPaths : info.shadowedPaths;
   if (before && after && before !== after) {
     return withShadowed(
       {
@@ -1110,8 +1293,7 @@ async function updateManagedAndNativeTools(names, active) {
         const info = initial.get(name);
         const afterInfo = findExecutableInfo(name);
         const after = await readVersion(afterInfo.primary || info.bin);
-        const shadowed =
-          afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : info.shadowedPaths;
+        const shadowed = afterInfo.primary ? afterInfo.shadowedPaths : info.shadowedPaths;
         return { name, after, shadowed };
       }),
     );
@@ -1235,8 +1417,7 @@ async function updateManagedAndNativeTools(names, active) {
     const res = await execTool(aiupPath, ["self-update", "--plain"], 300_000);
     const afterInfo = findExecutableInfo("aiup");
     const after = await readVersion(afterInfo.primary || aiupPath);
-    const shadowed =
-      afterInfo.shadowedPaths.length > 0 ? afterInfo.shadowedPaths : selfUpdateAiupInfo.shadowedPaths;
+    const shadowed = afterInfo.primary ? afterInfo.shadowedPaths : selfUpdateAiupInfo.shadowedPaths;
     if (before && after && before !== after) {
       results.set(
         "aiup",

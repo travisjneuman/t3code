@@ -265,6 +265,7 @@
         "apps/server/src/observability/forkRpcAggregates.ts",
         "apps/server/src/orchestration-v2/forkRuntimeLayers.ts",
         "apps/server/src/persistence/ForkMigrations.ts",
+        "apps/server/src/usage/usageServiceHooks.ts",
         "apps/web/src/components/settings/ForkAddOnsRow.tsx",
         "apps/web/src/fork-ux/WorkingThreadJumpHost.tsx",
         "apps/web/src/fork-ux/forkStyles.css",
@@ -712,7 +713,8 @@
         "docs/user/session-details.md",
         "packages/contracts/src/sessionInsights.ts",
         "packages/provider-acp/src/server/acpSessionInsights.ts",
-        "packages/provider-core/src/server/sessionInsights.ts"
+        "packages/provider-core/src/server/sessionInsights.ts",
+        "packages/provider-opencode/src/server/openCodeAdapterHooks.ts"
       ],
       "hooks": [
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
@@ -1610,6 +1612,7 @@
       "dependsOn": [],
       "surfaces": ["contracts", "server", "web"],
       "files": [
+        "apps/server/src/environment/directEndpointsHooks.ts",
         "apps/server/src/orchestration-v2/CheckpointServiceHooks.ts",
         "apps/server/src/peer/handoff/HandoffGitHooks.ts",
         "apps/server/src/peer/handoff/ThreadHandoffHooks.ts",
@@ -1873,7 +1876,9 @@
       "files": [
         "apps/desktop/src/updates/HostReleaseIpc.ts",
         "apps/desktop/src/updates/HostReleasePublisher.ts",
+        "apps/server/src/cli/updateHooks.ts",
         "apps/server/src/cloud/bootServiceGuards.ts",
+        "apps/server/src/cloud/bootServiceHooks.ts",
         "apps/server/src/cloud/currentRuntime.ts",
         "apps/server/src/cloud/currentRuntimeMove.ts",
         "apps/server/src/cloud/forkServicePreflight.ts",

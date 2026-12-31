@@ -41,6 +41,7 @@ import {
   WINDOWS_HOST_ADAPTER_MAC,
 } from "../startupAccess.ts";
 import { isVpnTunnelEntry } from "./vpnTunnelInterfaces.ts"; // Fork add-on(vpn-lan)
+import { makeSharedTailscaleStatusReader } from "./directEndpointsHooks.ts"; // Fork add-on(serve-efficiency)
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -298,41 +299,7 @@ export const make = Effect.gen(function* () {
       : usable;
   });
 
-  // Fork add-on(serve-efficiency): overlapping resolves join one in-flight `tailscale status`
-  // read; a settled read is never reused. Each caller keeps its own probe and timeout, and the
-  // last waiter to leave interrupts the read so a timed-out or cancelled resolve still stops the CLI.
-  type StatusRead = Effect.Success<typeof readTailscaleStatus>; // Fork add-on(serve-efficiency)
-  type StatusReadError = Effect.Error<typeof readTailscaleStatus>; // Fork add-on(serve-efficiency)
-  /* Fork add-on(serve-efficiency) */ let sharedStatusRead:
-    | { readonly fiber: Fiber.Fiber<StatusRead, StatusReadError>; waiters: number } // Fork add-on(serve-efficiency)
-    | undefined; // Fork add-on(serve-efficiency)
-  const readSharedTailscaleStatus /* Fork add-on(serve-efficiency) */ = Effect.acquireUseRelease(
-    /* Fork add-on(serve-efficiency) */ Effect.gen(function* () {
-      let read = sharedStatusRead; // Fork add-on(serve-efficiency)
-      /* Fork add-on(serve-efficiency) */ if (
-        read === undefined || // Fork add-on(serve-efficiency)
-        read.fiber.pollUnsafe() !== undefined /* Fork add-on(serve-efficiency) */
-      ) {
-        const fiber /* Fork add-on(serve-efficiency) */ = yield* Effect.forkDetach(
-          /* Fork add-on(serve-efficiency) */ readTailscaleStatus.pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner), // Fork add-on(serve-efficiency)
-          ), // Fork add-on(serve-efficiency)
-        ); // Fork add-on(serve-efficiency)
-        read = { fiber, waiters: 0 }; // Fork add-on(serve-efficiency)
-        sharedStatusRead = read; // Fork add-on(serve-efficiency)
-      } // Fork add-on(serve-efficiency)
-      read.waiters++; // Fork add-on(serve-efficiency)
-      return read; // Fork add-on(serve-efficiency)
-    }), // Fork add-on(serve-efficiency)
-    (read) => Fiber.join(read.fiber), // Fork add-on(serve-efficiency)
-    (read /* Fork add-on(serve-efficiency) */) =>
-      /* Fork add-on(serve-efficiency) */ Effect.suspend(() => {
-        read.waiters--; // Fork add-on(serve-efficiency)
-        if (read.waiters > 0) return Effect.void; // Fork add-on(serve-efficiency)
-        if (sharedStatusRead === read) sharedStatusRead = undefined; // Fork add-on(serve-efficiency)
-        return Fiber.interrupt(read.fiber); // Fork add-on(serve-efficiency)
-      }), // Fork add-on(serve-efficiency)
-  ); // Fork add-on(serve-efficiency)
+  const readSharedTailscaleStatus = makeSharedTailscaleStatusReader(readTailscaleStatus, spawner); // Fork add-on(serve-efficiency)
 
   const resolve = Effect.gen(function* () {
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.

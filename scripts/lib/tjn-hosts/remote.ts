@@ -97,6 +97,7 @@ export interface Request {
   action:
     | "ready"
     | "inspect"
+    | "dist-manifest"
     | "extract-dist"
     | "build-and-stage"
     | "redeliver-archive"
@@ -1499,6 +1500,48 @@ async function cleanupReuseDist(dir: string) {
     await fs.rm(tarball, { force: true, maxRetries: 5, retryDelay: 200 });
   }
 }
+const DIST_HASHED_ASSET_NAME_PATTERN = /^[^/\\]+-[A-Za-z0-9_-]{8,}(?:\.[^/\\]+)+$/u;
+async function distManifest(host: Host): Promise<{ assets: Record<string, number> }> {
+  const assetsDir = path.join(host.checkout, "apps", "web", "dist", "assets");
+  try {
+    const dirStat = await fs.lstat(assetsDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+      return { assets: {} };
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return { assets: {} };
+    }
+    throw error;
+  }
+  const entries = await fs.readdir(assetsDir, { withFileTypes: true });
+  const assets: Record<string, number> = {};
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (
+        entry.isDirectory() ||
+        entry.isSymbolicLink() ||
+        !DIST_HASHED_ASSET_NAME_PATTERN.test(entry.name) ||
+        entry.name.includes("..") ||
+        entry.name.endsWith(".map")
+      ) {
+        return;
+      }
+      try {
+        const stat = await fs.lstat(path.join(assetsDir, entry.name));
+        if (stat.isFile() && !stat.isSymbolicLink() && Number.isSafeInteger(stat.size)) {
+          assets[entry.name] = stat.size;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+          throw error;
+        }
+      }
+    }),
+  );
+  return { assets };
+}
 async function extractDist(request: Request) {
   const { host } = request;
   requireState(
@@ -1527,6 +1570,7 @@ async function extractDist(request: Request) {
             !entry.includes(":") &&
             !entry.startsWith("/") &&
             (entry === ".t3-dist-sha" ||
+              entry === ".t3-delta-assets.json" ||
               entry === "web-dist" ||
               entry === "server-dist" ||
               entry.startsWith("web-dist/") ||
@@ -1542,6 +1586,10 @@ async function extractDist(request: Request) {
     await realDirectory(dest);
     await run(tar, ["-xzf", tarball, "-C", dest]);
     await plainFile(path.join(dest, ".t3-dist-sha"));
+    const deltaManifest = path.join(dest, ".t3-delta-assets.json");
+    if (await exists(deltaManifest)) {
+      await plainFile(deltaManifest);
+    }
     await realDirectory(path.join(dest, "web-dist"));
     await realDirectory(path.join(dest, "server-dist"));
     requireState(
@@ -2511,6 +2559,8 @@ export async function runHost(request: Request) {
       return { ready: true };
     case "inspect":
       return inspect(request.host);
+    case "dist-manifest":
+      return distManifest(request.host);
     case "extract-dist":
       return extractDist(request);
     case "build-and-stage":

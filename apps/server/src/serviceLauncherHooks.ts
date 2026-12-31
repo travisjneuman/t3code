@@ -6,6 +6,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 
 import { LAUNCHER_VERSION_ENV, SERVICE_RUNTIME_VERSION } from "./cloud/runtimeVersion.ts";
@@ -39,6 +40,23 @@ export function reportRecoveryCleanupFailure(error: unknown): void {
   process.stderr.write(
     `[service-launcher] Temporary database recovery cleanup failed: ${String(error)}\n`,
   );
+}
+
+// Probe server-owner.sqlite for an active exclusive lock (SQLITE_BUSY = 5).
+function isHomeOwnershipLockedSync(baseDir: string): boolean {
+  const lockPath = NodePath.join(baseDir, "userdata", "server-owner.sqlite");
+  try {
+    const db = new NodeSqlite.DatabaseSync(lockPath, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 0");
+      db.prepare("SELECT count(*) FROM sqlite_master").get();
+      return false;
+    } finally {
+      db.close();
+    }
+  } catch (cause) {
+    return cause instanceof Error && "errcode" in cause && cause.errcode === 5;
+  }
 }
 
 // Remaining wait for a fresh update handoff marker (capped at 60s TTL).
@@ -107,6 +125,7 @@ async function waitForUpdateInProgress(
       signal.addEventListener("abort", onAbort, { once: true });
     });
     if (signal.aborted) return true;
+    if (!isHomeOwnershipLockedSync(baseDir)) break;
     remaining = await updateInProgressRemainingMs(baseDir);
     if (remaining <= 0) break;
   }
@@ -122,6 +141,9 @@ export async function waitBeforeMainRecovery(input: {
 }): Promise<boolean> {
   const initialContents = await input.readStateContents(input.statePath);
   if (initialContents !== undefined && serviceStateHasPendingUpdate(initialContents)) {
+    return false;
+  }
+  if (!isHomeOwnershipLockedSync(input.baseDir)) {
     return false;
   }
   const startupAbort = new AbortController();
@@ -420,7 +442,13 @@ export function createLauncherHooks(deps: LauncherForkHooksDeps): LauncherForkHo
 
   return {
     async waitBeforeRunStart(signal) {
-      if (signal.aborted || getState().update?.status === "pending") return;
+      if (
+        signal.aborted ||
+        getState().update?.status === "pending" ||
+        !isHomeOwnershipLockedSync(baseDir)
+      ) {
+        return;
+      }
       if (!(await waitForUpdateInProgress(baseDir, signal, log)) || signal.aborted) return;
       setState(await readState().catch(() => getState()));
     },

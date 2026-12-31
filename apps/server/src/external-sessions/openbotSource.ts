@@ -58,8 +58,17 @@ interface IndexedConversation {
   readonly updatedAtMs: number;
 }
 
+interface SourceDbFingerprint {
+  readonly path: string;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly walSize?: number;
+  readonly walMtimeMs?: number;
+}
+
 interface PersistedIndexFile {
   readonly version: 1;
+  readonly sourceFingerprints?: Readonly<Record<string, SourceDbFingerprint>>;
   readonly sessions: ReadonlyArray<{
     readonly path: string;
     readonly location: OpenBotHost.OpenBotLocation;
@@ -69,8 +78,85 @@ interface PersistedIndexFile {
   }>;
 }
 
+interface LoadedPersistedIndex {
+  readonly sessions: ReadonlyArray<IndexedConversation>;
+  readonly sourceFingerprints: ReadonlyMap<string, SourceDbFingerprint>;
+  readonly existsOnDisk: boolean;
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const parseSourceFingerprint = (value: unknown): SourceDbFingerprint | undefined => {
+  if (!isRecord(value)) return undefined;
+  if (
+    typeof value.path !== "string" ||
+    typeof value.size !== "number" ||
+    !Number.isFinite(value.size) ||
+    typeof value.mtimeMs !== "number" ||
+    !Number.isFinite(value.mtimeMs)
+  ) {
+    return undefined;
+  }
+  const walSize =
+    typeof value.walSize === "number" && Number.isFinite(value.walSize) ? value.walSize : undefined;
+  const walMtimeMs =
+    typeof value.walMtimeMs === "number" && Number.isFinite(value.walMtimeMs)
+      ? value.walMtimeMs
+      : undefined;
+  return {
+    path: value.path,
+    size: value.size,
+    mtimeMs: value.mtimeMs,
+    ...(walSize !== undefined && walMtimeMs !== undefined ? { walSize, walMtimeMs } : {}),
+  };
+};
+
+const statLocalDbFingerprint = async (
+  location: OpenBotHost.OpenBotLocation,
+): Promise<SourceDbFingerprint | null> => {
+  if (location.sshHost) return null;
+  const dbPath = NodePath.join(OpenBotHost.localConfigDir(location.configDir), "openbot.db");
+  try {
+    const info = await NodeFSP.stat(dbPath);
+    const wal = await NodeFSP.stat(`${dbPath}-wal`).catch(() => null);
+    return {
+      path: dbPath,
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ...(wal === null ? {} : { walSize: wal.size, walMtimeMs: wal.mtimeMs }),
+    };
+  } catch {
+    return null;
+  }
+};
+
+const sameSourceFingerprint = (
+  a: SourceDbFingerprint | undefined,
+  b: SourceDbFingerprint | null,
+): boolean =>
+  a !== undefined &&
+  b !== null &&
+  a.path === b.path &&
+  a.size === b.size &&
+  a.mtimeMs === b.mtimeMs &&
+  a.walSize === b.walSize &&
+  a.walMtimeMs === b.walMtimeMs;
+
+const sameIndexedConversation = (
+  a: IndexedConversation | undefined,
+  b: IndexedConversation,
+): boolean =>
+  a !== undefined &&
+  a.path === b.path &&
+  a.threadId === b.threadId &&
+  a.updatedAtMs === b.updatedAtMs &&
+  a.location.sshHost === b.location.sshHost &&
+  a.location.configDir === b.location.configDir &&
+  a.info.title === b.info.title &&
+  a.info.model === b.info.model &&
+  a.info.origin === b.info.origin &&
+  a.info.details?.messageCount === b.info.details?.messageCount;
 
 const locationHash = (location: OpenBotHost.OpenBotLocation): string =>
   NodeCrypto.createHash("sha256")
@@ -148,16 +234,19 @@ const rowsToJsonl = (
   return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
 };
 
-const loadPersistedIndex = async (
-  stateDir: string,
-): Promise<ReadonlyArray<IndexedConversation>> => {
+const loadPersistedIndex = async (stateDir: string): Promise<LoadedPersistedIndex> => {
+  const empty: LoadedPersistedIndex = {
+    sessions: [],
+    sourceFingerprints: new Map(),
+    existsOnDisk: false,
+  };
   try {
     const raw = await NodeFSP.readFile(
       NodePath.join(stateDir, ARCHIVE_DIR_NAME, INDEX_FILE_NAME),
       "utf8",
     );
     const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.sessions)) return [];
+    if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.sessions)) return empty;
     const results: Array<IndexedConversation> = [];
     for (const item of parsed.sessions) {
       if (!isRecord(item) || !isRecord(item.location) || !isRecord(item.info)) continue;
@@ -177,21 +266,32 @@ const loadPersistedIndex = async (
         info: item.info as unknown as ExternalSessionInfo,
       });
     }
-    return results;
+    const sourceFingerprints = new Map<string, SourceDbFingerprint>();
+    if (isRecord(parsed.sourceFingerprints)) {
+      for (const [key, value] of Object.entries(parsed.sourceFingerprints)) {
+        const fingerprint = parseSourceFingerprint(value);
+        if (fingerprint !== undefined) sourceFingerprints.set(key, fingerprint);
+      }
+    }
+    return { sessions: results, sourceFingerprints, existsOnDisk: true };
   } catch {
-    return [];
+    return empty;
   }
 };
 
 const savePersistedIndex = async (
   stateDir: string,
   entries: ReadonlyArray<IndexedConversation>,
-): Promise<void> => {
+  sourceFingerprints: ReadonlyMap<string, SourceDbFingerprint>,
+): Promise<boolean> => {
   const dir = NodePath.join(stateDir, ARCHIVE_DIR_NAME);
   const target = NodePath.join(dir, INDEX_FILE_NAME);
   const temp = `${target}.${NodeCrypto.randomUUID()}.tmp`;
   const payload: PersistedIndexFile = {
     version: 1,
+    ...(sourceFingerprints.size === 0
+      ? {}
+      : { sourceFingerprints: Object.fromEntries(sourceFingerprints) }),
     sessions: entries.map(({ path, location, threadId, updatedAtMs, info }) => ({
       path,
       location,
@@ -204,8 +304,10 @@ const savePersistedIndex = async (
     await NodeFSP.mkdir(dir, { recursive: true });
     await NodeFSP.writeFile(temp, JSON.stringify(payload), "utf8");
     await NodeFSP.rename(temp, target);
+    return true;
   } catch {
     await NodeFSP.rm(temp, { force: true }).catch(() => undefined);
+    return false;
   }
 };
 
@@ -246,12 +348,16 @@ const writeTranscriptAtomically = async (
 export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalSessionSource => {
   const { stateDir } = options;
   const entriesByPath = new Map<string, IndexedConversation>();
+  const sourceFingerprints = new Map<string, SourceDbFingerprint>();
+  const verifiedExportLocations = new Set<string>();
+  let persistedIndexExists = false;
   let lastLoadedAtMs = 0;
   let lastFailedAtMs = 0;
   let exportRunning = false;
 
   const scheduleTranscriptExport = (
     batches: ReadonlyArray<{
+      readonly locKey: string;
       readonly location: OpenBotHost.OpenBotLocation;
       readonly names: ReadonlyMap<string, string>;
       readonly items: ReadonlyArray<IndexedConversation>;
@@ -261,7 +367,7 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
     exportRunning = true;
     void (async () => {
       try {
-        for (const { location, names, items } of batches) {
+        for (const { locKey, location, names, items } of batches) {
           const stale: Array<IndexedConversation> = [];
           for (const item of items) {
             if (await needsTranscriptExport(item.path, item.updatedAtMs)) stale.push(item);
@@ -285,6 +391,7 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
               await writeTranscriptAtomically(item.path, jsonl, item.updatedAtMs);
             }
           }
+          verifiedExportLocations.add(locKey);
         }
       } finally {
         exportRunning = false;
@@ -302,14 +409,34 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
     // Warm from persisted index first so an offline SSH host still serves historical sessions.
     if (entriesByPath.size === 0 && stateDir !== undefined) {
       const persisted = yield* Effect.promise(() => loadPersistedIndex(stateDir));
-      for (const item of persisted) entriesByPath.set(item.path, item);
+      persistedIndexExists = persisted.existsOnDisk;
+      for (const [key, fingerprint] of persisted.sourceFingerprints) {
+        sourceFingerprints.set(key, fingerprint);
+      }
+      for (const item of persisted.sessions) entriesByPath.set(item.path, item);
+    }
+
+    // Reuse locations already known from index.json so resolveOpenBotLocations avoids parsing
+    // the multi-MB openbot-usage-cache-v1.json on every directory refresh.
+    const cachedLocations: Array<OpenBotHost.OpenBotLocation> = [];
+    const seenCached = new Set<string>();
+    for (const item of entriesByPath.values()) {
+      const key = OpenBotHost.openBotLocationKey(item.location);
+      if (!seenCached.has(key)) {
+        seenCached.add(key);
+        cachedLocations.push(item.location);
+      }
     }
 
     const locations =
       options.locations !== undefined
         ? options.locations
         : yield* OpenBotHost.resolveOpenBotLocations(
-            stateDir === undefined ? undefined : { stateDir },
+            cachedLocations.length > 0
+              ? { cachedLocations }
+              : stateDir === undefined
+                ? undefined
+                : { stateDir },
           );
     if (locations.length === 0) {
       lastLoadedAtMs = now;
@@ -317,13 +444,31 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
     }
 
     const exportBatches: Array<{
+      readonly locKey: string;
       readonly location: OpenBotHost.OpenBotLocation;
       readonly names: ReadonlyMap<string, string>;
       readonly items: ReadonlyArray<IndexedConversation>;
     }> = [];
     let anySucceeded = false;
+    let indexChanged = false;
 
     for (const location of locations) {
+      const locKey = OpenBotHost.openBotLocationKey(location);
+      const localFingerprint = location.sshHost
+        ? null
+        : yield* Effect.promise(() => statLocalDbFingerprint(location));
+
+      // Skip opening SQLite and rewriting index.json when a local archive is unchanged or retired.
+      if (!location.sshHost && seenCached.has(locKey)) {
+        if (
+          sameSourceFingerprint(sourceFingerprints.get(locKey), localFingerprint) ||
+          (localFingerprint === null && persistedIndexExists)
+        ) {
+          anySucceeded = true;
+          continue;
+        }
+      }
+
       const directory = yield* OpenBotDb.readDirectory(location).pipe(Effect.option);
       if (directory._tag === "None") continue;
       anySucceeded = true;
@@ -332,6 +477,7 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
       const names = new Map(agents.map((agent) => [agent.id, agent.name]));
       const origin = location.sshHost ? `OpenBot · ${location.sshHost}` : "Archive";
       const locationItems: Array<IndexedConversation> = [];
+      let locationChanged = false;
 
       for (const thread of threads) {
         if (thread.messageCount <= 0 && !thread.side) continue;
@@ -358,19 +504,36 @@ export const makeOpenBotSource = (options: OpenBotSourceOptions = {}): ExternalS
           updatedAtMs,
           info,
         };
+        if (!sameIndexedConversation(entriesByPath.get(path), indexed)) {
+          locationChanged = true;
+          indexChanged = true;
+        }
         entriesByPath.set(path, indexed);
         locationItems.push(indexed);
       }
 
-      if (locationItems.length > 0) {
-        exportBatches.push({ location, names, items: locationItems });
+      if (
+        localFingerprint !== null &&
+        !sameSourceFingerprint(sourceFingerprints.get(locKey), localFingerprint)
+      ) {
+        sourceFingerprints.set(locKey, localFingerprint);
+        indexChanged = true;
+      }
+
+      if (locationItems.length > 0 && (locationChanged || !verifiedExportLocations.has(locKey))) {
+        exportBatches.push({ locKey, location, names, items: locationItems });
       }
     }
 
     if (anySucceeded) {
       lastLoadedAtMs = now;
       if (stateDir !== undefined) {
-        yield* Effect.promise(() => savePersistedIndex(stateDir, [...entriesByPath.values()]));
+        if (indexChanged || !persistedIndexExists) {
+          const saved = yield* Effect.promise(() =>
+            savePersistedIndex(stateDir, [...entriesByPath.values()], sourceFingerprints),
+          );
+          if (saved) persistedIndexExists = true;
+        }
         scheduleTranscriptExport(exportBatches);
       }
     } else {

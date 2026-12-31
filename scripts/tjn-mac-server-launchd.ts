@@ -102,6 +102,9 @@ function escapeXmlText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+const EPHEMERAL_AGENT_SHIM_PATH_PATTERN =
+  /\/(?:\.gemini\/antigravity\/plugin_(?:cli_shims|bin)|plugin_cli_shims)\b|agy-plugin-cli-/u;
+
 function buildLaunchdPath(homeDir: string): string {
   const candidates = [
     NodePath.join(homeDir, ".local", "bin"),
@@ -111,7 +114,13 @@ function buildLaunchdPath(homeDir: string): string {
   const seen = new Set<string>();
   const ordered: string[] = [];
   for (const entry of candidates) {
-    if (!NodePath.isAbsolute(entry) || seen.has(entry)) continue;
+    if (
+      !NodePath.isAbsolute(entry) ||
+      EPHEMERAL_AGENT_SHIM_PATH_PATTERN.test(entry) ||
+      seen.has(entry)
+    ) {
+      continue;
+    }
     seen.add(entry);
     ordered.push(entry);
   }

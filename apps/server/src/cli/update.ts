@@ -1,11 +1,7 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CLI_RELEASE_BASE_URL_ENV,
-  CLI_RELEASE_REPOSITORY_ENV, // Fork add-on(host-releases)
-  cliReleaseRepositoryOf, // Fork add-on(host-releases)
-  cliReleaseRepositoryProblem, // Fork add-on(host-releases)
   CLI_RELEASE_CHANNELS,
-  cliReleaseBaseUrlProblem, // Fork add-on(host-releases): HTTPS-only release mirrors.
   cliReleaseIndexPageUrl,
   cliReleaseChannelOf,
   newestCliReleaseVersion,
@@ -64,6 +60,7 @@ import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntim
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
 import { followLauncherSymlinks, hostShellWord } from "./invocation.ts";
 import { createUpdateProgress } from "./updateProgress.ts";
+import * as UpdateHooks from "./updateHooks.ts"; // Fork add-on(host-releases)
 import * as CliService from "./service.ts";
 
 export class CliUpdateError extends Schema.TaggedError<CliUpdateError>()("CliUpdateError", {
@@ -124,18 +121,12 @@ export const resolveNewestVersion = Effect.fn("cli.update.resolve_newest")(funct
   const httpClient = yield* HttpClient.HttpClient;
   const environment = yield* HostProcess.Environment;
   const githubToken = resolveGithubToken(explicitGithubToken, environment);
-  const repositoryOverride = repository ?? environment[CLI_RELEASE_REPOSITORY_ENV]; // Fork add-on(host-releases)
-  const repositoryProblem = /* Fork add-on(host-releases) */ cliReleaseRepositoryProblem(
-    repositoryOverride, // Fork add-on(host-releases)
-    environment[CLI_RELEASE_BASE_URL_ENV], // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
-  if (repositoryProblem /* Fork add-on(host-releases) */) {
-    return yield* new CliUpdateError({ reason: repositoryProblem }); // Fork add-on(host-releases)
-  } // Fork add-on(host-releases)
-  const releaseRepository = /* Fork add-on(host-releases) */ cliReleaseRepositoryOf(
-    repositoryOverride, // Fork add-on(host-releases)
-    environment[CLI_RELEASE_BASE_URL_ENV], // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
+  // Fork add-on(host-releases)
+  const releaseRepository = yield* UpdateHooks.resolveReleaseRepository({
+    environment,
+    repository,
+    makeError: (reason) => new CliUpdateError({ reason }),
+  });
   // GitHub includes every asset and release note. Try a short first page for frequent
   // background checks, then restart at page one at full size to avoid skipping releases.
   const recentCount = channel === "nightly" ? 5 : 20;
@@ -512,19 +503,12 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
   const mirror = managedUpdateMirror(policy.document);
   const githubToken = resolveGithubToken(input.githubToken, environment);
 
-  const mirrorProblem = cliReleaseBaseUrlProblem(environment[CLI_RELEASE_BASE_URL_ENV]); // Fork add-on(host-releases): HTTPS-only release mirrors.
-  if (mirrorProblem) return yield* new CliUpdateError({ reason: mirrorProblem }); // Fork add-on(host-releases)
-  const repositoryProblem = /* Fork add-on(host-releases) */ cliReleaseRepositoryProblem(
-    environment[CLI_RELEASE_REPOSITORY_ENV], // Fork add-on(host-releases)
-    environment[CLI_RELEASE_BASE_URL_ENV], // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
-  if (repositoryProblem /* Fork add-on(host-releases) */) {
-    return yield* new CliUpdateError({ reason: repositoryProblem }); // Fork add-on(host-releases)
-  } // Fork add-on(host-releases)
-  const releaseRepository = /* Fork add-on(host-releases) */ cliReleaseRepositoryOf(
-    environment[CLI_RELEASE_REPOSITORY_ENV], // Fork add-on(host-releases)
-    environment[CLI_RELEASE_BASE_URL_ENV], // Fork add-on(host-releases)
-  ); // Fork add-on(host-releases)
+  // Fork add-on(host-releases)
+  const releaseRepository = yield* UpdateHooks.resolveReleaseRepository({
+    environment,
+    validateBaseUrl: true,
+    makeError: (reason) => new CliUpdateError({ reason }),
+  });
 
   const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);

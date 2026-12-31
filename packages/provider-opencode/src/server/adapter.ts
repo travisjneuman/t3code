@@ -1,6 +1,5 @@
 import type {
   Event as OpenCodeEvent,
-  McpStatus as OpenCodeMcpStatus, // Fork add-on(session-details)
   Message as OpenCodeMessage,
   Part as OpenCodePart,
   PermissionRequest,
@@ -43,7 +42,6 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
 } from "@t3tools/contracts/providerInstance";
-import type { SessionMcpServer } from "@t3tools/contracts/forkExports"; // Fork add-on(session-details)
 import type { ProviderRequestKind } from "@t3tools/contracts/providerPolicy";
 import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
 import type { AgentFeedbackMode } from "@t3tools/contracts/settings";
@@ -70,7 +68,6 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import { sessionMcpServer } from "@t3tools/provider-core/server/sessionInsights"; // Fork add-on(session-details)
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -109,6 +106,7 @@ import {
   type DeliveredAppNotes,
 } from "./appNotes.ts";
 import { openCodeCommandFailed, openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
+import * as OpenCodeAdapterHooks from "./openCodeAdapterHooks.ts"; // Fork add-on(session-details)
 
 export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");
 export const OPENCODE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(OPENCODE_PROVIDER);
@@ -1276,22 +1274,6 @@ function isOpenCodeNotFound(cause: unknown): boolean {
   }
   return false;
 }
-
-function openCodeMcpServers(statuses: /* Fork add-on(session-details) */ {
-  readonly [name: string]: OpenCodeMcpStatus; // Fork add-on(session-details)
-}): ReadonlyArray<SessionMcpServer> /* Fork add-on(session-details) */ {
-  /* Fork add-on(session-details) */ return Object.entries(statuses).flatMap(([name, status]) => {
-    const server /* Fork add-on(session-details) */ = sessionMcpServer({
-      name, // Fork add-on(session-details)
-      status: // Fork add-on(session-details)
-        status.status === "needs_auth" || status.status === "needs_client_registration" // Fork add-on(session-details)
-          ? "needs-auth" // Fork add-on(session-details)
-          : status.status, // Fork add-on(session-details)
-      error: "error" in status ? status.error : undefined, // Fork add-on(session-details)
-    }); // Fork add-on(session-details)
-    return server === undefined ? [] : [server]; // Fork add-on(session-details)
-  }); // Fork add-on(session-details)
-} // Fork add-on(session-details)
 
 function unwrapData<A>(operation: string, result: { readonly data?: A }): NonNullable<A> {
   if (result.data === undefined) {
@@ -5808,29 +5790,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 ),
               ),
           ),
-          // Fork add-on(session-details): The client is bound to the session's directory, so this lists the
-          // servers every thread of the session runs with. Not logged: status
-          // errors can echo a server's configured headers.
-          sessionInsights: /* Fork add-on(session-details) */ {
-            mcpServers: (/* Fork add-on(session-details) */) =>
-              /* Fork add-on(session-details) */ OpenCodeRuntime.runOpenCodeSdk(
-                "mcp.status", // Fork add-on(session-details)
-                (signal) => client.mcp.status(undefined, { signal, throwOnError: true }), // Fork add-on(session-details)
-              ) // Fork add-on(session-details)
-                /* Fork add-on(session-details) */ .pipe(
-                  Effect.map((response) => openCodeMcpServers(response.data ?? {})), // Fork add-on(session-details)
-                  /* Fork add-on(session-details) */ Effect.mapError(
-                    (cause /* Fork add-on(session-details) */) =>
-                      /* Fork add-on(session-details) */ new ProviderAdapter.ProviderAdapterProtocolError(
-                        {
-                          driver: OPENCODE_PROVIDER, // Fork add-on(session-details)
-                          detail: "OpenCode MCP status request failed", // Fork add-on(session-details)
-                          cause, // Fork add-on(session-details)
-                        },
-                      ), // Fork add-on(session-details)
-                  ), // Fork add-on(session-details)
-                ), // Fork add-on(session-details)
-          }, // Fork add-on(session-details)
+          sessionInsights: OpenCodeAdapterHooks.makeSessionInsights(OPENCODE_PROVIDER, client), // Fork add-on(session-details)
         };
 
         return runtimeSession;
