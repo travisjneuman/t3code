@@ -29,6 +29,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import * as HostResourcesService from "../host-health/HostResourcesService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { threadHasQueuedTurnStart } from "../orchestration-v2/ThreadSettlementService.ts";
@@ -53,6 +54,11 @@ const PURGE_AFTER_MS = DAY_MS;
 const MAX_THREADS_PER_STEP = 100;
 const PAGE_SIZE = 200;
 const WORKER_OUTPUT_PRUNE_BATCH_SIZE = 50;
+const COLD_ARCHIVE_MAX_IDLE_CATCHUP_BATCHES = 10;
+const COLD_ARCHIVE_MAX_THREADS_PER_PASS =
+  WORKER_OUTPUT_PRUNE_BATCH_SIZE * COLD_ARCHIVE_MAX_IDLE_CATCHUP_BATCHES;
+const COLD_ARCHIVE_CATCHUP_MAX_DURATION_NS = 45_000_000_000n;
+const COLD_ARCHIVE_CATCHUP_YIELD = Duration.millis(250);
 const COLD_ARCHIVE_CONCURRENCY = 4;
 const SUBAGENT_COLD_ARCHIVE_MAX_DAYS = 7;
 const MAIN_THREAD_COLD_ARCHIVE_MIN_OUTPUT_BYTES = 4 * 1024;
@@ -121,7 +127,20 @@ const make = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const hostResources = yield* HostResourcesService.HostResourcesService;
   const crypto = yield* SecureRandom.SecureRandom;
+
+  // Fail closed on query errors so idle catch-up pauses rather than racing active turns.
+  const serverHasActiveRuns = sql<{ readonly busy: number }>`
+    SELECT 1 AS busy
+    FROM orchestration_v2_projection_runs
+    WHERE status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+    LIMIT 1
+  `.pipe(
+    NodeSqliteClient.readOnly,
+    Effect.map((rows) => rows.length > 0),
+    Effect.orElseSucceed(() => true),
+  );
 
   // Keep each pass or cascade at about 10% duty, like event-store compaction.
   const makePacer = Effect.gen(function* () {
@@ -216,7 +235,7 @@ const make = Effect.gen(function* () {
           WHERE item.thread_id = t.thread_id AND ${prunableWorkerToolItem}
         )
       ORDER BY t.updated_at ASC
-      LIMIT ${MAX_THREADS_PER_STEP}
+      LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
     `.pipe(NodeSqliteClient.readOnly);
 
   const mainThreadToolOutputCandidates = (cutoffIso: string) =>
@@ -232,7 +251,7 @@ const make = Effect.gen(function* () {
           WHERE item.thread_id = t.thread_id AND ${prunableLargeMainToolItem}
         )
       ORDER BY t.updated_at ASC
-      LIMIT ${MAX_THREADS_PER_STEP}
+      LIMIT ${WORKER_OUTPUT_PRUNE_BATCH_SIZE}
     `.pipe(NodeSqliteClient.readOnly);
 
   const archiveCandidates = (cutoffIso: string) =>
@@ -596,9 +615,11 @@ const make = Effect.gen(function* () {
       threadId: string,
       itemPredicate: typeof prunableWorkerToolItem,
       betweenPages: Effect.Effect<void>,
+      shouldStop: Effect.Effect<boolean> | undefined,
     ) {
       let total = 0;
       while (true) {
+        if (shouldStop !== undefined && (yield* shouldStop)) return total;
         const batch = yield* sql<{
           readonly rowid: number;
           readonly output: unknown;
@@ -678,19 +699,30 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const pruneWorkerToolOutputsStep = Effect.fn("ThreadRetention.pruneWorkerToolOutputsStep")(
-    function* (days: number, betweenPages: Effect.Effect<void>) {
+  const pruneWorkerToolOutputsBatch = Effect.fn("ThreadRetention.pruneWorkerToolOutputsBatch")(
+    function* (
+      days: number,
+      betweenPages: Effect.Effect<void>,
+      skippedIds: Set<string>,
+      shouldStop: Effect.Effect<boolean> | undefined,
+    ) {
       const nowMs = yield* Clock.currentTimeMillis;
       const cutoffMs = nowMs - days * DAY_MS;
       const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(cutoffMs));
       const rows = yield* workerToolOutputCandidates(cutoffIso);
-      if (rows.length === 0) return { threads: 0, items: 0 };
+      if (rows.length === 0) return { scanned: 0, threads: 0, items: 0, aborted: false };
       const families = yield* readFamilies;
       const scheduled = yield* scheduledThreadIds;
       const familyFreeCache = new Map<string, boolean>();
       let threads = 0;
       let items = 0;
+      let aborted = false;
       for (const row of rows) {
+        if (shouldStop !== undefined && (yield* shouldStop)) {
+          aborted = true;
+          break;
+        }
+        if (skippedIds.has(row.thread_id)) continue;
         yield* betweenPages;
         const worker = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
         if (
@@ -701,6 +733,7 @@ const make = Effect.gen(function* () {
           threadIsBusy(worker, yield* Clock.currentTimeMillis) ||
           !olderThan(worker.updatedAt, cutoffMs)
         ) {
+          skippedIds.add(row.thread_id);
           continue;
         }
         const ownerId = families.ownerOf(worker.id);
@@ -709,34 +742,51 @@ const make = Effect.gen(function* () {
           familyFree = yield* workerFamilyIsFree(families, scheduled, ownerId);
           familyFreeCache.set(ownerId, familyFree);
         }
-        if (!familyFree) continue;
+        if (!familyFree) {
+          skippedIds.add(row.thread_id);
+          continue;
+        }
         const pruned = yield* archiveToolOutputsForThread(
           worker.id,
           prunableWorkerToolItem,
           betweenPages,
+          shouldStop,
         );
         if (pruned > 0) {
           threads += 1;
           items += pruned;
+        } else {
+          skippedIds.add(row.thread_id);
         }
       }
-      return { threads, items };
+      return { scanned: rows.length, threads, items, aborted };
     },
   );
 
-  const archiveMainThreadToolOutputsStep = Effect.fn(
-    "ThreadRetention.archiveMainThreadToolOutputsStep",
-  )(function* (days: number, betweenPages: Effect.Effect<void>) {
+  const archiveMainThreadToolOutputsBatch = Effect.fn(
+    "ThreadRetention.archiveMainThreadToolOutputsBatch",
+  )(function* (
+    days: number,
+    betweenPages: Effect.Effect<void>,
+    skippedIds: Set<string>,
+    shouldStop: Effect.Effect<boolean> | undefined,
+  ) {
     const nowMs = yield* Clock.currentTimeMillis;
     const cutoffMs = nowMs - days * DAY_MS;
     const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(cutoffMs));
     const rows = yield* mainThreadToolOutputCandidates(cutoffIso);
-    if (rows.length === 0) return { threads: 0, items: 0 };
+    if (rows.length === 0) return { scanned: 0, threads: 0, items: 0, aborted: false };
     const families = yield* readFamilies;
     const scheduled = yield* scheduledThreadIds;
     let threads = 0;
     let items = 0;
+    let aborted = false;
     for (const row of rows) {
+      if (shouldStop !== undefined && (yield* shouldStop)) {
+        aborted = true;
+        break;
+      }
+      if (skippedIds.has(row.thread_id)) continue;
       yield* betweenPages;
       const thread = yield* projections.getThreadShell(ThreadId.make(row.thread_id));
       if (
@@ -746,19 +796,81 @@ const make = Effect.gen(function* () {
         !olderThan(thread.updatedAt, cutoffMs) ||
         !(yield* familyIsFree(families, scheduled, thread.id))
       ) {
+        skippedIds.add(row.thread_id);
         continue;
       }
       const archived = yield* archiveToolOutputsForThread(
         thread.id,
         prunableLargeMainToolItem,
         betweenPages,
+        shouldStop,
       );
       if (archived > 0) {
         threads += 1;
         items += archived;
+      } else {
+        skippedIds.add(row.thread_id);
       }
     }
-    return { threads, items };
+    return { scanned: rows.length, threads, items, aborted };
+  });
+
+  // Drain multi-thousand-thread backlogs up to 10 idle batches (500 threads, 45s cap) per pass.
+  const drainColdArchiveBacklog = Effect.fn("ThreadRetention.drainColdArchiveBacklog")(function* <
+    E,
+    R,
+  >(
+    runBatch: (
+      skippedIds: Set<string>,
+      shouldStop: Effect.Effect<boolean> | undefined,
+    ) => Effect.Effect<
+      {
+        readonly scanned: number;
+        readonly threads: number;
+        readonly items: number;
+        readonly aborted: boolean;
+      },
+      E,
+      R
+    >,
+    catchupDeadlineNanos: bigint,
+  ) {
+    const skippedIds = new Set<string>();
+    const first = yield* runBatch(skippedIds, undefined);
+    let totalThreads = first.threads;
+    let totalItems = first.items;
+    let batches = 1;
+
+    if (
+      first.scanned < WORKER_OUTPUT_PRUNE_BATCH_SIZE ||
+      first.threads === 0 ||
+      totalThreads >= COLD_ARCHIVE_MAX_THREADS_PER_PASS
+    ) {
+      return { threads: totalThreads, items: totalItems, batches };
+    }
+
+    const shouldStopCatchup = Effect.gen(function* () {
+      if ((yield* Clock.monotonicTimeNanos) >= catchupDeadlineNanos) return true;
+      return yield* serverHasActiveRuns;
+    });
+
+    while (
+      batches < COLD_ARCHIVE_MAX_IDLE_CATCHUP_BATCHES &&
+      totalThreads < COLD_ARCHIVE_MAX_THREADS_PER_PASS
+    ) {
+      if (yield* shouldStopCatchup) break;
+      yield* Effect.sleep(COLD_ARCHIVE_CATCHUP_YIELD);
+      if (yield* shouldStopCatchup) break;
+      const next = yield* runBatch(skippedIds, shouldStopCatchup);
+      batches += 1;
+      totalThreads += next.threads;
+      totalItems += next.items;
+      if (next.aborted || next.threads === 0 || next.scanned < WORKER_OUTPUT_PRUNE_BATCH_SIZE) {
+        break;
+      }
+    }
+
+    return { threads: totalThreads, items: totalItems, batches };
   });
 
   const readLegacyToolImageCursor = sql<{ readonly last_sequence: number }>`
@@ -773,8 +885,10 @@ const make = Effect.gen(function* () {
   );
 
   const writeLegacyToolImageCursor = (cursor: number) =>
-    Effect.flatMap(DateTime.now, (now) =>
-      sql`
+    Effect.flatMap(
+      DateTime.now,
+      (now) =>
+        sql`
         INSERT INTO orchestration_v2_projection_metadata (
           projection_name, schema_version, last_sequence, updated_at
         )
@@ -812,9 +926,7 @@ const make = Effect.gen(function* () {
         const row = rows[0];
         if (row === undefined) return currentCursor;
         const bound =
-          row.min_active_rowid !== null
-            ? Math.max(0, row.min_active_rowid - 1)
-            : row.max_rowid;
+          row.min_active_rowid !== null ? Math.max(0, row.min_active_rowid - 1) : row.max_rowid;
         return Math.max(currentCursor, bound);
       }),
     );
@@ -928,14 +1040,40 @@ const make = Effect.gen(function* () {
     const deleted = deleteDays === null ? 0 : yield* runStep("delete", deleteDays, betweenPages);
     const purged = yield* purgeStep(betweenPages);
     const migratedLegacyToolImages = yield* migrateLegacyToolImagesStep(betweenPages);
+    const coldArchiveCatchupDeadlineNanos =
+      (yield* Clock.monotonicTimeNanos) + COLD_ARCHIVE_CATCHUP_MAX_DURATION_NS;
     const prunedWorkerOutputs =
       subagentColdArchiveDays === null
-        ? { threads: 0, items: 0 }
-        : yield* pruneWorkerToolOutputsStep(subagentColdArchiveDays, betweenPages);
+        ? { threads: 0, items: 0, batches: 0 }
+        : yield* drainColdArchiveBacklog(
+            (skippedIds, shouldStop) =>
+              pruneWorkerToolOutputsBatch(
+                subagentColdArchiveDays,
+                betweenPages,
+                skippedIds,
+                shouldStop,
+              ),
+            coldArchiveCatchupDeadlineNanos,
+          );
     const archivedMainOutputs =
       workerToolOutputDays === null || workerToolOutputDays <= 0
-        ? { threads: 0, items: 0 }
-        : yield* archiveMainThreadToolOutputsStep(workerToolOutputDays, betweenPages);
+        ? { threads: 0, items: 0, batches: 0 }
+        : yield* drainColdArchiveBacklog(
+            (skippedIds, shouldStop) =>
+              archiveMainThreadToolOutputsBatch(
+                workerToolOutputDays,
+                betweenPages,
+                skippedIds,
+                shouldStop,
+              ),
+            coldArchiveCatchupDeadlineNanos,
+          );
+    const modifiedStorageRows =
+      purged.projectionRows > 0 ||
+      purged.events > 0 ||
+      migratedLegacyToolImages > 0 ||
+      prunedWorkerOutputs.items > 0 ||
+      archivedMainOutputs.items > 0;
     if (
       family > 0 ||
       archived > 0 ||
@@ -955,9 +1093,14 @@ const make = Effect.gen(function* () {
         migratedLegacyToolImages,
         prunedWorkerThreads: prunedWorkerOutputs.threads,
         prunedWorkerToolOutputs: prunedWorkerOutputs.items,
+        prunedWorkerBatches: prunedWorkerOutputs.batches,
         archivedMainThreads: archivedMainOutputs.threads,
         archivedMainToolOutputs: archivedMainOutputs.items,
+        archivedMainBatches: archivedMainOutputs.batches,
       });
+    }
+    if (modifiedStorageRows) {
+      yield* hostResources.reclaimIncrementalAfterSweep;
     }
     yield* sql`PRAGMA analysis_limit = 400;`;
     yield* sql`PRAGMA optimize;`;
@@ -1012,4 +1155,7 @@ const make = Effect.gen(function* () {
   );
 });
 
-export const layer = Layer.effectDiscard(make);
+export const layer = Layer.merge(
+  Layer.effectDiscard(make).pipe(Layer.provide(HostResourcesService.layer)),
+  HostResourcesService.autoCompactBackgroundLayer,
+);

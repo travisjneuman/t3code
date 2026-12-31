@@ -1,10 +1,29 @@
+// oxlint-disable effecttsgo/node-builtin-import -- APFS copy-on-write clones, selective ASAR reads, and SHA-256 hashing use Node APIs.
 // The fork's pieces of the desktop artifact build, imported once by
 // scripts/build-desktop-artifact.ts as `Fork`.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import {
+  createPackageWithOptions,
+  extractFile,
+  getRawHeader,
+  uncache,
+  type DirectoryRecord,
+} from "@electron/asar";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
+import desktopPackageJson from "../../apps/desktop/package.json" with { type: "json" };
+import serverPackageJson from "../../apps/server/package.json" with { type: "json" };
+import type { databaseMigrationManifest } from "../../apps/server/src/persistence/ForkMigrations.ts";
 import { findEsmImportsOfExternalPackages } from "./cli-executable-imports.ts";
 
 // fork-addons:begin export only
@@ -14,6 +33,19 @@ export {
 } from "../../apps/desktop/src/remote-apps/RemoteAppDistribution.ts";
 export { withCheckoutBuildLock } from "./fork-checkout-build-lock.ts"; // Fork add-on(upstream-sync)
 // fork-addons:end
+
+export type DatabaseMigrationManifest = typeof databaseMigrationManifest;
+export type ForkBuildPlatform = "mac" | "linux" | "win";
+export type ForkBuildArch = "arm64" | "x64" | "universal";
+
+export interface ForkDatabaseMigrationsModule {
+  readonly databaseMigrationManifest: DatabaseMigrationManifest;
+}
+
+export interface ForkMacStageMetadata {
+  readonly t3codeDatabaseMigrations?: DatabaseMigrationManifest;
+  readonly t3codeOverlayBaseHash?: string;
+}
 
 export class ForkCliExecutableImportError extends Schema.TaggedError<ForkCliExecutableImportError>()(
   "ForkCliExecutableImportError",
@@ -73,4 +105,818 @@ export const verifyCliExecutableImports = Effect.fn(
   yield* Effect.log(
     `[desktop-artifact] Verified SEA CLI imports across ${String(bundleFiles.length)} server bundle module(s).`,
   );
+});
+
+// Fast local Mac builds skip unpacking static web client assets and desktop resources during
+// the bundle self-check while still verifying the asar header and booting bin.mjs in isolation.
+const FAST_SELF_CHECK_SKIPPED_DIRS = new Set(["apps/server/dist/client", "apps/desktop/resources"]);
+
+function isAsarDirectoryEntry(entry: unknown): entry is DirectoryRecord {
+  return typeof entry === "object" && entry !== null && "files" in entry;
+}
+
+function isAsarLinkEntry(
+  entry: unknown,
+): entry is { readonly link: string; readonly unpacked?: boolean } {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "link" in entry &&
+    typeof (entry as { link: unknown }).link === "string"
+  );
+}
+
+function isAsarFileEntry(entry: unknown): entry is {
+  readonly offset?: string;
+  readonly size: number;
+  readonly unpacked?: boolean;
+  readonly executable?: boolean;
+} {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "size" in entry &&
+    typeof (entry as { size: unknown }).size === "number" &&
+    !("files" in entry) &&
+    !("link" in entry)
+  );
+}
+
+function lookupAsarEntry(root: DirectoryRecord, segments: readonly string[]): unknown {
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (!isAsarDirectoryEntry(current)) return undefined;
+    current = current.files[segment];
+  }
+  return current;
+}
+
+export async function extractAsarForSelfCheck(
+  asarPath: string,
+  destDir: string,
+  path: Path.Path,
+  hostPlatform: string,
+): Promise<void> {
+  const { header, headerSize } = getRawHeader(asarPath);
+  const dataStart = 8 + headerSize;
+  const unpackedRoot = `${asarPath}.unpacked`;
+
+  // Verify the packaged web client entry exists in the asar header without unpacking its 150+ MB assets.
+  const clientDir = lookupAsarEntry(header, ["apps", "server", "dist", "client"]);
+  if (clientDir !== undefined) {
+    const clientIndex = lookupAsarEntry(header, ["apps", "server", "dist", "client", "index.html"]);
+    if (!isAsarFileEntry(clientIndex) || clientIndex.size <= 0) {
+      throw new Error("Expected a non-empty apps/server/dist/client/index.html in app.asar.");
+    }
+  }
+
+  const dirsToCreate: string[] = [destDir];
+  const filesToExtract: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly offset: number;
+    readonly size: number;
+    readonly unpacked: boolean;
+    readonly executable: boolean;
+  }> = [];
+  const symlinksToCreate: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly link: string;
+  }> = [];
+
+  const ensureWithinDest = (targetPath: string, label: string): void => {
+    const rel = path.relative(destDir, targetPath);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error(`Refusing to extract ${label}: target ${targetPath} escapes ${destDir}.`);
+    }
+  };
+
+  const walk = (directory: DirectoryRecord, parentRel: string): void => {
+    for (const [name, entry] of Object.entries(directory.files)) {
+      const relPath = parentRel.length === 0 ? name : `${parentRel}/${name}`;
+      if (FAST_SELF_CHECK_SKIPPED_DIRS.has(relPath)) continue;
+      const targetPath = path.resolve(destDir, relPath);
+      ensureWithinDest(targetPath, relPath);
+
+      if (isAsarDirectoryEntry(entry)) {
+        dirsToCreate.push(targetPath);
+        walk(entry, relPath);
+      } else if (isAsarLinkEntry(entry)) {
+        symlinksToCreate.push({ relPath, targetPath, link: entry.link });
+      } else if (isAsarFileEntry(entry)) {
+        filesToExtract.push({
+          relPath,
+          targetPath,
+          offset: Number.parseInt(entry.offset ?? "0", 10),
+          size: entry.size,
+          unpacked: entry.unpacked === true,
+          executable: entry.executable === true,
+        });
+      }
+    }
+  };
+
+  walk(header, "");
+
+  for (const dirPath of dirsToCreate) {
+    await NodeFSP.mkdir(dirPath, { recursive: true });
+  }
+
+  const fh = await NodeFSP.open(asarPath, "r");
+  try {
+    for (const file of filesToExtract) {
+      if (file.unpacked) {
+        const unpackedSrc = path.join(unpackedRoot, file.relPath);
+        await NodeFSP.copyFile(unpackedSrc, file.targetPath, NodeFS.constants.COPYFILE_FICLONE);
+      } else if (file.size <= 0) {
+        await NodeFSP.writeFile(file.targetPath, Buffer.alloc(0));
+      } else {
+        const buffer = Buffer.allocUnsafe(file.size);
+        let bytesRead = 0;
+        while (bytesRead < file.size) {
+          const chunk = await fh.read(
+            buffer,
+            bytesRead,
+            file.size - bytesRead,
+            dataStart + file.offset + bytesRead,
+          );
+          if (chunk.bytesRead === 0) {
+            throw new Error(`Unexpected EOF while reading ${file.relPath} from ${asarPath}.`);
+          }
+          bytesRead += chunk.bytesRead;
+        }
+        await NodeFSP.writeFile(file.targetPath, buffer);
+      }
+      if (file.executable) {
+        await NodeFSP.chmod(file.targetPath, 0o755);
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+
+  for (const link of symlinksToCreate) {
+    const normalizedLink = link.link.replace(/^[/\\]+/u, "");
+    const resolvedLinkTarget = path.resolve(destDir, normalizedLink);
+    ensureWithinDest(resolvedLinkTarget, `${link.relPath} -> ${link.link}`);
+    await NodeFSP.mkdir(path.dirname(link.targetPath), { recursive: true });
+    await NodeFSP.rm(link.targetPath, { recursive: true, force: true });
+    if (hostPlatform === "win32") {
+      await NodeFSP.symlink(resolvedLinkTarget, link.targetPath, "junction");
+    } else {
+      const relativeTarget = path.relative(path.dirname(link.targetPath), resolvedLinkTarget);
+      await NodeFSP.symlink(relativeTarget, link.targetPath);
+    }
+  }
+}
+
+export class ForkSelfCheckExtractError extends Schema.TaggedError<ForkSelfCheckExtractError>()(
+  "ForkSelfCheckExtractError",
+  {
+    asarPath: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Could not selectively extract ${this.asarPath} for the bundle self-containment check: ${String(this.cause)}`;
+  }
+}
+
+export const tryExtractAsarForFastSelfCheck = Effect.fn(
+  "fork.desktopArtifact.tryExtractAsarForFastSelfCheck",
+)(function* (asarPath: string, probeApp: string) {
+  const fastLocalPackageEnv = yield* Config.String("T3CODE_FAST_LOCAL_PACKAGE").pipe(
+    Config.withDefault(""),
+  );
+  const stampMigrationsEnv = yield* Config.String("T3CODE_STAMP_MIGRATIONS").pipe(
+    Config.withDefault(""),
+  );
+  const fastLocalPackage =
+    fastLocalPackageEnv === "1" || (fastLocalPackageEnv !== "0" && stampMigrationsEnv === "1");
+  if (!fastLocalPackage) return false;
+  const path = yield* Path.Path;
+  const hostPlatform = yield* HostProcess.Platform;
+  yield* Effect.tryPromise({
+    try: () => extractAsarForSelfCheck(asarPath, probeApp, path, hostPlatform),
+    catch: (cause) => new ForkSelfCheckExtractError({ asarPath, cause }),
+  });
+  return true;
+});
+
+// A reused server bundle may have different migrations; stamp only fresh or caller-verified Mac builds.
+export const loadMacMigrations = Effect.fn("fork.desktopArtifact.loadMacMigrations")(
+  function* (options: { readonly platform: ForkBuildPlatform; readonly skipBuild: boolean }) {
+    const stampMigrations =
+      (yield* Config.String("T3CODE_STAMP_MIGRATIONS").pipe(Config.withDefault(""))) === "1";
+    if (options.platform !== "mac" || (options.skipBuild && !stampMigrations)) {
+      return undefined;
+    }
+    return yield* Effect.promise(
+      () => import("../../apps/server/src/persistence/ForkMigrations.ts"),
+    );
+  },
+);
+
+export function macStagePackageMetadata(
+  databaseMigrations: ForkDatabaseMigrationsModule | undefined,
+  overlayBaseHash: string | undefined,
+): ForkMacStageMetadata {
+  return {
+    ...(databaseMigrations
+      ? { t3codeDatabaseMigrations: databaseMigrations.databaseMigrationManifest }
+      : {}),
+    ...(overlayBaseHash !== undefined ? { t3codeOverlayBaseHash: overlayBaseHash } : {}),
+  };
+}
+
+const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v1";
+const MAC_OVERLAY_VERSION_PATTERN = /^[0-9A-Za-z._+-]+$/u;
+const ASAR_UNPACK_GLOB_METACHARS = /[\\*?[\]{}(),]/;
+
+const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeOverlayBasePackageJson = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
+
+function canonicalJsonString(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJsonString(item)).join(",")}]`;
+  }
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonString(entryValue)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const collectStreamAsString = <E>(stream: Stream.Stream<Uint8Array, E>): Effect.Effect<string, E> =>
+  stream.pipe(
+    Stream.decodeText(),
+    Stream.runFold(
+      () => "",
+      (acc, chunk) => acc + chunk,
+    ),
+  );
+
+const spawnAndCollectOutput = Effect.fn("fork.desktopArtifact.spawnAndCollectOutput")(function* (
+  command: ChildProcess.Command,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const child = yield* spawner.spawn(command);
+  const [stdout, stderr, exitCode] = yield* Effect.all(
+    [
+      collectStreamAsString(child.stdout),
+      collectStreamAsString(child.stderr),
+      child.exitCode.pipe(Effect.map(Number)),
+    ],
+    { concurrency: "unbounded" },
+  );
+  return { stdout, stderr, exitCode } as const;
+});
+
+const resolveGitTreeHash = Effect.fn("fork.desktopArtifact.resolveGitTreeHash")(function* (
+  repoRoot: string,
+  treeSpec: string,
+) {
+  const result = yield* spawnAndCollectOutput(
+    ChildProcess.make("git", ["rev-parse", treeSpec], { cwd: repoRoot }),
+  ).pipe(Effect.orElseSucceed(() => ({ stdout: "", stderr: "", exitCode: 1 })));
+  if (result.exitCode !== 0) return undefined;
+  const hash = result.stdout.trim();
+  return /^[0-9a-f]{40,64}$/iu.test(hash) ? hash.toLowerCase() : undefined;
+});
+
+function resolveMacResourceMonitorRustTargets(arch: ForkBuildArch): ReadonlyArray<string> {
+  if (arch === "universal") {
+    return ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+  }
+  return [arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin"];
+}
+
+export const computeMacOverlayBaseHash = Effect.fn(
+  "fork.desktopArtifact.computeMacOverlayBaseHash",
+)(function* (input: {
+  readonly repoRoot: string;
+  readonly electronVersion: string;
+  readonly arch: ForkBuildArch;
+  readonly signed: boolean;
+  readonly appId: string;
+  readonly productName: string;
+  readonly packageName: string;
+  readonly workspaceCatalog: Readonly<Record<string, string>>;
+  readonly workspaceOverrides: Readonly<Record<string, string>>;
+  readonly workspacePatchedDependencies: Readonly<Record<string, string>>;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let resourceMonitorFingerprint = yield* resolveGitTreeHash(
+    input.repoRoot,
+    "HEAD:native/resource-monitor",
+  );
+  if (resourceMonitorFingerprint === undefined) {
+    const executableName = "t3-resource-monitor";
+    const rustTargets = resolveMacResourceMonitorRustTargets(input.arch);
+    const binaryParts: string[] = [];
+    for (const rustTarget of rustTargets) {
+      const binaryPath = path.join(
+        input.repoRoot,
+        "native/resource-monitor/target",
+        rustTarget,
+        "release",
+        executableName,
+      );
+      const bytes = yield* fs.readFile(binaryPath).pipe(Effect.orElseSucceed(() => undefined));
+      if (bytes !== undefined) {
+        const digest = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+        binaryParts.push(`${rustTarget}:${String(bytes.byteLength)}:${digest}`);
+      } else {
+        binaryParts.push(`${rustTarget}:missing`);
+      }
+    }
+    resourceMonitorFingerprint = binaryParts.join("|");
+  }
+  const appleSpeechTreeHash =
+    (yield* resolveGitTreeHash(input.repoRoot, "HEAD:native/apple-speech")) ?? "missing";
+  const macModifierPairTreeHash =
+    (yield* resolveGitTreeHash(input.repoRoot, "HEAD:native/mac-modifier-pair")) ?? "missing";
+  const pnpmLockBytes = yield* fs
+    .readFile(path.join(input.repoRoot, "pnpm-lock.yaml"))
+    .pipe(Effect.orElseSucceed(() => new Uint8Array(0)));
+  const pnpmLockSha256 = NodeCrypto.createHash("sha256").update(pnpmLockBytes).digest("hex");
+  const devDeps: Record<string, unknown> = desktopPackageJson.devDependencies;
+  const devDepsElectron = typeof devDeps.electron === "string" ? devDeps.electron : "";
+  const payload = canonicalJsonString({
+    format: MAC_OVERLAY_FORMAT_VERSION,
+    electronVersion: input.electronVersion || devDepsElectron,
+    arch: input.arch,
+    signed: input.signed,
+    appId: input.appId,
+    productName: input.productName,
+    packageName: input.packageName,
+    resourceMonitor: resourceMonitorFingerprint,
+    appleSpeech: appleSpeechTreeHash,
+    macModifierPair: macModifierPairTreeHash,
+    pnpmLockSha256,
+    desktopDependencies: desktopPackageJson.dependencies,
+    serverDependencies: serverPackageJson.dependencies,
+    workspaceCatalog: input.workspaceCatalog,
+    workspaceOverrides: input.workspaceOverrides,
+    workspacePatchedDependencies: input.workspacePatchedDependencies,
+  });
+  return NodeCrypto.createHash("sha256").update(payload).digest("hex");
+});
+
+export async function extractBaseNodeModulesFromAsar(
+  baseAsarPath: string,
+  overlayStageDir: string,
+  path: Path.Path,
+): Promise<readonly string[]> {
+  const { header, headerSize } = getRawHeader(baseAsarPath);
+  const dataStart = 8 + headerSize;
+  const unpackedRoot = `${baseAsarPath}.unpacked`;
+  const nodeModulesEntry = lookupAsarEntry(header, ["node_modules"]);
+  if (!isAsarDirectoryEntry(nodeModulesEntry)) {
+    throw new Error(`Base archive ${baseAsarPath} is missing node_modules.`);
+  }
+
+  const dirsToCreate: string[] = [path.join(overlayStageDir, "node_modules")];
+  const unpackedRelPaths: string[] = [];
+  const filesToExtract: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly offset: number;
+    readonly size: number;
+    readonly unpacked: boolean;
+    readonly executable: boolean;
+  }> = [];
+  const symlinksToCreate: Array<{
+    readonly relPath: string;
+    readonly targetPath: string;
+    readonly link: string;
+  }> = [];
+
+  const ensureWithinStage = (targetPath: string, label: string): void => {
+    const rel = path.relative(overlayStageDir, targetPath);
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+      throw new Error(
+        `Refusing to extract ${label}: target ${targetPath} escapes ${overlayStageDir}.`,
+      );
+    }
+  };
+
+  const walk = (directory: DirectoryRecord, parentRel: string): void => {
+    for (const [name, entry] of Object.entries(directory.files)) {
+      const relPath = `${parentRel}/${name}`;
+      const targetPath = path.resolve(overlayStageDir, relPath);
+      ensureWithinStage(targetPath, relPath);
+      if (isAsarDirectoryEntry(entry)) {
+        dirsToCreate.push(targetPath);
+        walk(entry, relPath);
+      } else if (isAsarLinkEntry(entry)) {
+        symlinksToCreate.push({ relPath, targetPath, link: entry.link });
+        if (entry.unpacked === true) unpackedRelPaths.push(relPath);
+      } else if (isAsarFileEntry(entry)) {
+        filesToExtract.push({
+          relPath,
+          targetPath,
+          offset: Number.parseInt(entry.offset ?? "0", 10),
+          size: entry.size,
+          unpacked: entry.unpacked === true,
+          executable: entry.executable === true,
+        });
+        if (entry.unpacked === true) unpackedRelPaths.push(relPath);
+      }
+    }
+  };
+
+  walk(nodeModulesEntry, "node_modules");
+
+  for (const dirPath of dirsToCreate) {
+    await NodeFSP.mkdir(dirPath, { recursive: true });
+  }
+
+  const fh = await NodeFSP.open(baseAsarPath, "r");
+  try {
+    for (const file of filesToExtract) {
+      if (file.unpacked) {
+        const unpackedSrc = path.join(unpackedRoot, file.relPath);
+        await NodeFSP.copyFile(unpackedSrc, file.targetPath, NodeFS.constants.COPYFILE_FICLONE);
+      } else if (file.size <= 0) {
+        await NodeFSP.writeFile(file.targetPath, Buffer.alloc(0));
+      } else {
+        const buffer = Buffer.allocUnsafe(file.size);
+        let bytesRead = 0;
+        while (bytesRead < file.size) {
+          const chunk = await fh.read(
+            buffer,
+            bytesRead,
+            file.size - bytesRead,
+            dataStart + file.offset + bytesRead,
+          );
+          if (chunk.bytesRead === 0) {
+            throw new Error(`Unexpected EOF while reading ${file.relPath} from ${baseAsarPath}.`);
+          }
+          bytesRead += chunk.bytesRead;
+        }
+        await NodeFSP.writeFile(file.targetPath, buffer);
+      }
+      if (file.executable) {
+        await NodeFSP.chmod(file.targetPath, 0o755);
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+
+  for (const link of symlinksToCreate) {
+    const normalizedLink = link.link.replace(/^[/\\]+/u, "");
+    const resolvedLinkTarget = path.resolve(overlayStageDir, normalizedLink);
+    ensureWithinStage(resolvedLinkTarget, `${link.relPath} -> ${link.link}`);
+    await NodeFSP.mkdir(path.dirname(link.targetPath), { recursive: true });
+    await NodeFSP.rm(link.targetPath, { recursive: true, force: true });
+    const relativeTarget = path.relative(path.dirname(link.targetPath), resolvedLinkTarget);
+    await NodeFSP.symlink(relativeTarget, link.targetPath);
+  }
+
+  return unpackedRelPaths;
+}
+
+export class MacOverlayFastPathError extends Schema.TaggedError<MacOverlayFastPathError>()(
+  "MacOverlayFastPathError",
+  {
+    detail: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export const tryMacApfsOverlayFastPath = Effect.fn(
+  "fork.desktopArtifact.tryMacApfsOverlayFastPath",
+)(function* <ERun, RRun, EVerify, RVerify>(input: {
+  readonly repoRoot: string;
+  readonly stageRoot: string;
+  readonly outputDir: string;
+  readonly arch: "arm64" | "x64";
+  readonly appVersion: string;
+  readonly appId: string;
+  readonly productName: string;
+  readonly packageName: string;
+  readonly commitHash: string;
+  readonly overlayBaseHash: string;
+  readonly databaseMigrations: ForkDatabaseMigrationsModule | undefined;
+  readonly distDirs: {
+    readonly desktopDist: string;
+    readonly desktopResources: string;
+    readonly serverDist: string;
+  };
+  readonly verbose: boolean;
+  readonly runCommand: (
+    command: ChildProcess.Command,
+    options: { readonly label: string; readonly verbose: boolean },
+  ) => Effect.Effect<void, ERun, RRun>;
+  readonly verifyPackagedBundleIsSelfContained: (input: {
+    readonly asarPath: string;
+    readonly verbose: boolean;
+  }) => Effect.Effect<void, EVerify, RVerify>;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const installedBaseApp = path.join("/Applications", `${input.productName}.app`);
+  const baseAsarPath = path.join(installedBaseApp, "Contents/Resources/app.asar");
+  if (!(yield* fs.exists(baseAsarPath).pipe(Effect.orElseSucceed(() => false)))) {
+    yield* Effect.log(
+      `[desktop-artifact] APFS overlay skipped: ${installedBaseApp} not found; using full electron-builder.`,
+    );
+    return null;
+  }
+
+  const macOutDir = path.join(input.outputDir, `mac-${input.arch}`);
+  const clonedAppPath = path.join(macOutDir, `${input.productName}.app`);
+  const overlayStageDir = path.join(input.stageRoot, "overlay-stage");
+
+  return yield* Effect.gen(function* () {
+    const basePkgRaw = yield* Effect.try({
+      try: () => extractFile(baseAsarPath, "package.json").toString("utf8"),
+      catch: (cause) =>
+        new MacOverlayFastPathError({
+          detail: `Could not read package.json from ${baseAsarPath}: ${String(cause)}`,
+          cause,
+        }),
+    });
+    const basePkg = yield* decodeOverlayBasePackageJson(basePkgRaw).pipe(
+      Effect.mapError(
+        (cause) =>
+          new MacOverlayFastPathError({
+            detail: `Invalid package.json in ${baseAsarPath}: ${String(cause)}`,
+            cause,
+          }),
+      ),
+    );
+    if (basePkg.name !== input.packageName) {
+      yield* Effect.log(
+        `[desktop-artifact] APFS overlay skipped: ${installedBaseApp} package name mismatch; using full electron-builder.`,
+      );
+      return null;
+    }
+    if (basePkg.t3codeOverlayBaseHash !== input.overlayBaseHash) {
+      yield* Effect.log(
+        `[desktop-artifact] APFS overlay cache miss (base hash changed or absent); running full electron-builder to stamp ${input.overlayBaseHash.slice(0, 12)}.`,
+      );
+      return null;
+    }
+    if (!MAC_OVERLAY_VERSION_PATTERN.test(input.appVersion)) {
+      return yield* new MacOverlayFastPathError({
+        detail: `Unsafe appVersion for Info.plist update: ${input.appVersion}`,
+      });
+    }
+
+    yield* Effect.log(
+      `[desktop-artifact] APFS overlay cache HIT (${input.overlayBaseHash.slice(0, 12)}); cloning ${installedBaseApp} with cp -cR...`,
+    );
+
+    yield* fs.remove(macOutDir, { recursive: true, force: true }).pipe(Effect.ignore);
+    yield* fs.makeDirectory(macOutDir, { recursive: true });
+    yield* input.runCommand(ChildProcess.make("cp", ["-cR", installedBaseApp, clonedAppPath]), {
+      label: "cp -cR APFS clone installed .app",
+      verbose: input.verbose,
+    });
+
+    yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore);
+    yield* fs.makeDirectory(path.join(overlayStageDir, "apps/desktop"), { recursive: true });
+    yield* fs.makeDirectory(path.join(overlayStageDir, "apps/server"), { recursive: true });
+
+    const unpackedRelPaths = yield* Effect.tryPromise({
+      try: () => extractBaseNodeModulesFromAsar(baseAsarPath, overlayStageDir, path),
+      catch: (cause) =>
+        new MacOverlayFastPathError({
+          detail: `Could not extract base node_modules: ${String(cause)}`,
+          cause,
+        }),
+    });
+    for (const relPath of unpackedRelPaths) {
+      if (ASAR_UNPACK_GLOB_METACHARS.test(relPath)) {
+        return yield* new MacOverlayFastPathError({
+          detail: `Unpacked node_modules path contains glob metacharacters: ${relPath}`,
+        });
+      }
+    }
+    const unpackGlob =
+      unpackedRelPaths.length === 0
+        ? undefined
+        : unpackedRelPaths.length === 1
+          ? `**/${unpackedRelPaths[0]!}`
+          : `{${unpackedRelPaths.map((relPath) => `**/${relPath}`).join(",")}}`;
+
+    yield* fs.copy(
+      input.distDirs.desktopDist,
+      path.join(overlayStageDir, "apps/desktop/dist-electron"),
+    );
+    yield* fs.copy(
+      input.distDirs.desktopResources,
+      path.join(overlayStageDir, "apps/desktop/resources"),
+    );
+    yield* fs
+      .remove(path.join(overlayStageDir, "apps/desktop/resources/browser-secret"), {
+        recursive: true,
+        force: true,
+      })
+      .pipe(Effect.ignore);
+    yield* fs.copy(input.distDirs.serverDist, path.join(overlayStageDir, "apps/server/dist"));
+
+    const overlayPackageJson: Record<string, unknown> = {
+      ...basePkg,
+      version: input.appVersion,
+      buildVersion: input.appVersion,
+      t3codeCommitHash: input.commitHash,
+      t3codeSourceRepositoryPath: input.repoRoot,
+      t3codeOverlayBaseHash: input.overlayBaseHash,
+    };
+    if (input.databaseMigrations !== undefined) {
+      overlayPackageJson.t3codeDatabaseMigrations =
+        input.databaseMigrations.databaseMigrationManifest;
+    } else {
+      delete overlayPackageJson.t3codeDatabaseMigrations;
+    }
+    const overlayPackageJsonString = yield* encodeJsonString(overlayPackageJson);
+    yield* fs.writeFileString(
+      path.join(overlayStageDir, "package.json"),
+      `${overlayPackageJsonString}\n`,
+    );
+
+    const clonedResourcesDir = path.join(clonedAppPath, "Contents/Resources");
+    const clonedAsarPath = path.join(clonedResourcesDir, "app.asar");
+    yield* fs.remove(clonedAsarPath, { force: true }).pipe(Effect.ignore);
+    yield* fs
+      .remove(`${clonedAsarPath}.unpacked`, { recursive: true, force: true })
+      .pipe(Effect.ignore);
+    yield* fs
+      .remove(path.join(clonedResourcesDir, "server-compile-cache"), {
+        recursive: true,
+        force: true,
+      })
+      .pipe(Effect.ignore);
+
+    yield* Effect.tryPromise({
+      try: async () => {
+        await createPackageWithOptions(overlayStageDir, clonedAsarPath, {
+          dot: true,
+          ...(unpackGlob !== undefined ? { unpack: unpackGlob } : {}),
+          globOptions: {
+            cwd: overlayStageDir,
+            ignore: ["**/*.map", "**/*.d.cts"],
+          },
+        });
+        uncache(clonedAsarPath);
+      },
+      catch: (cause) =>
+        new MacOverlayFastPathError({
+          detail: `Failed to pack overlay app.asar: ${String(cause)}`,
+          cause,
+        }),
+    });
+
+    const infoPlistPath = path.join(clonedAppPath, "Contents/Info.plist");
+    yield* input.runCommand(
+      ChildProcess.make("/usr/libexec/PlistBuddy", [
+        "-c",
+        `Set :CFBundleShortVersionString ${input.appVersion}`,
+        "-c",
+        `Set :CFBundleVersion ${input.appVersion}`,
+        infoPlistPath,
+      ]),
+      { label: "PlistBuddy update Info.plist version", verbose: input.verbose },
+    );
+
+    yield* input.runCommand(
+      ChildProcess.make("codesign", [
+        "--force",
+        "--sign",
+        "-",
+        "--requirements",
+        `=designated => identifier "${input.appId}"`,
+        clonedAppPath,
+      ]),
+      { label: "codesign ad-hoc macOS overlay bundle", verbose: input.verbose },
+    );
+
+    yield* input.verifyPackagedBundleIsSelfContained({
+      asarPath: clonedAsarPath,
+      verbose: input.verbose,
+    });
+
+    yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore);
+    return macOutDir;
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.gen(function* () {
+        yield* fs.remove(macOutDir, { recursive: true, force: true }).pipe(Effect.ignore);
+        yield* fs.remove(overlayStageDir, { recursive: true, force: true }).pipe(Effect.ignore);
+        yield* Effect.logWarning(
+          `[desktop-artifact] APFS overlay fast-path failed (${String(error)}); falling back to electron-builder.`,
+        );
+        return null;
+      }),
+    ),
+  );
+});
+
+export const prepareOrRunMacOverlayFastPath = Effect.fn(
+  "fork.desktopArtifact.prepareOrRunMacOverlayFastPath",
+)(function* <ERun, RRun, EVerify, RVerify>(input: {
+  readonly repoRoot: string;
+  readonly stageRoot: string;
+  readonly options: {
+    readonly platform: ForkBuildPlatform;
+    readonly target: string;
+    readonly arch: ForkBuildArch;
+    readonly signed: boolean;
+    readonly outputDir: string;
+    readonly verbose: boolean;
+  };
+  readonly workspaceConfig: {
+    readonly catalog?: Readonly<Record<string, string>> | undefined;
+    readonly overrides?: Readonly<Record<string, string>> | undefined;
+    readonly patchedDependencies?: Readonly<Record<string, string>> | undefined;
+  };
+  readonly distDirs: {
+    readonly desktopDist: string;
+    readonly desktopResources: string;
+    readonly serverDist: string;
+  };
+  readonly appVersion: string;
+  readonly productName: string;
+  readonly commitHash: string;
+  readonly distribution: {
+    readonly appId: string;
+    readonly packageName: string;
+  };
+  readonly databaseMigrations: ForkDatabaseMigrationsModule | undefined;
+  readonly runCommand: (
+    command: ChildProcess.Command,
+    options: { readonly label: string; readonly verbose: boolean },
+  ) => Effect.Effect<void, ERun, RRun>;
+  readonly verifyPackagedBundleIsSelfContained: (input: {
+    readonly asarPath: string;
+    readonly verbose: boolean;
+  }) => Effect.Effect<void, EVerify, RVerify>;
+}) {
+  if (input.options.platform !== "mac") {
+    return { overlayBaseHash: undefined, completed: false } as const;
+  }
+
+  const fastLocalPackageFlag =
+    (yield* Config.String("T3CODE_FAST_LOCAL_PACKAGE").pipe(Config.withDefault(""))) === "1";
+  const hostPlatform = yield* HostProcess.Platform;
+  const overlayBaseHash = yield* computeMacOverlayBaseHash({
+    repoRoot: input.repoRoot,
+    electronVersion: desktopPackageJson.dependencies.electron,
+    arch: input.options.arch,
+    signed: input.options.signed,
+    appId: input.distribution.appId,
+    productName: input.productName,
+    packageName: input.distribution.packageName,
+    workspaceCatalog: input.workspaceConfig.catalog ?? {},
+    workspaceOverrides: input.workspaceConfig.overrides ?? {},
+    workspacePatchedDependencies: input.workspaceConfig.patchedDependencies ?? {},
+  });
+
+  if (
+    input.options.target === "dir" &&
+    !input.options.signed &&
+    hostPlatform === "darwin" &&
+    (input.options.arch === "arm64" || input.options.arch === "x64") &&
+    fastLocalPackageFlag
+  ) {
+    const overlayArtifactDir = yield* tryMacApfsOverlayFastPath({
+      repoRoot: input.repoRoot,
+      stageRoot: input.stageRoot,
+      outputDir: input.options.outputDir,
+      arch: input.options.arch,
+      appVersion: input.appVersion,
+      appId: input.distribution.appId,
+      productName: input.productName,
+      packageName: input.distribution.packageName,
+      commitHash: input.commitHash,
+      overlayBaseHash,
+      databaseMigrations: input.databaseMigrations,
+      distDirs: input.distDirs,
+      verbose: input.options.verbose,
+      runCommand: input.runCommand,
+      verifyPackagedBundleIsSelfContained: input.verifyPackagedBundleIsSelfContained,
+    });
+    if (overlayArtifactDir !== null) {
+      yield* Effect.log("[desktop-artifact] Done (APFS overlay fast-path). Artifacts:").pipe(
+        Effect.annotateLogs({ artifacts: [overlayArtifactDir] }),
+      );
+      return { overlayBaseHash, completed: true } as const;
+    }
+  }
+
+  return { overlayBaseHash, completed: false } as const;
 });

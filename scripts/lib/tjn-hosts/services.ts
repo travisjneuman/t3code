@@ -4,6 +4,7 @@
 // restart, and prints one JSON line `{state, from, to, detail}` last on stdout, with state
 // updated | current | held | failed.
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers -- tjn-hosts runs as plain Node without an Effect runtime.
+import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -86,6 +87,11 @@ export interface ServicesUpdateOptions {
 
 // Updaters wait up to 20 minutes for their service to go idle before they hold.
 const SERVICE_TIMEOUT_MS = 45 * 60 * 1000;
+const fullAiupScope = new NodeAsyncHooks.AsyncLocalStorage<boolean>();
+
+export function withFullAiupDefault<T>(enabled: boolean, fn: () => T): T {
+  return fullAiupScope.run(enabled, fn);
+}
 // Per-host CLI update ceiling (agy + aiup update + claude update + version probes).
 const CLI_HOST_TIMEOUT_MS = 12 * 60 * 1000;
 const STATES: readonly string[] = ["updated", "current", "held", "failed"];
@@ -273,9 +279,9 @@ function runService(service: Service, hosts: Record<string, Host>): Promise<Outc
 }
 
 // Self-contained Node payload executed locally on Mac and remotely over SSH on Linux/Windows hosts.
-// Updates PATH-installed `agy` (via `agy update`), aiup-managed `codex`/`pi`/`claude` (via
-// `aiup only --no-install --no-sudo --plain ...`), and native PATH-installed `claude` (via
-// `claude update` when not aiup-managed) without hanging or printing secrets.
+// Updates PATH-installed `agy` (via `agy update`), aiup-managed tools (via `aiup only`, probing
+// `sudo -n true` on POSIX to omit `--no-sudo` when passwordless sudo works), `aiup self-update
+// --plain`, and native `claude update` without hanging or printing secrets.
 const CLI_UPDATE_PAYLOAD = `
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
@@ -342,6 +348,19 @@ function buildEnv() {
 }
 
 const toolEnv = buildEnv();
+
+let cachedPosixPasswordlessSudo = null;
+function hasPasswordlessSudo() {
+  if (isWin) return true;
+  if (cachedPosixPasswordlessSudo !== null) return cachedPosixPasswordlessSudo;
+  const res = cp.spawnSync("sudo", ["-n", "true"], {
+    env: toolEnv,
+    stdio: "ignore",
+    timeout: 3000,
+  });
+  cachedPosixPasswordlessSudo = !res.error && res.status === 0;
+  return cachedPosixPasswordlessSudo;
+}
 
 function psQuoteLocal(value) {
   return "'" + String(value).replace(/['\\u2018\\u2019\\u201a\\u201b]/g, "$&$&") + "'";
@@ -975,6 +994,10 @@ async function updateManagedAndNativeTools(names, active) {
     const info = initial.get(name);
     const before = info.version;
     if (aiupPath && inventory !== null) {
+      if (name === "aiup") {
+        selfUpdateAiupInfo = info;
+        continue;
+      }
       const matches = inventory.filter(
         (item) => item && (item.id === name || item.catalog_id === name),
       );
@@ -982,10 +1005,6 @@ async function updateManagedAndNativeTools(names, active) {
       if (!managed) {
         if (name === "claude" && info.bin) {
           nativeClaudeInfo = info;
-          continue;
-        }
-        if (name === "aiup") {
-          selfUpdateAiupInfo = info;
           continue;
         }
         results.set(
@@ -1080,11 +1099,12 @@ async function updateManagedAndNativeTools(names, active) {
 
   const runAiupBatch = async () => {
     if (toUpdateAiup.length === 0 || !aiupPath) return;
-    const res = await execTool(
-      aiupPath,
-      ["only", "--no-install", "--no-sudo", "--plain", ...toUpdateAiup],
-      300_000,
-    );
+    const aiupOnlyArgs = ["only", "--no-install"];
+    if (!isWin && !hasPasswordlessSudo()) {
+      aiupOnlyArgs.push("--no-sudo");
+    }
+    aiupOnlyArgs.push("--plain", ...toUpdateAiup);
+    const res = await execTool(aiupPath, aiupOnlyArgs, 300_000);
     const probed = await Promise.all(
       toUpdateAiup.map(async (name) => {
         const info = initial.get(name);
@@ -1212,7 +1232,7 @@ async function updateManagedAndNativeTools(names, active) {
       );
       return;
     }
-    const res = await execTool(aiupPath, ["self-update", "--no-install", "--no-sudo", "--plain"], 300_000);
+    const res = await execTool(aiupPath, ["self-update", "--plain"], 300_000);
     const afterInfo = findExecutableInfo("aiup");
     const after = await readVersion(afterInfo.primary || aiupPath);
     const shadowed =
@@ -1634,6 +1654,7 @@ export async function servicesUpdate(
 ) {
   const withClis = options.withClis !== false;
   const idleGate = options.idleGate !== false;
+  const effectiveFullAiup = options.fullAiup ?? fullAiupScope.getStore();
 
   const runServicesWork = async (): Promise<Outcome[]> => {
     if (list.length === 0) {
@@ -1671,7 +1692,7 @@ export async function servicesUpdate(
     if (!withClis) {
       return { cliOutcomes: [], parity: [] };
     }
-    const defaultTools = await resolveDefaultCliTools(options.cliTools, options.fullAiup);
+    const defaultTools = await resolveDefaultCliTools(options.cliTools, effectiveFullAiup);
     const hostNames = Object.keys(hosts);
     console.log("Updating coding-agent CLIs across fleet...");
     const cliOutcomes = await runCliUpdateTargets(hosts, hostNames, {
@@ -1679,13 +1700,13 @@ export async function servicesUpdate(
       idleGate,
       includeLocal: true,
       cliTools: defaultTools,
-      ...(options.fullAiup !== undefined ? { fullAiup: options.fullAiup } : {}),
+      ...(effectiveFullAiup !== undefined ? { fullAiup: effectiveFullAiup } : {}),
     });
     const parityTools = [
       ...new Set([
         ...defaultTools,
         ...hostNames.flatMap((name) =>
-          hosts[name] ? resolveHostCliTools(hosts[name]!, defaultTools, options.fullAiup) : [],
+          hosts[name] ? resolveHostCliTools(hosts[name]!, defaultTools, effectiveFullAiup) : [],
         ),
       ]),
     ];

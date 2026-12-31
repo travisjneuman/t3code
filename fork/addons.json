@@ -1881,6 +1881,7 @@
         "apps/server/src/cloud/runtimeRetention.ts",
         "apps/server/src/cloud/runtimeVersion.ts",
         "apps/server/src/environment/ServerReleaseFacts.ts",
+        "apps/server/src/serviceLauncherHooks.ts",
         "apps/web/src/host-release/ForkEnvironmentRowExtras.tsx",
         "apps/web/src/host-release/HostReleaseAutoUpdate.tsx",
         "apps/web/src/host-release/HostReleaseCheckNotice.tsx",

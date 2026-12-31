@@ -7,7 +7,6 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs/promises for hardlink/CoW tree copies and atomic cache rename.
 import * as NodeFSP from "node:fs/promises";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Node os.homedir for persistent cache outside /tmp.
 import * as NodeOS from "node:os";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -243,8 +242,11 @@ async function copyTreeFast(
   for (const dirPath of dirsToCreate) {
     await NodeFSP.mkdir(dirPath, { recursive: true });
   }
-  await runWithConcurrency(filesToCopy, STAGE_COPY_CONCURRENCY, ({ sourcePath, targetPath, allowHardlink }) =>
-    copyFileFast(sourcePath, targetPath, allowHardlink),
+  await runWithConcurrency(
+    filesToCopy,
+    STAGE_COPY_CONCURRENCY,
+    ({ sourcePath, targetPath, allowHardlink }) =>
+      copyFileFast(sourcePath, targetPath, allowHardlink),
   );
   for (const { sourcePath, targetPath } of symlinksToCreate) {
     const linkTarget = await NodeFSP.readlink(sourcePath);
@@ -252,7 +254,11 @@ async function copyTreeFast(
       await NodeFSP.symlink(linkTarget, targetPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EPERM") {
-        await NodeFSP.symlink(path.resolve(path.dirname(targetPath), linkTarget), targetPath, "junction");
+        await NodeFSP.symlink(
+          path.resolve(path.dirname(targetPath), linkTarget),
+          targetPath,
+          "junction",
+        );
       } else {
         throw error;
       }
@@ -325,6 +331,20 @@ const runCommand = Effect.fn("runCommand")(function* (
   }
 });
 
+const tryCommand = Effect.fn("tryCommand")(function* (command: ChildProcess.Command) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const child = yield* spawner.spawn(
+    ChildProcess.isStandardCommand(command)
+      ? ChildProcess.make(command.command, command.args, {
+          ...command.options,
+          stdout: "inherit",
+          stderr: "inherit",
+        })
+      : command,
+  );
+  return Number(yield* child.exitCode) === 0;
+});
+
 const requireInput = Effect.fn("requireInput")(function* (inputPath: string, hint: string) {
   const fs = yield* FileSystem.FileSystem;
   if (!(yield* fs.exists(inputPath))) {
@@ -374,7 +394,8 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
 
   // Fork add-on(host-releases): cache the installed and pruned runtime externals tree under
   // ~/.cache/t3code-build/cli-externals/<platform>-<arch>-<hash16>/node_modules (never under /tmp).
-  const externalsCacheEnabled = process.env.T3CODE_CLI_EXTERNALS_CACHE !== "0";
+  const externalsCacheEnabled =
+    (yield* Config.String("T3CODE_CLI_EXTERNALS_CACHE").pipe(Config.withDefault(""))) !== "0";
   const patchFileHashes: Record<string, string> = {};
   for (const [pkg, patchRelPath] of Object.entries(patchedDependencies).sort(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0,
@@ -412,8 +433,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
           return false;
         }
       },
-      catch: (cause) =>
-        new CliArchiveStageError({ operation: "check cli-externals cache", cause }),
+      catch: (cause) => new CliArchiveStageError({ operation: "check cli-externals cache", cause }),
     });
     if (cacheHit) {
       yield* Effect.log(
@@ -923,6 +943,23 @@ const changesEveryRelease = (name: string) =>
     (!HASHED_WEB_ASSET.test(name) || /\.(js|css|json)$/.test(name)));
 const changesOften = (name: string) => /^node_modules\/@cursor(\/|$)/.test(name);
 
+const MaxCompressionConfig = Config.String("T3CODE_MAX_COMPRESSION").pipe(Config.option);
+
+const isFastCompression = Effect.fn("isFastCompression")(function* () {
+  const raw = yield* MaxCompressionConfig.pipe(Effect.orElseSucceed(() => Option.none<string>()));
+  return Option.getOrUndefined(raw)?.trim() !== "1";
+});
+
+const hasPigz = Effect.fn("hasPigz")(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* spawner
+    .exitCode(ChildProcess.make("pigz", ["--version"], { stdout: "ignore", stderr: "ignore" }))
+    .pipe(
+      Effect.map((code) => Number(code) === 0),
+      Effect.orElseSucceed(() => false),
+    );
+});
+
 /**
  * gzip repeats the previous release's bytes only up to the first difference, so files that change
  * often go last and Windows updates reuse everything before them.
@@ -976,10 +1013,22 @@ export const writeLinuxCliArchive = Effect.fn("writeLinuxCliArchive")(function* 
     "--mtime=@946684800",
   );
   yield* append(members.filter(changesEveryRelease));
-  yield* runCommand(
-    ChildProcess.make("gzip", ["-n", "archive.tar"], { cwd: input.stageRoot }),
-    "gzip",
-  );
+  const fastCompression = yield* isFastCompression();
+  if (fastCompression && (yield* hasPigz())) {
+    yield* runCommand(
+      ChildProcess.make("pigz", ["-1", "-n", "archive.tar"], { cwd: input.stageRoot }),
+      "pigz",
+    );
+  } else {
+    yield* runCommand(
+      ChildProcess.make(
+        "gzip",
+        fastCompression ? ["-1", "-n", "archive.tar"] : ["-n", "archive.tar"],
+        { cwd: input.stageRoot },
+      ),
+      "gzip",
+    );
+  }
   yield* fs.copyFile(path.join(input.stageRoot, "archive.tar.gz"), input.archivePath);
 });
 
@@ -1048,7 +1097,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   const executablePath = path.join(contentDir, executableName);
   // Fork add-on(tjn-fleet): fleet hosts run the archive they build against their own libatomic; Arch lacks dpkg and patchelf.
-  if (input.platform === "linux" && process.env.T3CODE_FORK_BUILD === undefined) {
+  const isForkBuild = Option.isSome(yield* Config.String("T3CODE_FORK_BUILD").pipe(Config.option));
+  if (input.platform === "linux" && !isForkBuild) {
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
   if (input.platform === "linux" && input.arch === "arm64") {
@@ -1078,23 +1128,64 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     cliArchiveFileName(input.version, input.platform, input.arch),
   );
   yield* fs.remove(archivePath, { force: true });
+  const fastCompression = yield* isFastCompression();
   if (input.platform === "win" && hostPlatform !== "win32") {
     yield* runCommand(
-      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), stem], {
-        cwd: stageRoot,
-      }),
+      ChildProcess.make(
+        "zip",
+        [...(fastCompression ? ["-1"] : []), "-q", "-r", "-X", path.resolve(archivePath), stem],
+        { cwd: stageRoot },
+      ),
       "zip",
     );
   } else if (input.platform === "win") {
     // Windows ships bsdtar, which writes zip natively. Name it by path: under
     // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
     // writes zip nor accepts a drive-letter path.
-    yield* runCommand(
-      ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
-      "tar (zip)",
-    );
+    const tarPath = windowsSystemTar();
+    const fastOk = fastCompression
+      ? yield* tryCommand(
+          ChildProcess.make(tarPath, [
+            "-a",
+            "-c",
+            "--options",
+            "zip:compression-level=1",
+            "-f",
+            archivePath,
+            "-C",
+            stageRoot,
+            stem,
+          ]),
+        )
+      : false;
+    if (!fastOk) {
+      yield* fs.remove(archivePath, { force: true });
+      yield* runCommand(
+        ChildProcess.make(tarPath, ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
+        "tar (zip)",
+      );
+    }
   } else if (input.platform === "linux") {
     yield* writeLinuxCliArchive({ stageRoot, stem, archivePath });
+  } else if (fastCompression) {
+    // macOS bsdtar uses libz directly; try --options first, with GZIP=-1 for GNU tar.
+    const fastOk = yield* tryCommand(
+      ChildProcess.make(
+        "tar",
+        ["--options", "gzip:compression-level=1", "-czf", archivePath, "-C", stageRoot, stem],
+        { env: { GZIP: "-1" }, extendEnv: true },
+      ),
+    );
+    if (!fastOk) {
+      yield* fs.remove(archivePath, { force: true });
+      yield* runCommand(
+        ChildProcess.make("tar", ["-czf", archivePath, "-C", stageRoot, stem], {
+          env: { GZIP: "-1" },
+          extendEnv: true,
+        }),
+        "tar (gzip)",
+      );
+    }
   } else {
     yield* runCommand(
       ChildProcess.make("tar", ["-czf", archivePath, "-C", stageRoot, stem]),

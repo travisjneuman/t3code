@@ -19,6 +19,7 @@ import {
   type Host,
   type HostConfig,
 } from "./remote.ts";
+import { withFullAiupDefault } from "./services.ts";
 
 export type GateStatus = "PASS" | "WARN" | "FAIL";
 
@@ -86,6 +87,8 @@ export interface OwnerCoreEntry {
   readonly hasMarkers: boolean;
   readonly sha256Short: string | null;
   readonly matchesCanonical: boolean | null;
+  readonly splitVerified?: boolean;
+  readonly driftedRules?: readonly string[];
 }
 
 export interface OwnerCoreParityReport {
@@ -223,7 +226,7 @@ export interface FullMontyCliOptions {
   readonly summary?: string | undefined;
   readonly writeOut?: ((line: string) => void) | undefined;
   readonly runBuildLocal: (headSha: string) => Promise<void>;
-  readonly runServicesUpdate: () => Promise<number>;
+  readonly runServicesUpdate: (options?: { readonly fullAiup?: boolean }) => Promise<number>;
   readonly runReceipt: (options: { summary?: string | undefined; write: boolean }) => Promise<void>;
 }
 
@@ -248,6 +251,8 @@ const PROVIDER_EXPIRY_WARN_DAYS = 7;
 const PEER_LINK_EXPIRY_WARN_DAYS = 7;
 const DEFAULT_T3_PORT = 3773;
 const HTTP_HEALTH_TIMEOUT_MS = 2500;
+const INITIAL_PROBE_RETRY_MAX = 2;
+const INITIAL_PROBE_RETRY_DELAY_MS = 2500;
 const DAY_MS = 86_400_000;
 
 function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
@@ -983,15 +988,161 @@ async function checkServicesAndCliParity(
   };
 }
 
-function hashOwnerCoreBlock(markdown: string): { hasMarkers: boolean; sha256Short: string | null } {
+function extractOwnerCoreBlock(markdown: string): string | null {
   const normalized = markdown.replace(/\r\n/g, "\n");
   const startIdx = normalized.indexOf(OWNER_CORE_START);
-  if (startIdx === -1) return { hasMarkers: false, sha256Short: null };
+  if (startIdx === -1) return null;
   const endIdx = normalized.indexOf(OWNER_CORE_END, startIdx + OWNER_CORE_START.length);
-  if (endIdx === -1) return { hasMarkers: false, sha256Short: null };
-  const block = normalized.slice(startIdx, endIdx + OWNER_CORE_END.length).trim();
+  if (endIdx === -1) return null;
+  return normalized.slice(startIdx, endIdx + OWNER_CORE_END.length).trim();
+}
+
+function hashOwnerCoreBlock(markdown: string): { hasMarkers: boolean; sha256Short: string | null } {
+  const block = extractOwnerCoreBlock(markdown);
+  if (block === null) return { hasMarkers: false, sha256Short: null };
   const sha = NodeCrypto.createHash("sha256").update(block, "utf8").digest("hex").slice(0, 12);
   return { hasMarkers: true, sha256Short: sha };
+}
+
+function normalizeOwnerCoreText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+interface CanonicalOwnerCoreRules {
+  readonly rules: ReadonlyArray<{ readonly num: number; readonly text: string }>;
+  readonly reviewedChoice: string | null;
+}
+
+function parseCanonicalOwnerCoreRules(canonicalBlock: string): CanonicalOwnerCoreRules {
+  const rules: Array<{ num: number; text: string }> = [];
+  let reviewedChoice: string | null = null;
+  let currentRule: { num: number; lines: string[] } | null = null;
+  let collectingReviewedChoice: string[] | null = null;
+
+  const flush = () => {
+    if (currentRule !== null) {
+      rules.push({
+        num: currentRule.num,
+        text: normalizeOwnerCoreText(currentRule.lines.join(" ")),
+      });
+      currentRule = null;
+    }
+    if (collectingReviewedChoice !== null) {
+      reviewedChoice = normalizeOwnerCoreText(collectingReviewedChoice.join(" "));
+      collectingReviewedChoice = null;
+    }
+  };
+
+  for (const rawLine of canonicalBlock.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (trimmed === "" || trimmed === OWNER_CORE_START || trimmed === OWNER_CORE_END) {
+      flush();
+      continue;
+    }
+    const ruleMatch = /^(\d+)\.\s+/.exec(trimmed);
+    if (ruleMatch !== null) {
+      flush();
+      currentRule = { num: Number.parseInt(ruleMatch[1]!, 10), lines: [trimmed] };
+      continue;
+    }
+    if (/^\*\*Reviewed-choice exception\b/i.test(trimmed)) {
+      flush();
+      collectingReviewedChoice = [trimmed];
+      continue;
+    }
+    if (currentRule !== null) {
+      currentRule.lines.push(trimmed);
+    } else if (collectingReviewedChoice !== null) {
+      collectingReviewedChoice.push(trimmed);
+    }
+  }
+  flush();
+  return { rules, reviewedChoice };
+}
+
+function claudeMdCoversOmittedRule(num: number, label: string, claudeMdNorm: string): boolean {
+  if (num === 1) return /Full Access\+\+\+/i.test(claudeMdNorm);
+  if (num === 6) return /reset\b.*force-push|nothing destructive/i.test(claudeMdNorm);
+  if (num === 7) {
+    return /Testing:\s*none|don't write,\s*add,\s*or run tests|no tests/i.test(claudeMdNorm);
+  }
+  if (num === 9) return /Never commit secrets|never print or copy them/i.test(claudeMdNorm);
+  if (num === 13) {
+    return /instructions don't pick models|do not prescribe named models/i.test(claudeMdNorm);
+  }
+  return label.length > 0 && claudeMdNorm.toLowerCase().includes(label.toLowerCase());
+}
+
+async function verifyClaudeOwnerCoreSplit(
+  canonicalBlock: string,
+  claudeBlock: string,
+  home: string,
+): Promise<{
+  readonly isSplitDeclared: boolean;
+  readonly verified: boolean;
+  readonly driftedRules: readonly string[];
+}> {
+  const isSplitDeclared =
+    /omitted here/i.test(claudeBlock) && /~\/\.claude\/CLAUDE\.md/i.test(claudeBlock);
+  if (!isSplitDeclared) {
+    return { isSplitDeclared: false, verified: false, driftedRules: [] };
+  }
+
+  const declaredOmitted = new Map<number, string>();
+  const omitHeader = /Rules\s+([^\n]+?)\s+are omitted here/i.exec(claudeBlock);
+  if (omitHeader !== null) {
+    for (const match of omitHeader[1]!.matchAll(/(\d+)\s*\(([^)]+)\)/g)) {
+      declaredOmitted.set(Number.parseInt(match[1]!, 10), match[2]!.trim());
+    }
+  }
+  const delegatesReviewedChoice =
+    /reviewed-choice exception/i.test(claudeBlock) && /10-owner-layer\.md/i.test(claudeBlock);
+
+  const [claudeMdRaw, ownerLayerRaw] = await Promise.all([
+    NodeFSP.readFile(NodePath.join(home, ".claude", "CLAUDE.md"), "utf8").catch(() => ""),
+    NodeFSP.readFile(
+      NodePath.join(home, ".claude", "rules", "local", "10-owner-layer.md"),
+      "utf8",
+    ).catch(() => ""),
+  ]);
+
+  const claudeBlockNorm = normalizeOwnerCoreText(claudeBlock);
+  const claudeMdNorm = normalizeOwnerCoreText(claudeMdRaw);
+  const ownerLayerNorm = normalizeOwnerCoreText(ownerLayerRaw);
+  const unionNorm = [claudeBlockNorm, claudeMdNorm, ownerLayerNorm].filter(Boolean).join("\n");
+
+  const canonical = parseCanonicalOwnerCoreRules(canonicalBlock);
+  if (canonical.rules.length === 0) {
+    return { isSplitDeclared: true, verified: false, driftedRules: ["canonical"] };
+  }
+
+  const driftedRules: string[] = [];
+  for (const rule of canonical.rules) {
+    if (unionNorm.includes(rule.text)) continue;
+    const omittedLabel = declaredOmitted.get(rule.num);
+    if (
+      omittedLabel !== undefined &&
+      claudeMdNorm.length > 0 &&
+      claudeMdCoversOmittedRule(rule.num, omittedLabel, claudeMdNorm)
+    ) {
+      continue;
+    }
+    driftedRules.push(String(rule.num));
+  }
+
+  if (canonical.reviewedChoice !== null && !unionNorm.includes(canonical.reviewedChoice)) {
+    const ownerLayerCoversReviewedChoice =
+      delegatesReviewedChoice &&
+      ownerLayerNorm.length > 0 &&
+      (/reviewed-choice exception/i.test(ownerLayerNorm) ||
+        (/recommended option/i.test(ownerLayerNorm) &&
+          /explicitly requested a fix/i.test(ownerLayerNorm)));
+    if (!ownerLayerCoversReviewedChoice) {
+      driftedRules.push("reviewed-choice");
+    }
+  }
+
+  return { isSplitDeclared: true, verified: driftedRules.length === 0, driftedRules };
 }
 
 async function resolveClaudeOwnerCorePath(home: string): Promise<string> {
@@ -1051,10 +1202,12 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
     "Owner Core Rules.md",
   );
   let canonicalExists = false;
+  let canonicalBlock: string | null = null;
   let canonicalSha: string | null = null;
   try {
     const raw = await NodeFSP.readFile(canonicalPath, "utf8");
     canonicalExists = true;
+    canonicalBlock = extractOwnerCoreBlock(raw);
     canonicalSha = hashOwnerCoreBlock(raw).sha256Short;
   } catch {
     // Sibling _meta.notes may be absent in standalone checkouts.
@@ -1072,10 +1225,23 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
     try {
       const raw = await NodeFSP.readFile(def.path, "utf8");
       const hashed = hashOwnerCoreBlock(raw);
-      const matchesCanonical =
+      let matchesCanonical =
         canonicalSha !== null && hashed.sha256Short !== null
           ? hashed.sha256Short === canonicalSha
           : null;
+      let splitVerified = false;
+      let driftedRules: readonly string[] = [];
+      if (def.label === "claude" && matchesCanonical === false && canonicalBlock !== null) {
+        const claudeBlock = extractOwnerCoreBlock(raw);
+        if (claudeBlock !== null) {
+          const split = await verifyClaudeOwnerCoreSplit(canonicalBlock, claudeBlock, home);
+          if (split.isSplitDeclared) {
+            splitVerified = split.verified;
+            matchesCanonical = split.verified;
+            driftedRules = split.driftedRules;
+          }
+        }
+      }
       targets.push({
         label: def.label,
         path: def.path,
@@ -1083,6 +1249,8 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
         hasMarkers: hashed.hasMarkers,
         sha256Short: hashed.sha256Short,
         matchesCanonical,
+        ...(splitVerified ? { splitVerified: true } : {}),
+        ...(driftedRules.length > 0 ? { driftedRules } : {}),
       });
     } catch {
       targets.push({
@@ -1105,8 +1273,14 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
   for (const entry of present) {
     if (!entry.hasMarkers) {
       missingMarkers.push(entry.label);
+    } else if (entry.splitVerified === true) {
+      continue;
     } else if (baselineSha !== null && entry.sha256Short !== baselineSha) {
-      drifted.push(`${entry.label}=${entry.sha256Short}`);
+      drifted.push(
+        entry.driftedRules && entry.driftedRules.length > 0
+          ? `${entry.label}(rules ${entry.driftedRules.join(",")})`
+          : `${entry.label}=${entry.sha256Short}`,
+      );
     }
   }
 
@@ -1123,7 +1297,11 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
         ? `${t.label}=absent`
         : !t.hasMarkers
           ? `${t.label}=NO_MARKERS`
-          : `${t.label}=${t.sha256Short}${baselineSha && t.sha256Short !== baselineSha ? "(DRIFT)" : ""}`,
+          : t.splitVerified === true
+            ? `${t.label}=OK (split-verified)`
+            : t.driftedRules && t.driftedRules.length > 0
+              ? `${t.label}=${t.sha256Short}(DRIFT: rules ${t.driftedRules.join(",")})`
+              : `${t.label}=${t.sha256Short}${baselineSha && t.sha256Short !== baselineSha ? "(DRIFT)" : ""}`,
     ),
   );
 
@@ -1580,6 +1758,26 @@ function formatDurationMs(ms: number | null): string {
   return `${mins}m${remSec}s`;
 }
 
+function needsInitialProbeRetry(probe: HostLiveProbe): boolean {
+  if (!probe.reachable) return false;
+  return (
+    !probe.httpHealth.ok ||
+    probe.httpHealth.statusCode !== 200 ||
+    probe.pid === null ||
+    !probe.pidAlive
+  );
+}
+
+async function probeHostWithGrace(probeOnce: () => Promise<HostLiveProbe>): Promise<HostLiveProbe> {
+  let current = await probeOnce();
+  for (let attempt = 0; attempt < INITIAL_PROBE_RETRY_MAX; attempt += 1) {
+    if (!needsInitialProbeRetry(current)) break;
+    await new Promise((resolve) => setTimeout(resolve, INITIAL_PROBE_RETRY_DELAY_MS));
+    current = await probeOnce();
+  }
+  return current;
+}
+
 export async function runPostMontyCheck(
   cfg: HostConfig,
   options: PostMontyOptions,
@@ -1593,8 +1791,12 @@ export async function runPostMontyCheck(
 
   const [localProbe, remoteProbes, servicesParity, ownerCoreParity, addonsAndAuth, peerLinkMesh] =
     await Promise.all([
-      includeLocal ? probeLocalHost(t3Home) : Promise.resolve(null),
-      Promise.all(selectedHosts.map((name) => probeRemoteHost(name, cfg.hosts[name]!))),
+      includeLocal ? probeHostWithGrace(() => probeLocalHost(t3Home)) : Promise.resolve(null),
+      Promise.all(
+        selectedHosts.map((name) =>
+          probeHostWithGrace(() => probeRemoteHost(name, cfg.hosts[name]!)),
+        ),
+      ),
       checkServicesAndCliParity(options.servicesResultFile, now),
       checkOwnerCoreParity(options.repoRoot),
       checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
@@ -1900,7 +2102,7 @@ export async function runFullMontyCli(
         "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
       "build-fleet": options.skipServices
         ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)`
-        : `build-local --expect-sha ${headSha} overlapped with services-update`,
+        : `build-local --expect-sha ${headSha} overlapped with services-update --full-aiup`,
       "verify-post-monty": `doctor --post-monty --soak-seconds ${options.soakSeconds}`,
       receipt: options.writeReceipt
         ? `receipt --write${options.summary ? ` --summary ${JSON.stringify(options.summary)}` : ""}`
@@ -2022,7 +2224,7 @@ export async function runFullMontyCli(
       const buildPromise = options.runBuildLocal(headSha);
       const servicesPromise = options.skipServices
         ? Promise.resolve<number | null>(null)
-        : options.runServicesUpdate();
+        : withFullAiupDefault(true, () => options.runServicesUpdate({ fullAiup: true }));
       const [buildResult, servicesResult] = await Promise.allSettled([
         buildPromise,
         servicesPromise,

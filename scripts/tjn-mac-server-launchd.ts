@@ -10,24 +10,17 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 const LAUNCHD_LABEL = "dev.neuman.t3code.server";
 const PLIST_FILENAME = `${LAUNCHD_LABEL}.plist`;
-const SERVER_HOST = "127.0.0.1";
+const DEFAULT_SERVER_HOST = "127.0.0.1";
+const NETWORK_SERVER_HOST = "0.0.0.0";
 const SERVER_PORT = 3773;
-const SERVER_PROBE_URL = `http://${SERVER_HOST}:${String(SERVER_PORT)}/`;
+const SERVER_PROBE_URL = `http://127.0.0.1:${String(SERVER_PORT)}/`;
 const APP_BUNDLE_PATH = "/Applications/ndev.t3code.app";
-const APP_EXECUTABLE_PATH = NodePath.join(APP_BUNDLE_PATH, "Contents", "MacOS", "ndev.t3code");
-const APP_SERVER_ENTRY_PATH = NodePath.join(
-  APP_BUNDLE_PATH,
-  "Contents",
-  "Resources",
-  "app.asar",
-  "apps",
-  "server",
-  "dist",
-  "bin.mjs",
-);
+const SNAPSHOT_DIR_NAME = "mac-server-snapshot";
+const SNAPSHOT_APP_NAME = "ndev.t3code.app";
 const DEFAULT_LAUNCHD_PATH_ENTRIES = [
   "/opt/homebrew/bin",
   "/opt/homebrew/sbin",
@@ -41,9 +34,11 @@ const DEFAULT_LAUNCHD_PATH_ENTRIES = [
 const USAGE = `Usage: node scripts/tjn-mac-server-launchd.ts <command> [options]
 
 Commands:
-  status                  Inspect LaunchAgent plist, launchctl state, HTTP 200 on ${SERVER_HOST}:${String(SERVER_PORT)}, and localEnvironmentEnabled setting (read-only)
-  install [--dry-run]     Generate ${PLIST_FILENAME} and bootstrap it with launchctl (opt-in)
-  uninstall [--dry-run]   Bootout the LaunchAgent and remove ${PLIST_FILENAME}
+  status                    Inspect LaunchAgent, APFS snapshot, HTTP 200 on :${String(SERVER_PORT)}, and localEnvironmentEnabled
+  install [--dry-run]       Stage APFS snapshot, write ${PLIST_FILENAME}, and bootstrap with launchctl
+  upgrade-if-idle [--force] Refresh APFS snapshot from ${APP_BUNDLE_PATH} and kickstart launchd when idle
+  pair                      Mint a 1-click pairing URL for the detached local server
+  uninstall [--dry-run]     Bootout the LaunchAgent and remove ${PLIST_FILENAME}
 `;
 
 interface Paths {
@@ -54,14 +49,18 @@ interface Paths {
   readonly logsDir: string;
   readonly stdoutLogPath: string;
   readonly stderrLogPath: string;
+  readonly snapshotRoot: string;
+  readonly snapshotAppPath: string;
   readonly runtimeCurrentLauncher: string;
   readonly userdataDir: string;
+  readonly dbPath: string;
   readonly settingsJsonPath: string;
   readonly desktopSettingsJsonPath: string;
 }
 
 interface ServerRuntimeSpec {
-  readonly kind: "app-bundle" | "runtime-current";
+  readonly kind: "app-snapshot" | "runtime-current";
+  readonly bindHost: string;
   readonly programArguments: ReadonlyArray<string>;
   readonly environment: Readonly<Record<string, string>>;
   readonly available: boolean;
@@ -80,6 +79,7 @@ function resolvePaths(): Paths {
   const launchAgentsDir = NodePath.join(homeDir, "Library", "LaunchAgents");
   const logsDir = NodePath.join(homeDir, "Library", "Logs");
   const userdataDir = NodePath.join(t3Home, "userdata");
+  const snapshotRoot = NodePath.join(t3Home, "runtime", SNAPSHOT_DIR_NAME);
   return {
     homeDir,
     t3Home,
@@ -88,8 +88,11 @@ function resolvePaths(): Paths {
     logsDir,
     stdoutLogPath: NodePath.join(logsDir, "ndev.t3code-server.out.log"),
     stderrLogPath: NodePath.join(logsDir, "ndev.t3code-server.err.log"),
+    snapshotRoot,
+    snapshotAppPath: NodePath.join(snapshotRoot, SNAPSHOT_APP_NAME),
     runtimeCurrentLauncher: NodePath.join(t3Home, "runtime", "current", "t3"),
     userdataDir,
+    dbPath: NodePath.join(userdataDir, "statev2.sqlite"),
     settingsJsonPath: NodePath.join(userdataDir, "settings.json"),
     desktopSettingsJsonPath: NodePath.join(userdataDir, "desktop-settings.json"),
   };
@@ -123,10 +126,119 @@ function isFile(filePath: string): boolean {
   }
 }
 
+function readDesktopSettingsRecord(filePath: string): Record<string, unknown> | null {
+  if (!isFile(filePath)) return null;
+  try {
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(filePath, "utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveBindHost(paths: Paths): string {
+  const settings = readDesktopSettingsRecord(paths.desktopSettingsJsonPath);
+  return settings?.serverExposureMode === "network-accessible"
+    ? NETWORK_SERVER_HOST
+    : DEFAULT_SERVER_HOST;
+}
+
+function appBundlePaths(bundlePath: string): {
+  readonly executable: string;
+  readonly asar: string;
+  readonly serverEntry: string;
+  readonly infoPlist: string;
+} {
+  const asar = NodePath.join(bundlePath, "Contents", "Resources", "app.asar");
+  return {
+    executable: NodePath.join(bundlePath, "Contents", "MacOS", "ndev.t3code"),
+    asar,
+    serverEntry: NodePath.join(asar, "apps", "server", "dist", "bin.mjs"),
+    infoPlist: NodePath.join(bundlePath, "Contents", "Info.plist"),
+  };
+}
+
+function readBundleVersion(bundlePath: string): string | null {
+  const { infoPlist } = appBundlePaths(bundlePath);
+  if (!isFile(infoPlist)) return null;
+  const res = NodeChildProcess.spawnSync(
+    "/usr/libexec/PlistBuddy",
+    ["-c", "Print :CFBundleVersion", infoPlist],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0) return null;
+  const version = (res.stdout ?? "").trim();
+  return version.length > 0 ? version : null;
+}
+
+function syncAppSnapshot(paths: Paths): void {
+  const source = appBundlePaths(APP_BUNDLE_PATH);
+  if (!isFile(source.executable) || !isFile(source.asar)) {
+    throw new Error(`Installed app bundle not found at ${APP_BUNDLE_PATH}.`);
+  }
+  NodeFS.mkdirSync(paths.snapshotRoot, { recursive: true });
+  const stagePath = NodePath.join(
+    paths.snapshotRoot,
+    `.stage-${SNAPSHOT_APP_NAME}-${String(process.pid)}`,
+  );
+  const previousPath = NodePath.join(
+    paths.snapshotRoot,
+    `.prev-${SNAPSHOT_APP_NAME}-${String(process.pid)}`,
+  );
+  NodeFS.rmSync(stagePath, { recursive: true, force: true });
+  const clone = NodeChildProcess.spawnSync("cp", ["-cR", APP_BUNDLE_PATH, stagePath], {
+    encoding: "utf8",
+  });
+  if (clone.status !== 0) {
+    NodeFS.rmSync(stagePath, { recursive: true, force: true });
+    throw new Error(
+      `APFS snapshot clone failed: ${(clone.stderr || clone.stdout || "unknown").trim()}`,
+    );
+  }
+  let movedPrevious = false;
+  if (NodeFS.existsSync(paths.snapshotAppPath)) {
+    NodeFS.rmSync(previousPath, { recursive: true, force: true });
+    NodeFS.renameSync(paths.snapshotAppPath, previousPath);
+    movedPrevious = true;
+  }
+  try {
+    NodeFS.renameSync(stagePath, paths.snapshotAppPath);
+  } catch (error) {
+    if (movedPrevious) {
+      NodeFS.renameSync(previousPath, paths.snapshotAppPath);
+    }
+    NodeFS.rmSync(stagePath, { recursive: true, force: true });
+    throw error;
+  }
+  if (movedPrevious) {
+    NodeFS.rmSync(previousPath, { recursive: true, force: true });
+  }
+}
+
+function countActiveLocalRuns(dbPath: string): number {
+  if (!isFile(dbPath)) return 0;
+  const conn = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const runRow = conn
+      .prepare(
+        "SELECT COUNT(*) AS n FROM orchestration_v2_projection_runs WHERE status IN ('queued','preparing','starting','running','waiting')",
+      )
+      .get() as { readonly n?: number } | undefined;
+    return Number(runRow?.n ?? 0);
+  } catch {
+    return 0;
+  } finally {
+    conn.close();
+  }
+}
+
 function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
+  const bindHost = resolveBindHost(paths);
   const commonArgs = [
     "--host",
-    SERVER_HOST,
+    bindHost,
     "--port",
     String(SERVER_PORT),
     "--no-browser",
@@ -140,18 +252,20 @@ function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
     LC_CTYPE: "UTF-8",
   };
 
-  const appAsarPath = NodePath.join(APP_BUNDLE_PATH, "Contents", "Resources", "app.asar");
-  const hasAppBundle = isFile(APP_EXECUTABLE_PATH) && isFile(appAsarPath);
+  const sourceApp = appBundlePaths(APP_BUNDLE_PATH);
+  const snapshotApp = appBundlePaths(paths.snapshotAppPath);
+  const hasAppBundle = isFile(sourceApp.executable) && isFile(sourceApp.asar);
   if (hasAppBundle) {
     return {
-      kind: "app-bundle",
-      programArguments: [APP_EXECUTABLE_PATH, APP_SERVER_ENTRY_PATH, ...commonArgs],
+      kind: "app-snapshot",
+      bindHost,
+      programArguments: [snapshotApp.executable, snapshotApp.serverEntry, ...commonArgs],
       environment: {
         ...baseEnv,
         ELECTRON_RUN_AS_NODE: "1",
       },
       available: true,
-      description: `installed app bundle (${APP_BUNDLE_PATH})`,
+      description: `APFS snapshot (${paths.snapshotAppPath}, bind=${bindHost})`,
     };
   }
 
@@ -159,22 +273,24 @@ function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
   if (hasRuntimeCurrent) {
     return {
       kind: "runtime-current",
+      bindHost,
       programArguments: [paths.runtimeCurrentLauncher, ...commonArgs],
       environment: baseEnv,
       available: true,
-      description: `runtime launcher (${paths.runtimeCurrentLauncher})`,
+      description: `runtime launcher (${paths.runtimeCurrentLauncher}, bind=${bindHost})`,
     };
   }
 
   return {
-    kind: "app-bundle",
-    programArguments: [APP_EXECUTABLE_PATH, APP_SERVER_ENTRY_PATH, ...commonArgs],
+    kind: "app-snapshot",
+    bindHost,
+    programArguments: [snapshotApp.executable, snapshotApp.serverEntry, ...commonArgs],
     environment: {
       ...baseEnv,
       ELECTRON_RUN_AS_NODE: "1",
     },
     available: false,
-    description: `installed app bundle (${APP_BUNDLE_PATH}) [not found]`,
+    description: `APFS snapshot (${paths.snapshotAppPath}) [source ${APP_BUNDLE_PATH} not found]`,
   };
 }
 
@@ -337,7 +453,7 @@ function printDesktopSettingsInstructions(paths: Paths): void {
   console.log('  2. Turn OFF "Local environment" (sets "localEnvironmentEnabled": false in');
   console.log(`     ${paths.desktopSettingsJsonPath}).`);
   console.log(
-    `  3. Connect T3 Desktop to your detached local server at http://${SERVER_HOST}:${String(SERVER_PORT)}.`,
+    `  3. Connect T3 Desktop to your detached local server at http://127.0.0.1:${String(SERVER_PORT)} (run \`node scripts/tjn-mac-server-launchd.ts pair\` for a 1-click pairing URL).`,
   );
   console.log("  4. Verify everything is healthy with:");
   console.log("       node scripts/tjn-mac-server-launchd.ts status");
@@ -376,7 +492,7 @@ async function runStatus(): Promise<void> {
     }`,
   );
   console.log(
-    `HTTP ${SERVER_HOST}:${String(SERVER_PORT)}: ${
+    `HTTP 127.0.0.1:${String(SERVER_PORT)}: ${
       probe.ok
         ? "HTTP 200 OK"
         : probe.httpStatus !== undefined
@@ -385,6 +501,11 @@ async function runStatus(): Promise<void> {
     }`,
   );
   console.log(`Detected runtime:   ${runtime.description}`);
+  const appVersion = readBundleVersion(APP_BUNDLE_PATH);
+  const snapVersion = readBundleVersion(paths.snapshotAppPath);
+  console.log(
+    `App vs snapshot:    app=${appVersion ?? "missing"} | snapshot=${snapVersion ?? "missing"}`,
+  );
   console.log(formatLocalEnvSetting("settings.json", paths.settingsJsonPath, settingsJson));
   console.log(
     formatLocalEnvSetting(
@@ -420,6 +541,11 @@ function runInstall(dryRun: boolean): void {
   if (dryRun) {
     console.log(`[dry-run] Target plist:  ${paths.plistPath}`);
     console.log(`[dry-run] Runtime:       ${runtime.description}`);
+    if (runtime.kind === "app-snapshot") {
+      console.log(
+        `[dry-run] Would clone:   ${APP_BUNDLE_PATH} -> ${paths.snapshotAppPath} (APFS cp -cR)`,
+      );
+    }
     console.log(`[dry-run] Stdout log:    ${paths.stdoutLogPath}`);
     console.log(`[dry-run] Stderr log:    ${paths.stderrLogPath}`);
     console.log(`[dry-run] Would run:     launchctl bootout ${serviceTarget} (if loaded)`);
@@ -433,6 +559,9 @@ function runInstall(dryRun: boolean): void {
     return;
   }
 
+  if (runtime.kind === "app-snapshot") {
+    syncAppSnapshot(paths);
+  }
   NodeFS.mkdirSync(paths.launchAgentsDir, { recursive: true });
   NodeFS.mkdirSync(paths.logsDir, { recursive: true });
 
@@ -503,6 +632,63 @@ function runUninstall(dryRun: boolean): void {
   );
 }
 
+function runUpgradeIfIdle(force: boolean): void {
+  requireMacOS();
+  const paths = resolvePaths();
+  const { serviceTarget } = resolveGuiDomain();
+  const launchd = inspectLaunchctlLoaded(serviceTarget);
+  if (!launchd.loaded) {
+    console.log(`LaunchAgent ${serviceTarget} is not loaded; nothing to upgrade.`);
+    return;
+  }
+  const appVersion = readBundleVersion(APP_BUNDLE_PATH);
+  const snapVersion = readBundleVersion(paths.snapshotAppPath);
+  if (!force && appVersion !== null && appVersion === snapVersion) {
+    console.log(`Detached launchd snapshot already matches ${appVersion}; no restart needed.`);
+    return;
+  }
+  const activeRuns = countActiveLocalRuns(paths.dbPath);
+  if (activeRuns > 0 && !force) {
+    console.log(
+      `Deferred launchd upgrade (${snapVersion ?? "unknown"} -> ${appVersion ?? "unknown"}): ${String(activeRuns)} active run(s) in progress.`,
+    );
+    return;
+  }
+  syncAppSnapshot(paths);
+  const kick = runLaunchctl(["kickstart", "-k", serviceTarget]);
+  if (kick.status !== 0) {
+    const detail = `${kick.stderr}\n${kick.stdout}`.trim();
+    throw new Error(`launchctl kickstart -k ${serviceTarget} failed: ${detail}`);
+  }
+  console.log(
+    `Upgraded detached launchd snapshot (${snapVersion ?? "none"} -> ${appVersion ?? "unknown"}) and restarted ${serviceTarget}.`,
+  );
+}
+
+function runPair(): void {
+  requireMacOS();
+  const paths = resolvePaths();
+  const snapshotApp = appBundlePaths(paths.snapshotAppPath);
+  const sourceApp = appBundlePaths(APP_BUNDLE_PATH);
+  const bundle = isFile(snapshotApp.executable) ? snapshotApp : sourceApp;
+  if (!isFile(bundle.executable) || !isFile(bundle.asar)) {
+    throw new Error(`No app bundle found at ${paths.snapshotAppPath} or ${APP_BUNDLE_PATH}.`);
+  }
+  const res = NodeChildProcess.spawnSync(
+    bundle.executable,
+    [bundle.serverEntry, "pair", "--base-dir", paths.t3Home],
+    {
+      encoding: "utf8",
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", T3CODE_HOME: paths.t3Home },
+    },
+  );
+  if (res.stdout) process.stdout.write(res.stdout);
+  if (res.stderr) process.stderr.write(res.stderr);
+  if (res.status !== 0) {
+    throw new Error(`pair command exited with code ${String(res.status ?? 1)}`);
+  }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const command = args[0];
@@ -513,9 +699,12 @@ async function main(): Promise<void> {
 
   const rest = args.slice(1);
   let dryRun = false;
+  let force = false;
   for (const arg of rest) {
     if (arg === "--dry-run" && (command === "install" || command === "uninstall")) {
       dryRun = true;
+    } else if (arg === "--force" && command === "upgrade-if-idle") {
+      force = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(USAGE.trimEnd());
       return;
@@ -528,6 +717,10 @@ async function main(): Promise<void> {
     await runStatus();
   } else if (command === "install") {
     runInstall(dryRun);
+  } else if (command === "upgrade-if-idle") {
+    runUpgradeIfIdle(force);
+  } else if (command === "pair") {
+    runPair();
   } else if (command === "uninstall") {
     runUninstall(dryRun);
   } else {
