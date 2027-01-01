@@ -1,0 +1,10 @@
+# Search and indexer exclusions for ripgrep / fd / editor search.
+# Keeps agent/IDE searches focused on live source instead of vendored refs,
+# lockfiles, generated bundles, license dumps, and eval media captures.
+.repos/
+patches/
+**/Vendor/
+**/.generated/
+pnpm-lock.yaml
+third-party-licenses/
+evals/**/captures/

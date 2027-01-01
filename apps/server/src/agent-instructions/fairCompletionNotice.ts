@@ -1,11 +1,21 @@
 /**
- * Fairly packs multi-worker delegated completion reports into the wake notice byte budget.
- * Reserves every completed task's identity, status, and shared retrieval instruction first, then
- * packs complete reports so one huge early report cannot displace shorter sibling reports, while
- * preserving original task order and single-task notice semantics.
- * Fork add-on: agent instructions.
+ * Fork add-on(agent-instructions): reserves every completed task's identity before
+ * packing reports into the wake notice budget so one large report cannot crowd out siblings.
  */
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+
+/**
+ * Fork inline budget (32 KB) replacing upstream's 16 KB default inside fork hooks
+ * so Orchestrator.ts stays at 0 upstream diff.
+ */
+export const FORK_DELEGATED_RESULT_INLINE_BYTES = 32_000;
+const UPSTREAM_DELEGATED_RESULT_INLINE_BYTES = 16_000;
+
+export function resolveDelegatedResultInlineBytes(budgetBytes: number): number {
+  return budgetBytes === UPSTREAM_DELEGATED_RESULT_INLINE_BYTES
+    ? FORK_DELEGATED_RESULT_INLINE_BYTES
+    : budgetBytes;
+}
 
 const SECTION_SEPARATOR = "\n\n";
 const SECTION_SEPARATOR_BYTES = Buffer.byteLength(SECTION_SEPARATOR);
@@ -52,9 +62,10 @@ function buildEntry(
 export function formatFairDelegatedCompletionNotice(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
-  budgetBytes: number,
+  budgetBytes: number = FORK_DELEGATED_RESULT_INLINE_BYTES,
 ): string {
   if (taskIds.length === 0) return "";
+  const effectiveBudgetBytes = resolveDelegatedResultInlineBytes(budgetBytes);
 
   const taskById = new Map<string, OrchestrationV2Subagent>(tasks.map((task) => [task.id, task]));
   const entries = taskIds.map((taskId, index) => buildEntry(index, taskId, taskById.get(taskId)));
@@ -62,7 +73,7 @@ export function formatFairDelegatedCompletionNotice(
   // Preserve exact upstream single-task wording and behavior.
   if (entries.length === 1) {
     const only = entries[0]!;
-    if (only.inlineText !== null && only.inlineBytes! <= budgetBytes) {
+    if (only.inlineText !== null && only.inlineBytes! <= effectiveBudgetBytes) {
       return only.inlineText;
     }
     return `${only.label}. Use task_status with taskId ${only.taskId} to read the result.`;
@@ -73,7 +84,7 @@ export function formatFairDelegatedCompletionNotice(
     const allInlineBytes =
       entries.reduce((total, entry) => total + entry.inlineBytes!, 0) +
       (entries.length - 1) * SECTION_SEPARATOR_BYTES;
-    if (allInlineBytes <= budgetBytes) {
+    if (allInlineBytes <= effectiveBudgetBytes) {
       return entries.map((entry) => entry.inlineText!).join(SECTION_SEPARATOR);
     }
   }
@@ -96,7 +107,7 @@ export function formatFairDelegatedCompletionNotice(
 
   const inlinedIndexes = new Set<number>();
   for (const candidate of candidates) {
-    if (candidate.delta <= 0 || currentBytes + candidate.delta <= budgetBytes) {
+    if (candidate.delta <= 0 || currentBytes + candidate.delta <= effectiveBudgetBytes) {
       inlinedIndexes.add(candidate.index);
       currentBytes += candidate.delta;
     }

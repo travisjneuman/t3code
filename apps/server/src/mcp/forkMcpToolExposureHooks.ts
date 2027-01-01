@@ -5,7 +5,10 @@
  *
  * @module mcp/forkMcpToolExposureHooks
  */
+import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Effect from "effect/Effect";
+
+import { shouldSuppressListChanged } from "./forkMcpPrefixStableProxy.ts";
 
 export function addLoadedToolsAndDetectChange(
   loaded: Map<string, Set<string>>,
@@ -36,7 +39,9 @@ export function loadAndAnnounceIfChanged(
   directTools: ReadonlySet<string>,
   maxSessions: number,
   announceListChanged: () => Effect.Effect<void>,
+  mode?: McpToolExposureMode,
 ): Effect.Effect<void> {
+  if (shouldSuppressListChanged(mode)) return Effect.void;
   if (
     found.length > 0 &&
     addLoadedToolsAndDetectChange(

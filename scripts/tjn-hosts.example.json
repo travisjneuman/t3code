@@ -1,0 +1,41 @@
+{
+  "$comment": "Optional multi-host fleet template orchestrated from your local mac-workstation. Copy with 'node scripts/fork-setup.ts init-hosts' to ~/.config/t3code-hosts.json (or ~/.config/t3code-fork/hosts.json) and replace with your own SSH aliases and absolute paths.",
+  "version": 1,
+  "repository": "your-owner/t3code",
+  "hosts": {
+    "linux-box": {
+      "ssh": "linux-box",
+      "os": "linux",
+      "checkout": "/home/you/t3code",
+      "t3Home": "/home/you/.t3",
+      "cacheDir": "/home/you/.cache/t3code-build",
+      "node": ["node"],
+      "env": {
+        "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"
+      },
+      "loginShell": true,
+      "service": {
+        "kind": "systemd",
+        "unit": "t3code-server.service",
+        "file": "/home/you/.config/systemd/user/t3code-server.service"
+      }
+    },
+    "windows-box": {
+      "ssh": "windows-box",
+      "os": "win32",
+      "checkout": "C:\\Users\\you\\t3code",
+      "t3Home": "C:\\Users\\you\\.t3",
+      "cacheDir": "C:\\Users\\you\\AppData\\Local\\t3code-build",
+      "node": ["node"],
+      "env": {
+        "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1"
+      },
+      "loginShell": false,
+      "service": {
+        "kind": "task",
+        "name": "T3CodeServer",
+        "file": "C:\\Users\\you\\.t3\\service\\t3code-server.cmd"
+      }
+    }
+  }
+}

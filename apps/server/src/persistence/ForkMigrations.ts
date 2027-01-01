@@ -9,6 +9,7 @@ import * as Migrator from "effect/sql/Migrator";
 import ForkMigration0001 from "./ForkMigrations/001_SessionInsightsReports.ts";
 import ForkMigration0002 from "./ForkMigrations/002_SessionInsightsOutputs.ts";
 import ForkMigration0003 from "./ForkMigrations/003_ProjectLinks.ts";
+import ForkMigration0004 from "./ForkMigrations/003_TurnCacheStats.ts";
 import { migrationManifest } from "./Migrations.ts";
 
 export const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
@@ -21,6 +22,7 @@ const forkMigrationEntries = [
   [1, "SessionInsightsReports", ForkMigration0001], // Fork add-on(session-details)
   [2, "SessionInsightsOutputs", ForkMigration0002], // Fork add-on(session-details)
   [3, "ProjectLinks", ForkMigration0003], // Fork add-on(project-links)
+  [4, "TurnCacheStats", ForkMigration0004], // Fork add-on(serve-efficiency)
 ] as const;
 
 const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

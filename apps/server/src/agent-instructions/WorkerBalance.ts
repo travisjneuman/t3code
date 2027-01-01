@@ -17,6 +17,8 @@ import {
   remainingPercent,
   windowLimitsModel,
 } from "@t3tools/shared/usageLimits";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
 import {
   isNvidiaModelCoolingDown,
   isNvidiaModelSlug,
@@ -25,15 +27,241 @@ import {
 } from "./NvidiaNimHealth.ts";
 
 /** Older readings say nothing about pace; stops still apply until their window resets. */
-const STALE_AFTER_MS = 30 * 60 * 1000;
+export const STALE_AFTER_MS = 30 * 60 * 1000;
 const SESSION_STOP_USED_PERCENT = 90;
 /** Protects interactive capacity on every balanced subscription even outside the main reserve. */
 const QUOTA_HARD_STOP_USED_PERCENT = 95;
 /** Another model must beat the role's target by this many points to take the worker. */
 const TIE_BAND_POINTS = 10;
+/** 5h session soft pre-spillover knee (70–75% used) steers bursts away before the 90% cliff. */
+export const SESSION_SOFT_KNEE_START_PERCENT = 70;
+export const SESSION_SOFT_KNEE_FULL_PERCENT = 75;
+const SESSION_KNEE_RAMP_SLOPE = 2.5;
+const SESSION_KNEE_STEEP_SLOPE = 3.5;
+/** 15–20% 5h session main reserve protecting the main agent's interactive bucket. */
+export const SESSION_MAIN_RESERVE_MIN_PERCENT = 15;
+export const SESSION_MAIN_RESERVE_MAX_PERCENT = 20;
+/** 5-minute prompt-cache affinity window and bounded bonus inside the tie band. */
+export const PROMPT_CACHE_AFFINITY_WINDOW_MS = 5 * 60 * 1000;
+export const PROMPT_CACHE_AFFINITY_BONUS_POINTS = 6;
+const MAX_PROMPT_CACHE_AFFINITY_ENTRIES = 128;
+/** Singleflight 2m-throttled burst refresh hook for swarms with >= 6 active workers. */
+export const BURST_REFRESH_WORKER_THRESHOLD = 6;
+export const BURST_REFRESH_THROTTLE_MS = 2 * 60 * 1000;
+/** Bounded in-memory in-flight burst reservation ledger. */
+export const BURST_RESERVATION_TTL_MS = 3 * 60 * 1000;
+const MAX_BURST_RESERVATIONS = 128;
+const BURST_RESERVATION_SESSION_WEIGHT_PERCENT = 1.5;
+const BURST_RESERVATION_LONG_WEIGHT_PERCENT = 0.25;
 
 type PaceBasis = "weekly" | "monthly" | "session";
 type StopKind = "unavailable" | "quota_ceiling" | "main_reserve";
+export type QuotaBillingTier = "subscription_metered" | "free_unmetered" | "paid_metered_api";
+
+interface BurstReservationEntry {
+  readonly reservationId: string;
+  readonly bucketKey: string;
+  readonly model: string;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+}
+
+const burstReservations = new Map<string, BurstReservationEntry>();
+const promptCacheAffinity = new Map<string, number>();
+let lastBurstRefreshAtMs = 0;
+let burstRefreshInFlight: Deferred.Deferred<void> | null = null;
+
+function pruneBurstReservations(now: number): void {
+  for (const [id, entry] of burstReservations) {
+    if (entry.expiresAtMs <= now || entry.createdAtMs > now) {
+      burstReservations.delete(id);
+    }
+  }
+  while (burstReservations.size > MAX_BURST_RESERVATIONS) {
+    const oldest = burstReservations.keys().next().value;
+    if (oldest === undefined) break;
+    burstReservations.delete(oldest);
+  }
+}
+
+/** Records a short-lived in-flight worker reservation against a quota bucket for burst balancing. */
+export function reserveWorkerBurstSlot(input: {
+  readonly reservationId: string;
+  readonly bucketKey: string;
+  readonly model: string;
+  readonly now: number;
+}): void {
+  pruneBurstReservations(input.now);
+  burstReservations.delete(input.reservationId);
+  burstReservations.set(input.reservationId, {
+    reservationId: input.reservationId,
+    bucketKey: input.bucketKey,
+    model: input.model,
+    createdAtMs: input.now,
+    expiresAtMs: input.now + BURST_RESERVATION_TTL_MS,
+  });
+  pruneBurstReservations(input.now);
+}
+
+/** Releases an in-flight worker burst reservation early. */
+export function releaseWorkerBurstSlot(reservationId: string): void {
+  burstReservations.delete(reservationId);
+}
+
+/** Returns the count of active in-flight burst reservations currently targeting `bucketKey`. */
+export function inFlightBucketCount(bucketKey: string, now: number): number {
+  pruneBurstReservations(now);
+  let count = 0;
+  for (const entry of burstReservations.values()) {
+    if (entry.bucketKey === bucketKey) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Clears all in-memory burst reservations. */
+export function clearBurstReservationLedger(): void {
+  burstReservations.clear();
+}
+
+function promptCacheAffinityKey(scopeId: string, bucketKey: string, model: string): string {
+  return `${scopeId}\0${bucketKey}\0${model}`;
+}
+
+function prunePromptCacheAffinity(now: number): void {
+  for (const [key, lastUsedAtMs] of promptCacheAffinity) {
+    if (lastUsedAtMs > now || now - lastUsedAtMs > PROMPT_CACHE_AFFINITY_WINDOW_MS) {
+      promptCacheAffinity.delete(key);
+    }
+  }
+  while (promptCacheAffinity.size > MAX_PROMPT_CACHE_AFFINITY_ENTRIES) {
+    const oldest = promptCacheAffinity.keys().next().value;
+    if (oldest === undefined) break;
+    promptCacheAffinity.delete(oldest);
+  }
+}
+
+/** Marks a bucket + model as recently dispatched within the 5-minute prompt-cache affinity window. */
+export function recordPromptCacheAffinity(input: {
+  readonly scopeId: string;
+  readonly bucketKey: string;
+  readonly model: string;
+  readonly now: number;
+}): void {
+  prunePromptCacheAffinity(input.now);
+  const key = promptCacheAffinityKey(input.scopeId, input.bucketKey, input.model);
+  promptCacheAffinity.delete(key);
+  promptCacheAffinity.set(key, input.now);
+  prunePromptCacheAffinity(input.now);
+}
+
+/** Returns true when `(scopeId, bucketKey, model)` was dispatched within the last 5 minutes. */
+export function hasWarmPromptCache(input: {
+  readonly scopeId: string;
+  readonly bucketKey: string;
+  readonly model: string;
+  readonly now: number;
+}): boolean {
+  prunePromptCacheAffinity(input.now);
+  const lastUsedAtMs = promptCacheAffinity.get(
+    promptCacheAffinityKey(input.scopeId, input.bucketKey, input.model),
+  );
+  return (
+    lastUsedAtMs !== undefined &&
+    lastUsedAtMs <= input.now &&
+    input.now - lastUsedAtMs <= PROMPT_CACHE_AFFINITY_WINDOW_MS
+  );
+}
+
+/** Clears the in-memory prompt-cache affinity tracker. */
+export function clearPromptCacheAffinity(): void {
+  promptCacheAffinity.clear();
+}
+
+/**
+ * Singleflight 2-minute-throttled usage refresh hook triggered during worker bursts (`>= 6` workers).
+ * Keeps `STALE_AFTER_MS = 30m` as fallback when no burst is active.
+ */
+export function maybeTriggerBurstQuotaRefresh<E = never>(input: {
+  readonly activeWorkers: number;
+  readonly now: number;
+  readonly refresh: () => Effect.Effect<void, E>;
+}): Effect.Effect<boolean> {
+  if (input.activeWorkers < BURST_REFRESH_WORKER_THRESHOLD) {
+    return Effect.succeed(false);
+  }
+  if (burstRefreshInFlight !== null) {
+    const existing = burstRefreshInFlight;
+    return Deferred.await(existing).pipe(Effect.as(false));
+  }
+  if (
+    lastBurstRefreshAtMs > 0 &&
+    lastBurstRefreshAtMs <= input.now &&
+    input.now - lastBurstRefreshAtMs < BURST_REFRESH_THROTTLE_MS
+  ) {
+    return Effect.succeed(false);
+  }
+  return Effect.gen(function* () {
+    const deferred = yield* Deferred.make<void>();
+    burstRefreshInFlight = deferred;
+    lastBurstRefreshAtMs = input.now;
+    yield* input.refresh().pipe(
+      Effect.ignoreCause,
+      Effect.ensuring(
+        Effect.suspend(() => {
+          if (burstRefreshInFlight === deferred) {
+            burstRefreshInFlight = null;
+          }
+          return Deferred.succeed(deferred, undefined).pipe(Effect.asVoid);
+        }),
+      ),
+    );
+    return true;
+  });
+}
+
+/** Resets burst refresh throttling state. */
+export function resetBurstRefreshState(): void {
+  lastBurstRefreshAtMs = 0;
+  burstRefreshInFlight = null;
+}
+
+/**
+ * Classifies a provider/model into its billing tier so free unmetered targets (`nvidia/*` on `pi`)
+ * stay strictly separated from paid metered API keys (`google/*` and other non-free `pi` models).
+ */
+export function classifyBillingTier(
+  provider: ServerProvider,
+  model: string,
+  hasMeteredQuota: boolean,
+): QuotaBillingTier {
+  if (hasMeteredQuota) return "subscription_metered";
+  if (provider.driver === "pi") {
+    return isNvidiaModelSlug(model.trim().toLowerCase()) ? "free_unmetered" : "paid_metered_api";
+  }
+  return "subscription_metered";
+}
+
+function sessionSoftKneePenalty(usedPercent: number): number {
+  if (usedPercent < SESSION_SOFT_KNEE_START_PERCENT) return 0;
+  const kneeSpan = SESSION_SOFT_KNEE_FULL_PERCENT - SESSION_SOFT_KNEE_START_PERCENT;
+  if (usedPercent <= SESSION_SOFT_KNEE_FULL_PERCENT) {
+    return (usedPercent - SESSION_SOFT_KNEE_START_PERCENT) * SESSION_KNEE_RAMP_SLOPE;
+  }
+  return (
+    kneeSpan * SESSION_KNEE_RAMP_SLOPE +
+    (usedPercent - SESSION_SOFT_KNEE_FULL_PERCENT) * SESSION_KNEE_STEEP_SLOPE
+  );
+}
+
+function sessionMainReservePercent(mainReservePercent: number): number {
+  if (mainReservePercent <= 0) return 0;
+  return Math.min(
+    SESSION_MAIN_RESERVE_MAX_PERCENT,
+    Math.max(SESSION_MAIN_RESERVE_MIN_PERCENT, Math.round(mainReservePercent * 0.72)),
+  );
+}
 
 interface Standing {
   readonly selection: ModelSelection;
@@ -45,7 +273,7 @@ interface Standing {
   readonly stopKind: StopKind | null;
   /** Compact hard-ceiling descriptor for failover logs (e.g. "92% session", "96% weekly"). */
   readonly ceilingLabel: string | null;
-  /** Percent left minus percent of the quota window left, on its governing window. */
+  /** Effective spare score: `Math.min(weeklySpare, sessionRunwayScore)` plus prompt-cache affinity when below the 5h soft knee. */
   readonly spare: number | null;
   /** Remaining percent on the governing quota window, when metered. */
   readonly remaining: number | null;
@@ -53,6 +281,10 @@ interface Standing {
   readonly paceBasis: PaceBasis | null;
   /** True when the provider reports live subscription quota windows for this model. */
   readonly hasMeteredQuota: boolean;
+  /** Billing classification enforcing Rule 8 (never auto-failover onto paid metered APIs by default). */
+  readonly billingTier: QuotaBillingTier;
+  /** Effective 5h session usage percent (including in-flight burst reservations), when metered. */
+  readonly effectiveSessionUsedPercent: number | null;
 }
 
 const label = (selection: Pick<ModelSelection, "instanceId" | "model">) =>
@@ -69,8 +301,11 @@ const standingSummary = (entry: Standing): string => {
   if (entry.nvidiaFailoverFrom !== undefined) {
     return `healthy NVIDIA NIM fallback for ${entry.nvidiaFailoverFrom}`;
   }
-  if (!entry.hasMeteredQuota) {
-    return "unmetered API target";
+  if (entry.billingTier === "free_unmetered") {
+    return "free unmetered target";
+  }
+  if (entry.billingTier === "paid_metered_api") {
+    return "paid metered API target";
   }
   return "no fresh usage reading";
 };
@@ -188,34 +423,112 @@ function windowSpare(window: ServerProviderUsageWindow, now: number): number | n
   return null;
 }
 
-function computeQuotaMetrics(
-  windows: ReadonlyArray<ServerProviderUsageWindow>,
-  now: number,
-): {
+interface QuotaMetrics {
   readonly basis: PaceBasis | null;
   readonly spare: number | null;
   readonly remaining: number | null;
-} {
-  for (const basis of ["weekly", "monthly", "session"] as const) {
+  readonly longBasis: "weekly" | "monthly" | null;
+  readonly longRemaining: number | null;
+  readonly sessionRemaining: number | null;
+  readonly effectiveSessionUsedPercent: number | null;
+}
+
+function computeQuotaMetrics(
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+  now: number,
+  inFlightCount = 0,
+): QuotaMetrics {
+  let longBasis: "weekly" | "monthly" | null = null;
+  let longRemaining: number | null = null;
+  let longSpare: number | null = null;
+
+  for (const basis of ["weekly", "monthly"] as const) {
     const matching = windows.filter((window) => window.kind === basis);
     if (matching.length === 0) continue;
-    const remaining = Math.min(...matching.map(remainingPercent));
-    let spare: number | null = null;
+    longBasis = basis;
+    longRemaining = Math.min(...matching.map(remainingPercent));
     for (const window of matching) {
       const value = windowSpare(window, now);
       if (value === null) continue;
-      spare = spare === null ? value : Math.min(spare, value);
+      const adjusted = value - inFlightCount * BURST_RESERVATION_LONG_WEIGHT_PERCENT;
+      longSpare = longSpare === null ? adjusted : Math.min(longSpare, adjusted);
     }
-    return { basis, spare, remaining };
+    break;
   }
-  return { basis: null, spare: null, remaining: null };
+
+  const sessionWindows = windows.filter((window) => window.kind === "session");
+  let sessionRemaining: number | null = null;
+  let effectiveSessionUsedPercent: number | null = null;
+  let sessionRunwayScore: number | null = null;
+
+  if (sessionWindows.length > 0) {
+    sessionRemaining = Math.min(...sessionWindows.map(remainingPercent));
+    for (const window of sessionWindows) {
+      const rawUsed = Math.max(0, Math.min(100, window.usedPercent));
+      const effectiveUsed = Math.min(
+        100,
+        rawUsed + inFlightCount * BURST_RESERVATION_SESSION_WEIGHT_PERCENT,
+      );
+      effectiveSessionUsedPercent =
+        effectiveSessionUsedPercent === null
+          ? effectiveUsed
+          : Math.max(effectiveSessionUsedPercent, effectiveUsed);
+
+      const rawPaceSpare = windowSpare(window, now);
+      const kneePenalty = sessionSoftKneePenalty(effectiveUsed);
+      let candidateScore: number | null = null;
+      if (rawPaceSpare !== null) {
+        candidateScore =
+          rawPaceSpare - inFlightCount * BURST_RESERVATION_SESSION_WEIGHT_PERCENT - kneePenalty;
+      } else if (kneePenalty > 0) {
+        candidateScore =
+          100 - effectiveUsed - (100 - SESSION_SOFT_KNEE_START_PERCENT) - kneePenalty;
+      }
+      if (candidateScore !== null) {
+        sessionRunwayScore =
+          sessionRunwayScore === null
+            ? candidateScore
+            : Math.min(sessionRunwayScore, candidateScore);
+      }
+    }
+  }
+
+  let spare: number | null;
+  let basis: PaceBasis | null;
+  if (longSpare !== null && sessionRunwayScore !== null) {
+    spare = Math.min(longSpare, sessionRunwayScore);
+    basis = sessionRunwayScore < longSpare ? "session" : longBasis;
+  } else if (sessionRunwayScore !== null) {
+    spare = sessionRunwayScore;
+    basis = "session";
+  } else if (longSpare !== null) {
+    spare = longSpare;
+    basis = longBasis;
+  } else {
+    spare = null;
+    basis = longBasis ?? (sessionWindows.length > 0 ? "session" : null);
+  }
+
+  const remaining = basis === "session" ? sessionRemaining : (longRemaining ?? sessionRemaining);
+
+  return {
+    basis,
+    spare,
+    remaining,
+    longBasis,
+    longRemaining,
+    sessionRemaining,
+    effectiveSessionUsedPercent,
+  };
 }
 
 export interface Context {
   readonly settings: Pick<
     AgentSettings,
     "agentWorkerBalanceModels" | "agentMainReservePercent" | "workerQuotaFailoverEnabled"
-  >;
+  > & {
+    readonly allowPaidApiFailover?: boolean;
+  };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly now: number;
   /** The thread's agent: its subscription keeps the reserve. */
@@ -228,6 +541,20 @@ export interface Context {
   readonly parentProvider?: ServerProvider;
   /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
   readonly fallbackModelSelection?: ModelSelection | null;
+  /** Hard Rule 8 override: false by default; auto-failover never uses paid metered APIs unless true. */
+  readonly allowPaidApiFailover?: boolean;
+  /** Scope key (typically root or parent thread id) for 5-minute prompt-cache affinity bonuses. */
+  readonly affinityScopeId?: string;
+  /** Optional explicit in-flight burst worker counts per quota bucket (merged with in-memory ledger). */
+  readonly inFlightByBucket?: Readonly<Record<string, number>>;
+}
+
+function allowsPaidApiFailover(context: Context): boolean {
+  return context.allowPaidApiFailover === true || context.settings.allowPaidApiFailover === true;
+}
+
+function isAutoFailoverEligible(context: Context, entry: Standing): boolean {
+  return entry.billingTier !== "paid_metered_api" || allowsPaidApiFailover(context);
 }
 
 function matchesMainReserveBucket(context: Context, selection: ModelSelection): boolean {
@@ -263,11 +590,16 @@ function standing(context: Context, selection: ModelSelection): Standing {
       remaining: null,
       paceBasis: null,
       hasMeteredQuota: false,
+      billingTier:
+        provider === undefined
+          ? "subscription_metered"
+          : classifyBillingTier(provider, selection.model, false),
+      effectiveSessionUsedPercent: null,
     };
   }
   if (
     provider.driver === "pi" &&
-    isNvidiaModelSlug(selection.model) &&
+    isNvidiaModelSlug(selection.model.trim().toLowerCase()) &&
     isNvidiaModelCoolingDown(selection.model, context.now)
   ) {
     const fallbackModel = pickHealthyNvidiaFallback(selection.model, provider.models, context.now);
@@ -282,6 +614,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
         remaining: null,
         paceBasis: null,
         hasMeteredQuota: false,
+        billingTier: "free_unmetered",
+        effectiveSessionUsedPercent: null,
       };
     }
     const remainingSec = Math.max(
@@ -297,10 +631,13 @@ function standing(context: Context, selection: ModelSelection): Standing {
       remaining: 0,
       paceBasis: null,
       hasMeteredQuota: false,
+      billingTier: "free_unmetered",
+      effectiveSessionUsedPercent: null,
     };
   }
   const windows = liveWindows(provider, selection.model, context.now);
   const hasMeteredQuota = windows.length > 0;
+  const billingTier = classifyBillingTier(provider, selection.model, hasMeteredQuota);
   const limits = provider.usageLimits;
   const exhausted =
     limits === undefined
@@ -322,6 +659,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
       remaining: 0,
       paceBasis: exhausted.kind === "other" ? null : exhausted.kind,
       hasMeteredQuota,
+      billingTier,
+      effectiveSessionUsedPercent: exhausted.kind === "session" ? pct : null,
     };
   }
   const session = windows.find(
@@ -341,6 +680,8 @@ function standing(context: Context, selection: ModelSelection): Standing {
       remaining: remainingPercent(session),
       paceBasis: "session",
       hasMeteredQuota,
+      billingTier,
+      effectiveSessionUsedPercent: pct,
     };
   }
   const hardStoppedQuota = windows.find(
@@ -360,41 +701,75 @@ function standing(context: Context, selection: ModelSelection): Standing {
       remaining: remainingPercent(hardStoppedQuota),
       paceBasis: hardStoppedQuota.kind,
       hasMeteredQuota,
+      billingTier,
+      effectiveSessionUsedPercent: null,
     };
   }
-  const metrics = computeQuotaMetrics(windows, context.now);
+  const bucketKey = quotaBucketKey(context.providers, selection, provider);
+  const inFlightCount =
+    inFlightBucketCount(bucketKey, context.now) + (context.inFlightByBucket?.[bucketKey] ?? 0);
+  const metrics = computeQuotaMetrics(windows, context.now, inFlightCount);
   const reserve = context.settings.agentMainReservePercent;
-  if (
-    reserve > 0 &&
-    matchesMainReserveBucket(context, selection) &&
-    metrics.remaining !== null &&
-    metrics.basis !== null &&
-    metrics.remaining <= reserve
-  ) {
-    const periodLabel =
-      metrics.basis === "weekly" ? "week" : metrics.basis === "monthly" ? "month" : "session";
-    return {
-      selection,
-      stop: `your own subscription has ${metrics.remaining}% of its ${periodLabel} left (reserve ${reserve}%)`,
-      stopKind: "main_reserve",
-      ceilingLabel: null,
-      spare: null,
-      remaining: metrics.remaining,
-      paceBasis: metrics.basis,
-      hasMeteredQuota,
-    };
+  const sessionReserve = sessionMainReservePercent(reserve);
+  if (reserve > 0 && matchesMainReserveBucket(context, selection)) {
+    if (metrics.sessionRemaining !== null && metrics.sessionRemaining <= sessionReserve) {
+      return {
+        selection,
+        stop: `your own subscription has ${metrics.sessionRemaining}% of its 5h session left (session reserve ${sessionReserve}%)`,
+        stopKind: "main_reserve",
+        ceilingLabel: null,
+        spare: null,
+        remaining: metrics.sessionRemaining,
+        paceBasis: "session",
+        hasMeteredQuota,
+        billingTier,
+        effectiveSessionUsedPercent: metrics.effectiveSessionUsedPercent,
+      };
+    }
+    if (
+      metrics.longRemaining !== null &&
+      metrics.longBasis !== null &&
+      metrics.longRemaining <= reserve
+    ) {
+      const periodLabel = metrics.longBasis === "weekly" ? "week" : "month";
+      return {
+        selection,
+        stop: `your own subscription has ${metrics.longRemaining}% of its ${periodLabel} left (reserve ${reserve}%)`,
+        stopKind: "main_reserve",
+        ceilingLabel: null,
+        spare: null,
+        remaining: metrics.longRemaining,
+        paceBasis: metrics.longBasis,
+        hasMeteredQuota,
+        billingTier,
+        effectiveSessionUsedPercent: metrics.effectiveSessionUsedPercent,
+      };
+    }
   }
   const checkedAt = limits === undefined ? Number.NaN : Date.parse(limits.checkedAt);
   const fresh = Number.isFinite(checkedAt) && context.now - checkedAt <= STALE_AFTER_MS;
+  let spare = fresh ? metrics.spare : null;
+  if (
+    spare !== null &&
+    (metrics.effectiveSessionUsedPercent === null ||
+      metrics.effectiveSessionUsedPercent < SESSION_SOFT_KNEE_START_PERCENT)
+  ) {
+    const scopeId = context.affinityScopeId ?? context.mainInstanceId;
+    if (hasWarmPromptCache({ scopeId, bucketKey, model: selection.model, now: context.now })) {
+      spare += PROMPT_CACHE_AFFINITY_BONUS_POINTS;
+    }
+  }
   return {
     selection,
     stop: null,
     stopKind: null,
     ceilingLabel: null,
-    spare: fresh ? metrics.spare : null,
+    spare,
     remaining: fresh ? metrics.remaining : null,
     paceBasis: metrics.basis,
     hasMeteredQuota,
+    billingTier,
+    effectiveSessionUsedPercent: metrics.effectiveSessionUsedPercent,
   };
 }
 
@@ -459,25 +834,37 @@ function pickBestOpen(
   context: Context,
   parentBucket: string | null,
 ): Standing | undefined {
-  const metered = pickBestMetered(open, context, parentBucket);
+  const eligible = open.filter((entry) => isAutoFailoverEligible(context, entry));
+  if (eligible.length === 0) return undefined;
+  const metered = pickBestMetered(eligible, context, parentBucket);
   if (metered !== undefined) return metered;
+  const subscriptionOrFree = eligible.filter((entry) => entry.billingTier !== "paid_metered_api");
+  const fallbackTierPool = subscriptionOrFree.length > 0 ? subscriptionOrFree : eligible;
   if (parentBucket !== null) {
-    const differentBucket = open.find(
+    const differentBucket = fallbackTierPool.find(
       (entry) => quotaBucketKey(context.providers, entry.selection) !== parentBucket,
     );
     if (differentBucket !== undefined) return differentBucket;
   }
-  return open[0];
+  return fallbackTierPool[0];
 }
 
 function quotaFailoverReason(from: ModelSelection, ceilingLabel: string, to: Standing): string {
   return `quota failover from ${label(from)} (${ceilingLabel}) -> ${label(to.selection)} (${standingSummary(to)}).`;
 }
 
-const noRoomFailure = (all: ReadonlyArray<Standing>) =>
+const noRoomFailure = (all: ReadonlyArray<Standing>, context?: Context) =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `No worker model has room (${all.map((entry) => `${label(entry.selection)}: ${entry.stop}`).join("; ")}). Do this task yourself.`,
+    message: `No worker model has room (${all
+      .map((entry) => {
+        if (entry.stop !== null) return `${label(entry.selection)}: ${entry.stop}`;
+        if (context !== undefined && !isAutoFailoverEligible(context, entry)) {
+          return `${label(entry.selection)}: paid metered API blocked (allowPaidApiFailover is off)`;
+        }
+        return `${label(entry.selection)}: unavailable`;
+      })
+      .join("; ")}). Do this task yourself.`,
   });
 
 export interface Balanced {
@@ -489,6 +876,7 @@ export interface Balanced {
 /**
  * Automatic quota-window failover for fixed or non-balanced worker targets.
  * Returns `null` when the target has not hit a hard quota ceiling or no failover pool is configured.
+ * Enforces Rule 8: never auto-failover onto `paid_metered_api` unless `allowPaidApiFailover === true`.
  */
 export function failoverWorker(
   context: Context,
@@ -521,9 +909,11 @@ export function failoverWorker(
   if (fallbackCandidates.length === 0) return null;
 
   const candidateStandings = fallbackCandidates.map((selection) => standing(context, selection));
-  const open = candidateStandings.filter((entry) => entry.stop === null);
+  const open = candidateStandings.filter(
+    (entry) => entry.stop === null && isAutoFailoverEligible(context, entry),
+  );
   if (open.length === 0) {
-    return noRoomFailure([usualStanding, ...candidateStandings]);
+    return noRoomFailure([usualStanding, ...candidateStandings], context);
   }
   const chosen = pickBestOpen(open, context, parentQuotaBucket(context))!;
   return {
@@ -540,6 +930,7 @@ export function balanceWorker(
   const all = standings(context, usual);
   const usualStanding = all[0]!;
   const open = all.filter((entry) => entry.stop === null);
+  const failoverOpen = open.filter((entry) => isAutoFailoverEligible(context, entry));
   const parentBucket = parentQuotaBucket(context);
 
   if (usualStanding.stopKind === "quota_ceiling") {
@@ -549,7 +940,8 @@ export function balanceWorker(
         message: `${label(usual)} hit its quota ceiling (${usualStanding.ceilingLabel ?? usualStanding.stop}) and quota-aware auto-failover is off. Do this task yourself or enable quota failover.`,
       });
     }
-    const fallbackPool = [...open];
+    const fallbackPool = [...failoverOpen];
+    const examined = [...all];
     if (
       fallbackPool.length === 0 &&
       context.fallbackModelSelection !== undefined &&
@@ -557,11 +949,12 @@ export function balanceWorker(
       !all.some((entry) => sameModel(entry.selection, context.fallbackModelSelection!))
     ) {
       const fallbackStanding = standing(context, context.fallbackModelSelection);
-      if (fallbackStanding.stop === null) {
+      examined.push(fallbackStanding);
+      if (fallbackStanding.stop === null && isAutoFailoverEligible(context, fallbackStanding)) {
         fallbackPool.push(fallbackStanding);
       }
     }
-    if (fallbackPool.length === 0) return noRoomFailure(all);
+    if (fallbackPool.length === 0) return noRoomFailure(examined, context);
     const chosen = pickBestOpen(fallbackPool, context, parentBucket)!;
     return {
       selection: chosen.selection,
@@ -569,36 +962,37 @@ export function balanceWorker(
     };
   }
 
-  if (open.length === 0) return noRoomFailure(all);
+  if (open.length === 0) return noRoomFailure(all, context);
 
   if (usualStanding.stop !== null) {
-    const chosen = pickBestOpen(open, context, parentBucket)!;
+    if (failoverOpen.length === 0) return noRoomFailure(all, context);
+    const chosen = pickBestOpen(failoverOpen, context, parentBucket)!;
     return {
       selection: chosen.selection,
       routing: `${label(chosen.selection)} (${standingSummary(chosen)}) instead of ${label(usual)}: ${usualStanding.stop}.`,
     };
   }
 
-  const best = pickBestMetered(open, context, parentBucket);
+  const best = pickBestMetered(failoverOpen, context, parentBucket);
   if (usualStanding.spare === null) {
     // When the role defaults to an unmetered/API model (e.g. Pi), prefer a subscription target
-    // that has clear spare quota headroom before spending API credits.
+    // that has clear spare quota headroom before using API targets.
     if (!usualStanding.hasMeteredQuota && best !== undefined && best.spare >= TIE_BAND_POINTS) {
       return {
         selection: best.selection,
-        routing: `${label(best.selection)} (${standingSummary(best)}) over unmetered ${label(usual)}.`,
+        routing: `${label(best.selection)} (${standingSummary(best)}) over ${standingSummary(usualStanding)} ${label(usual)}.`,
       };
     }
     if (usualStanding.nvidiaFailoverFrom !== undefined) {
       return {
         selection: usualStanding.selection,
-        routing: `NVIDIA NIM failover from ${label(usual)} (cooling down) -> ${label(usualStanding.selection)} (unmetered API; no subscription has +${TIE_BAND_POINTS} spare points).`,
+        routing: `NVIDIA NIM failover from ${label(usual)} (cooling down) -> ${label(usualStanding.selection)} (free unmetered target; no subscription has +${TIE_BAND_POINTS} spare points).`,
       };
     }
     return {
       selection: undefined,
       routing: !usualStanding.hasMeteredQuota
-        ? `${label(usual)}, the role's target (unmetered API; no subscription has +${TIE_BAND_POINTS} spare points).`
+        ? `${label(usual)}, the role's target (${standingSummary(usualStanding)}; no subscription has +${TIE_BAND_POINTS} spare points).`
         : `${label(usual)}, the role's target: no fresh usage reading to balance on.`,
     };
   }
@@ -622,7 +1016,7 @@ export function balanceWorker(
     quotaBucketKey(context.providers, usualStanding.selection) === parentBucket;
   if (usualIsParentBucket) {
     const diversified = mostRoom(
-      open.filter(
+      failoverOpen.filter(
         (entry) =>
           entry.spare !== null &&
           quotaBucketKey(context.providers, entry.selection) !== parentBucket &&
@@ -687,9 +1081,8 @@ function translateEffortOptions(
 
 /**
  * When an agent passes an explicit paid-API (`pi`) target for a model that is already
- * configured on a healthy subscription worker target (e.g. `antigravity/gemini-4-neon`),
- * reroute to the subscription target automatically so sessions do not burn API credits
- * when the user asked for a model name like "Neon High".
+ * configured on a healthy subscription worker target, reroute to the subscription target
+ * automatically so sessions do not spend metered API credits unnecessarily.
  */
 export function preferConfiguredSubscriptionTarget(
   context: Context,
@@ -766,7 +1159,7 @@ export function checkExplicitTarget(
   const others = context.settings.agentWorkerBalanceModels
     .filter((selection) => !sameModel(selection, target.selection))
     .map((selection) => standing(context, selection))
-    .filter((entry) => entry.stop === null);
+    .filter((entry) => entry.stop === null && isAutoFailoverEligible(context, entry));
   const alternative = pickBestOpen(others, context, parentQuotaBucket(context));
   return new OrchestratorMcpFailure({
     code: "capability_denied",

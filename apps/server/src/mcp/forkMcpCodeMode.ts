@@ -1,0 +1,730 @@
+// oxlint-disable effecttsgo/node-builtin-import -- isolated child worker sandbox for mcp_exec requires node:child_process.
+/**
+ * Fork add-on(serve-efficiency): hard-sandboxed Node `mcp_exec` Code Mode (`--permission`,
+ * zero inherited env, 64 MiB heap, 30s timeout, 25 tool calls, 64 KiB output cap).
+ */
+import * as NodeChildProcess from "node:child_process";
+
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as McpGateway from "./McpGateway.ts";
+import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
+import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
+import type { StdioServer } from "./StdioMcp.ts";
+
+export const MCP_EXEC_TOOL_NAME = "mcp_exec";
+export const MCP_EXEC_MAX_WALL_TIMEOUT_MS = 30_000;
+export const MCP_EXEC_MAX_TOOL_CALLS = 25;
+export const MCP_EXEC_MAX_OUTPUT_BYTES = 64 * 1024;
+export const MCP_EXEC_MAX_HEAP_MB = 64;
+export const MCP_EXEC_MAX_CODE_BYTES = 64 * 1024;
+export const MCP_EXEC_SIGKILL_GRACE_MS = 1_500;
+
+const SAFE_IDENTIFIER = /^[A-Za-z0-9_.:~-]{1,128}$/;
+const FORBIDDEN_RECURSIVE_TOOLS: ReadonlySet<string> = new Set([
+  MCP_EXEC_TOOL_NAME,
+  "tool_call",
+  "tool_search",
+]);
+
+export const McpCodeModeErrorCode = Schema.Literals([
+  "invalid_code",
+  "timeout",
+  "cancelled",
+  "call_limit_exceeded",
+  "output_limit_exceeded",
+  "permission_denied",
+  "worker_failed",
+  "execution_error",
+]);
+export type McpCodeModeErrorCode = typeof McpCodeModeErrorCode.Type;
+
+export class McpCodeModeError extends Schema.TaggedError<McpCodeModeError>()("McpCodeModeError", {
+  code: McpCodeModeErrorCode,
+  message: Schema.String,
+  logs: Schema.optional(Schema.Array(Schema.String)),
+  toolCallsMade: Schema.optional(Schema.Number),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+export interface McpCodeModeExecInput {
+  readonly code: string;
+  /** Optional narrower wall timeout in ms (clamped to `<= 30_000`). */
+  readonly timeoutMs?: number | undefined;
+  /** Optional narrower tool call budget (clamped to `<= 25`). */
+  readonly maxToolCalls?: number | undefined;
+  /** Optional narrower output cap in bytes (clamped to `<= 65_536`). */
+  readonly maxOutputBytes?: number | undefined;
+}
+
+export interface McpCodeModeExecResult {
+  readonly result: unknown;
+  readonly logs: ReadonlyArray<string>;
+  readonly toolCallsMade: number;
+  readonly durationMs: number;
+  readonly outputBytes: number;
+  readonly truncatedLogs: boolean;
+}
+
+export type AuthorizedUpstreamTarget =
+  | { readonly kind: "http"; readonly route: McpGateway.McpGatewayRoute }
+  | { readonly kind: "stdio"; readonly route: StdioServer };
+
+export interface McpCodeModeDispatcher<T3Error = Error, UpstreamError = Error> {
+  /**
+   * Executes an allowlisted built-in T3 tool under the calling thread's
+   * `McpThreadInvocationScope` (must go through `McpToolAccess`-checked handlers).
+   */
+  readonly callT3Tool: (input: {
+    readonly scope: McpThreadInvocationScope;
+    readonly tool: string;
+    readonly args: Readonly<Record<string, unknown>>;
+  }) => Effect.Effect<unknown, T3Error>;
+  /**
+   * Executes a tool on an upstream MCP server AFTER parent-side `McpGateway`
+   * route lookup and `gatewayStillAllows` verification have succeeded.
+   */
+  readonly callUpstreamTool: (input: {
+    readonly scope: McpThreadInvocationScope;
+    readonly server: string;
+    readonly target: AuthorizedUpstreamTarget;
+    readonly tool: string;
+    readonly args: Readonly<Record<string, unknown>>;
+  }) => Effect.Effect<unknown, UpstreamError>;
+}
+
+/**
+ * Isolated worker bootstrap evaluated via `node --permission --max-old-space-size=64 -e`.
+ * Runs user snippets inside a locked-down `node:vm` context with zero ambient globals
+ * (`process`, `require`, `fetch`, `WebSocket`, `eval`, `Function`, `WebAssembly` all absent)
+ * and communicates exclusively through newline-delimited JSON frames over stdin/stdout.
+ */
+const WORKER_BOOTSTRAP_SCRIPT = String.raw`
+"use strict";
+const vm = require("node:vm");
+const stdin = process.stdin;
+const stdout = process.stdout;
+const exitProcess = process.exit.bind(process);
+
+for (const key of ["fetch", "WebSocket", "EventSource", "XMLHttpRequest", "Request", "Response", "Headers"]) {
+  try {
+    delete globalThis[key];
+  } catch {}
+}
+
+let nextCallId = 1;
+const pending = new Map();
+let finished = false;
+
+function writeFrame(frame) {
+  if (finished) return;
+  try {
+    stdout.write(JSON.stringify(frame) + "\n");
+  } catch {
+    stdout.write(JSON.stringify({ type: "error", message: "Failed to serialize worker IPC frame." }) + "\n");
+  }
+}
+
+function formatLogArg(value) {
+  if (typeof value === "string") return value;
+  if (value === undefined) return "undefined";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function emitLog(level, args) {
+  const text = args.map(formatLogArg).join(" ");
+  writeFrame({ type: "log", level, text });
+}
+
+function invokeTool(server, tool, args) {
+  if (typeof server !== "string" || typeof tool !== "string") {
+    return Promise.reject(new TypeError("MCP server and tool names must be strings."));
+  }
+  const normalizedArgs = args === undefined ? {} : args;
+  if (normalizedArgs === null || typeof normalizedArgs !== "object" || Array.isArray(normalizedArgs)) {
+    return Promise.reject(new TypeError("MCP tool arguments must be a plain JSON object."));
+  }
+  let clonedArgs;
+  try {
+    clonedArgs = JSON.parse(JSON.stringify(normalizedArgs));
+  } catch {
+    return Promise.reject(new TypeError("MCP tool arguments must be JSON-serializable."));
+  }
+  const id = nextCallId++;
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    writeFrame({ type: "tool_call", id, server, tool, args: clonedArgs });
+  });
+}
+
+const serverProxyCache = new Map();
+const mcpProxy = Object.freeze(
+  new Proxy(Object.create(null), {
+    get(_target, serverProp) {
+      if (typeof serverProp !== "string" || serverProp === "then") return undefined;
+      let serverProxy = serverProxyCache.get(serverProp);
+      if (serverProxy === undefined) {
+        serverProxy = Object.freeze(
+          new Proxy(Object.create(null), {
+            get(_serverTarget, toolProp) {
+              if (typeof toolProp !== "string" || toolProp === "then") return undefined;
+              return (args) => invokeTool(serverProp, toolProp, args);
+            },
+          }),
+        );
+        serverProxyCache.set(serverProp, serverProxy);
+      }
+      return serverProxy;
+    },
+  }),
+);
+
+async function runSnippet(code) {
+  const sandbox = Object.create(null);
+  sandbox.mcp = mcpProxy;
+  sandbox.console = Object.freeze({
+    log: (...args) => emitLog("log", args),
+    info: (...args) => emitLog("log", args),
+    warn: (...args) => emitLog("warn", args),
+    error: (...args) => emitLog("error", args),
+  });
+  sandbox.URL = URL;
+  sandbox.URLSearchParams = URLSearchParams;
+  sandbox.TextEncoder = TextEncoder;
+  sandbox.TextDecoder = TextDecoder;
+  sandbox.structuredClone = structuredClone;
+
+  const context = vm.createContext(sandbox, {
+    name: "t3-mcp-exec-sandbox",
+    codeGeneration: { strings: false, wasm: false },
+  });
+  const wrapped = "(async () => {\n" + code + "\n})()";
+  const script = new vm.Script(wrapped, { filename: "mcp_exec_snippet.js" });
+  const value = await script.runInContext(context, {
+    microtaskMode: "afterEvaluate",
+  });
+  let serialized;
+  try {
+    serialized = value === undefined ? null : JSON.parse(JSON.stringify(value));
+  } catch {
+    serialized = String(value);
+  }
+  writeFrame({ type: "done", value: serialized });
+  finished = true;
+  exitProcess(0);
+}
+
+let buffer = "";
+stdin.setEncoding("utf8");
+stdin.on("data", (chunk) => {
+  buffer += chunk;
+  let newlineIndex;
+  while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+    const line = buffer.slice(0, newlineIndex);
+    buffer = buffer.slice(newlineIndex + 1);
+    if (!line.trim()) continue;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (message.type === "run" && typeof message.code === "string") {
+      runSnippet(message.code).catch((error) => {
+        const messageText = error instanceof Error ? error.message : String(error);
+        writeFrame({ type: "error", message: messageText });
+        finished = true;
+        exitProcess(1);
+      });
+    } else if (message.type === "tool_result" && typeof message.id === "number") {
+      const entry = pending.get(message.id);
+      if (entry !== undefined) {
+        pending.delete(message.id);
+        if (message.ok === true) {
+          entry.resolve(message.value);
+        } else {
+          entry.reject(new Error(typeof message.error === "string" ? message.error : "MCP tool call failed."));
+        }
+      }
+    }
+  }
+});
+stdin.resume();
+`;
+
+type WorkerIncomingFrame =
+  | {
+      readonly type: "tool_call";
+      readonly id: number;
+      readonly server: string;
+      readonly tool: string;
+      readonly args: Record<string, unknown>;
+    }
+  | { readonly type: "log"; readonly level: string; readonly text: string }
+  | { readonly type: "done"; readonly value: unknown }
+  | { readonly type: "error"; readonly message: string };
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function parseWorkerFrame(line: string): WorkerIncomingFrame | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainRecord(parsed) || typeof parsed.type !== "string") return undefined;
+  switch (parsed.type) {
+    case "tool_call":
+      if (
+        typeof parsed.id === "number" &&
+        typeof parsed.server === "string" &&
+        typeof parsed.tool === "string" &&
+        isPlainRecord(parsed.args)
+      ) {
+        return {
+          type: "tool_call",
+          id: parsed.id,
+          server: parsed.server,
+          tool: parsed.tool,
+          args: parsed.args,
+        };
+      }
+      return undefined;
+    case "log":
+      if (typeof parsed.level === "string" && typeof parsed.text === "string") {
+        return { type: "log", level: parsed.level, text: parsed.text };
+      }
+      return undefined;
+    case "done":
+      return { type: "done", value: parsed.value };
+    case "error":
+      return {
+        type: "error",
+        message: typeof parsed.message === "string" ? parsed.message : "Snippet execution failed.",
+      };
+    default:
+      return undefined;
+  }
+}
+
+/** Sends `SIGTERM` immediately and escalates to `SIGKILL` after grace period. */
+function terminateWorker(child: NodeChildProcess.ChildProcess): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return Effect.void;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      return Effect.void;
+    }
+    return Effect.callback<void>((resume) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resume(Effect.void);
+        return;
+      }
+      const onExit = () => resume(Effect.void);
+      child.once("exit", onExit);
+      return Effect.sync(() => {
+        child.off("exit", onExit);
+      });
+    }).pipe(
+      Effect.timeoutOption(Duration.millis(MCP_EXEC_SIGKILL_GRACE_MS)),
+      Effect.andThen(
+        Effect.sync(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Process already exited.
+            }
+          }
+        }),
+      ),
+    );
+  });
+}
+
+/**
+ * Authorizes an upstream MCP server call against `McpGateway` and `gatewayStillAllows`
+ * for the calling thread on every single proxied invocation.
+ */
+export const authorizeUpstreamProxyCall = Effect.fn("forkMcpCodeMode.authorizeUpstreamProxyCall")(
+  function* (scope: McpThreadInvocationScope, server: string) {
+    const gateway = yield* McpGateway.McpGateway;
+    const settingsService = yield* ServerSettings.ServerSettingsService;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+    const { threadId, providerSessionId } = scope.thread;
+    let target: AuthorizedUpstreamTarget | undefined;
+    if (server.startsWith("~")) {
+      const stdioRoutes = yield* gateway.stdio(threadId, providerSessionId);
+      const stdioRoute = stdioRoutes?.get(server);
+      if (stdioRoute !== undefined) {
+        target = { kind: "stdio", route: stdioRoute };
+      }
+    } else {
+      const httpRoute = yield* gateway.upstream(scope, server);
+      if (httpRoute !== undefined && (yield* httpRoute.active)) {
+        target = { kind: "http", route: httpRoute };
+      }
+    }
+
+    if (target === undefined) {
+      return yield* new McpCodeModeError({
+        code: "permission_denied",
+        message: `MCP server "${server}" is not routed or active for this thread.`,
+      });
+    }
+
+    const currentSettings = yield* settingsService.getSettings.pipe(
+      Effect.mapError(
+        (cause) =>
+          new McpCodeModeError({
+            code: "permission_denied",
+            message: "Unable to verify current MCP gateway policy settings.",
+            cause,
+          }),
+      ),
+    );
+    const thread = yield* projections.findThread(threadId).pipe(Effect.orElseSucceed(() => null));
+    const policyUpstream = target.kind === "http" ? target.route.upstream : target.route;
+    if (
+      !gatewayStillAllows(
+        currentSettings,
+        thread?.deletedAt === null ? thread : null,
+        policyUpstream,
+      )
+    ) {
+      return yield* new McpCodeModeError({
+        code: "permission_denied",
+        message: `MCP gateway policy no longer allows server "${server}" for this thread.`,
+      });
+    }
+
+    return target;
+  },
+);
+
+/**
+ * Executes a snippet inside an isolated child Node process (`--permission`,
+ * `--max-old-space-size=64`, zero inherited env) with strict parent-side MCP
+ * authorization and hard timeout/call/output limits.
+ */
+export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandboxedMcpCode")(
+  function* <T3Error = Error, UpstreamError = Error>(
+    scope: McpThreadInvocationScope,
+    input: McpCodeModeExecInput,
+    dispatcher: McpCodeModeDispatcher<T3Error, UpstreamError>,
+  ): Effect.fn.Return<
+    McpCodeModeExecResult,
+    McpCodeModeError,
+    McpGateway.McpGateway | ServerSettings.ServerSettingsService | ProjectionStore.ProjectionStoreV2
+  > {
+    const code = input.code;
+    if (typeof code !== "string" || code.trim().length === 0) {
+      return yield* new McpCodeModeError({
+        code: "invalid_code",
+        message: "mcp_exec requires a non-empty JavaScript snippet.",
+      });
+    }
+    if (Buffer.byteLength(code, "utf8") > MCP_EXEC_MAX_CODE_BYTES) {
+      return yield* new McpCodeModeError({
+        code: "invalid_code",
+        message: `mcp_exec snippet exceeds the ${MCP_EXEC_MAX_CODE_BYTES} byte limit.`,
+      });
+    }
+
+    const timeoutMs = Math.min(
+      MCP_EXEC_MAX_WALL_TIMEOUT_MS,
+      Math.max(100, Math.floor(input.timeoutMs ?? MCP_EXEC_MAX_WALL_TIMEOUT_MS)),
+    );
+    const maxToolCalls = Math.min(
+      MCP_EXEC_MAX_TOOL_CALLS,
+      Math.max(1, Math.floor(input.maxToolCalls ?? MCP_EXEC_MAX_TOOL_CALLS)),
+    );
+    const maxOutputBytes = Math.min(
+      MCP_EXEC_MAX_OUTPUT_BYTES,
+      Math.max(256, Math.floor(input.maxOutputBytes ?? MCP_EXEC_MAX_OUTPUT_BYTES)),
+    );
+
+    const services = yield* Effect.context<
+      | McpGateway.McpGateway
+      | ServerSettings.ServerSettingsService
+      | ProjectionStore.ProjectionStoreV2
+    >();
+    const runPromise = Effect.runPromiseWith(services);
+
+    const runAuthorizedCall = (
+      server: string,
+      tool: string,
+      args: Readonly<Record<string, unknown>>,
+    ): Promise<
+      | { readonly ok: true; readonly value: unknown }
+      | { readonly ok: false; readonly error: string }
+    > => {
+      if (!SAFE_IDENTIFIER.test(server) || !SAFE_IDENTIFIER.test(tool)) {
+        return Promise.resolve({
+          ok: false,
+          error: "Invalid MCP server or tool identifier.",
+        });
+      }
+      if (FORBIDDEN_RECURSIVE_TOOLS.has(tool)) {
+        return Promise.resolve({
+          ok: false,
+          error: `Tool "${tool}" cannot be invoked recursively from mcp_exec.`,
+        });
+      }
+
+      const effect: Effect.Effect<
+        unknown,
+        T3Error | UpstreamError | McpCodeModeError,
+        | McpGateway.McpGateway
+        | ServerSettings.ServerSettingsService
+        | ProjectionStore.ProjectionStoreV2
+      > =
+        server === "t3"
+          ? dispatcher.callT3Tool({ scope, tool, args })
+          : authorizeUpstreamProxyCall(scope, server).pipe(
+              Effect.flatMap((target) =>
+                dispatcher.callUpstreamTool({ scope, server, target, tool, args }),
+              ),
+            );
+
+      return runPromise(
+        effect.pipe(
+          Effect.map((value) => ({ ok: true as const, value })),
+          Effect.catchCause((cause) => {
+            const squashed = Cause.squash(cause);
+            return Effect.succeed({
+              ok: false as const,
+              error:
+                squashed instanceof Error
+                  ? squashed.message
+                  : typeof squashed === "object" && squashed !== null && "message" in squashed
+                    ? String((squashed as { readonly message: unknown }).message)
+                    : String(squashed),
+            });
+          }),
+        ),
+      );
+    };
+
+    const startedAt = yield* Clock.currentTimeMillis;
+    const logs: Array<string> = [];
+    let toolCallsMade = 0;
+
+    const outcome = yield* Effect.acquireUseRelease(
+      Effect.sync(() =>
+        NodeChildProcess.spawn(
+          process.execPath,
+          [
+            "--permission",
+            "--no-warnings",
+            `--max-old-space-size=${MCP_EXEC_MAX_HEAP_MB}`,
+            "-e",
+            WORKER_BOOTSTRAP_SCRIPT,
+          ],
+          {
+            stdio: ["pipe", "pipe", "pipe"],
+            // CRITICAL SECURITY: ZERO inherited environment variables.
+            env: { NODE_OPTIONS: "" },
+            windowsHide: true,
+          },
+        ),
+      ),
+      (child) =>
+        Effect.callback<Omit<McpCodeModeExecResult, "durationMs">, McpCodeModeError>((resume) => {
+          let outputBytes = 0;
+          let truncatedLogs = false;
+          let settled = false;
+          let stderrText = "";
+
+          const finishSuccess = (result: Omit<McpCodeModeExecResult, "durationMs">) => {
+            if (settled) return;
+            settled = true;
+            resume(Effect.succeed(result));
+          };
+
+          const finishFailure = (error: McpCodeModeError) => {
+            if (settled) return;
+            settled = true;
+            resume(Effect.fail(error));
+          };
+
+          const writeToWorker = (frame: unknown) => {
+            if (settled || child.stdin.destroyed || !child.stdin.writable) return;
+            try {
+              child.stdin.write(`${JSON.stringify(frame)}\n`);
+            } catch {
+              // Worker already closed.
+            }
+          };
+
+          child.stderr.setEncoding("utf8");
+          child.stderr.on("data", (chunk: string) => {
+            if (stderrText.length < 4_096) {
+              stderrText += chunk.slice(0, 4_096 - stderrText.length);
+            }
+          });
+
+          let stdoutBuffer = "";
+          child.stdout.setEncoding("utf8");
+          child.stdout.on("data", (chunk: string) => {
+            if (settled) return;
+            stdoutBuffer += chunk;
+            if (Buffer.byteLength(stdoutBuffer, "utf8") > maxOutputBytes * 2) {
+              finishFailure(
+                new McpCodeModeError({
+                  code: "output_limit_exceeded",
+                  message: `mcp_exec output exceeded the ${maxOutputBytes} byte limit.`,
+                  logs,
+                  toolCallsMade,
+                }),
+              );
+              return;
+            }
+            let newlineIndex: number;
+            while ((newlineIndex = stdoutBuffer.indexOf("\n")) !== -1) {
+              const line = stdoutBuffer.slice(0, newlineIndex);
+              stdoutBuffer = stdoutBuffer.slice(newlineIndex + 1);
+              if (!line.trim()) continue;
+              const frame = parseWorkerFrame(line);
+              if (frame === undefined) continue;
+
+              if (frame.type === "log") {
+                const entry = frame.level === "log" ? frame.text : `[${frame.level}] ${frame.text}`;
+                const entryBytes = Buffer.byteLength(entry, "utf8");
+                if (outputBytes + entryBytes <= maxOutputBytes) {
+                  logs.push(entry);
+                  outputBytes += entryBytes;
+                } else {
+                  truncatedLogs = true;
+                }
+              } else if (frame.type === "tool_call") {
+                if (toolCallsMade >= maxToolCalls) {
+                  writeToWorker({
+                    type: "tool_result",
+                    id: frame.id,
+                    ok: false,
+                    error: `Tool call limit (${maxToolCalls}) exceeded.`,
+                  });
+                  finishFailure(
+                    new McpCodeModeError({
+                      code: "call_limit_exceeded",
+                      message: `mcp_exec exceeded the maximum of ${maxToolCalls} tool calls per snippet.`,
+                      logs,
+                      toolCallsMade,
+                    }),
+                  );
+                  return;
+                }
+                toolCallsMade += 1;
+                void runAuthorizedCall(frame.server, frame.tool, frame.args).then((callOutcome) => {
+                  writeToWorker({
+                    type: "tool_result",
+                    id: frame.id,
+                    ...callOutcome,
+                  });
+                });
+              } else if (frame.type === "done") {
+                const encoded = JSON.stringify(frame.value ?? null) ?? "null";
+                const resultBytes = Buffer.byteLength(encoded, "utf8");
+                if (outputBytes + resultBytes > maxOutputBytes) {
+                  finishFailure(
+                    new McpCodeModeError({
+                      code: "output_limit_exceeded",
+                      message: `mcp_exec return value plus logs exceeded the ${maxOutputBytes} byte cap.`,
+                      logs,
+                      toolCallsMade,
+                    }),
+                  );
+                  return;
+                }
+                finishSuccess({
+                  result: frame.value ?? null,
+                  logs,
+                  toolCallsMade,
+                  outputBytes: outputBytes + resultBytes,
+                  truncatedLogs,
+                });
+                return;
+              } else if (frame.type === "error") {
+                finishFailure(
+                  new McpCodeModeError({
+                    code: "execution_error",
+                    message: frame.message,
+                    logs,
+                    toolCallsMade,
+                  }),
+                );
+                return;
+              }
+            }
+          });
+
+          child.on("error", (error) => {
+            finishFailure(
+              new McpCodeModeError({
+                code: "worker_failed",
+                message: `Failed to spawn isolated mcp_exec worker: ${error.message}`,
+                logs,
+                toolCallsMade,
+              }),
+            );
+          });
+
+          child.on("close", (exitCode, signal) => {
+            if (settled) return;
+            finishFailure(
+              new McpCodeModeError({
+                code: "worker_failed",
+                message:
+                  stderrText.trim().length > 0
+                    ? `mcp_exec worker exited (${exitCode ?? signal ?? "unknown"}): ${stderrText.trim()}`
+                    : `mcp_exec worker exited unexpectedly (${exitCode ?? signal ?? "unknown"}).`,
+                logs,
+                toolCallsMade,
+              }),
+            );
+          });
+
+          writeToWorker({ type: "run", code });
+
+          return Effect.sync(() => {
+            settled = true;
+          });
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.millis(timeoutMs),
+            orElse: () =>
+              Effect.fail(
+                new McpCodeModeError({
+                  code: "timeout",
+                  message: `mcp_exec exceeded the ${timeoutMs}ms wall timeout.`,
+                  logs,
+                  toolCallsMade,
+                }),
+              ),
+          }),
+        ),
+      (child) => terminateWorker(child),
+    );
+
+    const finishedAt = yield* Clock.currentTimeMillis;
+    return {
+      ...outcome,
+      durationMs: Math.max(0, finishedAt - startedAt),
+    };
+  },
+);

@@ -25,10 +25,17 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  forkReviewGovernor,
+  isReviewDelegationRole,
+  readWorkingTreeDiffSummary,
+} from "../orchestration-v2/forkReviewGovernor.ts"; // Fork add-on(agent-instructions)
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { resolveThreadAgentSettings } from "./AgentInstructionsSync.ts";
 import { isPureReadOnlyDelegation, type ReadOnlyDelegationCacheInput } from "./DelegationCache.ts"; // Fork add-on(fleet-worker-routing)
@@ -41,13 +48,112 @@ import {
 import { readWorkspaceStarterContext } from "./StarterContext.ts";
 import {
   balanceWorker,
+  BURST_REFRESH_WORKER_THRESHOLD,
   checkExplicitTarget,
   failoverWorker,
+  maybeTriggerBurstQuotaRefresh,
   preferConfiguredSubscriptionTarget,
+  quotaBucketKey,
+  recordPromptCacheAffinity,
+  reserveWorkerBurstSlot,
 } from "./WorkerBalance.ts";
 
 const ACTIVE_WORKER_STATUSES = new Set(["pending", "running", "waiting"]);
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+/** Short-lived in-flight admission slot TTL closing the L436–451 TOCTOU race across concurrent launches. */
+const PENDING_SLOT_TTL_MS = 10_000;
+const MAX_PENDING_SLOT_ROOTS = 256;
+
+interface PendingSlotReservation {
+  readonly rootThreadId: ThreadId;
+  readonly reservationId: string;
+  readonly expiresAtMs: number;
+}
+
+const rootAdmissionGates = new Map<
+  ThreadId,
+  { readonly gate: Semaphore.Semaphore; pending: number }
+>();
+const pendingSlotsByRoot = new Map<ThreadId, Map<string, PendingSlotReservation>>();
+let pendingSlotSequence = 0;
+
+function prunePendingSlots(rootThreadId: ThreadId, now: number): number {
+  const bucket = pendingSlotsByRoot.get(rootThreadId);
+  if (bucket === undefined) return 0;
+  for (const [id, entry] of bucket) {
+    if (entry.expiresAtMs <= now) {
+      bucket.delete(id);
+    }
+  }
+  if (bucket.size === 0) {
+    pendingSlotsByRoot.delete(rootThreadId);
+    return 0;
+  }
+  return bucket.size;
+}
+
+function reservePendingSlot(rootThreadId: ThreadId, now: number): PendingSlotReservation {
+  prunePendingSlots(rootThreadId, now);
+  pendingSlotSequence += 1;
+  const reservationId = `${rootThreadId}:${pendingSlotSequence}`;
+  const reservation: PendingSlotReservation = {
+    rootThreadId,
+    reservationId,
+    expiresAtMs: now + PENDING_SLOT_TTL_MS,
+  };
+  let bucket = pendingSlotsByRoot.get(rootThreadId);
+  if (bucket === undefined) {
+    while (pendingSlotsByRoot.size >= MAX_PENDING_SLOT_ROOTS) {
+      const oldestRoot = pendingSlotsByRoot.keys().next().value;
+      if (oldestRoot === undefined) break;
+      pendingSlotsByRoot.delete(oldestRoot);
+    }
+    bucket = new Map();
+    pendingSlotsByRoot.set(rootThreadId, bucket);
+  }
+  bucket.set(reservationId, reservation);
+  return reservation;
+}
+
+/** Releases a reserved per-`rootThreadId` admission slot once persisted or aborted. */
+export function releasePendingSlotReservation(
+  reservation: { readonly rootThreadId: ThreadId; readonly reservationId: string } | undefined,
+): void {
+  if (reservation === undefined) return;
+  const bucket = pendingSlotsByRoot.get(reservation.rootThreadId);
+  if (bucket === undefined) return;
+  bucket.delete(reservation.reservationId);
+  if (bucket.size === 0) {
+    pendingSlotsByRoot.delete(reservation.rootThreadId);
+  }
+}
+
+/** Clears all in-memory pending admission slot reservations. */
+export function clearPendingSlotReservations(): void {
+  pendingSlotsByRoot.clear();
+}
+
+function withRootSlotLock<A, E, R>(
+  rootThreadId: ThreadId,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> {
+  return Effect.suspend(() => {
+    const held = rootAdmissionGates.get(rootThreadId);
+    const entry = held ?? { gate: Semaphore.makeUnsafe(1), pending: 0 };
+    if (held === undefined) rootAdmissionGates.set(rootThreadId, entry);
+    entry.pending += 1;
+    return entry.gate
+      .withPermits(1)(effect)
+      .pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            entry.pending -= 1;
+            if (entry.pending === 0) rootAdmissionGates.delete(rootThreadId);
+          }),
+        ),
+      );
+  });
+}
 
 type DelegationSubagents = OrchestrationV2ThreadProjection["subagents"];
 
@@ -162,6 +268,8 @@ function applyDelegationPolicy(input: {
   readonly mainSelection: ModelSelection;
   /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
   readonly fallbackModelSelection?: ModelSelection | null;
+  /** Root thread scope id for 5-minute prompt-cache affinity bonuses. */
+  readonly affinityScopeId?: string;
 }): Effect.Effect<
   Pick<OrchestratorMcpDelegateTaskInput, "target" | "isolation"> & {
     readonly routing?: string;
@@ -215,6 +323,8 @@ function applyDelegationPolicy(input: {
     parentModelSelection: parent.thread.modelSelection,
     ...(parentProvider === undefined ? {} : { parentProvider }),
     fallbackModelSelection: input.fallbackModelSelection ?? null,
+    allowPaidApiFailover: settings.allowPaidApiFailover,
+    ...(input.affinityScopeId === undefined ? {} : { affinityScopeId: input.affinityScopeId }),
   };
   if (settings.agentWorkerModelSelectionFixed && !input.isRetry) {
     const fixedSelection = agentWorkerModelForRole(settings, request.role);
@@ -347,6 +457,10 @@ export interface PreparedDelegation extends Pick<
   readonly fleetRouting?: FleetWorkerRecommendation; // Fork add-on(fleet-worker-routing)
   /** Cache descriptor for pure read-only delegations so `finalizeDelegation` can store hits. */
   readonly cacheInput?: ReadOnlyDelegationCacheInput; // Fork add-on(fleet-worker-routing)
+  /** Atomic per-`rootThreadId` admission slot reservation released once persisted in ProjectionStore. */
+  readonly slotReservation?: { readonly rootThreadId: ThreadId; readonly reservationId: string };
+  /** Review governor reservation key when this delegation is a governed review worker. */
+  readonly reviewReservationKey?: string;
 }
 
 const orchestrationFailure = (message: string) =>
@@ -356,6 +470,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const providerRegistryOption = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const fleetRouter = yield* makeFleetWorkerRouter; // Fork add-on(fleet-worker-routing)
 
   const readThread = (threadId: ThreadId) =>
@@ -442,27 +557,6 @@ export const make = Effect.gen(function* () {
     readonly isRetry: boolean;
     readonly cwd?: string | undefined;
   }): Effect.fn.Return<PreparedDelegation, OrchestratorMcpFailure> {
-    // The caller's projection omits subagents (upstream loads them per task), so read them here.
-    const parent: DelegationParent = {
-      thread: input.parent.thread,
-      subagents: (yield* readThread(input.parent.thread.id)).subagents,
-    };
-    const { chain, top, settings, fallbackModelSelection } = yield* resolveParent(parent);
-    const activeWorkers =
-      input.isRetry || settings.agentDelegationMode === "off"
-        ? 0
-        : yield* activeWorkersUnder(top, settings.agentMaxDelegationDepth);
-    const now = yield* Clock.currentTimeMillis;
-    const policy = yield* applyDelegationPolicy({
-      ...input,
-      parent,
-      providers: input.providers,
-      settings,
-      level: { depth: chain.length - 1, activeWorkers },
-      now,
-      mainSelection: top.thread.modelSelection,
-      fallbackModelSelection,
-    });
     const resolveWorkspaceCwd = (
       thread: Pick<OrchestrationV2ThreadProjection["thread"], "projectId" | "worktreePath">,
       explicitCwd?: string,
@@ -478,9 +572,128 @@ export const make = Effect.gen(function* () {
               Effect.orElseSucceed(() => undefined),
             );
 
+    const rootThreadId = input.parent.thread.lineage.rootThreadId;
     const workspaceCwd = input.isRetry
       ? undefined
-      : yield* resolveWorkspaceCwd(parent.thread, input.cwd);
+      : yield* resolveWorkspaceCwd(input.parent.thread, input.cwd);
+
+    // Serialize admission + slot reservation per rootThreadId to close the concurrent TOCTOU race
+    // and enforce global L1 + L2 <= agentMaxParallelWorkers across depths 1 and 2 combined.
+    const admitted = yield* withRootSlotLock(
+      rootThreadId,
+      Effect.gen(function* () {
+        const parent: DelegationParent = {
+          thread: input.parent.thread,
+          subagents: (yield* readThread(input.parent.thread.id)).subagents,
+        };
+        const { chain, top, settings, fallbackModelSelection } = yield* resolveParent(parent);
+        const now = yield* Clock.currentTimeMillis;
+        const persistedActiveWorkers =
+          input.isRetry || settings.agentDelegationMode === "off"
+            ? 0
+            : yield* activeWorkersUnder(top, settings.agentMaxDelegationDepth);
+        const pendingSlots =
+          input.isRetry || settings.agentDelegationMode === "off"
+            ? 0
+            : prunePendingSlots(rootThreadId, now);
+        const activeWorkers = persistedActiveWorkers + pendingSlots;
+
+        if (
+          !input.isRetry &&
+          settings.agentDelegationMode !== "off" &&
+          activeWorkers >= BURST_REFRESH_WORKER_THRESHOLD &&
+          Option.isSome(providerRegistryOption)
+        ) {
+          yield* maybeTriggerBurstQuotaRefresh({
+            activeWorkers,
+            now,
+            refresh: () =>
+              providerRegistryOption.value.refreshUsageLimits(undefined, { fresh: false }),
+          }).pipe(Effect.forkDetach, Effect.asVoid);
+        }
+
+        let reviewReservationKey: string | undefined;
+        if (
+          !input.isRetry &&
+          settings.agentDelegationMode !== "off" &&
+          isReviewDelegationRole(input.request.role)
+        ) {
+          const diffSummary = yield* readWorkingTreeDiffSummary(workspaceCwd).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          const decision = forkReviewGovernor.evaluate({
+            scopeKey: rootThreadId,
+            brief: input.request.task,
+            reviewRoundsSetting: settings.agentReviewRounds,
+            diffSummary,
+            now,
+          });
+          if (decision.kind !== "allow") {
+            return yield* new OrchestratorMcpFailure({
+              code: decision.kind === "deny_max_rounds" ? "capability_denied" : "invalid_request",
+              message: decision.reason,
+            });
+          }
+          reviewReservationKey = decision.reservationKey;
+        }
+
+        const policy = yield* applyDelegationPolicy({
+          ...input,
+          parent,
+          providers: input.providers,
+          settings,
+          level: { depth: chain.length - 1, activeWorkers },
+          now,
+          mainSelection: top.thread.modelSelection,
+          fallbackModelSelection,
+          affinityScopeId: rootThreadId,
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              if (reviewReservationKey !== undefined) {
+                forkReviewGovernor.markFailed(reviewReservationKey);
+              }
+            }),
+          ),
+        );
+
+        let slotReservation: PendingSlotReservation | undefined;
+        if (!input.isRetry && settings.agentDelegationMode !== "off") {
+          slotReservation = reservePendingSlot(rootThreadId, now);
+          const chosenSelection: ModelSelection = {
+            instanceId:
+              policy.target?.providerInstanceId ?? parent.thread.modelSelection.instanceId,
+            model: policy.target?.model ?? parent.thread.modelSelection.model,
+          };
+          const bucketKey = quotaBucketKey(input.providers, chosenSelection);
+          reserveWorkerBurstSlot({
+            reservationId: slotReservation.reservationId,
+            bucketKey,
+            model: chosenSelection.model,
+            now,
+          });
+          recordPromptCacheAffinity({
+            scopeId: rootThreadId,
+            bucketKey,
+            model: chosenSelection.model,
+            now,
+          });
+        }
+
+        return {
+          parent,
+          settings,
+          activeWorkers,
+          now,
+          policy,
+          slotReservation,
+          reviewReservationKey,
+        };
+      }),
+    );
+
+    const { parent, settings, activeWorkers, now, policy, slotReservation, reviewReservationKey } =
+      admitted;
     let task: string;
     if (policy.headerLines === null) {
       task = input.request.task;
@@ -529,6 +742,15 @@ export const make = Effect.gen(function* () {
       ...(routing === undefined ? {} : { routing }),
       ...(fleetRouting === null ? {} : { fleetRouting }),
       ...(cacheInput === undefined ? {} : { cacheInput }),
+      ...(slotReservation === undefined
+        ? {}
+        : {
+            slotReservation: {
+              rootThreadId: slotReservation.rootThreadId,
+              reservationId: slotReservation.reservationId,
+            },
+          }),
+      ...(reviewReservationKey === undefined ? {} : { reviewReservationKey }),
       settings,
       isRetry: input.isRetry,
     };
@@ -638,6 +860,12 @@ export const make = Effect.gen(function* () {
       readonly commandId: CommandId;
     },
   ): Effect.Effect<void> => {
+    // Release the short-lived admission slot immediately now that dispatch persisted the subagent,
+    // and bind the launched taskId to any active review governor reservation.
+    releasePendingSlotReservation(prepared.slotReservation);
+    if (prepared.reviewReservationKey !== undefined) {
+      forkReviewGovernor.markInFlightStarted(prepared.reviewReservationKey, input.taskId);
+    }
     const minutes = prepared.settings.agentWorkerTimeLimitMinutes;
     if (prepared.isRetry || prepared.settings.agentDelegationMode === "off" || minutes === null) {
       return Effect.void;

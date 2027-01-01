@@ -9,6 +9,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import * as HermesMcpBridge from "../hermes/HermesMcpBridge.ts";
+import { canonicalizeToolsListHttpResponse } from "./forkMcpPrefixStableProxy.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 
@@ -97,3 +98,6 @@ export const catchHermesRefusal = <A, R>(
       HermesBridgeRefusalError: (error) => Effect.succeed(error.response),
     }),
   );
+
+/** Stabilizes buffered JSON `tools/list` responses for byte-0 KV-cache prefix preservation. */
+export const stabilizeToolsListHttpResponse = canonicalizeToolsListHttpResponse;

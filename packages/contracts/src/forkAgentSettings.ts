@@ -19,7 +19,7 @@ export type AgentDelegationMode = typeof AgentDelegationMode.Type;
 
 export const MIN_AGENT_PARALLEL_WORKERS = 1;
 export const MAX_AGENT_PARALLEL_WORKERS = 30;
-export const DEFAULT_AGENT_PARALLEL_WORKERS = 12;
+export const DEFAULT_AGENT_PARALLEL_WORKERS = 20;
 /** Workers running at once under one thread's agent, counting every level. */
 export const AgentMaxParallelWorkers = Schema.Int.check(
   Schema.isBetween({
@@ -43,7 +43,7 @@ const PersistedParallelWorkers = Schema.NullOr(AgentMaxParallelWorkers).pipe(
 
 export const MIN_AGENT_DELEGATION_DEPTH = 1;
 export const MAX_AGENT_DELEGATION_DEPTH = 6;
-export const DEFAULT_AGENT_DELEGATION_DEPTH = 1;
+export const DEFAULT_AGENT_DELEGATION_DEPTH = 2;
 /**
  * Levels of workers below the thread's agent. Its workers are level 1; at
  * depth 1 they cannot delegate, at depth 2 they may start workers that cannot.
@@ -130,6 +130,7 @@ export const AgentSettingsFields = {
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_MAIN_RESERVE_PERCENT)),
   ),
   workerQuotaFailoverEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  allowPaidApiFailover: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   agentMaxParallelWorkers: PersistedParallelWorkers.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AGENT_PARALLEL_WORKERS)),
   ),
@@ -181,6 +182,7 @@ export const AgentSettingsOptionalFields = {
   agentWorkerBalanceModels: Schema.optionalKey(Schema.Array(ModelSelection)),
   agentMainReservePercent: Schema.optionalKey(AgentMainReservePercent),
   workerQuotaFailoverEnabled: Schema.optionalKey(Schema.Boolean),
+  allowPaidApiFailover: Schema.optionalKey(Schema.Boolean),
   agentMaxParallelWorkers: Schema.optionalKey(PersistedParallelWorkers),
   agentMaxDelegationDepth: Schema.optionalKey(AgentMaxDelegationDepth),
   agentReadOnlyReviewers: Schema.optionalKey(Schema.Boolean),
@@ -247,6 +249,7 @@ export const AGENT_PROJECT_SCOPED_SETTING_KEYS = [
   "agentWorkerBalanceModels",
   "agentMainReservePercent",
   "workerQuotaFailoverEnabled",
+  "allowPaidApiFailover",
   "agentMaxParallelWorkers",
   "agentMaxDelegationDepth",
   "agentReadOnlyReviewers",
@@ -495,9 +498,9 @@ function balanceLine(settings: AgentSettings): string {
   const models = settings.agentWorkerBalanceModels.map(workerTarget).join(", ");
   const reserve = settings.agentMainReservePercent;
   return [
-    `- T3 balances workers between ${models} by each subscription's weekly pace. Leave target out: T3 keeps the role's target unless another has clearly more weekly room, and never routes into a usage limit.`,
+    `- T3 balances workers between ${models} by each subscription's weekly and 5h session runway. Leave target out: T3 keeps the role's target unless another has clearly more headroom, and never routes into a usage limit or paid metered API unless opted in.`,
     reserve > 0
-      ? ` Once your own subscription has ${reserve}% or less of its week left, T3 sends no workers to it, explicit targets included.`
+      ? ` Once your own subscription hits its weekly (${reserve}%) or 5h session reserve, T3 sends no workers to it, explicit targets included.`
       : "",
     " Pass a target only when a task needs that model; the delegate_task result's routing says why a model was picked or refused.",
   ].join("");
@@ -573,7 +576,7 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
     settings.agentReviewRounds === "once"
       ? "- When the work is done, have one review worker check the combined result, fix what it finds, then finish."
       : settings.agentReviewRounds === "until-clean"
-        ? "- When the work is done, run review rounds with fresh review workers until a round finds nothing to fix."
+        ? "- When the work is done, run review rounds with fresh review workers until a round finds nothing to fix (server-capped at 2 rounds)."
         : null,
     '- Use mode "async", then end your turn; finished workers wake you. Do not poll.',
     settings.agentWorkerTimeLimitMinutes === null

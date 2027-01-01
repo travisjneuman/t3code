@@ -24,4 +24,5 @@ export * from "./repairAgents.ts"; // Fork add-on(upstream-sync)
 export * from "./desktopSourceSync.ts"; // Fork add-on(upstream-sync)
 export * from "./desktopHostRelease.ts"; // Fork add-on(host-releases)
 export * from "./toolLoopGuard.ts"; // Fork add-on(tool-loop-guard)
+export * from "./forkCacheStats.ts"; // Fork add-on(session-details)
 // fork-addons:end

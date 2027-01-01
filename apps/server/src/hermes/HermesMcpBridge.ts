@@ -44,9 +44,20 @@ export const HERMES_T3_TOOLS = [
 
 const ALLOWED_TOOLS: ReadonlySet<string> = new Set(HERMES_T3_TOOLS);
 
+/** Prefix marking an explicitly supervised Hermes bridge token. */
+export const HERMES_SUPERVISED_TOKEN_PREFIX = "supervised:";
+
 /** What the bridge gates on a request; `unbound` is why every call is refused. */
 export interface HermesBridgeRefusal {
   readonly unbound?: string;
+  /**
+   * When true (default for all Hermes bridge tokens), strictly enforces the
+   * allowlisted `HERMES_T3_TOOLS` set and refuses any unallowlisted tool or
+   * non-open mutating MCP method.
+   */
+  readonly supervised?: boolean;
+  /** Optional narrower tool allowlist; always intersected with `HERMES_T3_TOOLS`. */
+  readonly allowedTools?: ReadonlySet<string>;
 }
 
 export interface HermesBridgeCaller {
@@ -78,20 +89,30 @@ const make = Effect.gen(function* () {
 
   const digest = (text: string) => digester.digest(Digest.sha256, new TextEncoder().encode(text));
 
-  /** The instance whose switched-on key matches, with its agent name. */
+  /** The instance whose switched-on key matches, with its agent name and supervised flag. */
   const instanceFor = Effect.fn("HermesMcpBridge.instanceFor")(function* (token: string) {
     const settings = yield* serverSettings.getSettings.pipe(Effect.option);
     if (Option.isNone(settings)) return undefined;
-    const presented = yield* digest(token);
+    const isExplicitSupervised = token.startsWith(HERMES_SUPERVISED_TOKEN_PREFIX);
+    const candidateSecret = isExplicitSupervised
+      ? token.slice(HERMES_SUPERVISED_TOKEN_PREFIX.length)
+      : token;
+    if (candidateSecret.length === 0) return undefined;
+    const presentedRaw = yield* digest(token);
+    const presentedCandidate = isExplicitSupervised ? yield* digest(candidateSecret) : presentedRaw;
     for (const [instanceId, instance] of Object.entries(settings.value.providerInstances)) {
       if (instance.driver !== HERMES_DRIVER || instance.enabled === false) continue;
       const config = Option.getOrUndefined(decodeHermesSettings(instance.config ?? {}));
       if (config === undefined || !config.t3Tools || config.t3ToolsKey === "") continue;
       const expected = yield* digest(config.t3ToolsKey);
-      if (NodeCrypto.timingSafeEqual(presented, expected)) {
+      if (
+        NodeCrypto.timingSafeEqual(presentedRaw, expected) ||
+        (isExplicitSupervised && NodeCrypto.timingSafeEqual(presentedCandidate, expected))
+      ) {
         return {
           instanceId: ProviderInstanceId.make(instanceId),
           agentName: config.agentName || "Hermes",
+          supervised: true,
         };
       }
     }
@@ -142,7 +163,7 @@ const make = Effect.gen(function* () {
             },
             client: undefined,
           },
-          refusal: {},
+          refusal: { supervised: match.supervised },
         };
       }
       // Unbound: Hermes may still connect and list tools; every call is refused.
@@ -156,6 +177,7 @@ const make = Effect.gen(function* () {
           client: undefined,
         },
         refusal: {
+          supervised: match.supervised,
           unbound:
             threads.length === 0
               ? `T3 tools work only while a ${match.agentName} thread in T3 is running a turn.`
@@ -190,6 +212,18 @@ type Verdict =
 
 const PASS: Verdict = { kind: "pass" };
 
+/** Returns true only when `toolName` is in `HERMES_T3_TOOLS` (and any narrower refusal allowlist). */
+export function isAllowedHermesSupervisedTool(
+  toolName: unknown,
+  allowedTools?: ReadonlySet<string>,
+): toolName is (typeof HERMES_T3_TOOLS)[number] {
+  return (
+    typeof toolName === "string" &&
+    ALLOWED_TOOLS.has(toolName) &&
+    (allowedTools === undefined || allowedTools.has(toolName))
+  );
+}
+
 /** Whether one JSON-RPC message may reach the MCP server, and if not, how it is refused. */
 const verdictOf = (message: unknown, refusal: HermesBridgeRefusal): Verdict => {
   // Unparseable bodies and JSON-RPC responses pass; the MCP server handles them.
@@ -201,23 +235,60 @@ const verdictOf = (message: unknown, refusal: HermesBridgeRefusal): Verdict => {
       ? { kind: "tool", reason: refusal.unbound }
       : { kind: "request", reason: refusal.unbound };
   }
-  if (method !== "tools/call") return PASS;
+  const supervised = refusal.supervised !== false;
+  if (method !== "tools/call") {
+    return supervised
+      ? {
+          kind: "request",
+          reason: `Supervised Hermes tokens may only call allowlisted T3 tools; method "${method}" is refused.`,
+        }
+      : PASS;
+  }
   const name = isRecord(message.params) ? message.params.name : undefined;
-  if (typeof name === "string" && ALLOWED_TOOLS.has(name)) return PASS;
+  if (isAllowedHermesSupervisedTool(name, refusal.allowedTools)) return PASS;
   const label = typeof name === "string" ? `"${name}"` : "That tool";
   return { kind: "tool", reason: `${label} is not one of the T3 tools Hermes may call.` };
 };
 
 /**
  * Returns the refusal response for a bridged MCP request, or undefined to allow it.
- * Discovery methods always pass; unbound calls return a tool/JSON-RPC error, bound
- * callers are limited to `HERMES_T3_TOOLS`, and a batch fails whole if any entry fails.
+ * Discovery methods always pass; unbound calls return a tool/JSON-RPC error, supervised
+ * callers are strictly limited to `HERMES_T3_TOOLS` (refusing unallowlisted mutating
+ * tools and non-open MCP methods), and a batch fails whole if any entry fails.
  */
 export const refuseUnboundRequest = Effect.fn("HermesMcpBridge.refuseUnboundRequest")(function* (
   request: HttpServerRequest.HttpServerRequest,
   refusal: HermesBridgeRefusal,
 ) {
   if (request.method !== "POST") return undefined;
+  const headerMethod = request.headers["mcp-method"]?.trim();
+  const headerName = request.headers["mcp-name"]?.trim();
+  if (
+    headerMethod !== undefined &&
+    headerMethod.length > 0 &&
+    (headerMethod !== "tools/call" || (headerName !== undefined && headerName.length > 0))
+  ) {
+    const headerVerdict = verdictOf(
+      {
+        method: headerMethod,
+        ...(headerName === undefined || headerName.length === 0
+          ? {}
+          : { params: { name: headerName } }),
+      },
+      refusal,
+    );
+    if (headerVerdict.kind !== "pass") {
+      return HttpServerResponse.jsonUnsafe(
+        headerVerdict.kind === "tool"
+          ? {
+              jsonrpc: "2.0",
+              id: null,
+              result: { content: [{ type: "text", text: headerVerdict.reason }], isError: true },
+            }
+          : { jsonrpc: "2.0", id: null, error: { code: -32600, message: headerVerdict.reason } },
+      );
+    }
+  }
   const body = yield* request.json.pipe(Effect.orElseSucceed(() => undefined));
   if (Array.isArray(body)) {
     const refused = body
