@@ -41,7 +41,7 @@ Commands:
   status                    Inspect LaunchAgent, APFS snapshot, HTTP 200 on :${String(SERVER_PORT)}, and localEnvironmentEnabled
   install [--dry-run]       Stage APFS snapshot, write ${PLIST_FILENAME}, and bootstrap with launchctl
   upgrade-if-idle [--force] Refresh APFS snapshot from ${APP_BUNDLE_PATH} and kickstart launchd when idle
-  pair                      Mint a 1-click pairing URL for the detached local server
+  pair [--open]             Mint a 1-click pairing URL for the detached local server (--open launches fork app)
   uninstall [--dry-run]     Bootout the LaunchAgent and remove ${PLIST_FILENAME}
 `;
 
@@ -157,6 +157,11 @@ function resolveBindHost(paths: Paths): string {
   return settings?.serverExposureMode === "network-accessible"
     ? NETWORK_SERVER_HOST
     : DEFAULT_SERVER_HOST;
+}
+
+function resolveTailscaleServeEnabled(paths: Paths): boolean {
+  const settings = readDesktopSettingsRecord(paths.desktopSettingsJsonPath);
+  return settings?.tailscaleServeEnabled === true;
 }
 
 function readInfoPlistKey(infoPlistPath: string, key: string): string | null {
@@ -285,6 +290,7 @@ function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
     T3CODE_HOME: paths.t3Home,
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
     LC_CTYPE: "UTF-8",
+    ...(resolveTailscaleServeEnabled(paths) ? { T3CODE_TAILSCALE_SERVE: "1" } : {}),
     ...(LAUNCHD_LABEL !== DEFAULT_LAUNCHD_LABEL ? { T3CODE_LAUNCHD_LABEL: LAUNCHD_LABEL } : {}),
   };
 
@@ -701,7 +707,7 @@ function runUpgradeIfIdle(force: boolean): void {
   );
 }
 
-function runPair(): void {
+function runPair(openInApp: boolean): void {
   requireMacOS();
   const paths = resolvePaths();
   const snapshotApp = appBundlePaths(paths.snapshotAppPath);
@@ -723,6 +729,21 @@ function runPair(): void {
   if (res.status !== 0) {
     throw new Error(`pair command exited with code ${String(res.status ?? 1)}`);
   }
+  if (openInApp) {
+    const match =
+      res.stdout.match(/https?:\/\/[^\s]+#token=[^\s]+/i) ??
+      res.stdout.match(/pairingUrl:\s*(\S+)/i);
+    const rawUrl = match?.[1] ?? match?.[0];
+    if (rawUrl) {
+      const parsed = new URL(rawUrl);
+      parsed.protocol = "http:";
+      parsed.hostname = "127.0.0.1";
+      parsed.port = String(SERVER_PORT);
+      const scheme = process.env.T3CODE_PROTOCOL_SCHEME?.trim() || "t3code-tjn";
+      const deepLink = `${scheme}://pair?pairingUrl=${encodeURIComponent(parsed.toString())}`;
+      NodeChildProcess.spawnSync("open", ["-a", APP_BUNDLE_PATH, deepLink], { encoding: "utf8" });
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -736,11 +757,14 @@ async function main(): Promise<void> {
   const rest = args.slice(1);
   let dryRun = false;
   let force = false;
+  let openInApp = false;
   for (const arg of rest) {
     if (arg === "--dry-run" && (command === "install" || command === "uninstall")) {
       dryRun = true;
     } else if (arg === "--force" && command === "upgrade-if-idle") {
       force = true;
+    } else if (arg === "--open" && command === "pair") {
+      openInApp = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(USAGE.trimEnd());
       return;
@@ -756,7 +780,7 @@ async function main(): Promise<void> {
   } else if (command === "upgrade-if-idle") {
     runUpgradeIfIdle(force);
   } else if (command === "pair") {
-    runPair();
+    runPair(openInApp);
   } else if (command === "uninstall") {
     runUninstall(dryRun);
   } else {

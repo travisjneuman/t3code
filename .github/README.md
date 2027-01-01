@@ -243,7 +243,7 @@ Every upstream merge costs less the less the fork touches upstream files, so the
 - **The manifest.** [`fork/addons.json`](https://github.com/travisjneuman/t3code/blob/main/fork/addons.json) lists each add-on's files, the upstream files it hooks, the upstream edits that can't carry a marker, the data it adds, and the add-ons it depends on. Dependencies run one way, and `core` depends on none.
 - **A sync check.** When an upstream merge drops a marked line without a conflict, the update finds it and has the line restored, or accounted for as moved or obsolete, before the merge is kept.
 
-Measured against `7ff05f556d75`, the upstream merge base. The fork deletes no upstream file; every change is a new file or an edit.
+Measured against `dd61eb9db1f5`, the upstream merge base. The fork deletes no upstream file; every change is a new file or an edit.
 
 | Measure                                   | Count                                                                                                           |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |

@@ -569,7 +569,8 @@ async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promi
       : NodePath.join(NodeOS.homedir(), ".t3");
   const userdataDir = NodePath.join(t3Home, "userdata");
   const recordPath = NodePath.join(userdataDir, "host-release.json");
-  const resultPath = NodePath.join(userdataDir, "host-fleet-build-result.json");
+  const legacyResultPath = NodePath.join(userdataDir, "host-fleet-build-result.json");
+  const resultPath = FLEET_RESULT_FILE;
   const exitPath = NodePath.join(userdataDir, "host-release.exit");
   try {
     const recordStat = await NodeFSP.lstat(recordPath);
@@ -624,9 +625,13 @@ async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promi
         throw error;
       }
     };
+    await NodeFSP.mkdir(NodePath.dirname(resultPath), { recursive: true, mode: 0o700 });
     await writeAtomic(resultPath, `${JSON.stringify(buildResult)}\n`);
     await writeAtomic(recordPath, JSON.stringify(updated));
     await writeAtomic(exitPath, "0\n");
+    if (legacyResultPath !== resultPath) {
+      await NodeFSP.rm(legacyResultPath, { force: true }).catch(() => undefined);
+    }
   } catch {
     // Best-effort sync; never fail build-local if optional desktop state is absent or unwritable.
   }

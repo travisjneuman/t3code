@@ -168,7 +168,7 @@ export function FleetPulseStrip() {
       aria-label={gt`Fleet hosts`}
       data-slot="fork-fleet-pulse-strip"
     >
-      <div className="flex h-6 items-center gap-1 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex min-h-6 flex-wrap items-center gap-1 px-1 py-0.5">
         {environments.map((environment) => {
           const isConnected =
             environment.entry.enabled && environment.connection.phase === "connected";
@@ -207,7 +207,7 @@ export function FleetPulseStrip() {
                     }
                     style={isSelected ? { borderColor: accentColor } : undefined}
                     className={cn(
-                      "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1.5 text-2xs leading-none select-none transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                      "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-1 text-2xs leading-none select-none transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                       isSelected
                         ? "bg-sidebar-row-hover text-sidebar-foreground ring-1 ring-inset ring-sidebar-foreground/20"
                         : "border-sidebar-border/60 bg-transparent text-sidebar-muted-foreground hover:border-sidebar-border hover:bg-sidebar-row-hover hover:text-sidebar-foreground",

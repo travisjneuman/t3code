@@ -618,7 +618,8 @@ const make = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       if (
         now - record.startedAt >= BUILD_MAX_MS ||
-        (record.pid !== null && !isAlive(record.pid, record.startedAt, now))
+        record.pid === null ||
+        !isAlive(record.pid, record.startedAt, now)
       ) {
         yield* reportServicesOutcome(record, buildSucceeded);
         return true;
