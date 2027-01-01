@@ -8,43 +8,69 @@ declare const __T3CODE_FORK_BUILD__: string | undefined;
 
 const FORK_BUILD_HEX_PATTERN = /^[0-9a-f]{12}$/i;
 
-function readSidecarFile(sidecarPath: string): string | undefined {
+interface SidecarMetadata {
+  readonly forkBuild?: string;
+  readonly version?: string;
+}
+
+function readSidecarFile(sidecarPath: string): SidecarMetadata | undefined {
   try {
     const raw = NodeFS.readFileSync(sidecarPath, "utf8");
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return undefined;
     }
-    const candidate = (parsed as Record<string, unknown>).forkBuild;
-    if (typeof candidate !== "string") return undefined;
-    const trimmed = candidate.trim();
-    return FORK_BUILD_HEX_PATTERN.test(trimmed) ? trimmed.toLowerCase() : undefined;
+    const obj = parsed as Record<string, unknown>;
+    const rawBuild = typeof obj.forkBuild === "string" ? obj.forkBuild.trim() : undefined;
+    const rawCommit =
+      typeof obj.t3codeCommitHash === "string"
+        ? obj.t3codeCommitHash.trim().slice(0, 12)
+        : undefined;
+    const buildCandidate = rawBuild ?? rawCommit;
+    const forkBuild =
+      buildCandidate !== undefined && FORK_BUILD_HEX_PATTERN.test(buildCandidate)
+        ? buildCandidate.toLowerCase()
+        : undefined;
+    const rawVersion = typeof obj.version === "string" ? obj.version.trim() : undefined;
+    const version = rawVersion && rawVersion.length > 0 ? rawVersion : undefined;
+    return forkBuild !== undefined || version !== undefined
+      ? {
+          ...(forkBuild !== undefined ? { forkBuild } : {}),
+          ...(version !== undefined ? { version } : {}),
+        }
+      : undefined;
   } catch {
     return undefined;
   }
 }
 
-function readSidecarForkBuild(): string | undefined {
+function readSidecarMetadata(): SidecarMetadata | undefined {
   const execPath = process.execPath;
   if (!execPath) return undefined;
-  const directPath = NodePath.join(NodePath.dirname(execPath), "fork-build.json");
-  const direct = readSidecarFile(directPath);
-  if (direct !== undefined) return direct;
+  const execDirs = new Set<string>([NodePath.dirname(execPath)]);
   try {
-    const resolvedExecPath = NodeFS.realpathSync(execPath);
-    const resolvedPath = NodePath.join(NodePath.dirname(resolvedExecPath), "fork-build.json");
-    if (resolvedPath !== directPath) {
-      return readSidecarFile(resolvedPath);
-    }
+    execDirs.add(NodePath.dirname(NodeFS.realpathSync(execPath)));
   } catch {
-    // Ignore realpath failures when sidecar is absent.
+    // Ignore realpath failures.
+  }
+  for (const dir of execDirs) {
+    const sidecar = readSidecarFile(NodePath.join(dir, "fork-build.json"));
+    if (sidecar !== undefined) return sidecar;
+  }
+  // macOS Desktop / detached launchd runs inside `<app>/Contents/MacOS/<bin>` with `Resources/app.asar/package.json`.
+  for (const dir of execDirs) {
+    const asarPkg = readSidecarFile(
+      NodePath.join(dir, "..", "Resources", "app.asar", "package.json"),
+    );
+    if (asarPkg !== undefined) return asarPkg;
   }
   return undefined;
 }
 
+const SIDECAR_META = readSidecarMetadata();
+
 function resolveForkBuild(): string | undefined {
-  const fromSidecar = readSidecarForkBuild();
-  if (fromSidecar !== undefined) return fromSidecar;
+  if (SIDECAR_META?.forkBuild !== undefined) return SIDECAR_META.forkBuild;
   const fromEnv = process.env.T3CODE_FORK_BUILD?.trim();
   if (fromEnv) return fromEnv;
   if (typeof __T3CODE_FORK_BUILD__ === "undefined" || __T3CODE_FORK_BUILD__ === "") {
@@ -53,16 +79,25 @@ function resolveForkBuild(): string | undefined {
   return __T3CODE_FORK_BUILD__;
 }
 
-/** First 12 hex digits of the fork commit; read from sidecar `fork-build.json`, env, or build define. */
+function resolveServerVersion(): string {
+  const fromEnv = process.env.T3CODE_SERVER_VERSION?.trim();
+  if (fromEnv) return fromEnv;
+  if (SIDECAR_META?.version !== undefined) return SIDECAR_META.version;
+  return packageJson.version;
+}
+
+/** First 12 hex digits of the fork commit; read from sidecar `fork-build.json`, app.asar, env, or build define. */
 export const FORK_BUILD: string | undefined = resolveForkBuild();
+
+/** Effective server version, preferring sidecar / app bundle nightly metadata over static source package.json. */
+export const FORK_SERVER_VERSION: string = resolveServerVersion();
 
 /**
  * The version the service launcher selects, installs and compares: the upstream nightly, plus
- * `+<fork build>` for fork host builds. The displayed `serverVersion` stays the plain nightly;
- * the build suffix is what lets a rebuild at the same nightly count as an update.
+ * `+<fork build>` for fork host builds.
  */
 export const SERVICE_RUNTIME_VERSION =
-  FORK_BUILD === undefined ? packageJson.version : `${packageJson.version}+${FORK_BUILD}`;
+  FORK_BUILD === undefined ? FORK_SERVER_VERSION : `${FORK_SERVER_VERSION}+${FORK_BUILD}`;
 
 /** Set by the service launcher for its server, so a server can tell it runs under older code. */
 export const LAUNCHER_VERSION_ENV = "T3_SERVICE_LAUNCHER_VERSION";

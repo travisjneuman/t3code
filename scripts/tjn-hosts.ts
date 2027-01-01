@@ -569,6 +569,7 @@ async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promi
       : NodePath.join(NodeOS.homedir(), ".t3");
   const userdataDir = NodePath.join(t3Home, "userdata");
   const recordPath = NodePath.join(userdataDir, "host-release.json");
+  const resultPath = NodePath.join(userdataDir, "host-fleet-build-result.json");
   const exitPath = NodePath.join(userdataDir, "host-release.exit");
   try {
     const recordStat = await NodeFSP.lstat(recordPath);
@@ -596,38 +597,36 @@ async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promi
     }
     // oxlint-disable-next-line effecttsgo/global-date -- standalone Promise CLI timestamp for desktop host-release sync.
     const startedAt = Date.now();
+    const shortSha = sha.slice(0, 12);
     const updated = {
-      build: `${nightly}@${sha.slice(0, 12)}`,
+      build: `${nightly}@${shortSha}`,
       commit: sha,
       pid: null,
       startedAt,
       operation: "build-local",
       refusal: null,
     };
-    const recordTmp = `${recordPath}.${process.pid}.tmp`;
-    await NodeFSP.writeFile(recordTmp, JSON.stringify(updated), {
-      flag: "wx",
-      mode: 0o600,
-      flush: true,
-    });
-    try {
-      await NodeFSP.rename(recordTmp, recordPath);
-    } catch (error) {
-      await NodeFSP.rm(recordTmp, { force: true }).catch(() => undefined);
-      throw error;
-    }
-    const exitTmp = `${exitPath}.${process.pid}.tmp`;
-    await NodeFSP.writeFile(exitTmp, "0\n", {
-      flag: "wx",
-      mode: 0o600,
-      flush: true,
-    });
-    try {
-      await NodeFSP.rename(exitTmp, exitPath);
-    } catch (error) {
-      await NodeFSP.rm(exitTmp, { force: true }).catch(() => undefined);
-      throw error;
-    }
+    const buildResult = {
+      commit: sha,
+      targetVersion: `${nightly}+${shortSha}`,
+    };
+    const writeAtomic = async (targetPath: string, content: string) => {
+      const tmp = `${targetPath}.${process.pid}.tmp`;
+      await NodeFSP.writeFile(tmp, content, {
+        flag: "wx",
+        mode: 0o600,
+        flush: true,
+      });
+      try {
+        await NodeFSP.rename(tmp, targetPath);
+      } catch (error) {
+        await NodeFSP.rm(tmp, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    };
+    await writeAtomic(resultPath, `${JSON.stringify(buildResult)}\n`);
+    await writeAtomic(recordPath, JSON.stringify(updated));
+    await writeAtomic(exitPath, "0\n");
   } catch {
     // Best-effort sync; never fail build-local if optional desktop state is absent or unwritable.
   }

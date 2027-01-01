@@ -421,6 +421,18 @@ const make = Effect.gen(function* () {
             return status("succeeded", null, result.value.targetVersion, result.value.commit);
           }
         }
+        // CLI `build-local` without `--result-file` may leave resultPath absent while record matches the running app.
+        if (
+          Option.isNone(result) &&
+          builtCommit !== undefined &&
+          record.commit.startsWith(builtCommit) &&
+          record.build.includes("@")
+        ) {
+          const [ver, shortSha] = record.build.split("@", 2);
+          if (ver && shortSha) {
+            return status("succeeded", null, `${ver}+${shortSha}`, record.commit);
+          }
+        }
         return status("failed", "The staged target did not match the requested commit.");
       }
       const log = yield* fileSystem.readFileString(logPath).pipe(Effect.orElseSucceed(() => ""));
