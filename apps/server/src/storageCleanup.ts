@@ -1737,7 +1737,8 @@ const make = Effect.gen(function* () {
       `.pipe(NodeSqliteClient.readOnly);
       return new Set(scheduled.map((task) => task.threadId));
     });
-    const scratchKeepReason = Effect.fn("StorageCleanup.scratchKeepReason")(function* (
+    // Fork add-on(serve-efficiency)
+    const scratchKeepReason = Effect.fnUntraced(function* (
       folder: string,
       threadIds: ReadonlyArray<string>,
       rules: WorktreeCleanupRules,

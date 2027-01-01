@@ -15,13 +15,16 @@ import * as CliError from "effect/cli/CliError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import packageJson from "../package.json" with { type: "json" };
-import { SERVICE_RUNTIME_VERSION } from "./cloud/runtimeVersion.ts"; // Fork add-on(host-releases): service version includes the fork build.
+import {
+  FORK_CLI_RUNTIME_VERSION,
+  FORK_MCP_SUBCOMMAND_ENTRY,
+  type ForkMcpSubcommand,
+} from "./forkBinCliHooks.ts"; // Fork add-on(core, host-releases, mcp-hub)
 import type { acpMcpBridgeCommand, acpMcpCallCommand } from "./cli/acpMcpBridge.ts";
 import type { appCommand } from "./cli/app.ts";
 import type { authCommand } from "./cli/auth.ts";
 import type { browserCommand } from "./cli/browser.ts";
 import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
-import type { mcpCommand } from "./cli/forkMcp.ts"; // Fork add-on(mcp-hub)
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
@@ -129,7 +132,7 @@ type LoadedCliSubcommand =
   | typeof pairCommand
   | typeof authCommand
   | typeof environmentCommand
-  | typeof mcpCommand
+  | ForkMcpSubcommand
   | typeof browserCommand
   | typeof projectCommand
   | typeof threadCommand
@@ -216,11 +219,7 @@ function makeSubcommandEntries(
         "Name this environment, or link other T3 Code environments so agents here can work there.",
       load: () => import("./cli/environment.ts").then((m) => m.environmentCommand),
     },
-    {
-      name: "mcp",
-      description: "Connect outside agents to this environment over MCP.",
-      load: () => import("./cli/forkMcp.ts").then((m) => m.mcpCommand), // Fork add-on(mcp-hub)
-    },
+    FORK_MCP_SUBCOMMAND_ENTRY,
     {
       name: "browser",
       description: "Open pages in T3's browser and set it up on this host.",
@@ -456,7 +455,7 @@ export function runCli() {
       proceed
         ? makeCli({ args }).pipe(
             Effect.flatMap((command) =>
-              Command.run(command, { version: SERVICE_RUNTIME_VERSION }), // Fork add-on(host-releases)
+              Command.run(command, { version: FORK_CLI_RUNTIME_VERSION }),
             ),
           )
         : Effect.sync(() => {

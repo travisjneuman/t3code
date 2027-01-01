@@ -1650,11 +1650,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const hermesInScratch = yield* ForkHooks.makeHermesInScratch(mapError); // Fork add-on(hermes)
-
   const launch: ThreadLaunchService["Service"]["launch"] = Effect.fn("ThreadLaunchService.launch")(
-    function* (requested /* Fork add-on(hermes) */) {
-      const request = yield* hermesInScratch(requested); // Fork add-on(hermes)
+    function* (request) {
       // Scratch has no Git repository. Normalize before folder allocation so
       // durable preparation and retries use the thread's own Scratch folder.
       const input: ThreadLaunchInput =
@@ -2197,7 +2194,7 @@ const make = Effect.gen(function* () {
   });
 
   return ThreadLaunchService.of({
-    launch,
+    launch: yield* ForkHooks.wrapLaunch(launch, mapError), // Fork add-on(hermes)
     admitChild,
     checkWorktreeBase,
     isNonGitProject,

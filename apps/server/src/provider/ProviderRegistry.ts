@@ -51,7 +51,6 @@ import {
   orderProviderSnapshots,
   readProviderStatusCache,
   resolveProviderStatusCachePath,
-  writeProviderStatusCache,
 } from "./providerStatusCache.ts";
 import type {
   ProviderInstance,
@@ -697,31 +696,14 @@ export const layer = Layer.effect(
 
     // The row each instance's cache file should end up with, set in commit order.
     const latestToPersist = new Map<ProviderInstanceId, ServerProvider>();
-    const persistProvider = Effect.fnUntraced(function* (
-      // Fork add-on(serve-efficiency)
-      provider: ServerProvider,
-    ): Effect.fn.Return<void> {
-      const key = snapshotInstanceKey(provider);
-      const filePath = yield* resolveProviderStatusCachePath({
-        cacheDir: config.providerStatusCacheDir,
-        instanceId: key,
-      }).pipe(Effect.provideService(Path.Path, path));
-      const {
-        workspaceSnapshots: _workspaceSnapshots,
-        workspaceRescannedAt: _workspaceRescannedAt,
-        ...machineProvider
-      } = provider;
-      yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        ForkHooks.throttleStatusCacheWrite(latestToPersist, key, machineProvider), // Fork add-on(serve-efficiency)
-        Effect.tapError(Effect.logError),
-        Effect.ignore,
-      );
-      // Writes can overlap, so this older one may have just replaced a newer commit's file.
-      const latest = latestToPersist.get(key);
-      if (latest !== undefined && latest !== provider) yield* persistProvider(latest);
+    const forkHooks = ForkHooks.make({
+      // Fork add-on(hermes, serve-efficiency)
+      cacheDir: config.providerStatusCacheDir,
+      fileSystem,
+      path,
+      latestToPersist,
     });
+    const persistProvider = forkHooks.persistProvider;
 
     const applyProviderUpdateState = (provider: ServerProvider): ServerProvider => {
       const updateState = MutableRef.get(maintenanceActionStatesRef).get(
@@ -812,10 +794,9 @@ export const layer = Layer.effect(
           }
 
           const providers = orderProviderSnapshots(
-            ForkHooks.withHermesCodexModels([...mergedProviders.values()]).map((provider) =>
-              // Fork add-on(hermes)
-              classifyCompatibility(provider, manifest),
-            ),
+            forkHooks
+              .withHermesCodexModels([...mergedProviders.values()])
+              .map((provider) => classifyCompatibility(provider, manifest)),
           );
           const changed = haveProvidersChanged(previousProviders, providers);
           const providersToPersist =
@@ -854,15 +835,7 @@ export const layer = Layer.effect(
         );
       }
     });
-    const syncProvider = Effect.fnUntraced(function* (
-      // Fork add-on(serve-efficiency)
-      provider: ServerProvider,
-      source: SnapshotSource,
-    ) {
-      const providers = yield* upsertProviders([provider], { source });
-      yield* refreshCompatibility;
-      return providers;
-    });
+    const syncProvider = forkHooks.makeSyncProvider(upsertProviders, refreshCompatibility);
 
     const setProviderMaintenanceActionState = Effect.fn("setProviderMaintenanceActionState")(
       function* (input: {

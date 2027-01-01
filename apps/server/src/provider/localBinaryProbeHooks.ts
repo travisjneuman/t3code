@@ -1,12 +1,14 @@
 /**
- * Fork add-on(serve-efficiency): clears 300s Balanced cadence misses on Windows
- * nonpersistent Antigravity launchers without modifying localBinaryProbe.ts.
+ * Fork add-on(serve-efficiency): Windows nonpersistent Antigravity launcher probe
+ * cache and untraced hot-loop helpers extracted from AntigravityInstallation.ts.
  */
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 
+import * as ModelManifest from "./ModelManifest.ts";
 import { makeLocalBinaryProbeCache, type LocalBinaryProbeCache } from "./localBinaryProbe.ts";
 
 const WINDOWS_LAUNCHER_TTL_MS = 330_000;
@@ -80,4 +82,38 @@ export function makeAntigravityProbeCache<T extends AntigravityLauncherProbeValu
       inner.clear();
     },
   };
+}
+
+export function makeAntigravityInstallationHooks<T extends AntigravityLauncherProbeValue>(input: {
+  readonly platform: NodeJS.Platform;
+  readonly probePath: string;
+  readonly fs: FileSystem.FileSystem;
+  readonly path: Path.Path;
+  readonly manifestService: ModelManifest.ModelManifest["Service"];
+  readonly driver: ProviderDriverKind;
+  readonly toPersisted?: (value: T) => string | null;
+  readonly fromPersisted?: (version: string) => T;
+  readonly shouldRetry?: (value: T | null) => boolean;
+  readonly retryAfterMs?: number;
+  readonly launcherTtlMs?: number;
+}) {
+  const localProbeCache = makeAntigravityProbeCache<T>(input.platform, input);
+  const compatibility = Effect.fnUntraced(function* (version: string) {
+    return ModelManifest.providerCompatibility(
+      yield* input.manifestService.current,
+      input.driver,
+      version,
+    );
+  });
+  const isWithdrawn = Effect.fnUntraced(function* (version: string) {
+    const status = (yield* compatibility(version))?.status;
+    return status === "broken" || status === "unsupported";
+  });
+  const isSymlink = Effect.fnUntraced(function* (filePath: string) {
+    return yield* input.fs.readLink(filePath).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+  return { localProbeCache, compatibility, isWithdrawn, isSymlink };
 }

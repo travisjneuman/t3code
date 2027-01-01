@@ -60,9 +60,7 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
-import { moveServiceToCurrentRuntime } from "./cloud/currentRuntimeMove.ts"; // Fork add-on(host-releases): fixed runtime/current path.
-import { refreshLauncherAndPruneRuntimes } from "./cloud/runtimeRetention.ts"; // Fork add-on(host-releases): launcher refresh and runtime cleanup.
-import { hasAnyAutoPullEnabled } from "./forkAutoPullHooks.ts"; // Fork add-on(serve-efficiency)
+import { resolveForkServerRuntimeStartupHooks } from "./forkServerRuntimeStartupHooks.ts"; // Fork add-on(core)
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as HealthTelemetry from "./telemetry/HealthTelemetry.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
@@ -562,6 +560,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
   const healthTelemetry = yield* Effect.serviceOption(HealthTelemetry.HealthTelemetry);
+  const forkStartup = resolveForkServerRuntimeStartupHooks(); // Fork add-on(host-releases, serve-efficiency)
 
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
@@ -705,7 +704,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const autoPullRoots: AutoPullPacing["roots"] = new Map();
     const autoPullEnabledProjects = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings;
-      if (!hasAnyAutoPullEnabled(settings)) return; // Fork add-on(serve-efficiency)
+      if (!forkStartup.hasAnyAutoPullEnabled(settings)) return;
       const projects = yield* projectStore.listShells();
       const interval = yield* automaticFetchInterval;
       yield* autoPullProjects(projects, settings, {
@@ -789,8 +788,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     if (updateOutcome !== undefined && Option.isSome(healthTelemetry)) {
       yield* healthTelemetry.value.updateSettled(updateOutcome);
     }
-    yield* moveServiceToCurrentRuntime(launcher.managed, serverConfig.baseDir); // Fork add-on(host-releases): fixed runtime/current path.
-    yield* refreshLauncherAndPruneRuntimes(launcher.managed, serverConfig.baseDir); // Fork add-on(host-releases): launcher refresh and runtime cleanup.
+    yield* forkStartup.runServiceRuntimeMaintenance(launcher.managed, serverConfig.baseDir);
 
     yield* Effect.logDebug("startup phase: publishing welcome event", {
       environmentId: environment.environmentId,

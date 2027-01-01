@@ -261,8 +261,10 @@ const HTTP_HEALTH_TIMEOUT_MS = 2500;
 const INITIAL_PROBE_RETRY_MAX = 2;
 const INITIAL_PROBE_RETRY_DELAY_MS = 2500;
 const DAY_MS = 86_400_000;
-const DARWIN_APP_INFO_PLIST_PATH = "/Applications/ndev.t3code.app/Contents/Info.plist";
-const MAC_LAUNCHD_LABEL = "dev.neuman.t3code.server";
+const DARWIN_APP_BUNDLE_PATH =
+  process.env.T3CODE_APP_BUNDLE_PATH?.trim() || "/Applications/ndev.t3code.app";
+const DARWIN_APP_INFO_PLIST_PATH = NodePath.join(DARWIN_APP_BUNDLE_PATH, "Contents", "Info.plist");
+const MAC_LAUNCHD_LABEL = process.env.T3CODE_LAUNCHD_LABEL?.trim() || "dev.neuman.t3code.server";
 const MAC_LAUNCHD_PLIST_PATH = NodePath.join(
   NodeOS.homedir(),
   "Library",

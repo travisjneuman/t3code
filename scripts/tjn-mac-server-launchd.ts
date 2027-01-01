@@ -12,15 +12,19 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-const LAUNCHD_LABEL = "dev.neuman.t3code.server";
+const DEFAULT_LAUNCHD_LABEL = "dev.neuman.t3code.server";
+const DEFAULT_APP_BUNDLE_PATH = "/Applications/ndev.t3code.app";
+const DEFAULT_BUNDLE_EXECUTABLE = "ndev.t3code";
+
+const LAUNCHD_LABEL = process.env.T3CODE_LAUNCHD_LABEL?.trim() || DEFAULT_LAUNCHD_LABEL;
 const PLIST_FILENAME = `${LAUNCHD_LABEL}.plist`;
 const DEFAULT_SERVER_HOST = "127.0.0.1";
 const NETWORK_SERVER_HOST = "0.0.0.0";
 const SERVER_PORT = 3773;
 const SERVER_PROBE_URL = `http://127.0.0.1:${String(SERVER_PORT)}/`;
-const APP_BUNDLE_PATH = "/Applications/ndev.t3code.app";
+const APP_BUNDLE_PATH = process.env.T3CODE_APP_BUNDLE_PATH?.trim() || DEFAULT_APP_BUNDLE_PATH;
 const SNAPSHOT_DIR_NAME = "mac-server-snapshot";
-const SNAPSHOT_APP_NAME = "ndev.t3code.app";
+const SNAPSHOT_APP_NAME = NodePath.basename(APP_BUNDLE_PATH);
 const DEFAULT_LAUNCHD_PATH_ENTRIES = [
   "/opt/homebrew/bin",
   "/opt/homebrew/sbin",
@@ -80,14 +84,15 @@ function resolvePaths(): Paths {
   const logsDir = NodePath.join(homeDir, "Library", "Logs");
   const userdataDir = NodePath.join(t3Home, "userdata");
   const snapshotRoot = NodePath.join(t3Home, "runtime", SNAPSHOT_DIR_NAME);
+  const logPrefix = LAUNCHD_LABEL === DEFAULT_LAUNCHD_LABEL ? "ndev.t3code-server" : LAUNCHD_LABEL;
   return {
     homeDir,
     t3Home,
     launchAgentsDir,
     plistPath: NodePath.join(launchAgentsDir, PLIST_FILENAME),
     logsDir,
-    stdoutLogPath: NodePath.join(logsDir, "ndev.t3code-server.out.log"),
-    stderrLogPath: NodePath.join(logsDir, "ndev.t3code-server.err.log"),
+    stdoutLogPath: NodePath.join(logsDir, `${logPrefix}.out.log`),
+    stderrLogPath: NodePath.join(logsDir, `${logPrefix}.err.log`),
     snapshotRoot,
     snapshotAppPath: NodePath.join(snapshotRoot, SNAPSHOT_APP_NAME),
     runtimeCurrentLauncher: NodePath.join(t3Home, "runtime", "current", "t3"),
@@ -154,32 +159,53 @@ function resolveBindHost(paths: Paths): string {
     : DEFAULT_SERVER_HOST;
 }
 
-function appBundlePaths(bundlePath: string): {
+function readInfoPlistKey(infoPlistPath: string, key: string): string | null {
+  if (!isFile(infoPlistPath)) return null;
+  const res = NodeChildProcess.spawnSync(
+    "/usr/libexec/PlistBuddy",
+    ["-c", `Print :${key}`, infoPlistPath],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0) return null;
+  const value = (res.stdout ?? "").trim();
+  return value.length > 0 ? value : null;
+}
+
+function readBundleExecutableName(
+  infoPlistPath: string,
+  fallbackExecutable: string = DEFAULT_BUNDLE_EXECUTABLE,
+): string {
+  const fromPlist = readInfoPlistKey(infoPlistPath, "CFBundleExecutable");
+  if (fromPlist !== null && !fromPlist.includes("/") && !fromPlist.includes("\0")) {
+    return fromPlist;
+  }
+  return fallbackExecutable;
+}
+
+function appBundlePaths(
+  bundlePath: string,
+  fallbackExecutable: string = DEFAULT_BUNDLE_EXECUTABLE,
+): {
+  readonly executableName: string;
   readonly executable: string;
   readonly asar: string;
   readonly serverEntry: string;
   readonly infoPlist: string;
 } {
+  const infoPlist = NodePath.join(bundlePath, "Contents", "Info.plist");
   const asar = NodePath.join(bundlePath, "Contents", "Resources", "app.asar");
+  const executableName = readBundleExecutableName(infoPlist, fallbackExecutable);
   return {
-    executable: NodePath.join(bundlePath, "Contents", "MacOS", "ndev.t3code"),
+    executableName,
+    executable: NodePath.join(bundlePath, "Contents", "MacOS", executableName),
     asar,
     serverEntry: NodePath.join(asar, "apps", "server", "dist", "bin.mjs"),
-    infoPlist: NodePath.join(bundlePath, "Contents", "Info.plist"),
+    infoPlist,
   };
 }
 
 function readBundleVersion(bundlePath: string): string | null {
-  const { infoPlist } = appBundlePaths(bundlePath);
-  if (!isFile(infoPlist)) return null;
-  const res = NodeChildProcess.spawnSync(
-    "/usr/libexec/PlistBuddy",
-    ["-c", "Print :CFBundleVersion", infoPlist],
-    { encoding: "utf8" },
-  );
-  if (res.status !== 0) return null;
-  const version = (res.stdout ?? "").trim();
-  return version.length > 0 ? version : null;
+  return readInfoPlistKey(NodePath.join(bundlePath, "Contents", "Info.plist"), "CFBundleVersion");
 }
 
 function syncAppSnapshot(paths: Paths): void {
@@ -259,10 +285,11 @@ function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
     T3CODE_HOME: paths.t3Home,
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
     LC_CTYPE: "UTF-8",
+    ...(LAUNCHD_LABEL !== DEFAULT_LAUNCHD_LABEL ? { T3CODE_LAUNCHD_LABEL: LAUNCHD_LABEL } : {}),
   };
 
   const sourceApp = appBundlePaths(APP_BUNDLE_PATH);
-  const snapshotApp = appBundlePaths(paths.snapshotAppPath);
+  const snapshotApp = appBundlePaths(paths.snapshotAppPath, sourceApp.executableName);
   const hasAppBundle = isFile(sourceApp.executable) && isFile(sourceApp.asar);
   if (hasAppBundle) {
     return {

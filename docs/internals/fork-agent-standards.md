@@ -17,6 +17,9 @@ Follow this document alongside [`AGENTS.md`](../../AGENTS.md) and
   [`forkSlots.ts`](../../apps/web/src/forkSlots.ts) fallback slots.
 - Keep `core` free of direct feature imports (use extension-point registries instead) and keep
   `dependsOn` acyclic.
+- Prefix non-route helper files placed under `apps/web/src/routes/` with `-` (for example,
+  `-forkRootRouteHooks.tsx`) so TanStack Router's file-based route generator ignores them instead of
+  registering them as routes.
 
 ## 2. Manifest Discipline
 
@@ -39,10 +42,11 @@ Follow this document alongside [`AGENTS.md`](../../AGENTS.md) and
   personal fleet topology in tracked source code, scripts, or documentation.
 - Single-machine setups must work out of the box with zero fleet configuration.
 - Externalize optional multi-host fleet definitions to `~/.config/t3code-hosts.json` (template:
-  `scripts/tjn-hosts.example.json`).
-- Externalize repository and push-safety identity overrides to environment variables:
-  `T3CODE_FORK_REPOSITORY` and `T3CODE_PUSH_SAFE_OWNERS` (plus `T3CODE_RELEASE_REPOSITORY` /
-  `T3CODE_RELEASE_BASE_URL` for release mirrors).
+  `scripts/tjn-hosts.example.json`; initialize with `node scripts/fork-setup.ts init-hosts`).
+- Externalize repository, push-safety, and macOS LaunchAgent identity overrides to environment
+  variables: `T3CODE_FORK_REPOSITORY`, `T3CODE_PUSH_SAFE_OWNERS`, `T3CODE_LAUNCHD_LABEL`, and
+  `T3CODE_APP_BUNDLE_PATH` (plus `T3CODE_RELEASE_REPOSITORY` / `T3CODE_RELEASE_BASE_URL` for
+  release mirrors).
 
 ## 4. Upstream Provider Parity
 
@@ -56,8 +60,13 @@ Follow this document alongside [`AGENTS.md`](../../AGENTS.md) and
 - Wrap all fork-owned user-visible UI copy in GT (`<T>`, `useGT()`, `msg`).
 - Never add `oxlint-disable t3code/no-untranslated-copy` (or equivalent suppression comments) to
   fork UI files.
-- Store fork-only translations in `apps/web/src/i18n/fork-translations/<locale>.json`. Never edit
-  upstream `apps/web/src/i18n/translations/*.json` for fork-only strings.
+- Store fork-only translations across all 10 non-English locales in the dedicated plug-in overlay
+  catalogs rather than editing upstream `translations/*.json`:
+  - **Web:** configured in [`apps/web/gt.fork.config.json`](../../apps/web/gt.fork.config.json) →
+    `apps/web/src/i18n/fork-translations/<locale>.json`
+  - **Desktop main:** configured in
+    [`apps/desktop/gt.fork.config.json`](../../apps/desktop/gt.fork.config.json) →
+    `apps/desktop/src/i18n/fork-translations/<locale>.json`
 
 ## 6. Performance, SQLite & Trace Discipline
 

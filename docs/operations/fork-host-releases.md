@@ -22,11 +22,13 @@ scripts are of no use to anyone else.
 
 ## Private host configuration
 
-Keep the inventory outside the repository at `~/.config/t3code-fork/hosts.json`. Never commit host
-identities, connection details, credentials, or local paths. Each entry under `hosts` needs its SSH
-alias, operating system, canonical checkout, T3 home, separate build cache, Node argv prefix,
-environment, login-shell setting, and service definition. Use absolute paths and keep each host cache
-separate from its checkout and T3 home.
+Keep the inventory outside the repository at `~/.config/t3code-hosts.json` (or the legacy path
+`~/.config/t3code-fork/hosts.json`). Run `node scripts/fork-setup.ts init-hosts` to initialize it
+from `scripts/tjn-hosts.example.json`. Never commit host identities, connection details,
+credentials, or local paths. Each entry under `hosts` needs its SSH alias, operating system,
+canonical checkout, T3 home, separate build cache, Node argv prefix, environment, login-shell
+setting, and service definition. Use absolute paths and keep each host cache separate from its
+checkout and T3 home.
 
 The version 1 inventory accepts an optional top-level `repository` string in GitHub `owner/name`
 form. If omitted, the coordinator resolves it once from the Mac checkout's `origin` fetch URL.
@@ -153,9 +155,12 @@ whenever both exist and `.t3-dist-sha` matches `--expect-sha` (disable with `T3C
    default (`pigz -1 -n` or `gzip -1 -n` on Linux, `zip:compression-level=1` on Windows,
    `gzip:compression-level=1` on macOS; set `T3CODE_MAX_COMPRESSION=1` for default compression).
    Each host build emits a `[build-timing]` breakdown (`install`, `dist`, `monitor`, `build-exe`,
-   `archive`, `hash`, `total`) and reuses three caches: `node_modules/.t3-install-hash` (skipping
+   `archive`, `hash`, `total`) and reuses four caches: `node_modules/.t3-install-hash` (skipping
    redundant `vp i`), `native/resource-monitor/target/.t3-monitor-hash` (Cargo git tree-hash cache
-   skipping unchanged Rust rebuilds), and `stageRuntimeExternals`'s content-hash cache under
+   skipping unchanged Rust rebuilds), `apps/server/dist-exe/.t3-exe-hash` (sidecar `fork-build.json`
+   SEA binary cache—carrying `T3CODE_FORK_BUILD` and version in the staged `fork-build.json` sidecar
+   decouples the compiled SEA executable from commit-SHA churn across builds; disable with
+   `T3CODE_BUILD_EXE_CACHE=0`), and `stageRuntimeExternals`'s content-hash cache under
    `~/.cache/t3code-build/cli-externals/<platform>-<arch>-<hash16>/` (disable with
    `T3CODE_CLI_EXTERNALS_CACHE=0`).
 5. **SSH transport.** Coordinator payloads stream directly over SSH stdin
@@ -396,6 +401,9 @@ node scripts/tjn-mac-server-launchd.ts uninstall [--dry-run]
 - `upgrade-if-idle` refreshes the APFS snapshot from `/Applications/ndev.t3code.app` and kickstarts
   the LaunchAgent once no local runs are active (or immediately with `--force`).
 - `uninstall` boots out the LaunchAgent and removes its plist cleanly.
+- Set `T3CODE_LAUNCHD_LABEL` to override the LaunchAgent label (default:
+  `dev.neuman.t3code.server`) and `T3CODE_APP_BUNDLE_PATH` to override the macOS `.app` bundle path
+  (default: `/Applications/ndev.t3code.app`).
 
 ## Release source and mirrors
 

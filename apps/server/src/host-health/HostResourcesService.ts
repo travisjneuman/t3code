@@ -14,6 +14,7 @@ import {
   type ForkCompactDatabaseResult,
   type ForkHostResourcesResult,
 } from "@t3tools/contracts/forkExports";
+import { resolveLaunchdLabel } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
@@ -67,7 +68,6 @@ const AUTO_INCREMENTAL_MIN_FREELIST_BYTES = 64 * MIB;
 const AUTO_INCREMENTAL_MIN_FREELIST_PCT = 5;
 const AUTO_INCREMENTAL_MIN_WAL_BYTES = 64 * MIB;
 const LAST_AUTO_FULL_VACUUM_METADATA_KEY = "fork.lastAutoFullVacuumAt";
-const DETACHED_LAUNCHD_PLIST_NAME = "dev.neuman.t3code.server.plist";
 const DESKTOP_SETTINGS_FILENAME = "desktop-settings.json";
 const FTS5_SHADOW_TABLE_SUFFIXES = ["_data", "_idx", "_content", "_docsize", "_config"] as const;
 const CONTENTLESS_MESSAGE_SEARCH_TABLES = new Set([
@@ -617,7 +617,10 @@ const make = Effect.gen(function* () {
     nowMs: number,
   ) {
     if (platform !== "darwin") return false;
-    const cached = detachedLaunchdCache.get(config.stateDir);
+    const env = yield* HostProcess.Environment;
+    const launchdLabel = resolveLaunchdLabel(env);
+    const cacheKey = `${config.stateDir}\0${launchdLabel}`;
+    const cached = detachedLaunchdCache.get(cacheKey);
     if (cached !== undefined && nowMs < cached.expiresAtMs) {
       return cached.value;
     }
@@ -626,7 +629,7 @@ const make = Effect.gen(function* () {
       NodeOS.homedir(),
       "Library",
       "LaunchAgents",
-      DETACHED_LAUNCHD_PLIST_NAME,
+      `${launchdLabel}.plist`,
     );
     const desktopSettingsPath = path.join(config.stateDir, DESKTOP_SETTINGS_FILENAME);
     const [plistExists, rawSettings] = yield* Effect.all(
@@ -647,7 +650,7 @@ const make = Effect.gen(function* () {
     }
 
     const active = plistExists && localEnvDisabled;
-    detachedLaunchdCache.set(config.stateDir, {
+    detachedLaunchdCache.set(cacheKey, {
       value: active,
       expiresAtMs: nowMs + HOST_RESOURCES_CACHE_TTL_MS,
     });

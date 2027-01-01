@@ -64,7 +64,7 @@ import {
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
 import { isLauncherExecutable, localBinaryFingerprint } from "./localBinaryProbe.ts";
-import { makeAntigravityProbeCache } from "./localBinaryProbeHooks.ts"; // Fork add-on(serve-efficiency)
+import { makeAntigravityInstallationHooks } from "./localBinaryProbeHooks.ts"; // Fork add-on(serve-efficiency)
 
 const DRIVER = ProviderDriverKind.make("antigravity");
 const DOWNLOAD_TIMEOUT = "45 minutes";
@@ -261,16 +261,20 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const activePath = path.join(managedDirectory, "active.json");
   const manifestVersion = yield* SubscriptionRef.make<string | null>(releaseAsset?.version ?? null);
   // Keep the probe cache outside managedDirectory so PATH-only installs leave canRemove false.
-  const localProbeCache = makeAntigravityProbeCache<ProbedExternalAntigravity>(platform, {
-    // Fork add-on(serve-efficiency)
-    probePath: path.join(options.baseDir, "tools", "antigravity-local-probe.json"),
-    fs,
-    path,
-    toPersisted: (probed) =>
-      probed.supportsAcp && probed.version !== null && !probed.retryable ? probed.version : null,
-    fromPersisted: (version) => ({ version, supportsAcp: true }),
-    shouldRetry: (probed) => probed?.retryable === true,
-  });
+  const { localProbeCache, compatibility, isWithdrawn, isSymlink } =
+    makeAntigravityInstallationHooks<ProbedExternalAntigravity>({
+      // Fork add-on(serve-efficiency)
+      platform,
+      probePath: path.join(options.baseDir, "tools", "antigravity-local-probe.json"),
+      fs,
+      path,
+      manifestService,
+      driver: DRIVER,
+      toPersisted: (probed) =>
+        probed.supportsAcp && probed.version !== null && !probed.retryable ? probed.version : null,
+      fromPersisted: (version) => ({ version, supportsAcp: true }),
+      shouldRetry: (probed) => probed?.retryable === true,
+    });
   // Windows briefly keeps handles on fresh runtime files after taskkill or an antivirus scan; retry for up to 10 seconds.
   const retryWhileWindowsHoldsHandles = <
     A,
@@ -306,18 +310,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     installedVersion: null,
     canRemove: false,
     message: null,
-  });
-
-  const compatibility = Effect.fnUntraced(function* (
-    // Fork add-on(serve-efficiency)
-    version: string,
-  ) {
-    return ModelManifest.providerCompatibility(yield* manifestService.current, DRIVER, version);
-  });
-  const isWithdrawn = Effect.fnUntraced(function* (version: string) {
-    // Fork add-on(serve-efficiency)
-    const status = (yield* compatibility(version))?.status;
-    return status === "broken" || status === "unsupported";
   });
 
   // active.json can change outside this process (another server or a manual rollback). Keep the
@@ -418,14 +410,6 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
       info.value.type === "File" &&
       (bytes === undefined || Number(info.value.size) === bytes) &&
       (platform === "win32" || (info.value.mode & 0o111) !== 0)
-    );
-  });
-
-  const isSymlink = Effect.fnUntraced(function* (filePath: string) {
-    // Fork add-on(serve-efficiency)
-    return yield* fs.readLink(filePath).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
     );
   });
 

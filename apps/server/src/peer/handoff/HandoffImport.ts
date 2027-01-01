@@ -196,9 +196,8 @@ const make = Effect.gen(function* () {
       // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
       const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
       const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
-      yield* forkHooks.cleanupStray(input.repoRoot, input.handoffId); // Fork add-on(serve-efficiency)
-      const applied = yield* git
-        .apply({
+      return yield* forkHooks.applyWorktree(
+        {
           repoRoot: input.repoRoot,
           worktreePath: path.join(parent, path.basename(input.repoRoot), name),
           handoffId: input.handoffId,
@@ -209,23 +208,9 @@ const make = Effect.gen(function* () {
           submodules,
           fenced: input.fenced,
           extras: input.subagentBranches,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({
-                // Git setup failures occur before the imported thread is written.
-                code: "invalid_request",
-                message: error.message,
-              }),
-          ),
-        );
-      return {
-        worktreePath: applied.worktreePath,
-        branch: applied.branch,
-        undo: applied.undo,
-        commit: forkHooks.composeCommit(applied.commit, cleanupPendingUpload), // Fork add-on(serve-efficiency)
-      } satisfies ThreadImportService.ImportedWorkspace;
+        },
+        cleanupPendingUpload,
+      );
     }).pipe(Effect.tapError(() => cleanupPendingUpload));
   });
 

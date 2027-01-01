@@ -16,7 +16,10 @@ import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
-import { REMOTE_APP_DISTRIBUTION } from "../remote-apps/RemoteAppDistribution.ts"; // Fork add-on(identity)
+import {
+  resolveForkAppUserModelId,
+  resolveForkDesktopAppBranding,
+} from "../fork/desktopEnvironmentHooks.ts"; // Fork add-on(identity)
 import { CLIENT_SETTINGS_FILE_NAME } from "@t3tools/shared/clientSettingsFile";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
@@ -90,8 +93,6 @@ export class DesktopEnvironment extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopEnvironment") {}
 
-const APP_BASE_NAME = REMOTE_APP_DISTRIBUTION.baseName; // Fork add-on(identity)
-
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
@@ -108,11 +109,7 @@ export function resolveDesktopAppBranding(input: {
   readonly appVersion: string;
 }): DesktopAppBranding {
   const stageLabel = resolveDesktopAppStageLabel(input);
-  return {
-    baseName: APP_BASE_NAME,
-    stageLabel,
-    displayName: APP_BASE_NAME, // Fork add-on(identity): the Dock and window name carry no stage label.
-  };
+  return resolveForkDesktopAppBranding(stageLabel);
 }
 
 function normalizeDesktopArch(arch: string): DesktopRuntimeArch {
@@ -237,10 +234,8 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpProtocol: config.otlpProtocol,
     branding,
     displayName,
-    appUserModelId: Option.getOrElse(
-      config.appUserModelIdOverride,
-      () =>
-        isDevelopment ? `${REMOTE_APP_DISTRIBUTION.appId}.dev` : REMOTE_APP_DISTRIBUTION.appId, // Fork add-on(identity)
+    appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
+      resolveForkAppUserModelId(isDevelopment),
     ),
     linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
     linuxApplicationsDir,

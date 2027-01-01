@@ -1,4 +1,3 @@
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type ServerProvider,
   ServerProvider as ServerProviderSchema,
@@ -6,15 +5,11 @@ import {
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-
-import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
 );
-const encodeProviderStatusCache = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown)); // Fork add-on(serve-efficiency)
 
 const mergeProviderModels = (
   fallbackModels: ReadonlyArray<ServerProvider["models"][number]>,
@@ -106,16 +101,10 @@ export const hydrateCachedProvider = (input: {
 };
 
 /** Require matching instanceId and driver before hydration; filenames alone cannot authorize routing. */
-export const resolveProviderStatusCachePath = Effect.fnUntraced(
-  // Fork add-on(serve-efficiency)
-  function* (input: {
-    readonly cacheDir: string;
-    readonly instanceId: ProviderInstanceId;
-  }): Effect.fn.Return<string, never, Path.Path> {
-    const path = yield* Path.Path;
-    return path.join(input.cacheDir, `${input.instanceId}.json`);
-  },
-);
+export {
+  resolveForkProviderStatusCachePath as resolveProviderStatusCachePath,
+  writeForkProviderStatusCache as writeProviderStatusCache,
+} from "./forkProviderRegistryHooks.ts"; // Fork add-on(serve-efficiency)
 
 export const readProviderStatusCache = Effect.fn("providerStatusCache.readProviderStatusCache")(
   function* (filePath: string) {
@@ -143,16 +132,3 @@ export const readProviderStatusCache = Effect.fn("providerStatusCache.readProvid
     );
   },
 );
-
-export const writeProviderStatusCache = (input: {
-  readonly filePath: string;
-  readonly provider: ServerProvider;
-}) =>
-  Effect.suspend(() => {
-    // Fork add-on(serve-efficiency)
-    const { updateState: _updateState, ...cacheableProvider } = input.provider;
-    return writeFileStringAtomically({
-      filePath: input.filePath,
-      contents: `${encodeProviderStatusCache(cacheableProvider)}\n`, // Fork add-on(serve-efficiency)
-    });
-  });

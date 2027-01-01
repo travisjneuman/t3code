@@ -3,10 +3,7 @@ import { systemNoticeLabel } from "@t3tools/client-runtime/contract-labels";
 import { providerErrorPresentation } from "@t3tools/client-runtime/work-log/presentation";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import {
-  isColdArchivedWorkerToolOutput,
-  isPrunedWorkerToolOutput,
-} from "@t3tools/contracts/forkExports"; // Fork add-on(thread-retention)
+import { isForkToolOutputPruned, renderForkRetainedToolOutput } from "./forkV2ItemInspectorHooks"; // Fork add-on(thread-retention)
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   OrchestrationV2ProjectedTurnItem,
@@ -238,22 +235,8 @@ export function TurnItemDetailStatus(props: {
 
 function ToolOutput(props: ToolOutputState) {
   const gt = useGT();
-  if (isColdArchivedWorkerToolOutput(props.output)) {
-    // Fork add-on(thread-retention)
-    return (
-      <div className="text-muted-foreground italic">
-        <T>Archived in cold storage.</T>
-      </div>
-    );
-  }
-  if (isPrunedWorkerToolOutput(props.output)) {
-    // Fork add-on(thread-retention)
-    return (
-      <div className="text-muted-foreground italic">
-        <T>Output pruned by retention.</T>
-      </div>
-    );
-  }
+  const retainedNotice = renderForkRetainedToolOutput(props.output); // Fork add-on(thread-retention)
+  if (retainedNotice !== null) return retainedNotice;
   return props.output ? (
     <StructuredValue value={props.output} highlightJson />
   ) : props.pending ? (
@@ -295,7 +278,7 @@ export function FetchedToolOutput(props: {
     props.fileRead &&
     !props.showsViewedImage &&
     output.images.length === 0 &&
-    !isPrunedWorkerToolOutput(output.output) // Fork add-on(thread-retention)
+    !isForkToolOutputPruned(output.output)
       ? fileReadExcerpt(item)
       : null;
   if (excerpt) return <FileReadResult excerpt={excerpt} workspaceRoot={props.workspaceRoot} />;

@@ -14338,7 +14338,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }
     `;
 
-    const shellForkCounts = Effect.fn("ProjectionStore.shellForkCounts")(function* (
+    // Fork add-on(serve-efficiency)
+    const shellForkCounts = Effect.fnUntraced(function* (
       forks: ReadonlyArray<ShellForkRow>,
       runs: ReadonlyArray<ShellForkRunRow>,
     ) {
@@ -14371,9 +14372,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return counts;
     });
 
-    const pendingBackgroundDataByThreadId = Effect.fn(
-      "ProjectionStore.pendingBackgroundDataByThreadId",
-    )(function* (input: {
+    // Fork add-on(serve-efficiency)
+    const pendingBackgroundDataByThreadId = Effect.fnUntraced(function* (input: {
       readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
       readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
     }) {
@@ -15064,9 +15064,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(shellSnapshotReadError),
       );
 
-    const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
-      threadRows: ReadonlyArray<ShellThreadRow>,
-    ) {
+    // Fork add-on(serve-efficiency)
+    const readShellRows = Effect.fnUntraced(function* (threadRows: ReadonlyArray<ShellThreadRow>) {
       if (threadRows.length === 0) return null;
       const threadIds: Array<ThreadId> = [];
       const forkIds: Array<ThreadId> = [];
@@ -15090,7 +15089,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       };
     });
 
-    const decodeShells = Effect.fn("ProjectionStore.decodeShells")(function* (
+    // Fork add-on(serve-efficiency)
+    const decodeShells = Effect.fnUntraced(function* (
       rows: Effect.Success<ReturnType<typeof readShellRows>>,
     ) {
       if (rows === null) return [];

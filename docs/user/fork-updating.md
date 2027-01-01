@@ -1,5 +1,9 @@
 # Build and update ndev.t3code
 
+> New to the fork? Start with [Getting started with the fork](./getting-started-fork.md) for a
+> 5-minute single-machine quickstart, provider customization, optional multi-host fleet setup, and
+> rebranding steps.
+
 ndev.t3code is an unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code) with extra
 add-ons. Everything else works as the T3 Code guides describe, starting with
 [Install T3 Code](./install.md). This page covers what differs: getting the fork's desktop app and
@@ -42,6 +46,10 @@ The checkout needs two remotes:
   ```
 
 - `origin`, pointing at your copy of the fork. It must not be the official repository.
+
+Run `node scripts/fork-setup.ts status` to verify your checkout remotes and fork settings, and
+`node scripts/fork-setup.ts guard-upstream` to configure `upstream` with its push URL locked to
+`no_push`.
 
 When a new upstream T3 Code nightly is out, the update button and **Settings → About** offer
 **Sync & Build** and name that nightly's version. **Sync & Build** merges everything on upstream's

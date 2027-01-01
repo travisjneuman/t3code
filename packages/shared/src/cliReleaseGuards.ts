@@ -6,10 +6,16 @@ import { DEFAULT_FORK_REPOSITORY } from "./forkConfig.ts";
 export {
   DEFAULT_FORK_OWNER,
   DEFAULT_FORK_REPOSITORY,
+  DEFAULT_LAUNCHD_LABEL,
+  DEFAULT_MAC_APP_BUNDLE_PATH,
   FORK_REPOSITORY_ENV,
+  LAUNCHD_LABEL_ENV,
+  MAC_APP_BUNDLE_PATH_ENV,
   PUSH_SAFE_OWNERS_ENV,
   resolveAllowedPushOwners,
   resolveForkRepository,
+  resolveLaunchdLabel,
+  resolveMacAppBundlePath,
 } from "./forkConfig.ts";
 
 export type CliReleaseSource = "fork" | "upstream" | "custom";

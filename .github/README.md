@@ -11,7 +11,7 @@
 [![Built for macOS](https://img.shields.io/badge/built_for-macOS-3f3f46?style=flat-square&logo=apple)](#build-install-and-update)
 [![MIT license](https://img.shields.io/badge/license-MIT-3f3f46?style=flat-square)](https://github.com/travisjneuman/t3code/blob/main/LICENSE)
 
-[Upstream](#relationship-to-upstream) · [What's added](#whats-added) · [How it's built](#how-the-fork-is-built) · [Every add-on](#every-add-on) · [Build and update](#build-install-and-update) · [Use on your system](#using-this-fork-on-your-own-system-or-fleet) · [What stays upstream's](#what-stays-upstreams) · [Docs](#documentation-map)
+[Quickstart](https://github.com/travisjneuman/t3code/blob/main/docs/user/getting-started-fork.md) · [Upstream](#relationship-to-upstream) · [What's added](#whats-added) · [How it's built](#how-the-fork-is-built) · [Every add-on](#every-add-on) · [Build and update](#build-install-and-update) · [Use on your system](#using-this-fork-on-your-own-system-or-fleet) · [What stays upstream's](#what-stays-upstreams) · [Docs](#documentation-map)
 
 </div>
 
@@ -243,14 +243,14 @@ Every upstream merge costs less the less the fork touches upstream files, so the
 - **The manifest.** [`fork/addons.json`](https://github.com/travisjneuman/t3code/blob/main/fork/addons.json) lists each add-on's files, the upstream files it hooks, the upstream edits that can't carry a marker, the data it adds, and the add-ons it depends on. Dependencies run one way, and `core` depends on none.
 - **A sync check.** When an upstream merge drops a marked line without a conflict, the update finds it and has the line restored, or accounted for as moved or obsolete, before the merge is kept.
 
-Measured against `845c0654f461`, the upstream merge base. The fork deletes no upstream file; every change is a new file or an edit.
+Measured against `7ff05f556d75`, the upstream merge base. The fork deletes no upstream file; every change is a new file or an edit.
 
 | Measure                                   | Count                                                                                                           |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Add-ons                                   | 67: 1 core, 42 feature, 15 fix, 5 distribution, 4 personal                                                      |
-| Fork-owned files                          | 548 (546 registered in `fork/addons.json` plus `fork/` manifest and config)                                     |
+| Fork-owned files                          | 555 (553 registered in `fork/addons.json` plus `fork/` manifest and config)                                     |
 | Upstream files the fork changes           | 311                                                                                                             |
-| Upstream files with `Fork add-on` markers | 276, with 797 marked lines (extracted into sibling `*Hooks.ts` / `*Hooks.tsx` modules and extension registries) |
+| Upstream files with `Fork add-on` markers | 276, with 778 marked lines (extracted into sibling `*Hooks.ts` / `*Hooks.tsx` modules and extension registries) |
 | Upstream files that can't hold a marker   | 35: package and web manifests, generated files, translation catalogs and binary icons                           |
 | Extension points                          | 29 registries, 24 of them with selectable regions                                                               |
 | Fallback slots                            | 2: the Usage model table and the sidebar card's meta line                                                       |
@@ -379,15 +379,19 @@ The fork is built and run on macOS. It publishes no desktop releases and no pack
 ```bash
 git clone https://github.com/travisjneuman/t3code.git
 cd t3code
-vp i
-vp run dist:desktop:dmg:arm64   # on an Intel Mac, use dist:desktop:dmg:x64
+node scripts/fork-setup.ts status           # zero-dependency preflight check
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 vp i
+vp run dist:desktop:dmg:arm64               # on an Intel Mac, use dist:desktop:dmg:x64
 ```
 
-The app is saved in `release/`. Keep the checkout where it is: the installed app updates from the folder it was built from. For those updates, add the official repository as `upstream`, and point `origin` at your own fork if you want the merges pushed there:
+The app is saved in `release/`. Keep the checkout where it is: the installed app updates from the folder it was built from. For those updates, add the official repository as `upstream` (push-disabled so nothing can ever be pushed upstream), and point `origin` at your own fork if you want merges pushed there:
 
 ```bash
 git remote add upstream https://github.com/pingdotgg/t3code.git
+node scripts/fork-setup.ts guard-upstream
 ```
+
+New to this fork? Follow the full step-by-step **[5-Minute Quickstart & Customization Guide →](https://github.com/travisjneuman/t3code/blob/main/docs/user/getting-started-fork.md)**.
 
 **Identity.** The app is named **ndev.t3code**, with its own app id, Electron profile, `t3code-tjn` link scheme and [artwork](https://github.com/travisjneuman/t3code/blob/main/assets/ndev/README.md), so it installs beside official T3 Code without sharing its profile or links. Its server keeps data in `~/.t3` like upstream, so threads, settings and providers carry over; run one of the two apps at a time. On macOS, saved connections use a file key instead of the keychain, so updates stop asking for the keychain password.
 
@@ -400,13 +404,15 @@ The fork has no GitHub workflows of its own: the desktop app does every merge an
 ## Using This Fork on Your Own System or Fleet
 
 > [!TIP]
-> **Single-machine installs need zero extra configuration.** Clone, install (`vp i`), build, and launch — multi-host fleet tooling stays off by default unless you opt in.
+> **Single-machine installs need zero extra configuration.** Run `node scripts/fork-setup.ts status` to check prerequisites before installing (`vp i`), build, and launch — multi-host fleet tooling stays off by default unless you opt in. See the full [Getting Started with This Fork guide](https://github.com/travisjneuman/t3code/blob/main/docs/user/getting-started-fork.md).
 
+- **Zero-dependency onboarding CLI (`scripts/fork-setup.ts`).** Run `node scripts/fork-setup.ts status` (preflight check), `node scripts/fork-setup.ts guard-upstream` (push-disables `upstream`), or `node scripts/fork-setup.ts init-hosts` (scaffolds your local `~/.config/t3code-hosts.json` from `scripts/tjn-hosts.example.json`) using Node built-ins alone before `vp i`.
 - **Single-machine zero-config usage.** Everything works out of the box on one computer without any host inventory file, SSH keys, or personal environment variables.
 - **Full upstream provider parity.** Every upstream provider (including Codex, Claude, Grok Build, Grok Bot MCP, xAI voice/read-aloud, Cursor, Muse, OpenCode, Pi, Antigravity, Copilot, and ACP Registry agents) stays available by default. Disable or remove any built-in provider you don't use locally in **Settings → Providers** (`removable-providers`) without losing historical usage or transcripts.
-- **Optional external fleet mode.** To coordinate builds, rollouts, or backups across multiple machines, define your own inventory externally in `~/.config/t3code-hosts.json` instead of editing tracked repository files. Without that file, fleet scripts stay inert.
-- **Repository & push-safety overrides.** Point release/sync defaults and push-safety ownership at your own GitHub account via environment variables:
+- **Optional external fleet mode.** To coordinate builds, rollouts, or backups across multiple machines, run `node scripts/fork-setup.ts init-hosts` to create `~/.config/t3code-hosts.json` outside the repository. Without that file, fleet scripts stay inert.
+- **Repository, macOS `launchd`, & push-safety overrides.** Point release/sync defaults, detached macOS server identity, and push-safety ownership at your own fork via environment variables (all centralized in `packages/shared/src/forkConfig.ts`):
   - `T3CODE_FORK_REPOSITORY=<owner>/<repo>` overrides the fork GitHub repository for sync and release guards (alongside `T3CODE_RELEASE_REPOSITORY` / `T3CODE_RELEASE_BASE_URL` for custom release mirrors).
+  - `T3CODE_LAUNCHD_LABEL` and `T3CODE_APP_BUNDLE_PATH` override the optional detached macOS `launchd` service label and `/Applications/*.app` bundle path when rebranding.
   - `T3CODE_PUSH_SAFE_OWNERS=<owner1,owner2>` configures which GitHub owners are permitted when optional `push-safe` git hooks (`TJN_REPO_SYNC_RUNNER`) are enabled.
 - **Plug-in 10-language fork i18n overlays (desktop main + web).** Fork-only UI and menu strings live in `apps/web/src/i18n/fork-translations/<locale>.json` and `apps/desktop/src/i18n/fork-translations/<locale>.json` (`en` plus `de`, `es`, `fr`, `ja`, `ko`, `pl`, `pt-BR`, `ru`, `sv`, `zh`) and are merged onto upstream catalogs at runtime by `apps/web/src/i18n/forkI18nOverlay.ts` and `apps/desktop/src/i18n/forkI18nOverlay.ts`, keeping upstream translation catalogs conflict-free.
 - **Multi-harness agent contract.** All AI coding agents and harnesses working in this repository follow [`docs/internals/fork-agent-standards.md`](https://github.com/travisjneuman/t3code/blob/main/docs/internals/fork-agent-standards.md) (also wired into `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, and `.cursor/rules/fork-standards.mdc`) for plug-in boundaries, manifest discipline, portability, i18n parity, performance, and upstream safety.
@@ -425,6 +431,7 @@ Fork pages, plus the two front doors that list every user guide and internals no
 
 | Need / keywords                                         | Open                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 5-minute quickstart, fleet setup, rebranding, FAQ       | [Getting started with this fork](https://github.com/travisjneuman/t3code/blob/main/docs/user/getting-started-fork.md)                                                                                                                                                                                 |
 | Every user guide by task                                | [User guides](https://github.com/travisjneuman/t3code/blob/main/docs/user/README.md)                                                                                                                                                                                                                  |
 | Every internals note, maintainer runbooks               | [Internals](https://github.com/travisjneuman/t3code/blob/main/docs/internals/README.md)                                                                                                                                                                                                               |
 | Upstream features that behave differently here          | [Fork behavior](https://github.com/travisjneuman/t3code/blob/main/docs/user/fork-behavior.md)                                                                                                                                                                                                         |

@@ -2,17 +2,19 @@
  * Fork add-on(serve-efficiency): fail-closed stray worktree usage check, stray
  * handoff worktree cleanup, and admin-marker commit composition for HandoffImport.ts.
  */
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { CleanupStrayWorktrees } from "./HandoffGitHooks.ts";
+import type * as ThreadImportService from "../../orchestration-v2/ThreadImportService.ts";
+import type * as HandoffGit from "./HandoffGit.ts";
 
 export const make = Effect.fnUntraced(function* (
   fileSystem: FileSystem.FileSystem,
-  git: { readonly cleanupStrayWorktrees: CleanupStrayWorktrees },
+  git: HandoffGit.HandoffGit["Service"],
 ) {
   const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
 
@@ -51,5 +53,28 @@ export const make = Effect.fnUntraced(function* (
     cleanupPendingUpload: Effect.Effect<void, E, R>,
   ) => (appliedCommit ?? Effect.void).pipe(Effect.andThen(cleanupPendingUpload));
 
-  return { cleanupStray, composeCommit };
+  const applyWorktree = Effect.fnUntraced(function* (
+    applyInput: Parameters<HandoffGit.HandoffGit["Service"]["apply"]>[0],
+    cleanupPendingUpload: Effect.Effect<void>,
+  ): Effect.fn.Return<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure> {
+    yield* cleanupStray(applyInput.repoRoot, applyInput.handoffId);
+    const applied = yield* git.apply(applyInput).pipe(
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({
+            // Git setup failures occur before the imported thread is written.
+            code: "invalid_request",
+            message: error.message,
+          }),
+      ),
+    );
+    return {
+      worktreePath: applied.worktreePath,
+      branch: applied.branch,
+      undo: applied.undo,
+      commit: composeCommit(applied.commit, cleanupPendingUpload),
+    } satisfies ThreadImportService.ImportedWorkspace;
+  });
+
+  return { cleanupStray, composeCommit, applyWorktree };
 });

@@ -2,10 +2,11 @@
 // Preserves the exact public API and parameter order of `@t3tools/shared/cliRelease`
 // while re-exporting all release-source, HTTPS, and download-size guards from `./cliReleaseGuards.ts`.
 import * as ReleaseGuards from "./cliReleaseGuards.ts";
+import { DEFAULT_FORK_REPOSITORY } from "./forkConfig.ts";
 
 export * from "./cliReleaseGuards.ts";
 
-export const FORK_CLI_RELEASE_REPOSITORY = "travisjneuman/t3code";
+export const FORK_CLI_RELEASE_REPOSITORY = DEFAULT_FORK_REPOSITORY;
 
 /** `segments` added to `baseUrl`'s path, keeping its query, such as a signed mirror URL's token. */
 function appendReleaseAssetPath(baseUrl: string, ...segments: ReadonlyArray<string>): string {

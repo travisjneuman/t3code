@@ -4,6 +4,10 @@ export const DEFAULT_FORK_REPOSITORY = "travisjneuman/t3code";
 export const DEFAULT_FORK_OWNER = "travisjneuman";
 export const FORK_REPOSITORY_ENV = "T3CODE_FORK_REPOSITORY";
 export const PUSH_SAFE_OWNERS_ENV = "T3CODE_PUSH_SAFE_OWNERS";
+export const DEFAULT_LAUNCHD_LABEL = "dev.neuman.t3code.server";
+export const DEFAULT_MAC_APP_BUNDLE_PATH = "/Applications/ndev.t3code.app";
+export const LAUNCHD_LABEL_ENV = "T3CODE_LAUNCHD_LABEL";
+export const MAC_APP_BUNDLE_PATH_ENV = "T3CODE_APP_BUNDLE_PATH";
 
 const RELEASE_REPOSITORY_ENV = "T3CODE_RELEASE_REPOSITORY";
 
@@ -44,4 +48,18 @@ export function resolveAllowedPushOwners(
     }
   }
   return [DEFAULT_FORK_OWNER];
+}
+
+/** Resolves the macOS launchd label from `T3CODE_LAUNCHD_LABEL`, defaulting to `DEFAULT_LAUNCHD_LABEL`. */
+export function resolveLaunchdLabel(env?: Readonly<Record<string, string | undefined>>): string {
+  const label = env?.[LAUNCHD_LABEL_ENV]?.trim();
+  return label ? label : DEFAULT_LAUNCHD_LABEL;
+}
+
+/** Resolves the macOS desktop app bundle path from `T3CODE_APP_BUNDLE_PATH`, defaulting to `DEFAULT_MAC_APP_BUNDLE_PATH`. */
+export function resolveMacAppBundlePath(
+  env?: Readonly<Record<string, string | undefined>>,
+): string {
+  const bundlePath = env?.[MAC_APP_BUNDLE_PATH_ENV]?.trim();
+  return bundlePath ? bundlePath : DEFAULT_MAC_APP_BUNDLE_PATH;
 }

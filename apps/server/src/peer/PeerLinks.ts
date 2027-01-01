@@ -381,7 +381,8 @@ const make = Effect.gen(function* () {
     return Option.filter(found, (peer) => peer.environmentId === environmentId);
   });
 
-  const toLink = Effect.fn("PeerLinks.toLink")(function* (row: PeerLinkRow) {
+  // Fork add-on(serve-efficiency)
+  const toLink = Effect.fnUntraced(function* (row: PeerLinkRow) {
     return {
       environmentId: EnvironmentId.make(row.environment_id),
       label: row.label,
