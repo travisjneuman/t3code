@@ -1,13 +1,13 @@
 /**
- * Fork add-on(serve-efficiency): coalesce overlapping `tailscale status` CLI reads
- * across concurrent `DirectEndpoints.resolve` callers without caching settled results,
- * extracted from DirectEndpoints.ts to keep upstream diffs minimal.
- *
- * @module environment/directEndpointsHooks
+ * Fork add-on(serve-efficiency, vpn-lan): VPN tunnel filtering and coalesced `tailscale status`
+ * reads extracted from DirectEndpoints.ts to keep upstream diffs minimal.
  */
+import { readTailscaleStatus as readUpstreamTailscaleStatus } from "@t3tools/tailscale";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+export { isVpnTunnelEntry } from "./vpnTunnelInterfaces.ts";
 
 // Overlapping resolves join one in-flight `tailscale status` read; settled reads are never reused
 // and the last waiter to leave interrupts the read so timed-out/cancelled resolves stop the CLI.
@@ -40,3 +40,23 @@ export function makeSharedTailscaleStatusReader<A, E>(
       }),
   );
 }
+
+type SharedStatusEffect = Effect.Effect<
+  Effect.Success<typeof readUpstreamTailscaleStatus>,
+  Effect.Error<typeof readUpstreamTailscaleStatus>
+>;
+
+const sharedReadersBySpawner = new WeakMap<
+  ChildProcessSpawner.ChildProcessSpawner["Service"],
+  SharedStatusEffect
+>();
+
+export const readTailscaleStatus = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  let reader = sharedReadersBySpawner.get(spawner);
+  if (reader === undefined) {
+    reader = makeSharedTailscaleStatusReader(readUpstreamTailscaleStatus, spawner);
+    sharedReadersBySpawner.set(spawner, reader);
+  }
+  return yield* reader;
+});

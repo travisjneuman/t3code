@@ -60,6 +60,7 @@ import {
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
+import { runChecksPassLoop } from "./forkPullRequestWatchHooks.ts"; // Fork add-on(serve-efficiency)
 
 /**
  * The pull requests a `pull_request_merge` call merges, or undefined for any other tool or an
@@ -1255,14 +1256,14 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     yield* forkParked(
-      pullRequests
-        .withSharedProjectReads(pass("checks"))
-        .pipe(
-          Effect.catchCause(logFailure("pull request watch checks pass failed", {})),
-          Effect.withSpan("PullRequestWatchReactor.checks"),
-          Effect.delay(CHECKS_INTERVAL),
-          Effect.forever,
-        ),
+      runChecksPassLoop(
+        // Fork add-on(serve-efficiency)
+        CHECKS_INTERVAL,
+        () => lastReads.values().some((read) => read.pendingChecks !== undefined),
+        pullRequests
+          .withSharedProjectReads(pass("checks"))
+          .pipe(Effect.catchCause(logFailure("pull request watch checks pass failed", {}))),
+      ),
     );
     yield* forkParked(
       // Feeds resolve their projects inside the sweep's shared reads, before they fork.

@@ -62,6 +62,7 @@ import {
   isRecentThreadSwitcherOpen,
   subscribeToRecentThreadSwitcherOpen,
 } from "./recentThreads/recentThreadVisitsStore";
+import { FORK_WAITING_STATUS_COLORS } from "./forkSidebarLogicHooks"; // Fork add-on(status-colors)
 
 export function shouldNavigateAfterThreadPark(input: {
   readonly threadKey: string;
@@ -1340,12 +1341,9 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
-  // Fork add-on(status-colors): background work is still in progress, so it takes the
-  // in-progress blue rather than the grey of a finished thread.
   const waiting = {
     label: msg("Waiting"),
-    colorClass: "text-sky-600 dark:text-sky-300/80", // Fork add-on(status-colors)
-    dotClass: "bg-sky-500 dark:bg-sky-300/80", // Fork add-on(status-colors)
+    ...FORK_WAITING_STATUS_COLORS, // Fork add-on(status-colors)
     pulse: false,
   };
   if (status === "waiting") return waiting;

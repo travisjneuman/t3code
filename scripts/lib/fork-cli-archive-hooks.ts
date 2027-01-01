@@ -257,6 +257,46 @@ async function evictOldCliExternalsCaches(
 }
 
 const FastArchiveConfig = Config.String("T3CODE_FAST_ARCHIVE").pipe(Config.option);
+const ForkBuildConfig = Config.String("T3CODE_FORK_BUILD").pipe(Config.option);
+const FORK_BUILD_HEX_PATTERN = /^[0-9a-f]{12}$/i;
+const encodeForkBuildSidecar = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      forkBuild: Schema.String,
+      version: Schema.optional(Schema.String),
+    }),
+  ),
+);
+
+export const writeForkBuildSidecar = Effect.fn("writeForkBuildSidecar")(function* (
+  contentDir: string,
+  forkBuild?: string,
+  version?: string,
+) {
+  const resolved = (
+    forkBuild ??
+    Option.getOrUndefined(
+      yield* ForkBuildConfig.pipe(Effect.orElseSucceed(() => Option.none<string>())),
+    )
+  )
+    ?.trim()
+    .toLowerCase();
+  if (resolved === undefined || !FORK_BUILD_HEX_PATTERN.test(resolved)) return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const trimmedVersion = version?.trim();
+  const payload =
+    trimmedVersion !== undefined && trimmedVersion.length > 0
+      ? { forkBuild: resolved, version: trimmedVersion }
+      : { forkBuild: resolved };
+  const encoded = yield* encodeForkBuildSidecar(payload).pipe(
+    Effect.mapError(
+      (cause) => new CliArchiveStageError({ operation: "encode fork-build.json", cause }),
+    ),
+  );
+  yield* fs.writeFileString(path.join(contentDir, "fork-build.json"), `${encoded}\n`);
+  yield* Effect.log(`[cli-archive] Wrote fork-build.json (${resolved}).`);
+});
 
 export const isFastArchiveExplicit = Effect.fn("isFastArchiveExplicit")(function* () {
   const raw = yield* FastArchiveConfig.pipe(Effect.orElseSucceed(() => Option.none<string>()));

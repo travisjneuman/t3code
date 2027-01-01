@@ -14,7 +14,7 @@ import { projectFaviconUrlAtom, refreshProjectFaviconUrl } from "../state/assets
 import { deriveProjectIdentity } from "../projectIdentity";
 import { projectIconColorClassName } from "../projectIconColors";
 import { ProjectMonogram } from "./ProjectMonogram";
-import { useProjectWithInheritedIcon } from "../project-icons/inheritedProjectIcon"; // Fork add-on(project-icons)
+import { useForkProjectFaviconProps } from "../project-icons/inheritedProjectIcon"; // Fork add-on(project-icons)
 import { observeIntersection } from "~/lib/observeIntersection";
 import { cn } from "~/lib/utils";
 
@@ -82,12 +82,12 @@ function renderExplicitProjectIcon(
   return null;
 }
 
-export function ProjectFavicon(input: ProjectFaviconProps) {
-  const project = useProjectWithInheritedIcon(input.project); // Fork add-on(project-icons): another machine's icon for the same project.
-  const explicit = renderExplicitProjectIcon(project.projectIcon, input.className); // Fork add-on(project-icons)
+export function ProjectFavicon(rawInput: ProjectFaviconProps) {
+  const input = useForkProjectFaviconProps(rawInput); // Fork add-on(project-icons): another machine's icon for the same project.
+  const explicit = renderExplicitProjectIcon(input.project.projectIcon, input.className);
   if (explicit !== null) return explicit;
-  if (input.defer) return <DeferredAutomaticProjectFavicon {...input} project={project} />; // Fork add-on(project-icons)
-  return <AutomaticProjectFavicon {...input} project={project} />; // Fork add-on(project-icons)
+  if (input.defer) return <DeferredAutomaticProjectFavicon {...input} />;
+  return <AutomaticProjectFavicon {...input} />;
 }
 
 function previewProjectIcon(input: ProjectFaviconProps): ReactNode {

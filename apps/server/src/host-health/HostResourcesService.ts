@@ -24,8 +24,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -38,6 +40,12 @@ import { coldArchiveStats } from "../thread-retention/ColdArchive.ts";
 
 const MIB = 1024 ** 2;
 const GIB = 1024 ** 3;
+const decodeDesktopSettingsLocalEnv = Schema.decodeOption(
+  Schema.fromJsonString(
+    Schema.Struct({ localEnvironmentEnabled: Schema.optional(Schema.Boolean) }),
+  ),
+);
+
 const HOST_RESOURCES_CACHE_TTL_MS = 60_000;
 const INCREMENTAL_VACUUM_PAGES_PER_STEP = 4096;
 const INCREMENTAL_VACUUM_MAX_STEPS = 64;
@@ -59,6 +67,8 @@ const AUTO_INCREMENTAL_MIN_FREELIST_BYTES = 64 * MIB;
 const AUTO_INCREMENTAL_MIN_FREELIST_PCT = 5;
 const AUTO_INCREMENTAL_MIN_WAL_BYTES = 64 * MIB;
 const LAST_AUTO_FULL_VACUUM_METADATA_KEY = "fork.lastAutoFullVacuumAt";
+const DETACHED_LAUNCHD_PLIST_NAME = "dev.neuman.t3code.server.plist";
+const DESKTOP_SETTINGS_FILENAME = "desktop-settings.json";
 const FTS5_SHADOW_TABLE_SUFFIXES = ["_data", "_idx", "_content", "_docsize", "_config"] as const;
 const CONTENTLESS_MESSAGE_SEARCH_TABLES = new Set([
   "orchestration_v2_message_search",
@@ -67,6 +77,11 @@ const CONTENTLESS_MESSAGE_SEARCH_TABLES = new Set([
 
 interface CachedHostResources {
   readonly value: ForkHostResourcesResult;
+  readonly expiresAtMs: number;
+}
+
+interface CachedDetachedLaunchd {
+  readonly value: boolean;
   readonly expiresAtMs: number;
 }
 
@@ -89,6 +104,7 @@ interface DatabaseVacuumMetrics {
 
 // Shared per-database-path 60s cache so multiple clients/tabs avoid redundant disk walks.
 const hostResourcesCache = new Map<string, CachedHostResources>();
+const detachedLaunchdCache = new Map<string, CachedDetachedLaunchd>();
 const compactionLocks = new Map<string, Semaphore.Semaphore>();
 
 const getCompactionLock = Effect.fn("HostResourcesService.getCompactionLock")(function* (
@@ -596,15 +612,58 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const detectDetachedLaunchd = Effect.fn("HostResourcesService.detectDetachedLaunchd")(function* (
+    platform: string,
+    nowMs: number,
+  ) {
+    if (platform !== "darwin") return false;
+    const cached = detachedLaunchdCache.get(config.stateDir);
+    if (cached !== undefined && nowMs < cached.expiresAtMs) {
+      return cached.value;
+    }
+
+    const plistPath = path.join(
+      NodeOS.homedir(),
+      "Library",
+      "LaunchAgents",
+      DETACHED_LAUNCHD_PLIST_NAME,
+    );
+    const desktopSettingsPath = path.join(config.stateDir, DESKTOP_SETTINGS_FILENAME);
+    const [plistExists, rawSettings] = yield* Effect.all(
+      [
+        fs.stat(plistPath).pipe(
+          Effect.map((info) => info.type === "File"),
+          Effect.orElseSucceed(() => false),
+        ),
+        fs.readFileString(desktopSettingsPath).pipe(Effect.orElseSucceed(() => null)),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    let localEnvDisabled = false;
+    if (plistExists && rawSettings !== null) {
+      const parsed = decodeDesktopSettingsLocalEnv(rawSettings);
+      localEnvDisabled = Option.isSome(parsed) && parsed.value.localEnvironmentEnabled === false;
+    }
+
+    const active = plistExists && localEnvDisabled;
+    detachedLaunchdCache.set(config.stateDir, {
+      value: active,
+      expiresAtMs: nowMs + HOST_RESOURCES_CACHE_TTL_MS,
+    });
+    return active;
+  });
+
   const sampleHostResources = Effect.fn("HostResourcesService.sample")(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const platform = yield* HostProcess.Platform;
-    const [dbMetrics, activeWorkers, coldArchive] = yield* Effect.all(
+    const [dbMetrics, activeWorkers, coldArchive, detachedLaunchd] = yield* Effect.all(
       [
         readDatabaseVacuumMetrics,
         readActiveWorkers,
         Effect.sync(() => coldArchiveStats(config.stateDir)),
+        detectDetachedLaunchd(platform, nowMs),
       ],
       { concurrency: "unbounded" },
     );
@@ -632,6 +691,7 @@ const make = Effect.gen(function* () {
       coldArchiveBytes: toNonNegativeInt(coldArchive.compressedBytes),
       coldArchiveFiles: toNonNegativeInt(coldArchive.files),
       activeWorkers,
+      ...(detachedLaunchd ? { detachedLaunchd: true } : {}),
       sampledAt: DateTime.formatIso(now),
     };
 

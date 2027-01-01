@@ -55,6 +55,13 @@ export interface HostLiveProbe {
   };
   readonly crashBundleCount: number;
   readonly maintenanceLockPath: string | null;
+  readonly launchd?: {
+    readonly label: string;
+    readonly plistPresent: boolean;
+    readonly loaded: boolean;
+    readonly pid: number | null;
+    readonly state: string | null;
+  } | null;
 }
 
 export interface ServicesParityReport {
@@ -255,6 +262,13 @@ const INITIAL_PROBE_RETRY_MAX = 2;
 const INITIAL_PROBE_RETRY_DELAY_MS = 2500;
 const DAY_MS = 86_400_000;
 const DARWIN_APP_INFO_PLIST_PATH = "/Applications/ndev.t3code.app/Contents/Info.plist";
+const MAC_LAUNCHD_LABEL = "dev.neuman.t3code.server";
+const MAC_LAUNCHD_PLIST_PATH = NodePath.join(
+  NodeOS.homedir(),
+  "Library",
+  "LaunchAgents",
+  `${MAC_LAUNCHD_LABEL}.plist`,
+);
 const HOST_FLEET_BUILD_RESULT_PATH = NodePath.join(
   NodeOS.homedir(),
   "Library",
@@ -733,12 +747,35 @@ function readLocalRuntimeSnapshot(t3Home: string): {
   };
 }
 
+async function inspectLocalMacLaunchd(): Promise<NonNullable<HostLiveProbe["launchd"]> | null> {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node local host probe has no Effect runtime.
+  if (process.platform !== "darwin") return null;
+  const plistPresent = NodeFS.existsSync(MAC_LAUNCHD_PLIST_PATH);
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    return { label: MAC_LAUNCHD_LABEL, plistPresent, loaded: false, pid: null, state: null };
+  }
+  const serviceTarget = `gui/${String(uid)}/${MAC_LAUNCHD_LABEL}`;
+  try {
+    const output = await run("launchctl", ["print", serviceTarget]);
+    const pidMatch = /\bpid\s*=\s*(\d+)/u.exec(output);
+    const stateMatch = /\bstate\s*=\s*([^\n]+)/u.exec(output);
+    const parsedPid = pidMatch?.[1] !== undefined ? Number.parseInt(pidMatch[1], 10) : Number.NaN;
+    const pid = Number.isInteger(parsedPid) && parsedPid > 0 ? parsedPid : null;
+    const state = stateMatch?.[1]?.trim() || null;
+    return { label: MAC_LAUNCHD_LABEL, plistPresent, loaded: true, pid, state };
+  } catch {
+    return { label: MAC_LAUNCHD_LABEL, plistPresent, loaded: false, pid: null, state: null };
+  }
+}
+
 async function probeLocalHost(t3Home: string): Promise<HostLiveProbe> {
   const localName = `${NodeOS.hostname().replace(/\.local$/i, "")} (local)`;
   const info = readLocalRuntimeSnapshot(t3Home);
-  const [httpHealth, database] = await Promise.all([
+  const [httpHealth, database, launchd] = await Promise.all([
     checkLocalHttpHealth(info.port),
     readLocalDatabaseMigrations(t3Home),
+    inspectLocalMacLaunchd(),
   ]);
   return {
     name: localName,
@@ -757,6 +794,7 @@ async function probeLocalHost(t3Home: string): Promise<HostLiveProbe> {
     database,
     crashBundleCount: info.crashBundleCount,
     maintenanceLockPath: null,
+    launchd,
   };
 }
 
@@ -1985,6 +2023,12 @@ export async function runPostMontyCheck(
     `${finalHosts.filter((h) => h.reachable).length}/${finalHosts.length} reachable`,
     soakSeconds > 0 ? `soak ${soakSeconds}s` : "soak skipped",
   ];
+  const localHost = finalHosts.find((h) => h.local);
+  if (localHost?.launchd?.loaded) {
+    const launchdState = localHost.launchd.state ?? "loaded";
+    const launchdPid = localHost.launchd.pid !== null ? `,pid=${localHost.launchd.pid}` : "";
+    fleetDetailParts.push(`mac=launchd(${launchdState}${launchdPid})`);
+  }
   if (crashedHosts.length > 0) fleetDetailParts.push(`RESTARTED=[${crashedHosts.join(",")}]`);
   if (unreachableHosts.length > 0) fleetDetailParts.push(`offline=[${unreachableHosts.join(",")}]`);
   if (unhealthyHttpHosts.length > 0)
@@ -2053,8 +2097,10 @@ export async function runPostMontyCheck(
       : h.database.error !== null
         ? `ERR(${h.database.error})`
         : `${formatMigrationHead(h.database.upstream)} / ${formatMigrationHead(h.database.fork)}`;
+    const hostDisplayName =
+      h.local && h.launchd?.loaded ? `${h.name.replace(/ \(local\)$/, "")} (launchd)` : h.name;
     out(
-      `${h.name.padEnd(22)} ${h.os.padEnd(8)} ${ver.padEnd(26)} ${pidText.padEnd(11)} ${httpText.padEnd(7)} ${soakText.padEnd(7)} ${dbText}`,
+      `${hostDisplayName.padEnd(22)} ${h.os.padEnd(8)} ${ver.padEnd(26)} ${pidText.padEnd(11)} ${httpText.padEnd(7)} ${soakText.padEnd(7)} ${dbText}`,
     );
   }
   out("--------------------------------------------------------------------------------");
@@ -2170,6 +2216,35 @@ function printFullMontyTimingTable(
   );
 }
 
+async function tryUpgradeMacLaunchdIfPresent(
+  repoRoot: string,
+  out: (line: string) => void,
+): Promise<string | null> {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
+  if (process.platform !== "darwin" || !NodeFS.existsSync(MAC_LAUNCHD_PLIST_PATH)) {
+    return null;
+  }
+  const scriptPath = NodePath.join(repoRoot, "scripts", "tjn-mac-server-launchd.ts");
+  try {
+    const output = await run(process.execPath, [scriptPath, "upgrade-if-idle"], { cwd: repoRoot });
+    const lines = output
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    for (const line of lines) {
+      out(`[full-monty] mac launchd: ${line}`);
+    }
+    if (/^Upgraded\b/im.test(output)) return "launchd upgraded";
+    if (/^Deferred\b/im.test(output)) return "launchd deferred (active runs)";
+    if (/already matches/i.test(output)) return "launchd current";
+    if (/not loaded/i.test(output)) return "launchd not loaded";
+    return "launchd ok";
+  } catch (error) {
+    out(`[full-monty] mac launchd upgrade-if-idle warning: ${shortError(error)}`);
+    return "launchd upgrade warn";
+  }
+}
+
 export async function runFullMontyCli(
   cfg: HostConfig,
   options: FullMontyCliOptions,
@@ -2197,12 +2272,16 @@ export async function runFullMontyCli(
     }
     out("--------------------------------------------------------------------------------");
     out("STAGE                  ACTION    PLAN");
+    const hasMacLaunchdPlist =
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
+      process.platform === "darwin" && NodeFS.existsSync(MAC_LAUNCHD_PLIST_PATH);
+    const launchdPlanSuffix = hasMacLaunchdPlist ? " + mac launchd upgrade-if-idle" : "";
     const planDetails: Record<FullMontyStageName, string> = {
       preflight:
         "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
       "build-fleet": options.skipServices
-        ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)`
-        : `build-local --expect-sha ${headSha} overlapped with services-update --full-aiup`,
+        ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)${launchdPlanSuffix}`
+        : `build-local --expect-sha ${headSha} overlapped with services-update --full-aiup${launchdPlanSuffix}`,
       "verify-post-monty": `doctor --post-monty --soak-seconds ${options.soakSeconds}`,
       receipt: options.writeReceipt
         ? `receipt --write${options.summary ? ` --summary ${JSON.stringify(options.summary)}` : ""}`
@@ -2346,6 +2425,7 @@ export async function runFullMontyCli(
           buildResult.reason instanceof Refusal ? buildResult.reason.exitCode : 4,
         );
       }
+      const launchdNote = await tryUpgradeMacLaunchdIfPresent(options.repoRoot, out);
       if (
         !options.skipServices &&
         (servicesResult.status === "rejected" ||
@@ -2355,7 +2435,13 @@ export async function runFullMontyCli(
       ) {
         throw new Refusal(`build-local succeeded, but ${servicesNote}`, 1);
       }
-      return { detail: `build-local ok; ${servicesNote}` };
+      return {
+        detail: [
+          "build-local ok",
+          servicesNote,
+          ...(launchdNote !== null ? [launchdNote] : []),
+        ].join("; "),
+      };
     });
 
     await runStage("verify-post-monty", async () => {

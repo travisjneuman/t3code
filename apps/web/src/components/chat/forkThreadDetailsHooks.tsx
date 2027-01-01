@@ -64,3 +64,17 @@ export function ForkThreadDetailsSessionSection({
     />
   );
 }
+
+/** Resolves Hermes workspace gating/notice and session details rendering for ThreadDetailsPanel. */
+export function resolveForkThreadDetails(panelProps: ForkThreadDetailsSessionPanelInput) {
+  const isNotHermes = panelProps.hermesMachine === undefined;
+  return {
+    allowsTaskFolder: isNotHermes,
+    applyVisibility: <Row extends string>(show: Record<Row, boolean>): void =>
+      applyHermesWorkspaceVisibility(show, isNotHermes),
+    workspaceFallback: renderForkHermesWorkspaceBlock(panelProps.hermesMachine),
+    renderSessionSection: (density: "full" | "compact" | "essential"): ReactNode => (
+      <ForkThreadDetailsSessionSection density={density} panelProps={panelProps} />
+    ),
+  };
+}

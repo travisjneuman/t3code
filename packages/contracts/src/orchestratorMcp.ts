@@ -24,6 +24,10 @@ import {
 } from "./baseSchemas.ts";
 import { OrchestrationMessageContext } from "./composerContext.ts";
 import {
+  ForkOrchestratorMcpDelegateResultFields,
+  ForkOrchestratorMcpProviderCapabilityFields,
+} from "./forkAgentSettings.ts";
+import {
   ScheduledTask,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
@@ -323,8 +327,7 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   latestTerminalResultContextTransferId: Schema.NullOr(ContextTransferId),
   providerInstanceId: ProviderInstanceId,
   model: Schema.NullOr(Schema.String),
-  /** Fork add-on(agent-instructions): why worker balancing picked this model. */
-  routing: Schema.optional(Schema.String),
+  ...ForkOrchestratorMcpDelegateResultFields, // Fork add-on(agent-instructions)
   executedModel: Schema.optional(OrchestratorMcpExecutedModel),
   options: Schema.optional(Schema.Array(ProviderOptionSelection)),
   summary: Schema.NullOr(Schema.String),
@@ -909,8 +912,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
   canRunChildTask: Schema.Boolean,
   canRunCrossProviderChildTask: Schema.Boolean,
   constraints: Schema.Array(Schema.String),
-  /** Fork add-on(agent-instructions): weekly room against pace and session use. */
-  headroom: Schema.optional(Schema.String),
+  ...ForkOrchestratorMcpProviderCapabilityFields, // Fork add-on(agent-instructions)
 });
 export type OrchestratorMcpProviderCapability = typeof OrchestratorMcpProviderCapability.Type;
 

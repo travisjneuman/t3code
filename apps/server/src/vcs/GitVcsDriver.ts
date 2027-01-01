@@ -1763,12 +1763,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     );
     return target === undefined ? null : path.join(path.resolve(cwd, target), "index");
   });
-  const forkHooks = GitVcsDriverHooks.make({
-    execute,
-    checksum: captureIndexes.checksum,
-    resolveDirectIndexPath,
-    setBounded,
-  }); // Fork add-on(serve-efficiency)
 
   // Null when the index is too large or in a format only Git reads.
   const readIndexMetadata = Effect.fnUntraced(
@@ -2772,8 +2766,12 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               Effect.filterOrElse(
                 (needed): needed is boolean => needed !== null,
                 () =>
-                  forkHooks.hasStagedAdditions({
+                  GitVcsDriverHooks.hasStagedAdditions({
                     // Fork add-on(serve-efficiency)
+                    execute,
+                    checksum: captureIndexes.checksum,
+                    resolveDirectIndexPath,
+                    setBounded,
                     operation,
                     cwd: input.cwd,
                     indexPath,

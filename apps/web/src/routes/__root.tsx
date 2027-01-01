@@ -38,14 +38,13 @@ import { SnapShotCoordinator } from "../components/desktop/SnapShotCoordinator";
 import { DesktopAppActivationCoordinator } from "../components/desktop/DesktopAppActivationCoordinator";
 import { DesktopWebLinkCoordinator } from "../components/desktop/DesktopWebLinkCoordinator";
 import { RunningThreadKeepAlive } from "../components/desktop/RunningThreadKeepAlive";
-import { ForkRootHosts } from "../forkRootHosts"; // Fork add-on(core)
+import { ForkRouteCrashEscapeButton, resolveForkRootBranch } from "./forkRootRouteHooks"; // Fork add-on(core)
 import { ReopenClosedViewShortcut } from "../components/ReopenClosedViewShortcut";
 import { isShellLessPage } from "../components/sidebar/mainAppLocation";
 import { ProjectCloneToastCoordinator } from "../components/ProjectCloneToastCoordinator";
 import { DesktopHostRequestNotice } from "../components/cloud/HostRequests";
 import { ConnectDeviceApprovalCoordinator } from "../components/ConnectDeviceApprovalCoordinator";
 import { ChatGptWelcomeCoordinator } from "../components/settings/ChatGptWelcomeCoordinator";
-import { HostLabelSync } from "../connection/forkHostLabels"; // Fork add-on(renamed-hosts)
 import { ThemeEditorHost } from "../components/settings/ThemeEditorHost";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { Button } from "../components/ui/button";
@@ -201,6 +200,7 @@ function RootRouteBranch() {
     return <Outlet />;
   }
 
+  const forkRoot = resolveForkRootBranch(); // Fork add-on(core, renamed-hosts)
   // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
   // first-run gate and the event router, whose first navigation would leave the page.
   const appHosts = (
@@ -214,7 +214,7 @@ function RootRouteBranch() {
       <ConnectOnboardingDialogHost />
       <SshPasswordPromptDialog />
       <SnapShotCoordinator />
-      <ForkRootHosts /> {/* Fork add-on(core) */}
+      {forkRoot.rootHosts}
       <ReopenClosedViewShortcut />
       {/* Each of these draws in the window the user works in when it opens: see DialogWindow. */}
       <ConfirmDialogHost />
@@ -246,7 +246,7 @@ function RootRouteBranch() {
   return (
     <>
       <ChatGptWelcomeCoordinator />
-      <HostLabelSync /> {/* Fork add-on(renamed-hosts) */}
+      {forkRoot.hostLabelSync}
       {/* Outside the Welcome/app branch: leaving Welcome remounts that subtree, which would drop
           an activation in flight, such as the one that opens a project from Welcome. */}
       {primaryEnvironmentAuthenticated || localEnvironmentDisabled ? (
@@ -300,16 +300,7 @@ function RootRouteErrorView({ error }: ErrorComponentProps) {
         >
           <T>Try again</T>
         </Button>
-        {/* Fork add-on(route-crash-escape): leave a crashing route instead of being stuck on it. */}
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={() =>
-            router.history.canGoBack() ? router.history.back() : void router.navigate({ to: "/" })
-          }
-        >
-          <T>Go back</T>
-        </Button>
+        <ForkRouteCrashEscapeButton /> {/* Fork add-on(route-crash-escape) */}
         <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
           <T>Reload app</T>
         </Button>

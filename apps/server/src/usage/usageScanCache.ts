@@ -10,6 +10,10 @@ import * as Schema from "effect/Schema";
 import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
 import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
+import {
+  SCAN_CACHE_MAX_CHANGES_BYTES,
+  exceedsScanCacheChangesBudget,
+} from "./usageScanCacheHooks.ts"; // Fork add-on(serve-efficiency)
 
 const USAGE_SCAN_CACHE_VERSION = 23 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
@@ -278,13 +282,13 @@ function serializeFile(
   };
 }
 
-// Fork add-on(serve-efficiency): fresh intern tables per snapshot release obsolete strings from RAM.
+/** Yields the document in pieces so large caches never become one string; growing intern tables preserve indexes, retaining unused strings until restart. */
 export function makeScanCacheWriter(): (
   cache: ScanCache,
   extra: Readonly<Record<string, unknown>>,
 ) => Iterable<string> {
+  const tables = makeInternTables();
   function* encode(entries: readonly (readonly [string, CachedFile])[], extra: object) {
-    const tables = makeInternTables(); // Fork add-on(serve-efficiency)
     const locations = entries.some(([, entry]) => entry.sessionId !== undefined)
       ? new Map<UsageRecord, CopyRange>()
       : undefined;
@@ -434,41 +438,8 @@ export function makeScanCacheReader() {
 type PathRange = [start: number, count: number];
 const isPathOrder = Schema.is(Schema.Array(Schema.Tuple([Schema.Int, Schema.Int])));
 
-// Fork add-on(serve-efficiency): compact `.changes` once its delta exceeds 4 MiB so large caches
-// never accumulate multi-megabyte replay journals under the 25% row ratio threshold.
-export const SCAN_CACHE_MAX_CHANGES_BYTES = 4 * 1024 * 1024;
-
 function rowCount(entry: CachedFile) {
   return 1 + entry.records.length + entry.tailRecords.length + entry.malformedRecords.length;
-}
-
-function estimateRecordBytes(record: UsageRecord): number {
-  let bytes = 64 + (record.dedupeKey === null ? 4 : record.dedupeKey.length + 2);
-  if (record.rateModel !== undefined) bytes += 5;
-  if (record.unresolvedServiceTierTurnId !== undefined) {
-    bytes += record.unresolvedServiceTierTurnId.length + 3;
-  }
-  if (record.cacheCreation1hTokens !== undefined && record.cacheCreation1hTokens > 0) bytes += 8;
-  if (record.modelCalls !== undefined && record.modelCalls > 1) bytes += 4;
-  return bytes;
-}
-
-function estimateEntryBytes(path: string, entry: CachedFile): number {
-  let bytes =
-    path.length +
-    96 +
-    (entry.position.fileId === undefined ? 0 : entry.position.fileId.length + 8) +
-    entry.malformedRecords.length * 14 +
-    (entry.position.state === null ? 0 : 180);
-  for (const record of entry.records) bytes += estimateRecordBytes(record);
-  for (const record of entry.tailRecords) bytes += estimateRecordBytes(record);
-  return bytes;
-}
-
-export function estimateScanCacheBytes(cache: ScanCache): number {
-  let bytes = 256;
-  for (const [path, entry] of cache) bytes += estimateEntryBytes(path, entry);
-  return bytes;
 }
 
 /**
@@ -480,7 +451,7 @@ export function scanCacheBase(
   files: ScanCache,
   paths = [...files.keys()],
   maxChangesBytes = SCAN_CACHE_MAX_CHANGES_BYTES,
-  initialChangesBytes = 0, // Fork add-on(serve-efficiency)
+  initialChangesBytes = 0,
 ) {
   const indexes = new Map(paths.map((path, index) => [path, index]));
   const entries = new WeakSet(files.values());
@@ -495,7 +466,6 @@ export function scanCacheBase(
       let next = indexes.size;
       let totalRows = 0;
       let unchangedRows = 0;
-      let changedBytes = 0;
       for (const [path, entry] of current) {
         const baseIndex = indexes.get(path);
         const index = baseIndex ?? next++;
@@ -504,15 +474,11 @@ export function scanCacheBase(
         else order.push([index, 1]);
         const rows = rowCount(entry);
         totalRows += rows;
-        if (baseIndex !== undefined && entries.has(entry)) {
-          unchangedRows += rows;
-        } else {
-          changes.set(path, entry);
-          changedBytes += estimateEntryBytes(path, entry);
-        }
+        if (baseIndex !== undefined && entries.has(entry)) unchangedRows += rows;
+        else changes.set(path, entry);
       }
       if (
-        initialChangesBytes + changedBytes >= maxChangesBytes || // Fork add-on(serve-efficiency)
+        exceedsScanCacheChangesBudget(changes, initialChangesBytes, maxChangesBytes) || // Fork add-on(serve-efficiency)
         (totalRows - unchangedRows) * 4 >= totalRows ||
         (baseRows - unchangedRows) * 4 >= baseRows
       ) {

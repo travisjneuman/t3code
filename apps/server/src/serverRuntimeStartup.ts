@@ -62,6 +62,7 @@ import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
 import { moveServiceToCurrentRuntime } from "./cloud/currentRuntimeMove.ts"; // Fork add-on(host-releases): fixed runtime/current path.
 import { refreshLauncherAndPruneRuntimes } from "./cloud/runtimeRetention.ts"; // Fork add-on(host-releases): launcher refresh and runtime cleanup.
+import { hasAnyAutoPullEnabled } from "./forkAutoPullHooks.ts"; // Fork add-on(serve-efficiency)
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as HealthTelemetry from "./telemetry/HealthTelemetry.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
@@ -247,7 +248,8 @@ export interface AutoPullPacing {
   readonly roots: Map<string, { readonly consecutiveFailures: number; readonly retryAtMs: number }>;
 }
 
-export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
+export const autoPullProjects = Effect.fnUntraced(function* (
+  // Fork add-on(serve-efficiency)
   projects: ReadonlyArray<Pick<Project, "id" | "workspaceRoot" | "autoPull">>,
   settings = DEFAULT_SERVER_SETTINGS,
   pacing?: AutoPullPacing,
@@ -702,8 +704,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
     const autoPullRoots: AutoPullPacing["roots"] = new Map();
     const autoPullEnabledProjects = Effect.gen(function* () {
-      const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
+      if (!hasAnyAutoPullEnabled(settings)) return; // Fork add-on(serve-efficiency)
+      const projects = yield* projectStore.listShells();
       const interval = yield* automaticFetchInterval;
       yield* autoPullProjects(projects, settings, {
         interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,

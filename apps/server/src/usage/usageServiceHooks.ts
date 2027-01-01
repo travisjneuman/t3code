@@ -47,12 +47,8 @@ import * as Semaphore from "effect/Semaphore";
 
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import { grokHistoryAccess } from "./forkGrokHistoryUsage.ts";
-import {
-  SCAN_CACHE_MAX_CHANGES_BYTES,
-  scanCacheBase,
-  type CachedFile,
-  type ScanCache,
-} from "./usageScanCache.ts";
+import { scanCacheBase, type CachedFile, type ScanCache } from "./usageScanCache.ts";
+import { SCAN_CACHE_MAX_CHANGES_BYTES } from "./usageScanCacheHooks.ts";
 import { readDirectoryVolumeId } from "./usageTranscriptReader.ts";
 
 const FILE_CACHE_IDLE_EVICT_MS = 10 * 60 * 1000;

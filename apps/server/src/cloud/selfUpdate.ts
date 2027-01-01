@@ -40,9 +40,7 @@ import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { forkParked } from "../serverActivation.ts";
 import {
-  ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
   pinnedRuntimePaths,
   PinnedRuntimePreflightBlockedError,
@@ -184,7 +182,12 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const releaseBaseUrl =
     mirror?.feedUrl ??
     Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
-  const forkHooks = yield* SelfUpdateHooks.make(releaseBaseUrl, mirror, policy); // Fork add-on(host-releases)
+  const { ensurePinnedRuntimeInstalled, forkParked } = yield* SelfUpdateHooks.make(
+    releaseBaseUrl,
+    mirror,
+    policy,
+    packageJson.version,
+  ); // Fork add-on(host-releases)
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const installing = yield* Ref.make(false);
   const refusedUpdates = yield* RefusedUpdates;
@@ -245,7 +248,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (!isExactServiceVersion(targetVersion)) {
       return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
     }
-    const releaseRepository = yield* forkHooks.resolveReleaseRepository(failWith); // Fork add-on(host-releases)
     // The pinned runtime lock serializes preparation. A click can wait for staging, but only
     // one request may hand off to the launcher.
     const stageOnly = input.stageOnly === true;
@@ -265,7 +267,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         platform,
         arch,
         releaseBaseUrl,
-        releaseRepository, // Fork add-on(host-releases)
         requirePublishedRelease: mirror !== undefined,
         validate: (runtime) =>
           runStagedServicePreflight({
@@ -339,7 +340,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     launcher.protocol !== undefined &&
     serverConfig.devUrl === undefined &&
     channel !== "preview" &&
-    !forkHooks.skipBackgroundCheck(channel) && // Fork add-on(host-releases)
     managedUpdateRefusal(policy.document, channel) === undefined
   ) {
     let staged: string | undefined;

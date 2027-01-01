@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { ChevronDownIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { cn } from "../../lib/utils";
@@ -46,4 +47,21 @@ export function SectionCollapseToggle(props: {
       />
     </button>
   );
+}
+
+/** Returns the collapsible heading node and visible body for ThreadDetailsSection. */
+export function useForkCollapsibleSection(input: {
+  readonly headingId: string;
+  readonly showHeading: boolean;
+  readonly title: string;
+  readonly children: ReactNode;
+}): {
+  readonly heading: ReactNode;
+  readonly body: ReactNode;
+} {
+  const collapse = useSectionCollapse(input.headingId, input.showHeading);
+  return {
+    heading: <SectionCollapseToggle title={input.title} collapse={collapse} />,
+    body: collapse.collapsed ? null : input.children,
+  };
 }

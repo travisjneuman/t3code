@@ -337,13 +337,15 @@ export const make = Effect.gen(function* () {
       getShell: Effect.fn("ProjectStoreV2.getShell")(function (projectId) {
         return get(projectId).pipe(Effect.map(Option.map(toShell)));
       }),
-      listShells: Effect.fn("ProjectStoreV2.listShells")(function (options) {
-        return list({
+      listShells: Effect.fnUntraced(function* (options) {
+        // Fork add-on(serve-efficiency)
+        const rows = yield* list({
           ...(options?.projectIds === undefined ? {} : { projectIds: options.projectIds }),
           ...(options?.workspaceRoots === undefined
             ? {}
             : { workspaceRoots: options.workspaceRoots }),
-        }).pipe(Effect.map((rows) => rows.map(toShell)));
+        });
+        return rows.map(toShell);
       }),
     }),
     mapError,

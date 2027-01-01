@@ -1,5 +1,9 @@
 import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
+import {
+  buildForkLeadingQualifierPattern,
+  type ForkModelEsqueFields,
+} from "./forkProviderIconUtilsHooks"; // Fork add-on(core, retired-models, model-brand-names)
 
 export type ModelEsque = {
   slug: string;
@@ -7,14 +11,13 @@ export type ModelEsque = {
   shortName?: string | undefined;
   subProvider?: string | undefined;
   aliases?: ReadonlyArray<string> | undefined;
-  supersedes?: ReadonlyArray<string> | undefined; // Fork add-on(retired-models)
   isDefault?: boolean | undefined;
   badge?: "new" | undefined;
   isLegacy?: boolean | undefined;
   notice?: string | undefined;
   isUnavailable?: boolean | undefined;
   isHidden?: boolean | undefined;
-};
+} & ForkModelEsqueFields;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -26,7 +29,7 @@ function stripLeadingQualifier(value: string, qualifier: string | null | undefin
     return value;
   }
 
-  const pattern = new RegExp(`^${escapeRegExp(trimmedQualifier)}\\s*[.:/-]\\s*`, "iu"); // Fork add-on(model-brand-names): A bare space keeps "Grok 4.6" under "Grok".
+  const pattern = buildForkLeadingQualifierPattern(escapeRegExp(trimmedQualifier));
   return value.replace(pattern, "").trim() || value;
 }
 

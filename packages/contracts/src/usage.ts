@@ -6,6 +6,7 @@ import {
   NonNegativeInt,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { FORK_USAGE_PROVIDER_KINDS } from "./forkServerHooks.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 /** Bump for incompatible UsageSummary changes; skipped unknown array variants need no bump. */
@@ -23,8 +24,7 @@ export const UsageProviderKind = Schema.Literals([
   "pi",
   "muse",
   "githubCopilot",
-  "hermes", // Fork add-on(hermes)
-  "openbot", // Fork add-on(openbot)
+  ...FORK_USAGE_PROVIDER_KINDS, // Fork add-on(hermes,openbot)
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
 

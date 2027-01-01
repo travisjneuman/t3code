@@ -7,7 +7,7 @@ import {
   translatableMessage,
   withI18nMessage,
 } from "../errors/translatable.ts";
-import type { ExternalSessionsSubscriptionMethod } from "@t3tools/contracts/forkExports"; // Fork add-on(other-agents)
+import type { ExternalSessionsSubscriptionMethod } from "@t3tools/contracts/forkExports";
 import {
   EnvironmentAuthorizationError,
   authScopeRequiredResponse,

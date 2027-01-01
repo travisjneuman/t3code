@@ -3,6 +3,7 @@
  * the per-entry cap on `t3_code_runtime` never cuts the user's instructions.
  * Fork add-on: agent instructions.
  */
+import type { V2AdditionalContextEntry } from "effect-codex-app-server/schema";
 import {
   FORK_AGENT_INSTRUCTIONS_PREAMBLE,
   FORK_AGENT_INSTRUCTIONS_TAG,
@@ -61,4 +62,27 @@ export function codexForkAgentContext(scope: ForkAgentScope | undefined, maxByte
       { kind: "application" as const, value },
     ]),
   );
+}
+
+/** Wraps Codex additionalContext construction so agent instructions get dedicated entries. */
+export function withCodexForkAgentContext<
+  TRuntime extends object,
+  TRest extends ReadonlyArray<unknown>,
+>(
+  build: (
+    runtime: TRuntime & { readonly agentScope?: ForkAgentScope | null | undefined },
+    ...rest: TRest
+  ) => Record<string, V2AdditionalContextEntry>,
+  maxBytes: number,
+): (
+  runtime: TRuntime & { readonly agentScope?: ForkAgentScope | undefined },
+  ...rest: TRest
+) => Record<string, V2AdditionalContextEntry> {
+  return (runtime, ...rest) => {
+    const { agentScope, ...baseRuntime } = runtime;
+    return {
+      ...build({ ...(baseRuntime as TRuntime), agentScope: null }, ...rest),
+      ...codexForkAgentContext(agentScope, maxBytes),
+    };
+  };
 }

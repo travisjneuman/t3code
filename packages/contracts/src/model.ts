@@ -2,6 +2,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ForwardCompatibleArray, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  FORK_DEFAULT_MODEL_BY_PROVIDER,
+  FORK_PROVIDER_DISPLAY_NAMES,
+  HERMES_DEFAULT_MODEL,
+} from "./forkServerHooks.ts";
 import { ProviderDriverKind } from "./providerInstance.ts";
 
 export const ProviderOptionDescriptorType = Schema.Literals(["select", "boolean"]);
@@ -139,7 +144,6 @@ const MUSE_DRIVER_KIND = ProviderDriverKind.make("muse");
 const PI_DRIVER_KIND = ProviderDriverKind.make("pi");
 const ACP_REGISTRY_DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const OPENCODE_DRIVER_KIND = ProviderDriverKind.make("opencode");
-const HERMES_DRIVER_KIND = ProviderDriverKind.make("hermes"); // Fork add-on(hermes)
 
 export const DEFAULT_MODEL = "gpt-6.3-astra";
 
@@ -158,8 +162,7 @@ export const DEFAULT_TEXT_GENERATION_REASONING_EFFORT = "low";
 /** Let Muse pick the account's default model. Never send this ID to Muse. */
 export const MUSE_DEFAULT_MODEL = "default";
 
-/** Fork add-on(hermes): Let Hermes use its own configured model. Never send this ID to Hermes. */
-export const HERMES_DEFAULT_MODEL = "default"; // Fork add-on(hermes)
+export { HERMES_DEFAULT_MODEL };
 
 export const DEFAULT_MODEL_BY_PROVIDER: Partial<Record<ProviderDriverKind, string>> = {
   [CODEX_DRIVER_KIND]: DEFAULT_MODEL,
@@ -170,7 +173,7 @@ export const DEFAULT_MODEL_BY_PROVIDER: Partial<Record<ProviderDriverKind, strin
   // Keeps the Kiro session's current model; real models come from its `model` config option.
   [KIRO_DRIVER_KIND]: "default",
   [MUSE_DRIVER_KIND]: MUSE_DEFAULT_MODEL,
-  [HERMES_DRIVER_KIND]: HERMES_DEFAULT_MODEL, // Fork add-on(hermes)
+  ...FORK_DEFAULT_MODEL_BY_PROVIDER, // Fork add-on(hermes)
   [ACP_REGISTRY_DRIVER_KIND]: "default",
   // "default" defers to the user's own Pi settings.json model selection.
   [PI_DRIVER_KIND]: "default",
@@ -224,8 +227,7 @@ export const PROVIDER_DISPLAY_NAMES: Partial<Record<ProviderDriverKind, string>>
   [FX_DRIVER_KIND]: "fx",
   [KIRO_DRIVER_KIND]: "Kiro",
   [MUSE_DRIVER_KIND]: "Muse Code",
-  [HERMES_DRIVER_KIND]: "Hermes Agent", // Fork add-on(hermes)
-  [ProviderDriverKind.make("openbot")]: "OpenBot", // Fork add-on(openbot)
+  ...FORK_PROVIDER_DISPLAY_NAMES, // Fork add-on(hermes,openbot)
   [ACP_REGISTRY_DRIVER_KIND]: "ACP Registry",
   [PI_DRIVER_KIND]: "Pi",
   [OPENCODE_DRIVER_KIND]: "OpenCode",

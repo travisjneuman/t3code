@@ -32,6 +32,7 @@ export const ForkHostResourcesResult = Schema.Struct({
   coldArchiveBytes: NonNegativeInt,
   coldArchiveFiles: NonNegativeInt,
   activeWorkers: NonNegativeInt,
+  detachedLaunchd: Schema.optional(Schema.Boolean),
   sampledAt: IsoDateTime,
 });
 export type ForkHostResourcesResult = typeof ForkHostResourcesResult.Type;

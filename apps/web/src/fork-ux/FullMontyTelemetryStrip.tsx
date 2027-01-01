@@ -434,7 +434,7 @@ function TelemetryHostRow({
     <div className={cn("flex flex-col gap-1 px-3 py-2 text-xs", heavyDb && "bg-warning/6")}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
         {/* Host identity + version chip */}
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-44 sm:flex-none">
+        <div className="flex min-w-0 flex-1 items-center gap-2 sm:max-w-56 sm:flex-none">
           <span
             aria-hidden
             className="size-1.5 shrink-0 rounded-full"
@@ -460,6 +460,20 @@ function TelemetryHostRow({
                 }
               />
               <TooltipPopup>{describeRuntimeVersion(runtimeVersion)}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          {data?.detachedLaunchd === true ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="shrink-0 rounded-full border border-success/20 bg-success/10 px-1.5 py-px font-sans text-3xs leading-tight font-medium text-success">
+                    <T>Detached</T>
+                  </span>
+                }
+              />
+              <TooltipPopup>
+                <T>Detached macOS launchd server: UI updates swap in ~2s with zero session loss.</T>
+              </TooltipPopup>
             </Tooltip>
           ) : null}
         </div>

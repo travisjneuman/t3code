@@ -1,4 +1,6 @@
 // Fork add-on(host-releases): fast content-aware web client sync with APFS CoW / hardlink fallback.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fast git HEAD/status check for .t3-dist-sha stamping.
+import * as NodeChildProcess from "node:child_process";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs constants for COPYFILE_FICLONE / COPYFILE_FICLONE_FORCE.
 import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Node fs/promises for CoW/hardlink sync and mtime comparison.
@@ -88,7 +90,10 @@ export async function syncClientDirectory(
     await NodeFSP.mkdir(targetDir, { recursive: true });
 
     const sourceEntries = await NodeFSP.readdir(sourceDir, { withFileTypes: true });
-    const sourceNames = new Set(sourceEntries.map((entry) => entry.name));
+    const filteredSourceEntries = sourceEntries.filter(
+      (entry) => !(relPrefix === "" && entry.name === ".t3-dist-sha"),
+    );
+    const sourceNames = new Set(filteredSourceEntries.map((entry) => entry.name));
 
     const targetEntries = await NodeFSP.readdir(targetDir, { withFileTypes: true });
     for (const targetEntry of targetEntries) {
@@ -100,7 +105,7 @@ export async function syncClientDirectory(
       }
     }
 
-    for (const entry of sourceEntries) {
+    for (const entry of filteredSourceEntries) {
       const sourcePath = path.join(sourceDir, entry.name);
       const targetPath = path.join(targetDir, entry.name);
       const relPosix = relPrefix.length === 0 ? entry.name : `${relPrefix}/${entry.name}`;
@@ -157,6 +162,55 @@ export async function syncClientDirectory(
   );
 }
 
+const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+
+function runGitCapture(repoRoot: string, args: ReadonlyArray<string>): Promise<string> {
+  return new Promise((resolve, reject) => {
+    NodeChildProcess.execFile(
+      "git",
+      [...args],
+      { cwd: repoRoot, encoding: "utf8", timeout: 5_000, maxBuffer: 1024 * 1024 },
+      (error, stdout) => {
+        if (error !== null) {
+          reject(error);
+          return;
+        }
+        resolve(stdout);
+      },
+    );
+  });
+}
+
+async function stampCleanDistSha(
+  repoRoot: string,
+  webDist: string,
+  serverDist: string,
+  path: Path.Path,
+): Promise<void> {
+  try {
+    const [headRaw, statusRaw] = await Promise.all([
+      runGitCapture(repoRoot, ["rev-parse", "HEAD"]),
+      runGitCapture(repoRoot, ["status", "--porcelain"]),
+    ]);
+    const headSha = headRaw.trim().toLowerCase();
+    const webShaFile = path.join(webDist, ".t3-dist-sha");
+    const serverShaFile = path.join(serverDist, ".t3-dist-sha");
+    if (statusRaw.trim().length === 0 && GIT_SHA_PATTERN.test(headSha)) {
+      await Promise.all([
+        NodeFSP.writeFile(webShaFile, `${headSha}\n`, "utf8"),
+        NodeFSP.writeFile(serverShaFile, `${headSha}\n`, "utf8"),
+      ]);
+    } else {
+      await Promise.all([
+        NodeFSP.rm(webShaFile, { force: true }).catch(() => undefined),
+        NodeFSP.rm(serverShaFile, { force: true }).catch(() => undefined),
+      ]);
+    }
+  } catch {
+    // Best-effort stamp; never fail client sync if git is unavailable.
+  }
+}
+
 export const syncWebClientToServer = Effect.fn("syncWebClientToServer")(function* (input: {
   readonly webDist: string;
   readonly clientTarget: string;
@@ -178,4 +232,7 @@ export const syncWebClientToServer = Effect.fn("syncWebClientToServer")(function
         cause,
       }),
   });
+  const repoRoot = path.resolve(input.serverDir, "../..");
+  const serverDist = path.join(input.serverDir, "dist");
+  yield* Effect.promise(() => stampCleanDistSha(repoRoot, input.webDist, serverDist, path));
 });

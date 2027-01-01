@@ -691,6 +691,15 @@ async function verifyLocalDistFallbackForSha(
       return false;
     }
 
+    const webShaRaw = await NodeFSP.readFile(
+      NodePath.join(webDistDir, ".t3-dist-sha"),
+      "utf8",
+    ).catch(() => "");
+    if (webShaRaw.trim() === sha) {
+      await NodeFSP.writeFile(NodePath.join(serverDistDir, ".t3-dist-sha"), `${sha}\n`);
+      return true;
+    }
+
     const distEntries = await NodeFSP.readdir(serverDistDir);
     const runtimeVersionChunks = distEntries.filter((entry) =>
       RUNTIME_VERSION_CHUNK_PATTERN.test(entry),
@@ -907,6 +916,8 @@ async function packLocalDistBundle(
         "-czLf",
         tarballPath,
         "--exclude=*.map",
+        "--exclude=web-dist/.t3-dist-sha",
+        "--exclude=server-dist/.t3-dist-sha",
         "--exclude=server-dist/client",
         "--exclude=server-dist/client/*",
         "-C",

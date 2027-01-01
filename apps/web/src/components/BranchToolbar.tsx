@@ -63,7 +63,10 @@ import {
   type BranchToolbarBranchSelectorHandle,
 } from "./BranchToolbarBranchSelector";
 import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
-import type { FixedRunLocation } from "../hermes/hermesSessions"; // Fork add-on(hermes)
+import {
+  resolveForkBranchToolbarEnvironment,
+  type ForkBranchToolbarProps,
+} from "./forkBranchToolbarEnvironmentSelectorHooks"; // Fork add-on(hermes)
 import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
 import { type AddProjectTarget, useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
@@ -135,7 +138,7 @@ export interface BranchToolbarHandle {
   usePreviousWorktree: () => void;
 }
 
-interface BranchToolbarProps {
+interface BranchToolbarProps extends ForkBranchToolbarProps {
   layout?: "composer" | "panel";
   panelSection?: "all" | "machine" | "workspace" | "branch";
   /** Marks the machine row's icon with local checkout or worktree, for when no workspace row shows. */
@@ -171,7 +174,6 @@ interface BranchToolbarProps {
   trailing?: ReactNode;
   availableEnvironments?: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
-  fixedRunLocation?: FixedRunLocation | undefined; // Fork add-on(hermes)
 }
 
 function showWorkspaceContextMenu(event: ReactMouseEvent, workspacePath: string, m: M) {
@@ -768,7 +770,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   availableEnvironments,
   onEnvironmentChange,
   trailing,
-  fixedRunLocation, // Fork add-on(hermes)
+  ...forkProps
 }: BranchToolbarProps) {
   const m = useMessages();
   const branchSelectorRef = useRef<BranchToolbarBranchSelectorHandle>(null);
@@ -827,18 +829,20 @@ export const BranchToolbar = memo(function BranchToolbar({
     openAddProjectToMachine({ projectRef: activeProjectRef, targetEnvironmentId });
   // A project on one machine still gets the picker when it can be added to another.
   const hasMultipleEnvironments = (availableEnvironments?.length ?? 0) > 1 || addTargets.length > 0;
-  const showEnvironmentPicker =
-    !machineLocked &&
-    hasMultipleEnvironments &&
-    onEnvironmentChange !== undefined &&
-    fixedRunLocation === undefined; // Fork add-on(hermes): Hermes keeps Run on fixed.
+  const forkEnv = resolveForkBranchToolbarEnvironment({
+    ...forkProps,
+    machineLocked,
+    hasMultipleEnvironments,
+    hasEnvironmentChange: onEnvironmentChange !== undefined,
+  }); // Fork add-on(hermes)
+  const showEnvironmentPicker = forkEnv.showEnvironmentPicker;
   const activeEnvironmentOption =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
   // Started threads get no handler but still show which machine they run on,
   // matching the strip visibility ChatView computes from the same inputs.
   const showEnvironmentIndicator = shouldShowEnvironmentIndicator({
     activeEnvironment: activeEnvironmentOption,
-    canPickEnvironment: hasMultipleEnvironments || fixedRunLocation !== undefined, // Fork add-on(hermes)
+    canPickEnvironment: forkEnv.canPickEnvironment,
   });
   const [attachStrip, labelsOverflow] = useLabelsOverflow();
   const plainProjectBaseBranch = useWorktreeBaseBranch(activeProject ?? null);
@@ -951,7 +955,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                 availableEnvironments={availableEnvironments}
                 {...(showEnvironmentPicker ? { onEnvironmentChange } : {})}
                 {...(addTargets.length > 0 ? { onAddToMachine: () => onAddToMachine(null) } : {})}
-                fixedLocation={fixedRunLocation} // Fork add-on(hermes)
+                {...forkEnv.selectorProps}
               />
               {showGitControls ? (
                 <Separator

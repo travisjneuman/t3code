@@ -893,9 +893,15 @@ async function main() {
     const exeBinary = NodePath.join(exeDir, `t3${extension}`);
     const exeHashFile = NodePath.join(exeDir, ".t3-exe-hash");
     const exeCacheEnabled = env.T3CODE_BUILD_EXE_CACHE !== "0";
-    const confirmedSha = expectedSha;
     const confirmedVersion = version;
     const confirmedSeaNodeVersion = seaNodeVersion;
+
+    const CLIENT_ONLY_PACKAGE_DIRS: ReadonlySet<string> = new Set([
+      "packages/client-runtime",
+      "packages/terminal-ghostty",
+      "packages/web",
+      "packages/mobile",
+    ]);
 
     async function computeBuildExeHash(): Promise<string> {
       const hash = NodeCrypto.createHash("sha256");
@@ -905,10 +911,39 @@ async function main() {
         hash.update(value);
         hash.update("\0");
       };
-      // Checkout is clean at expectedSha, so expectedSha commits all tracked inputs vp pack reads.
-      updateField("expectedSha", confirmedSha);
+      // Decouple SEA binary cache from commit SHA and T3CODE_FORK_BUILD (carried by fork-build.json).
+      updateField("cacheSchema", "sidecar-v1");
+      const treeLines = (
+        await git([
+          "ls-tree",
+          "HEAD",
+          "--",
+          "apps/server/src",
+          "apps/server/scripts",
+          "apps/server/package.json",
+          "apps/server/vite.config.ts",
+          "vite.config.ts",
+          "scripts/lib/brand-assets.ts",
+          "scripts/lib/cli-assets.ts",
+          "scripts/lib/cli-executable-imports.ts",
+          "scripts/lib/cli-external-packages.ts",
+          "scripts/lib/public-config.ts",
+          "scripts/lib/tagged-source-version.ts",
+          "packages/",
+        ])
+      )
+        .split(/\r?\n/u)
+        .filter((line) => line.length > 0)
+        .filter((line) => {
+          const tabIdx = line.indexOf("\t");
+          const entryPath = tabIdx === -1 ? "" : line.slice(tabIdx + 1);
+          return !CLIENT_ONLY_PACKAGE_DIRS.has(entryPath);
+        })
+        .sort();
+      for (const line of treeLines) {
+        updateField("gitTree", line);
+      }
       updateField("version", confirmedVersion);
-      updateField("forkBuild", env.T3CODE_FORK_BUILD ?? "");
       updateField("seaNodeVersion", confirmedSeaNodeVersion);
       updateField("platformKey", platformKey);
       updateField("installHash", installHash);
@@ -963,7 +998,7 @@ async function main() {
       );
     } else {
       await run(process.execPath, ["apps/server/scripts/cli.ts", "build-exe"], {
-        env: { ...env, VP_NODE_VERSION: seaNodeVersion },
+        env: { ...env, T3CODE_FORK_BUILD: "", VP_NODE_VERSION: seaNodeVersion },
       });
       await NodeFSP.writeFile(exeHashFile, `${exeHash}\n`, "utf8");
     }

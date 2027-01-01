@@ -503,6 +503,8 @@
   "40937d83a991724b": "Update Ready",
   "2c63b9ce5cf6ad1e": "Fleet and Full Monty telemetry",
   "2402cfbe0841a75e": "Refresh fleet database and memory metrics",
+  "1a69592c128218f2": "Detached",
+  "246dba264a563708": "Detached macOS launchd server: UI updates swap in ~2s with zero session loss.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1196,19 +1198,19 @@
   ],
   "3d61b6e26b5f3a65": "No API credit budgets configured.",
   "0083115d5662d788": "Restore defaults",
-  "a9aaef7d7fee8608": [
+  "4e51971e3d0ec06e": [
     "Excludes subscription harnesses (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"
     },
-    ", ",
+    ",",
+    " ",
     {
       "i": 3,
       "v": "v"

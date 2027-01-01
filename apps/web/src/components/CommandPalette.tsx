@@ -299,8 +299,7 @@ import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
-import { useSessionSearchPaletteGroup } from "../session-search/commandPaletteGroup"; // Fork add-on(session-search)
-import { buildForkUxPaletteActions } from "../fork-ux/WorkingThreadJumpHost"; // Fork add-on(core)
+import { useForkCommandPalette } from "./forkCommandPaletteHooks"; // Fork add-on(core)
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { matchesKeybindingShortcut } from "@t3tools/shared/keybindings";
 import { COPY_SHORTCUT, resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
@@ -621,7 +620,12 @@ function OpenCommandPaletteDialog(props: {
   });
   const currentView = viewStack.at(-1)?.view ?? null;
   const threadSearchQuery = currentView === null && !isActionsOnly ? deferredQuery : "";
-  const otherAgentsGroup = useSessionSearchPaletteGroup(threadSearchQuery); // Fork add-on(session-search)
+  const forkPalette = useForkCommandPalette({
+    threadSearchQuery,
+    navigate,
+    currentThreadKey:
+      paletteRouteTarget?.kind === "server" ? scopedThreadKey(paletteRouteTarget.threadRef) : null,
+  }); // Fork add-on(core, session-search, other-agents)
   const [heldSearch, setHeldSearch] = useState<{
     query: string;
     phraseValues: ReadonlySet<string>;
@@ -2164,15 +2168,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push(
-    ...buildForkUxPaletteActions({
-      navigate,
-      currentThreadKey:
-        paletteRouteTarget?.kind === "server"
-          ? scopedThreadKey(paletteRouteTarget.threadRef)
-          : null,
-    }),
-  ); // Fork add-on(core)
+  actionItems.push(...forkPalette.actionItems);
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =
@@ -3080,8 +3076,7 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
-  let displayedGroups: CommandPaletteView["groups"] = // Fork add-on(other-agents)
-    otherAgentsGroup === null ? filteredGroups : [...filteredGroups, otherAgentsGroup]; // Fork add-on(other-agents)
+  let displayedGroups: CommandPaletteView["groups"] = forkPalette.appendGroups(filteredGroups);
   if (newProjectFlow !== null) {
     displayedGroups = [
       ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),

@@ -67,6 +67,7 @@ import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
+import { isCleanableCheckpointRef } from "./storageCleanupHooks.ts"; // Fork add-on(serve-efficiency)
 import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirectory.ts";
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -3235,18 +3236,9 @@ const make = Effect.gen(function* () {
           if (!current.has(ownerByPrefix.get(prefix)!.threadId)) prefixes.delete(prefix);
         }
         yield* CheckpointCaptureIndex.removeForScopes(fs, path, commonDir, prefixes);
-        const refs = ownedRefs.filter((ref) => {
-          const ordinalStart = ref.lastIndexOf("/") + 1;
-          const leaf = ref.slice(ordinalStart); // Fork add-on(serve-efficiency)
-          return (
-            prefixes.has(ref.slice(0, ordinalStart)) &&
-            (/^(0|[1-9]\d*)$/.test(leaf) || // Fork add-on(serve-efficiency)
-              (scopeIdByPrefix.has(ref.slice(0, ordinalStart)) &&
-                // Fork add-on(serve-efficiency): also clean per-request `ordinal/pre-rewind-*` safety refs.
-                (/^[1-9]\d*-(?:refused-)?start$/.test(leaf) || // Fork add-on(serve-efficiency)
-                  /^pre-rewind-[0-9A-Za-z_-]+$/.test(leaf)))) // Fork add-on(serve-efficiency)
-          );
-        });
+        const refs = ownedRefs.filter((ref) =>
+          isCleanableCheckpointRef(ref, prefixes, scopeIdByPrefix),
+        ); // Fork add-on(serve-efficiency)
         if (refs.length > 0) {
           yield* git.execute({
             operation: "StorageCleanup.deleteCheckpointRefs",

@@ -773,7 +773,6 @@ const make = Effect.gen(function* () {
     };
   }
   const recovering = new Map<ThreadId, Recovery>();
-  const forkHooks = ThreadHandoffHooks.make({ recovering, resolveLink: links.resolve }); // Fork add-on(serve-efficiency)
   /** The move itself, from `departing`: package, send, import, then mark departed. */
   const departOnce = Effect.fn("ThreadHandoff.depart")(function* (
     thread: OrchestrationV2AppThread,
@@ -790,7 +789,6 @@ const make = Effect.gen(function* () {
     // An earlier send got no answer, so the thread may already be there.
     let mayHaveLanded = uncertain;
     if (uncertain) recovering.set(threadId, recovery);
-    yield* forkHooks.ensureConfirmingLinkReachable(threadId, handoff, recovery); // Fork add-on(serve-efficiency)
     const scope = scopeFor(thread);
     let replaceBundle = false;
     const attempt = Effect.gen(function* () {
@@ -1164,7 +1162,7 @@ const make = Effect.gen(function* () {
       result = yield* attempt;
     }
     if (result._tag === "Failure") {
-      if (uncertain) return yield* forkHooks.failUncertain(threadId, recovery, result.failure); // Fork add-on(serve-efficiency)
+      if (uncertain) return yield* result.failure;
       yield* failMove(
         threadId,
         "departing",
@@ -1225,7 +1223,14 @@ const make = Effect.gen(function* () {
     const { handoffId } = handoff;
     if (departing.has(handoffId)) return undefined;
     departing.add(handoffId);
-    return yield* departOnce(thread, handoff).pipe(
+    return yield* ThreadHandoffHooks.runDepartOnce({
+      recovering,
+      resolveLink: links.resolve,
+      threadId,
+      handoff,
+      run: () => departOnce(thread, handoff),
+    }).pipe(
+      // Fork add-on(serve-efficiency)
       Effect.ensuring(Effect.sync(() => departing.delete(handoffId))),
     );
   });
@@ -1725,7 +1730,7 @@ const make = Effect.gen(function* () {
           Stream.map((event) => event.threadId),
           Stream.merge(
             Stream.tick("30 seconds").pipe(
-              Stream.flatMap(() => forkHooks.dueRecoveringThreadIds), // Fork add-on(serve-efficiency)
+              Stream.flatMap(() => ThreadHandoffHooks.dueRecoveringThreadIds(recovering)), // Fork add-on(serve-efficiency)
             ),
           ),
           // Each thread settles on its own fiber: one stalled move must not hold up the others.

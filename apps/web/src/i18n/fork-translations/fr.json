@@ -511,6 +511,8 @@
   "40937d83a991724b": "Mise à jour prête",
   "2c63b9ce5cf6ad1e": "Télémétrie Flotte et Full Monty",
   "2402cfbe0841a75e": "Actualiser les métriques de base de données et de mémoire de la flotte",
+  "1a69592c128218f2": "Détaché",
+  "246dba264a563708": "Serveur macOS launchd détaché : les mises à jour de l'interface basculent en ~2 s sans perte de session.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1219,14 +1221,13 @@
   ],
   "3d61b6e26b5f3a65": "Aucun budget de crédits API configuré.",
   "0083115d5662d788": "Restaurer les valeurs par défaut",
-  "a9aaef7d7fee8608": [
-    "Exclut les harnais sur abonnement (",
+  "4e51971e3d0ec06e": [
+    "Exclut les harnais par abonnement (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"

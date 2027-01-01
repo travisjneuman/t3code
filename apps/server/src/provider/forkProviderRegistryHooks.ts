@@ -4,68 +4,58 @@
  */
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import { withHermesAccountCodexModels } from "./hermesAccountCodexModels.ts";
 
-const PROVIDER_STATUS_CACHE_REWRITE_INTERVAL_MS = 30 * 60_000;
+const MAX_TRACKED_PROVIDER_INSTANCES = 128;
 
 export { withHermesAccountCodexModels as withHermesCodexModels };
 
+// Excludes volatile or non-hydrated fields so identical periodic polls skip atomic disk writes.
 export const providerStatusCacheFingerprint = (provider: ServerProvider): string => {
   const {
     updateState: _updateState,
     checkedAt: _checkedAt,
-    usageLimits,
-    versionAdvisory,
-    ...rest
+    usageLimits: _usageLimits,
+    versionAdvisory: _versionAdvisory,
+    compatibilityAdvisory: _compatibilityAdvisory,
+    workspaceSnapshots: _workspaceSnapshots,
+    workspaceRescannedAt: _workspaceRescannedAt,
+    ...durable
   } = provider;
-  return JSON.stringify({
-    ...rest,
-    ...(usageLimits === undefined ? {} : { usageLimits: { ...usageLimits, checkedAt: undefined } }),
-    ...(versionAdvisory === undefined
-      ? {}
-      : { versionAdvisory: { ...versionAdvisory, checkedAt: undefined } }),
-  });
+  return JSON.stringify(durable);
 };
 
 interface StatusCacheThrottle {
   readonly beginWrite: (
     key: ProviderInstanceId,
     provider: ServerProvider,
-  ) => Effect.Effect<{ readonly record: () => Effect.Effect<void> } | undefined>;
+  ) => { readonly record: () => Effect.Effect<void> } | undefined;
 }
 
 const throttlesByScope = new WeakMap<object, StatusCacheThrottle>();
 
 function makeStatusCacheThrottle(): StatusCacheThrottle {
-  const lastPersistedCache = new Map<
-    ProviderInstanceId,
-    { readonly fingerprint: string; readonly writtenAtMs: number }
-  >();
+  const lastPersistedCache = new Map<ProviderInstanceId, string>();
 
-  const beginWrite = Effect.fnUntraced(function* (
-    key: ProviderInstanceId,
-    provider: ServerProvider,
-  ) {
+  const beginWrite = (key: ProviderInstanceId, provider: ServerProvider) => {
     const fingerprint = providerStatusCacheFingerprint(provider);
-    const previousWrite = lastPersistedCache.get(key);
-    const nowMs = yield* Clock.currentTimeMillis;
-    if (
-      previousWrite !== undefined &&
-      previousWrite.fingerprint === fingerprint &&
-      nowMs - previousWrite.writtenAtMs < PROVIDER_STATUS_CACHE_REWRITE_INTERVAL_MS
-    ) {
+    if (lastPersistedCache.get(key) === fingerprint) {
       return undefined;
     }
     return {
       record: () =>
         Effect.sync(() => {
-          lastPersistedCache.set(key, { fingerprint, writtenAtMs: nowMs });
+          lastPersistedCache.delete(key);
+          lastPersistedCache.set(key, fingerprint);
+          if (lastPersistedCache.size > MAX_TRACKED_PROVIDER_INSTANCES) {
+            const oldestKey = lastPersistedCache.keys().next().value;
+            if (oldestKey !== undefined) lastPersistedCache.delete(oldestKey);
+          }
         }),
     };
-  });
+  };
 
   return { beginWrite };
 }
@@ -80,7 +70,7 @@ export const throttleStatusCacheWrite =
         throttle = makeStatusCacheThrottle();
         throttlesByScope.set(scopeKey, throttle);
       }
-      const pendingWrite = yield* throttle.beginWrite(key, provider);
+      const pendingWrite = throttle.beginWrite(key, provider);
       if (!pendingWrite) return;
       yield* write.pipe(Effect.tap(pendingWrite.record));
     });

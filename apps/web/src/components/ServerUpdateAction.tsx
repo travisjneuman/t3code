@@ -36,8 +36,11 @@ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { serverEnvironment, updateOutdatedServer } from "~/state/server";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { useQueuedServerUpdate } from "~/maintenance-queue/useQueuedUpdate"; // Fork add-on(maintenance-queue)
-import { confirmHostReleaseSource, forkHostsOnly } from "~/host-release/hostReleaseGuard"; // Fork add-on(host-releases): release source.
+import {
+  confirmForkServerUpdate,
+  filterForkBulkUpdateTargets,
+  useForkServerUpdateCommand,
+} from "./forkServerUpdateActionHooks"; // Fork add-on(core)
 import { useServerConfigs } from "~/state/entities";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { environmentPresentations } from "~/state/presentation";
@@ -160,7 +163,7 @@ export type ServerUpdateOutcome =
 /** Toasts its success or failure unless `quiet`; never rejects. */
 export function useServerUpdate() {
   const m = useMessages();
-  const updateServer = useQueuedServerUpdate(serverEnvironment.updateServer); // Fork add-on(maintenance-queue)
+  const updateServer = useForkServerUpdateCommand(serverEnvironment.updateServer); // Fork add-on(maintenance-queue)
   return async (
     target: ServerUpdateTarget,
     { quiet = false }: { readonly quiet?: boolean } = {},
@@ -245,9 +248,7 @@ export function ServerUpdatesAction({
     pending.current = true;
     setIsPending(true);
     await settlePromise(async () => {
-      const available = forkHostsOnly(
-        eligible /* Fork add-on(host-releases): release source. */,
-      ).filter((target) => !pendingUpdateEnvironmentIds.has(target.environmentId));
+      const available = filterForkBulkUpdateTargets(eligible, pendingUpdateEnvironmentIds); // Fork add-on(host-releases)
       const desktopTargets = available.filter((target) => target.selfUpdate === "desktop-managed");
       if (desktopTargets.length > 0) {
         const confirmed =
@@ -382,7 +383,7 @@ export function ServerUpdateAction({
     ) {
       return;
     }
-    if (!(await confirmHostReleaseSource({ environmentId, serverLabel, targetVersion }))) return; // Fork add-on(host-releases): release source.
+    if (!(await confirmForkServerUpdate({ environmentId, serverLabel, targetVersion }))) return; // Fork add-on(host-releases)
     if (isDesktopAppUpdate) {
       const confirmed =
         (await requestConfirmDialog(

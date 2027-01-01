@@ -37,11 +37,7 @@ import {
 import { useSearchableSetting } from "./settingsSearch";
 import { PageEmptyState, PageEmptyTile, PageEmptyTiles } from "../PageEmptyState";
 import { ProjectFavicon } from "../ProjectFavicon";
-import {
-  ArchivedThreadsHeading,
-  hideArchivedSubagents,
-  ThreadStorageBytes,
-} from "../../thread-retention/ThreadRetentionSections"; // Fork add-on(thread-retention)
+import { resolveForkArchivedThreadsPanel } from "./forkArchivedThreadsPanelHooks"; // Fork add-on(core)
 
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { type ReactNode, useRef, useState } from "react";
@@ -76,6 +72,7 @@ function ArchivedThreadChunk(props: {
   readonly rowCount: number;
   readonly initiallyMounted: boolean;
   readonly renderRows: () => ReactNode;
+  readonly resolveScrollRoot: (node: HTMLElement) => Element | null;
 }) {
   const { rowCount } = props;
   const [view, setView] = useState({
@@ -94,9 +91,7 @@ function ArchivedThreadChunk(props: {
               rowHeight: entry.boundingClientRect.height / rowCount,
             }),
           {
-            root:
-              node.closest("[data-fork-archived-scroll]") ?? // Fork add-on(core)
-              node.closest("[data-settings-page-scroll]"),
+            root: props.resolveScrollRoot(node),
             rootMargin: "1200px 0px",
           },
         );
@@ -113,6 +108,7 @@ export function ArchivedThreadsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
+  const fork = resolveForkArchivedThreadsPanel(); // Fork add-on(core, thread-retention)
   const { scope, groups: projectGroups, environments } = useSettingsScope();
   const { unarchiveThread, confirmAndDeleteThread } = useThreadActions();
   const pendingActionsRef = useRef(new Set<string>());
@@ -159,7 +155,7 @@ export function ArchivedThreadsPanel() {
       }),
     );
     const threads = archivedSnapshots.flatMap(({ environmentId, snapshot }) =>
-      hideArchivedSubagents(snapshot.threads).flatMap((thread) => { // Fork add-on(thread-retention)
+      fork.filterThreads(snapshot.threads).flatMap((thread) => {
         const project = projectsByEnvironmentAndId.get(`${environmentId}:${thread.projectId}`);
         if (!project) return [];
         return [
@@ -368,7 +364,7 @@ export function ArchivedThreadsPanel() {
                 <RelativeTime timestamp={thread.createdAt} />
               </Var>
             </T>
-            <ThreadStorageBytes environmentId={thread.environmentId} threadId={thread.id} />{/* Fork add-on(thread-retention) */}
+            {fork.renderThreadStorage(thread.environmentId, thread.id)}
           </span>
         }
         control={
@@ -400,7 +396,7 @@ export function ArchivedThreadsPanel() {
   const empty = archivedGroups.length === 0 && !isLoadingArchive && !archiveError;
   return (
     <SettingsPageContainer className={empty ? "min-h-full" : ""}>
-      {archivedGroups.length > 0 ? <ArchivedThreadsHeading /> : null}{/* Fork add-on(thread-retention) */}
+      {fork.renderHeading(archivedGroups.length > 0)}
       {empty ? (
         <SettingsSection
           id={searchableSetting("archive").id}
@@ -521,6 +517,7 @@ export function ArchivedThreadsPanel() {
                         rowCount={rows.length}
                         initiallyMounted={firstRow + start < ARCHIVED_ROW_CHUNK_SIZE}
                         renderRows={() => rows.map(renderRow)}
+                        resolveScrollRoot={fork.resolveScrollRoot}
                       />
                     );
                   },

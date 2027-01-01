@@ -116,12 +116,10 @@ export const manualUpdateGuidance = msg(
   "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
 );
 
-export function getDesktopUpdateButtonTooltip(
+function getBaseDesktopUpdateButtonTooltip(
   state: DesktopUpdateState,
   resolve: MessageResolver = mSource,
 ): string {
-  const sourceTooltip = SourceUpdate.getSourceUpdateButtonTooltip(state); // Fork add-on(upstream-sync)
-  if (sourceTooltip !== null) return sourceTooltip; // Fork add-on(upstream-sync)
   if (
     state.notAppliedVersion !== undefined &&
     (state.status === "available" || state.status === "downloaded") &&
@@ -212,12 +210,10 @@ export function getDesktopUpdateCardTitle(
   return getDesktopUpdateButtonTooltip(state, resolve);
 }
 
-export function getDesktopUpdateInstallConfirmationMessage(
+function getBaseDesktopUpdateInstallConfirmationMessage(
   state: Pick<DesktopUpdateState, "availableVersion" | "downloadedVersion">,
   resolve: MessageResolver = mSource,
 ): string {
-  const sourceMessage = SourceUpdate.getSourceUpdateInstallConfirmationMessage(state); // Fork add-on(upstream-sync)
-  if (sourceMessage !== null) return sourceMessage; // Fork add-on(upstream-sync)
   const version = state.downloadedVersion ?? state.availableVersion;
   return version
     ? resolve(
@@ -231,6 +227,12 @@ Any running tasks will be interrupted. Make sure you're ready before continuing.
         ),
       );
 }
+
+export const { getDesktopUpdateButtonTooltip, getDesktopUpdateInstallConfirmationMessage } =
+  SourceUpdate.withSourceUpdateWording({
+    getDesktopUpdateButtonTooltip: getBaseDesktopUpdateButtonTooltip,
+    getDesktopUpdateInstallConfirmationMessage: getBaseDesktopUpdateInstallConfirmationMessage,
+  }); // Fork add-on(upstream-sync)
 
 export function getDesktopUpdateActionError(
   result: DesktopUpdateActionResult,

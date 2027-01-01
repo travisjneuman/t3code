@@ -1,16 +1,46 @@
 /**
- * Fork add-on(project-links): decorates `ProjectStoreV2` with batched `linkKey` reads
- * and transactional `project.meta-updated` link persistence, extracted from `ProjectStore.ts`.
+ * Fork add-on(project-links, serve-efficiency): decorates `ProjectStoreV2` with batched
+ * `linkKey` reads, transactional `project.meta-updated` link persistence, and
+ * revision-invalidated bounded-TTL `listShells` memoization.
  */
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeProjectLinks } from "../persistence/ProjectLinks.ts";
 import type { ProjectRow, ProjectStoreV2, ProjectStoreV2Error } from "./ProjectStore.ts";
+
+const LIST_SHELLS_CACHE_TTL_MS = 30_000;
+const MAX_CACHED_PROJECT_SHELLS = 1_000;
+
+interface CachedProjectShells {
+  readonly revision: number;
+  readonly cachedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly shells: ReadonlyArray<OrchestrationProjectShell>;
+}
+
+function filterCachedShells(
+  shells: ReadonlyArray<OrchestrationProjectShell>,
+  options?: {
+    readonly projectIds?: ReadonlyArray<ProjectId>;
+    readonly workspaceRoots?: ReadonlyArray<string>;
+  },
+): ReadonlyArray<OrchestrationProjectShell> {
+  const projectIds = options?.projectIds === undefined ? undefined : new Set(options.projectIds);
+  const workspaceRoots =
+    options?.workspaceRoots === undefined ? undefined : new Set(options.workspaceRoots);
+  if (projectIds === undefined && workspaceRoots === undefined) return shells;
+  return shells.filter(
+    (shell) =>
+      (projectIds === undefined || projectIds.has(shell.id)) &&
+      (workspaceRoots === undefined || workspaceRoots.has(shell.workspaceRoot)),
+  );
+}
 
 type MapStoreError = (
   operation: string,
@@ -106,15 +136,35 @@ export const wrapProjectStoreWithLinks = Effect.fnUntraced(function* (
       mapError("list"),
     );
 
+  let revision = 0;
+  let pendingWrites = 0;
+  let cachedAllShells: CachedProjectShells | undefined;
+
   return {
     apply: Effect.fnUntraced(function* (event) {
-      yield* base.apply(event);
-      if (event.type === "project.meta-updated" && event.payload.linkKey !== undefined) {
-        const existing = yield* base.get(event.payload.projectId, { includeDeleted: true });
-        if (Option.isSome(existing)) {
-          yield* projectLinks.apply(event.payload).pipe(mapError("apply"));
-        }
-      }
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          revision += 1;
+          cachedAllShells = undefined;
+          pendingWrites += 1;
+        }),
+        () =>
+          Effect.gen(function* () {
+            yield* base.apply(event);
+            if (event.type === "project.meta-updated" && event.payload.linkKey !== undefined) {
+              const existing = yield* base.get(event.payload.projectId, { includeDeleted: true });
+              if (Option.isSome(existing)) {
+                yield* projectLinks.apply(event.payload).pipe(mapError("apply"));
+              }
+            }
+          }),
+        () =>
+          Effect.sync(() => {
+            revision += 1;
+            cachedAllShells = undefined;
+            pendingWrites -= 1;
+          }),
+      );
     }),
     get: (projectId, options) =>
       base.get(projectId, options).pipe(Effect.flatMap((row) => withRowLink("get", row))),
@@ -125,6 +175,39 @@ export const wrapProjectStoreWithLinks = Effect.fnUntraced(function* (
         .findActiveByWorkspaceRoot(workspaceRoot)
         .pipe(Effect.flatMap((row) => withRowLink("findActiveByWorkspaceRoot", row))),
     getShell: (projectId) => base.getShell(projectId).pipe(Effect.flatMap(withShellLink)),
-    listShells: (options) => base.listShells(options).pipe(Effect.flatMap(withShellsLinks)),
+    listShells: Effect.fnUntraced(function* (options) {
+      const isUnfiltered =
+        options?.projectIds === undefined && options?.workspaceRoots === undefined;
+      if (pendingWrites === 0 && cachedAllShells !== undefined) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        if (
+          cachedAllShells.revision === revision &&
+          nowMs >= cachedAllShells.cachedAtMs &&
+          nowMs < cachedAllShells.expiresAtMs
+        ) {
+          return filterCachedShells(cachedAllShells.shells, options);
+        }
+        if (nowMs < cachedAllShells.cachedAtMs || nowMs >= cachedAllShells.expiresAtMs) {
+          cachedAllShells = undefined;
+        }
+      }
+      const readRevision = revision;
+      const shells = yield* base.listShells(options).pipe(Effect.flatMap(withShellsLinks));
+      if (
+        isUnfiltered &&
+        pendingWrites === 0 &&
+        readRevision === revision &&
+        shells.length <= MAX_CACHED_PROJECT_SHELLS
+      ) {
+        const nowMs = yield* Clock.currentTimeMillis;
+        cachedAllShells = {
+          revision: readRevision,
+          cachedAtMs: nowMs,
+          expiresAtMs: nowMs + LIST_SHELLS_CACHE_TTL_MS,
+          shells,
+        };
+      }
+      return shells;
+    }),
   };
 });

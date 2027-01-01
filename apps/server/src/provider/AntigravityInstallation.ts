@@ -308,12 +308,14 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     message: null,
   });
 
-  const compatibility = Effect.fn("AntigravityInstallation.compatibility")(function* (
+  const compatibility = Effect.fnUntraced(function* (
+    // Fork add-on(serve-efficiency)
     version: string,
   ) {
     return ModelManifest.providerCompatibility(yield* manifestService.current, DRIVER, version);
   });
-  const isWithdrawn = Effect.fn("AntigravityInstallation.isWithdrawn")(function* (version: string) {
+  const isWithdrawn = Effect.fnUntraced(function* (version: string) {
+    // Fork add-on(serve-efficiency)
     const status = (yield* compatibility(version))?.status;
     return status === "broken" || status === "unsupported";
   });
@@ -419,7 +421,8 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     );
   });
 
-  const isSymlink = Effect.fn("AntigravityInstallation.isSymlink")(function* (filePath: string) {
+  const isSymlink = Effect.fnUntraced(function* (filePath: string) {
+    // Fork add-on(serve-efficiency)
     return yield* fs.readLink(filePath).pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),

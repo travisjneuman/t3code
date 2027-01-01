@@ -507,6 +507,8 @@
   "40937d83a991724b": "Uppdatering klar",
   "2c63b9ce5cf6ad1e": "Telemetri för Flotta och Full Monty",
   "2402cfbe0841a75e": "Uppdatera flottans databas- och minnesmått",
+  "1a69592c128218f2": "Fristående",
+  "246dba264a563708": "Fristående macOS launchd-server: UI-uppdateringar växlar på ~2 s utan sessionsförlust.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1208,14 +1210,13 @@
   ],
   "3d61b6e26b5f3a65": "Inga API-kreditbudgetar konfigurerade.",
   "0083115d5662d788": "Återställ standardvärden",
-  "a9aaef7d7fee8608": [
-    "Exkluderar prenumerationsramverk (",
+  "4e51971e3d0ec06e": [
+    "Exkluderar prenumerationsmiljöer (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"
@@ -1225,7 +1226,7 @@
       "i": 3,
       "v": "v"
     },
-    ") för att undvika dubbelräkning."
+    ") för att förhindra dubbelräkning."
   ],
   "3831e254f13d33ea": "Återställ standard",
   "2c1df4bcba902a08": "Cachad vid besök under Användning",

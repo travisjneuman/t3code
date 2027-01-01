@@ -697,7 +697,8 @@ export const layer = Layer.effect(
 
     // The row each instance's cache file should end up with, set in commit order.
     const latestToPersist = new Map<ProviderInstanceId, ServerProvider>();
-    const persistProvider = Effect.fn("ProviderRegistry.persistProvider")(function* (
+    const persistProvider = Effect.fnUntraced(function* (
+      // Fork add-on(serve-efficiency)
       provider: ServerProvider,
     ): Effect.fn.Return<void> {
       const key = snapshotInstanceKey(provider);
@@ -767,7 +768,8 @@ export const layer = Layer.effect(
         return instance.snapshot.getSnapshot.pipe(Effect.map((provider) => ({ provider, source })));
       });
 
-    const upsertProviders = Effect.fn("upsertProviders")(function* (
+    const upsertProviders = Effect.fnUntraced(function* (
+      // Fork add-on(serve-efficiency)
       nextProviders: ReadonlyArray<ServerProvider>,
       options?: {
         readonly publish?: boolean;
@@ -852,7 +854,8 @@ export const layer = Layer.effect(
         );
       }
     });
-    const syncProvider = Effect.fn("syncProvider")(function* (
+    const syncProvider = Effect.fnUntraced(function* (
+      // Fork add-on(serve-efficiency)
       provider: ServerProvider,
       source: SnapshotSource,
     ) {

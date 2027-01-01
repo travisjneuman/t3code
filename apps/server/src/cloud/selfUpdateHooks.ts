@@ -6,6 +6,7 @@ import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import {
   CLI_RELEASE_REPOSITORY_ENV,
   cliReleaseBaseUrlProblem,
+  cliReleaseChannelOf,
   cliReleaseRepositoryOf,
   cliReleaseRepositoryProblem,
   shouldSkipForkBackgroundCheck,
@@ -16,12 +17,18 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { forkParked as upstreamForkParked } from "../serverActivation.ts";
+import {
+  ensurePinnedRuntimeInstalled as upstreamEnsurePinnedRuntimeInstalled,
+  PinnedRuntimePreflightBlockedError,
+} from "./pinnedRuntime.ts";
 import { FORK_BUILD } from "./runtimeVersion.ts";
 
 export const make = Effect.fnUntraced(function* (
   releaseBaseUrl: string | undefined,
   mirror: unknown,
   policy: { readonly document: ManagedPolicyDocument | undefined },
+  currentVersion?: string,
 ) {
   const environment = yield* HostProcess.Environment;
   const releaseRepositoryOverride = Option.getOrUndefined(
@@ -52,8 +59,39 @@ export const make = Effect.fnUntraced(function* (
       environment,
     });
 
+  const ensurePinnedRuntimeInstalled: typeof upstreamEnsurePinnedRuntimeInstalled =
+    Effect.fnUntraced(function* (input) {
+      const mirrorProblem = cliReleaseBaseUrlProblem(releaseBaseUrl);
+      if (mirrorProblem) {
+        return yield* new PinnedRuntimePreflightBlockedError({
+          version: input.version,
+          reason: mirrorProblem,
+        });
+      }
+      const repositoryProblem = cliReleaseRepositoryProblem(
+        releaseRepositoryOverride,
+        releaseBaseUrl,
+      );
+      if (repositoryProblem) {
+        return yield* new PinnedRuntimePreflightBlockedError({
+          version: input.version,
+          reason: repositoryProblem,
+        });
+      }
+      const releaseRepository = cliReleaseRepositoryOf(releaseRepositoryOverride, releaseBaseUrl);
+      return yield* upstreamEnsurePinnedRuntimeInstalled({ ...input, releaseRepository });
+    });
+
+  const channel = currentVersion === undefined ? undefined : cliReleaseChannelOf(currentVersion);
+  const forkParked: typeof upstreamForkParked = (effect) =>
+    channel !== undefined && skipBackgroundCheck(channel)
+      ? Effect.void
+      : upstreamForkParked(effect);
+
   return {
     resolveReleaseRepository,
     skipBackgroundCheck,
+    ensurePinnedRuntimeInstalled,
+    forkParked,
   };
 });

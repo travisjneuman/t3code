@@ -146,3 +146,44 @@ export const makeAntigravitySkillUsage = Effect.fn("makeAntigravitySkillUsage")(
     };
   },
 );
+
+interface AntigravityReadRepairLike {
+  readonly reset: () => void;
+  readonly attempted: (
+    path: string,
+    served: boolean,
+  ) => { readonly sessionId: string; readonly toolCallId: string } | undefined;
+  readonly repair: (
+    notification: EffectAcpSchema.SessionNotification,
+  ) => EffectAcpSchema.SessionNotification;
+}
+
+/** Attaches skill usage tracking to read repair and `loadSession` in one call. */
+export const withAntigravitySkillUsage = Effect.fnUntraced(function* <
+  TRuntime extends Pick<AcpRuntime, "loadSession">,
+  TBuilt extends object,
+>(
+  services: { readonly fileSystem: FileSystem.FileSystem; readonly path: Path.Path },
+  runtime: TRuntime,
+  rawReads: AntigravityReadRepairLike,
+  build: (reads: AntigravityReadRepairLike) => TBuilt,
+) {
+  const skillUsage = yield* makeAntigravitySkillUsage(services);
+  const reads: AntigravityReadRepairLike = {
+    reset: rawReads.reset,
+    attempted: (path, succeeded) => {
+      const served = rawReads.attempted(path, succeeded);
+      skillUsage.served(served);
+      return served;
+    },
+    repair: (notification) => {
+      const repaired = rawReads.repair(notification);
+      skillUsage.observe(repaired);
+      return repaired;
+    },
+  };
+  return {
+    ...build(reads),
+    loadSession: skillUsage.loadSession(runtime),
+  };
+});

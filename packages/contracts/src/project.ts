@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
+import { ForkProjectLinkFields } from "./forkServerHooks.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   CommandId,
@@ -189,7 +190,7 @@ export const Project = Schema.Struct({
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   // Opt-in because background sync performs network I/O and may move the checkout.
   autoPull: Schema.optional(Schema.Boolean),
-  linkKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)), // Fork add-on(project-links)
+  ...ForkProjectLinkFields, // Fork add-on(project-links)
   scripts: Schema.Array(ProjectScript),
   // Absent from older servers; that means a single-folder project.
   trackedFolders: Schema.optional(ProjectTrackedFolders),
@@ -222,7 +223,7 @@ export const ProjectUpdatePayload = Schema.Struct({
   workspaceRoot: Schema.optional(TrimmedNonEmptyString),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   autoPull: Schema.optional(Schema.Boolean),
-  linkKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)), // Fork add-on(project-links): null unlinks.
+  ...ForkProjectLinkFields, // Fork add-on(project-links)
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
   faviconPath: Schema.optional(Schema.NullOr(NonBlankString)),
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),

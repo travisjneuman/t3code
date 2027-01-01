@@ -67,3 +67,11 @@ export function useProjectWithInheritedIcon<T extends IconProject>(project: T): 
   );
   return inherited === undefined ? project : { ...project, ...inherited };
 }
+
+/** Returns favicon props with `project` inheriting another machine's icon when it has none. */
+export function useForkProjectFaviconProps<T extends { readonly project: IconProject }>(
+  props: T,
+): T {
+  const project = useProjectWithInheritedIcon(props.project);
+  return project === props.project ? props : { ...props, project };
+}

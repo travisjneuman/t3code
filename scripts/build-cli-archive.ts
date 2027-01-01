@@ -47,6 +47,7 @@ import {
   stageWebClientFast,
   tryRestoreCliExternalsCache,
   writeFastWindowsZipArchive,
+  writeForkBuildSidecar,
 } from "./lib/fork-cli-archive-hooks.ts";
 export { CliArchiveStageError };
 
@@ -791,6 +792,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
+  yield* writeForkBuildSidecar(contentDir, undefined, input.version); // Fork add-on(host-releases)
   // Fork add-on(host-releases): skip .map files and avoid hardlinking mutable web dist files when moving contentDir.
   yield* stageWebClientFast(
     webClient,

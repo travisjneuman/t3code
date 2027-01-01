@@ -55,9 +55,7 @@ import {
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
 import {
-  applyHermesWorkspaceVisibility,
-  ForkThreadDetailsSessionSection,
-  renderForkHermesWorkspaceBlock,
+  resolveForkThreadDetails,
   type ForkThreadDetailsPanelProps,
 } from "./forkThreadDetailsHooks"; // Fork add-on(core)
 
@@ -65,7 +63,6 @@ interface ThreadDetailsPanelProps
   extends
     Pick<ComponentProps<typeof ThreadDetailsCard>, "anchor" | "handle">,
     ForkThreadDetailsPanelProps {
-  // Fork add-on(session-details, hermes)
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -128,10 +125,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const scratchWorkspaceRoot = useAtomValue(scratchWorkspaceRootAtomFamily(props.environmentId));
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
+  const fork = resolveForkThreadDetails(props); // Fork add-on(hermes, session-details)
   // A worktree thread reaches tracked repositories only through its own task folder.
   const taskFolderQuery = useEnvironmentQuery(
     // Asked whatever the project tracks now: a thread keeps its task folder when that changes.
-    props.hermesMachine === undefined && props.isServerThread && props.worktreePath !== null // Fork add-on(hermes): Hermes has no T3 task folder.
+    fork.allowsTaskFolder && props.isServerThread && props.worktreePath !== null
       ? filesystemEnvironment.taskFolder({
           environmentId: props.environmentId,
           input: { worktreePath: props.worktreePath },
@@ -227,7 +225,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories: offersGit && density !== "essential" && visible.repositories,
         };
-        applyHermesWorkspaceVisibility(show, props.hermesMachine === undefined); // Fork add-on(hermes)
+        fork.applyVisibility(show);
         const runContextProps = {
           layout: "panel",
           availableEnvironments: props.availableEnvironments,
@@ -253,7 +251,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               machineRowHidden={!show.environment}
             />
           ) : (
-            renderForkHermesWorkspaceBlock(props.hermesMachine) // Fork add-on(hermes)
+            fork.workspaceFallback
           ),
           openIn: show.openIn ? (
             <OpenInPicker
@@ -374,10 +372,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           <>
             <div className="group/details-items">
               <ThreadDetailsBlocks order={order} blocks={blocks} />
-              <ForkThreadDetailsSessionSection
-                density={density}
-                panelProps={props} /* Fork add-on(session-details) */
-              />
+              {fork.renderSessionSection(density)}
 
               {/* Shown only when no section above has content, so an emptied card can be refilled.
                   `:not(:empty)` instead of `>*` makes WebKit restyle the page for each added icon. */}

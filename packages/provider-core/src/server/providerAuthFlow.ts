@@ -22,6 +22,10 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type * as ProviderAuth from "./auth.ts";
+import {
+  type ForkProviderAuthFlowOptions,
+  makeAuthFlowSessionPolicy,
+} from "./forkProviderAuthFlowHooks.ts";
 
 export interface ProviderAuthFlowContext {
   readonly flowId: string;
@@ -50,27 +54,30 @@ interface Flow {
     | undefined;
 }
 
-export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
-  readonly instanceId: ProviderInstanceId;
-  readonly credentialBinding: NonNullable<ProviderAuth.ProviderAuthController["credentialBinding"]>;
-  readonly methods: Effect.Effect<ReadonlyArray<ProviderAuthMethod>, ProviderSetupError>;
-  readonly defaultMethodId?: string;
-  readonly refreshMethodsAfterAuth?: boolean;
-  /** Fail with ProviderSetupError containing safe text for the user, never native token data. */
-  readonly authenticate: (
-    methodId: string,
-    context: ProviderAuthFlowContext,
-  ) => Effect.Effect<void, ProviderSetupError, Scope.Scope>;
-  readonly logout: Effect.Effect<void | string, ProviderSetupError>;
-  readonly removeMethod?: (methodId: string) => Effect.Effect<void, ProviderSetupError>;
-  /**
-   * Text for the failed state when it needs more than the error's fixed detail, such as a bounded
-   * diagnostic read from its cause. Same safety rule as `authenticate`.
-   */
-  readonly describeFailure?: (error: ProviderSetupError) => string;
-  readonly timeoutMs?: number;
-  readonly keepSessionsDuringSignIn?: boolean; // Fork add-on(fleet-sign-in): old login stays valid until the new one lands.
-}) {
+export const make = Effect.fn("ProviderAuthFlow.make")(function* (
+  options: {
+    readonly instanceId: ProviderInstanceId;
+    readonly credentialBinding: NonNullable<
+      ProviderAuth.ProviderAuthController["credentialBinding"]
+    >;
+    readonly methods: Effect.Effect<ReadonlyArray<ProviderAuthMethod>, ProviderSetupError>;
+    readonly defaultMethodId?: string;
+    readonly refreshMethodsAfterAuth?: boolean;
+    /** Fail with ProviderSetupError containing safe text for the user, never native token data. */
+    readonly authenticate: (
+      methodId: string,
+      context: ProviderAuthFlowContext,
+    ) => Effect.Effect<void, ProviderSetupError, Scope.Scope>;
+    readonly logout: Effect.Effect<void | string, ProviderSetupError>;
+    readonly removeMethod?: (methodId: string) => Effect.Effect<void, ProviderSetupError>;
+    /**
+     * Text for the failed state when it needs more than the error's fixed detail, such as a bounded
+     * diagnostic read from its cause. Same safety rule as `authenticate`.
+     */
+    readonly describeFailure?: (error: ProviderSetupError) => string;
+    readonly timeoutMs?: number;
+  } & ForkProviderAuthFlowOptions,
+) {
   const failureMessage = (cause: Cause.Cause<ProviderSetupError>) => {
     const error = Cause.findErrorOption(cause);
     return Option.isSome(error) && isSetupError(error.value)
@@ -94,7 +101,10 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   const snapshot = yield* SubscriptionRef.make({ owner: null as string | null, state: empty });
   let active: Flow | undefined;
   let operation: "idle" | "auth" | "stopping" | "closed" = "idle";
-  const blocksSessions = () => operation !== "idle" && !(options.keepSessionsDuringSignIn && operation === "auth"); // Fork add-on(fleet-sign-in)
+  const sessionPolicy = makeAuthFlowSessionPolicy(
+    options.keepSessionsDuringSignIn,
+    () => operation,
+  ); // Fork add-on(fleet-sign-in)
   let closed = false;
   const setIdleIfStopping = () => {
     if (!closed && operation === "stopping") operation = "idle";
@@ -224,14 +234,14 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
         });
       }),
     ),
-    isChangingCredentials: Effect.sync(blocksSessions), // Fork add-on(fleet-sign-in)
+    isChangingCredentials: sessionPolicy.isChangingCredentials,
     withAccess: (task) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const parent = yield* Scope.Scope;
           const child = yield* lock.withPermit(
             Effect.gen(function* () {
-              if (blocksSessions()) // Fork add-on(fleet-sign-in)
+              if (sessionPolicy.blocksSessions())
                 return yield* new ProviderSetupError({
                   instanceId: options.instanceId,
                   operation: "session",
@@ -323,7 +333,9 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
                 operation: "start",
                 detail: "The provider did not advertise this sign-in method.",
               });
-            if (!options.keepSessionsDuringSignIn) yield* stopSessions.pipe(Effect.ensuring(stopOwnedSessions)); // Fork add-on(fleet-sign-in)
+            yield* sessionPolicy.stopBeforeAuthenticate(
+              stopSessions.pipe(Effect.ensuring(stopOwnedSessions)),
+            );
             yield* options.authenticate(methodId, {
               flowId: id,
               expiresAt: flow.expiresAt,

@@ -1,9 +1,6 @@
 /**
  * Fork add-on(serve-efficiency): per-handoff exponential backoff on periodic recovery ticks
- * and early link reachability checks on confirming retries, extracted from ThreadHandoff.ts
- * to keep upstream diffs minimal.
- *
- * @module peer/handoff/ThreadHandoffHooks
+ * and early link reachability checks on confirming retries, extracted from ThreadHandoff.ts.
  */
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ThreadHandoffError } from "@t3tools/contracts/peerLink";
@@ -25,6 +22,79 @@ interface RecoveryBackoffState {
   readonly nextRetryAtMs: number;
 }
 
+const backoffByRecovery = new WeakMap<object, RecoveryBackoffState>();
+
+/** Advance per-handoff exponential backoff for periodic recovery ticks (bypassed on restart/turn-end). */
+const recordRecoveryBackoffEntry = Effect.fnUntraced(function* <Recovery extends object>(
+  recovering: Map<ThreadId, Recovery>,
+  threadId: ThreadId,
+  recovery: Recovery,
+) {
+  const nextAttempt = (backoffByRecovery.get(recovery)?.attemptCount ?? 0) + 1;
+  backoffByRecovery.set(recovery, {
+    attemptCount: nextAttempt,
+    nextRetryAtMs: (yield* Clock.currentTimeMillis) + recoveryBackoffMs(nextAttempt),
+  });
+  recovering.set(threadId, recovery);
+});
+
+/** Recovering thread IDs whose periodic backoff window has elapsed. */
+export const dueRecoveringThreadIds = <Recovery extends object>(
+  recovering: ReadonlyMap<ThreadId, Recovery>,
+): Stream.Stream<ThreadId> =>
+  Stream.unwrap(
+    Effect.map(Clock.currentTimeMillis, (nowMs) =>
+      Stream.fromIterable(
+        [...recovering.entries()]
+          .filter(([, entry]) => (backoffByRecovery.get(entry)?.nextRetryAtMs ?? 0) <= nowMs)
+          .map(([threadId]) => threadId),
+      ),
+    ),
+  );
+
+/** Check confirming-retry link reachability early and record backoff on uncertain failures. */
+export const runDepartOnce = Effect.fnUntraced(function* <
+  Recovery extends { readonly handoffId: string },
+  A,
+  E,
+  R,
+>(input: {
+  readonly recovering: Map<ThreadId, Recovery>;
+  readonly resolveLink: PeerLinks.PeerLinks["Service"]["resolve"];
+  readonly threadId: ThreadId;
+  readonly handoff: {
+    readonly handoffId: string;
+    readonly confirmingImport?: boolean | undefined;
+    readonly environmentId: EnvironmentId;
+  };
+  readonly run: () => Effect.Effect<A, E, R>;
+}) {
+  if (input.handoff.confirmingImport === true) {
+    const resolved = yield* Effect.result(input.resolveLink(input.handoff.environmentId));
+    if (resolved._tag === "Failure") {
+      const previous = input.recovering.get(input.threadId);
+      const recovery =
+        previous?.handoffId === input.handoff.handoffId
+          ? previous
+          : ({ handoffId: input.handoff.handoffId } as Recovery);
+      yield* recordRecoveryBackoffEntry(input.recovering, input.threadId, recovery);
+      return yield* new ThreadHandoffError({
+        reason: "failed",
+        message: resolved.failure.message,
+        cause: resolved.failure,
+      });
+    }
+  }
+  return yield* input.run().pipe(
+    Effect.tapError(() => {
+      const active = input.recovering.get(input.threadId);
+      return active?.handoffId === input.handoff.handoffId
+        ? recordRecoveryBackoffEntry(input.recovering, input.threadId, active)
+        : Effect.void;
+    }),
+  );
+});
+
 export interface ThreadHandoffHooksDeps<Recovery extends object> {
   readonly recovering: Map<ThreadId, Recovery>;
   readonly resolveLink: PeerLinks.PeerLinks["Service"]["resolve"];
@@ -32,22 +102,14 @@ export interface ThreadHandoffHooksDeps<Recovery extends object> {
 
 export const make = <Recovery extends object>(deps: ThreadHandoffHooksDeps<Recovery>) => {
   const { recovering, resolveLink } = deps;
-  const backoffByRecovery = new WeakMap<Recovery, RecoveryBackoffState>();
 
-  /** Advance per-handoff exponential backoff for periodic recovery ticks (bypassed on restart/turn-end). */
   const recordRecoveryBackoff = Effect.fnUntraced(function* (
     threadId: ThreadId,
     recovery: Recovery,
   ) {
-    const nextAttempt = (backoffByRecovery.get(recovery)?.attemptCount ?? 0) + 1;
-    backoffByRecovery.set(recovery, {
-      attemptCount: nextAttempt,
-      nextRetryAtMs: (yield* Clock.currentTimeMillis) + recoveryBackoffMs(nextAttempt),
-    });
-    recovering.set(threadId, recovery);
+    yield* recordRecoveryBackoffEntry(recovering, threadId, recovery);
   });
 
-  /** On confirming retries, check link reachability early before rebuilding up to 2,000 messages. */
   const ensureConfirmingLinkReachable = Effect.fnUntraced(function* (
     threadId: ThreadId,
     handoff: {
@@ -68,7 +130,6 @@ export const make = <Recovery extends object>(deps: ThreadHandoffHooksDeps<Recov
     }
   });
 
-  /** Record backoff before re-failing an uncertain handoff attempt. */
   const failUncertain = <E>(
     threadId: ThreadId,
     recovery: Recovery,
@@ -76,21 +137,10 @@ export const make = <Recovery extends object>(deps: ThreadHandoffHooksDeps<Recov
   ): Effect.Effect<never, E> =>
     recordRecoveryBackoff(threadId, recovery).pipe(Effect.andThen(Effect.fail(failure)));
 
-  /** Recovering thread IDs whose periodic backoff window has elapsed. */
-  const dueRecoveringThreadIds: Stream.Stream<ThreadId> = Stream.unwrap(
-    Effect.map(Clock.currentTimeMillis, (nowMs) =>
-      Stream.fromIterable(
-        [...recovering.entries()]
-          .filter(([, entry]) => (backoffByRecovery.get(entry)?.nextRetryAtMs ?? 0) <= nowMs)
-          .map(([threadId]) => threadId),
-      ),
-    ),
-  );
-
   return {
     recordRecoveryBackoff,
     ensureConfirmingLinkReachable,
     failUncertain,
-    dueRecoveringThreadIds,
+    dueRecoveringThreadIds: dueRecoveringThreadIds(recovering),
   };
 };

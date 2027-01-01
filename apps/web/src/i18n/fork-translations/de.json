@@ -513,6 +513,8 @@
   "40937d83a991724b": "Update bereit",
   "2c63b9ce5cf6ad1e": "Flotten- und Full Monty-Telemetrie",
   "2402cfbe0841a75e": "Flotten-Datenbank- und Speichermetriken aktualisieren",
+  "1a69592c128218f2": "Entkoppelt",
+  "246dba264a563708": "Entkoppelter macOS-launchd-Server: UI-Updates wechseln in ~2 s ohne Sitzungsverlust.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1220,14 +1222,13 @@
   ],
   "3d61b6e26b5f3a65": "Keine API-Guthabenbudgets konfiguriert.",
   "0083115d5662d788": "Standards wiederherstellen",
-  "a9aaef7d7fee8608": [
+  "4e51971e3d0ec06e": [
     "Schließt Abo-Harnesses (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"
@@ -1237,7 +1238,7 @@
       "i": 3,
       "v": "v"
     },
-    ") aus, um Doppelzählung zu vermeiden."
+    ") aus, um Doppelzählungen zu vermeiden."
   ],
   "3831e254f13d33ea": "Standards zurücksetzen",
   "2c1df4bcba902a08": "Bei Besuch von „Nutzung“ zwischengespeichert",

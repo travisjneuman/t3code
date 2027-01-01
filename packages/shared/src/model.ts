@@ -12,6 +12,7 @@ import type { ServerProviderModel } from "@t3tools/contracts/server";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { copySorted } from "./Array.ts";
+import { type ForkSelectableModelOptionFields, findSuccessorModelSlug } from "./forkModelHooks.ts";
 
 const DEFAULT_PROVIDER_DRIVER_KIND = ProviderDriverKind.make("codex");
 
@@ -24,11 +25,10 @@ export function modelSelectionCommandType(
     : ("provider.switch" as const);
 }
 
-export interface SelectableModelOption {
+export interface SelectableModelOption extends ForkSelectableModelOptionFields {
   slug: string;
   name: string;
   aliases?: ReadonlyArray<string> | undefined;
-  supersedes?: ReadonlyArray<string> | undefined; // Fork add-on(retired-models)
 }
 
 export function createModelCapabilities(input: {
@@ -654,8 +654,8 @@ export function resolveSelectableModel(
     return byAlias.slug;
   }
 
-  const bySuccessor = options.find((option) => option.supersedes?.includes(trimmed)); // Fork add-on(retired-models)
-  if (bySuccessor) return bySuccessor.slug; // Fork add-on(retired-models)
+  const bySuccessor = findSuccessorModelSlug(options, trimmed); // Fork add-on(retired-models)
+  if (bySuccessor !== undefined) return bySuccessor;
 
   const normalized = normalizeModelSlug(trimmed, provider);
   if (!normalized) {

@@ -29,7 +29,7 @@ import * as Schema from "effect/Schema";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
 import * as DesktopSavedEnvironments from "../settings/DesktopSavedEnvironments.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
-import * as CatalogHooks from "./forkConnectionCatalogHooks.ts"; // Fork add-on(keychain-free-secrets)
+import * as CatalogHooks from "./forkConnectionCatalogHooks.ts";
 
 const EncryptedConnectionCatalogDocument = Schema.Struct({
   version: Schema.Literal(1),
@@ -519,7 +519,6 @@ export const make = Effect.gen(function* () {
   );
 
   const migrateLegacyCatalog = Effect.gen(function* () {
-    // Fork add-on(keychain-free-secrets): the keychain check moved below the empty-registry check (no needless prompt).
     const records = yield* savedEnvironments.getRegistry.pipe(
       Effect.mapError(
         (cause) =>
@@ -530,10 +529,8 @@ export const make = Effect.gen(function* () {
           }),
       ),
     );
-    if (records.length === 0) {
-      return Option.none<string>();
-    }
-    if (!(yield* encryptionAvailable)) return Option.none<string>(); // Fork add-on(keychain-free-secrets): see above.
+    const canMigrate = yield* CatalogHooks.canMigrateLegacyRecords(records, encryptionAvailable); // Fork add-on(keychain-free-secrets)
+    if (!canMigrate) return Option.none<string>();
     const catalog = yield* migrateSavedEnvironmentRecords(records, savedEnvironments, catalogPath);
     const encoded = yield* encodeRuntimeConnectionCatalogDocumentJson(catalog).pipe(
       Effect.mapError(
@@ -558,7 +555,13 @@ export const make = Effect.gen(function* () {
     return Option.some(encoded);
   });
 
-  const reencrypt = CatalogHooks.make(catalogPath, safeStorage, decodeSecretBytes, writeCatalog); // Fork add-on(keychain-free-secrets)
+  const decryptAndReencrypt = CatalogHooks.wrapDecryptDocument({
+    catalogPath,
+    safeStorage,
+    decodeSecretBytes,
+    decryptDocument,
+    writeCatalog,
+  }); // Fork add-on(keychain-free-secrets)
 
   return DesktopConnectionCatalogStore.of({
     get: Effect.gen(function* () {
@@ -569,9 +572,7 @@ export const make = Effect.gen(function* () {
       if (!(yield* encryptionAvailable)) {
         return Option.none<string>();
       }
-      return yield* decryptDocument(document.value).pipe(
-        Effect.tap((d) => reencrypt(document.value.document.encryptedCatalog, d)), // Fork add-on(keychain-free-secrets)
-      );
+      return yield* decryptAndReencrypt(document.value);
     }).pipe(Effect.withSpan("desktop.connectionCatalogStore.get")),
     set: Effect.fn("desktop.connectionCatalogStore.set")(function* (catalog) {
       if (!(yield* encryptionAvailable)) {

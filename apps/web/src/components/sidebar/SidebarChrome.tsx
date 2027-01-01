@@ -52,9 +52,7 @@ import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
-import { SidebarSourceSyncButton } from "~/source-updates/SidebarSourceSyncButton"; // Fork add-on(upstream-sync)
-import { MaintenanceQueueCapsule } from "~/maintenance-queue/MaintenanceQueueCapsule"; // Fork add-on(maintenance-queue)
-import "../../sidebar-compact/footerButtons.css"; // Fork add-on(compact-cards)
+import { resolveForkSidebarChrome } from "./forkSidebarChromeHooks"; // Fork add-on(core)
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const SidebarChromeHeader = memo(function SidebarChromeHeader({
@@ -246,7 +244,11 @@ function SidebarUtilityItem({
   );
 }
 
-const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+const SidebarUtilityMenu = memo(function SidebarUtilityMenu({
+  utilitySlot,
+}: {
+  readonly utilitySlot: ReactNode;
+}) {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
@@ -364,7 +366,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           />
         </>
       )}
-      <SidebarSourceSyncButton /* Fork add-on(upstream-sync) */ />
+      {utilitySlot}
       <SidebarThreadUndoNotice />
       <SidebarHostPressureWarning />
       <SidebarUpdatePill />
@@ -377,16 +379,17 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
 }: {
   isElectron: boolean;
 }) {
+  const fork = resolveForkSidebarChrome(); // Fork add-on(compact-cards, upstream-sync, maintenance-queue)
   return (
     <SidebarFooter className="@container">
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
-        <MaintenanceQueueCapsule /* Fork add-on(maintenance-queue) */ />
+        {fork.footerBanners}
         <SidebarProviderUpdatePill />
         <SidebarUpdateArchitectureWarning />
       </div>
       <div className={cn(isElectron && "drag-region")}>
-        <SidebarUtilityMenu />
+        <SidebarUtilityMenu utilitySlot={fork.utilitySlot} />
       </div>
     </SidebarFooter>
   );

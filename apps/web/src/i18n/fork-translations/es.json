@@ -507,6 +507,8 @@
   "40937d83a991724b": "Actualización lista",
   "2c63b9ce5cf6ad1e": "Telemetría de flota y Full Monty",
   "2402cfbe0841a75e": "Actualizar métricas de base de datos y memoria de la flota",
+  "1a69592c128218f2": "Desacoplado",
+  "246dba264a563708": "Servidor macOS launchd desacoplado: las actualizaciones de la interfaz cambian en ~2 s sin perder sesiones.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1230,14 +1232,13 @@
   ],
   "3d61b6e26b5f3a65": "No hay presupuestos de crédito de API configurados.",
   "0083115d5662d788": "Restaurar predeterminados",
-  "a9aaef7d7fee8608": [
-    "Excluye harnesses con suscripción (",
+  "4e51971e3d0ec06e": [
+    "Excluye los entornos de suscripción (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"

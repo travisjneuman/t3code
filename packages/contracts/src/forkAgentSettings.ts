@@ -660,3 +660,13 @@ export function buildAgentInstructionsText(settings: AgentSettings, provider?: s
   if (providerText !== "") sections.push(providerText);
   return sections.join("\n\n");
 }
+
+export const ForkOrchestratorMcpDelegateResultFields = {
+  /** Why worker balancing picked this model. */
+  routing: Schema.optional(Schema.String),
+};
+
+export const ForkOrchestratorMcpProviderCapabilityFields = {
+  /** Weekly room against pace and session use. */
+  headroom: Schema.optional(Schema.String),
+};

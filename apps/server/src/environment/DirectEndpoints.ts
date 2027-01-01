@@ -1,9 +1,5 @@
 import type { ServerDirectEndpoint } from "@t3tools/contracts/server";
-import {
-  buildTailscaleHttpsBaseUrl,
-  probeTailscaleHttpsEndpoint,
-  readTailscaleStatus,
-} from "@t3tools/tailscale";
+import { buildTailscaleHttpsBaseUrl, probeTailscaleHttpsEndpoint } from "@t3tools/tailscale";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -40,8 +36,7 @@ import {
   isVirtualInterface,
   WINDOWS_HOST_ADAPTER_MAC,
 } from "../startupAccess.ts";
-import { isVpnTunnelEntry } from "./vpnTunnelInterfaces.ts"; // Fork add-on(vpn-lan)
-import { makeSharedTailscaleStatusReader } from "./directEndpointsHooks.ts"; // Fork add-on(serve-efficiency)
+import { isVpnTunnelEntry, readTailscaleStatus } from "./directEndpointsHooks.ts"; // Fork add-on(serve-efficiency, vpn-lan)
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -299,12 +294,10 @@ export const make = Effect.gen(function* () {
       : usable;
   });
 
-  const readSharedTailscaleStatus = makeSharedTailscaleStatusReader(readTailscaleStatus, spawner); // Fork add-on(serve-efficiency)
-
   const resolve = Effect.gen(function* () {
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
     if (config.tailscaleServeEnabled) {
-      const discovered /* Fork add-on(serve-efficiency) */ = yield* readSharedTailscaleStatus.pipe(
+      const discovered = yield* readTailscaleStatus.pipe(
         Effect.flatMap(({ magicDnsName, tailnetIpv4Addresses }) => {
           if (magicDnsName === null) {
             return Effect.succeed({

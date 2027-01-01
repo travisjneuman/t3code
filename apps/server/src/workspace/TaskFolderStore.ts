@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { wrapFindContainingWithCache } from "./forkTaskFolderStoreHooks.ts"; // Fork add-on(serve-efficiency)
 
 /**
  * The record of each task folder. Reads live here so the services that only need to know where a
@@ -131,29 +132,30 @@ const make = Effect.gen(function* () {
     Schema.fromJsonString(Schema.Array(TaskFolderRepository)),
   );
 
-  const findContaining: TaskFolderStore["Service"]["findContaining"] = Effect.fn(
-    "TaskFolderStore.findContaining",
-  )(function* (target) {
-    if (!path.isAbsolute(target)) return null;
-    if (pendingWrites === 0) {
-      if (empty === undefined) {
-        const at = epoch;
-        const rows = yield* NodeSqliteClient.readOnly(hasAny).pipe(Effect.mapError(failed));
-        if (at === epoch && pendingWrites === 0) empty = rows.length === 0;
+  const findContaining: TaskFolderStore["Service"]["findContaining"] = Effect.fnUntraced(
+    // Fork add-on(serve-efficiency)
+    function* (target) {
+      if (!path.isAbsolute(target)) return null;
+      if (pendingWrites === 0) {
+        if (empty === undefined) {
+          const at = epoch;
+          const rows = yield* NodeSqliteClient.readOnly(hasAny).pipe(Effect.mapError(failed));
+          if (at === epoch && pendingWrites === 0) empty = rows.length === 0;
+        }
+        if (empty) return null;
       }
-      if (empty) return null;
-    }
-    const named = path.resolve(target);
-    const candidates = [
-      ...new Set([...ancestors(named), ...ancestors(yield* realLocation(named))]),
-    ];
-    const query = findRows(candidates);
-    const rows = yield* (pendingWrites === 0 ? NodeSqliteClient.readOnly(query) : query).pipe(
-      Effect.mapError(failed),
-    );
-    const row = rows[0];
-    return row === undefined ? null : toTaskFolder(row);
-  });
+      const named = path.resolve(target);
+      const candidates = [
+        ...new Set([...ancestors(named), ...ancestors(yield* realLocation(named))]),
+      ];
+      const query = findRows(candidates);
+      const rows = yield* (pendingWrites === 0 ? NodeSqliteClient.readOnly(query) : query).pipe(
+        Effect.mapError(failed),
+      );
+      const row = rows[0];
+      return row === undefined ? null : toTaskFolder(row);
+    },
+  );
 
   const put: TaskFolderStore["Service"]["put"] = Effect.fn("TaskFolderStore.put")(
     function* (taskFolder) {
@@ -183,7 +185,11 @@ const make = Effect.gen(function* () {
   );
 
   return TaskFolderStore.of({
-    findContaining,
+    findContaining: wrapFindContainingWithCache(findContaining, {
+      // Fork add-on(serve-efficiency)
+      getEpoch: () => epoch,
+      getPendingWrites: () => pendingWrites,
+    }),
     list: listRows(undefined).pipe(
       Effect.map((rows) => rows.map(toTaskFolder)),
       Effect.mapError(failed),

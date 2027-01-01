@@ -21,6 +21,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { ScrollArea } from "../ui/scroll-area";
 import type { RestartingMachine, UpdateEverythingRow } from "./updateEverything.logic";
+import { FORK_UPDATE_APP_LABELS, ForkUpdateAppSublabel } from "./forkUpdateEverythingDialogHooks"; // Fork add-on(host-releases)
 
 const isRunning = (status: string) =>
   status === "preparing" || status === "starting" || status === "running";
@@ -97,7 +98,7 @@ const APP_LABELS = {
   "this-app": msg("This app"),
   server: msg("Server"),
   "desktop-app": msg("Desktop app"),
-  "after-this-app": msg("After this app"), // Fork add-on(host-releases)
+  ...FORK_UPDATE_APP_LABELS,
 } as const;
 
 function UpdateEverythingDialogContent({
@@ -244,12 +245,7 @@ function UpdateEverythingDialogContent({
                           <T>restarts last</T>
                         </span>
                       ) : null}
-                      {/* Fork add-on(host-releases): built from this app's Update, then updated. */}
-                      {row.app === "after-this-app" ? (
-                        <span className="block text-muted-foreground text-xs">
-                          <T>builds, then updates</T>
-                        </span>
-                      ) : null}
+                      <ForkUpdateAppSublabel app={row.app} />
                     </span>
                     <span role="cell">
                       {row.providers.map((provider, index) => (

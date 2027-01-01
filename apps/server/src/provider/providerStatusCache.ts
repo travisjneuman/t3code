@@ -14,6 +14,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 const decodeProviderStatusCache = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ServerProviderSchema),
 );
+const encodeProviderStatusCache = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown)); // Fork add-on(serve-efficiency)
 
 const mergeProviderModels = (
   fallbackModels: ReadonlyArray<ServerProvider["models"][number]>,
@@ -105,7 +106,8 @@ export const hydrateCachedProvider = (input: {
 };
 
 /** Require matching instanceId and driver before hydration; filenames alone cannot authorize routing. */
-export const resolveProviderStatusCachePath = Effect.fn("resolveProviderStatusCachePath")(
+export const resolveProviderStatusCachePath = Effect.fnUntraced(
+  // Fork add-on(serve-efficiency)
   function* (input: {
     readonly cacheDir: string;
     readonly instanceId: ProviderInstanceId;
@@ -145,10 +147,12 @@ export const readProviderStatusCache = Effect.fn("providerStatusCache.readProvid
 export const writeProviderStatusCache = (input: {
   readonly filePath: string;
   readonly provider: ServerProvider;
-}) => {
-  const { updateState: _updateState, ...cacheableProvider } = input.provider;
-  return writeFileStringAtomically({
-    filePath: input.filePath,
-    contents: `${JSON.stringify(cacheableProvider)}\n`, // Fork add-on(serve-efficiency)
+}) =>
+  Effect.suspend(() => {
+    // Fork add-on(serve-efficiency)
+    const { updateState: _updateState, ...cacheableProvider } = input.provider;
+    return writeFileStringAtomically({
+      filePath: input.filePath,
+      contents: `${encodeProviderStatusCache(cacheableProvider)}\n`, // Fork add-on(serve-efficiency)
+    });
   });
-};

@@ -17,6 +17,33 @@ export interface ForkBranchToolbarEnvironmentSelectorProps {
   fixedLocation?: FixedRunLocation | undefined;
 }
 
+export interface ForkBranchToolbarProps {
+  fixedRunLocation?: FixedRunLocation | undefined;
+}
+
+/** Resolves Hermes fixed-location gating and selector props for BranchToolbar. */
+export function resolveForkBranchToolbarEnvironment(input: {
+  readonly fixedRunLocation?: FixedRunLocation | undefined;
+  readonly machineLocked: boolean;
+  readonly hasMultipleEnvironments: boolean;
+  readonly hasEnvironmentChange: boolean;
+}): {
+  readonly showEnvironmentPicker: boolean;
+  readonly canPickEnvironment: boolean;
+  readonly selectorProps: ForkBranchToolbarEnvironmentSelectorProps;
+} {
+  const hasFixed = input.fixedRunLocation !== undefined;
+  return {
+    showEnvironmentPicker:
+      !input.machineLocked &&
+      input.hasMultipleEnvironments &&
+      input.hasEnvironmentChange &&
+      !hasFixed,
+    canPickEnvironment: input.hasMultipleEnvironments || hasFixed,
+    selectorProps: hasFixed ? { fixedLocation: input.fixedRunLocation } : {},
+  };
+}
+
 function ForkFixedLocationLabel({
   fixedLocation,
   activeEnvironment,

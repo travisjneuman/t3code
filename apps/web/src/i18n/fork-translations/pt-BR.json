@@ -507,6 +507,8 @@
   "40937d83a991724b": "Atualização pronta",
   "2c63b9ce5cf6ad1e": "Telemetria da frota e do Full Monty",
   "2402cfbe0841a75e": "Atualizar métricas de banco de dados e memória da frota",
+  "1a69592c128218f2": "Desacoplado",
+  "246dba264a563708": "Servidor macOS launchd desacoplado: atualizações da interface alternam em ~2 s sem perda de sessão.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1220,14 +1222,13 @@
   ],
   "3d61b6e26b5f3a65": "Nenhum orçamento de créditos de API configurado.",
   "0083115d5662d788": "Restaurar padrões",
-  "a9aaef7d7fee8608": [
-    "Exclui harnesses de assinatura (",
+  "4e51971e3d0ec06e": [
+    "Exclui harnesses por assinatura (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"
@@ -1237,7 +1238,7 @@
       "i": 3,
       "v": "v"
     },
-    ") para evitar contagem duplicada."
+    ") para evitar contagem dupla."
   ],
   "3831e254f13d33ea": "Redefinir padrões",
   "2c1df4bcba902a08": "Em cache ao abrir Uso",

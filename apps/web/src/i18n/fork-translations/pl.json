@@ -507,6 +507,8 @@
   "40937d83a991724b": "Aktualizacja gotowa",
   "2c63b9ce5cf6ad1e": "Telemetria floty i Full Monty",
   "2402cfbe0841a75e": "Odśwież metryki bazy danych i pamięci floty",
+  "1a69592c128218f2": "Odłączony",
+  "246dba264a563708": "Odłączony serwer macOS launchd: aktualizacje interfejsu przełączają się w ~2 s bez utraty sesji.",
   "a99b5847d1bc01fc": [
     "+",
     {
@@ -1218,14 +1220,13 @@
   ],
   "3d61b6e26b5f3a65": "Nie skonfigurowano budżetów kredytów API.",
   "0083115d5662d788": "Przywróć domyślne",
-  "a9aaef7d7fee8608": [
-    "Wyklucza harnessy subskrypcyjne (",
+  "4e51971e3d0ec06e": [
+    "Wyklucza środowiska subskrypcyjne (",
     {
       "i": 1,
       "v": "v"
     },
-    ",",
-    " ",
+    ", ",
     {
       "i": 2,
       "v": "v"
@@ -1235,7 +1236,7 @@
       "i": 3,
       "v": "v"
     },
-    "), aby uniknąć podwójnego zliczania."
+    "), aby zapobiec podwójnemu zliczaniu."
   ],
   "3831e254f13d33ea": "Przywróć domyślne",
   "2c1df4bcba902a08": "Zapisywane w cache po wejściu w Użycie",

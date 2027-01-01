@@ -93,7 +93,6 @@ export function ComposerControlsBar(
     getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   } & ForkComposerControlsProps,
 ) {
-  // Fork add-on(core)
   const {
     environmentId,
     routeKind,
@@ -194,8 +193,7 @@ export function ComposerControlsBar(
         },
       ]
     : [];
-  const { restingBlockDefs, modelPickerProps, overflowMenuContent } = resolveForkComposerControls({
-    // Fork add-on(core)
+  const fork = resolveForkComposerControls({
     environmentId,
     activeThreadId: props.activeThreadId,
     modelPickerTriggerLabel: props.modelPickerTriggerLabel,
@@ -203,7 +201,8 @@ export function ComposerControlsBar(
     composerControlsHidden,
     hasHiddenRestingBlocks: hiddenRestingBlockIds.length > 0,
     baseRestingBlocks,
-  });
+  }); // Fork add-on(core, hermes, agent-instructions)
+  const { restingBlockDefs } = fork;
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -234,9 +233,7 @@ export function ComposerControlsBar(
       instanceEntries={providerInstanceEntries}
       keybindings={keybindings}
       modelOptionsByInstance={modelOptionsByInstance}
-      {
-        ...modelPickerProps /* Fork add-on(hermes) */
-      }
+      {...fork.modelPickerProps}
       size={controlSize}
       triggerClassName={cn(
         "group/model-trigger",
@@ -331,7 +328,7 @@ export function ComposerControlsBar(
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
-            forkMenuContent={overflowMenuContent /* Fork add-on(agent-instructions) */}
+            forkMenuContent={fork.overflowMenuContent}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>
