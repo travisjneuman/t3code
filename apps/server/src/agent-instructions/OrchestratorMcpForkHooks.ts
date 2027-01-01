@@ -5,7 +5,13 @@
  *
  * @module OrchestratorMcpForkHooks
  */
-import type { CommandId, EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  CommandId,
+  EnvironmentId,
+  NodeId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { AGENT_READ_ONLY_WORKER_LINE } from "@t3tools/contracts/forkExports";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -90,6 +96,8 @@ export const make = Effect.gen(function* () {
   const resolveLocalDelegation = Effect.fn("OrchestratorMcpForkHooks.resolveLocalDelegation")(
     function* <E1, E2, E3, E4, E5>(input: {
       readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+      readonly projectId?: ProjectId | undefined;
+      readonly cwd?: string | undefined;
       readonly request: OrchestratorMcpDelegateTaskInput;
       readonly isRetry: boolean;
       readonly loadProviders: Effect.Effect<ReadonlyArray<ServerProvider>, E1>;
@@ -98,6 +106,7 @@ export const make = Effect.gen(function* () {
       ) => Effect.Effect<string | undefined, E2>;
       readonly resolveTargetRechecking: (args: {
         readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+        readonly projectId?: ProjectId | undefined;
         readonly target: OrchestratorMcpTarget | undefined;
         readonly providers: ReadonlyArray<ServerProvider>;
         readonly cwd: string | undefined;
@@ -123,6 +132,7 @@ export const make = Effect.gen(function* () {
         request: input.request,
         providers,
         isRetry: input.isRetry,
+        cwd: input.cwd,
       });
       // Once a command receipt exists, dispatch can only replay it; re-resolving current provider
       // and mode settings could reject or appear to redirect an already accepted worker.
@@ -133,9 +143,10 @@ export const make = Effect.gen(function* () {
           }
         : yield* input.resolveTargetRechecking({
             parent: input.parent,
+            projectId: input.projectId,
             target: policy.target,
             providers,
-            cwd: yield* input.parentWorkspaceCwd(input.parent),
+            cwd: input.cwd ?? (yield* input.parentWorkspaceCwd(input.parent)),
             skipProjectEnablementFilter: input.isRetry,
             skipAgentModeRefusal: input.isRetry,
             skipAdvertisedModelCheck: input.isRetry,

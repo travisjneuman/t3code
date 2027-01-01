@@ -580,10 +580,13 @@ export const make = Effect.gen(function* () {
   const disableRetiredTailscaleServe = Effect.gen(function* () {
     const launched = yield* Ref.get(launchedStateRef);
     const current = yield* Ref.get(stateRef);
+    const settings = yield* desktopSettings.get;
     const servePort = launched.tailscaleServePort;
     if (
       !launched.tailscaleServeEnabled ||
-      (current.tailscaleServeEnabled && current.tailscaleServePort === servePort)
+      (settings.localEnvironmentEnabled &&
+        current.tailscaleServeEnabled &&
+        current.tailscaleServePort === servePort)
     ) {
       return;
     }
@@ -658,7 +661,8 @@ export const make = Effect.gen(function* () {
         tailscaleStatusCache,
         tailscaleIpv4AddressKey(currentNetworkInterfaces),
       ),
-      readHttpsCertificatesEnabled: Cache.get( // Fork add-on(tailscale-https): the cached status says whether tailnet HTTPS is on.
+      readHttpsCertificatesEnabled: Cache.get(
+        // Fork add-on(tailscale-https): the cached status says whether tailnet HTTPS is on.
         tailscaleStatusCache, // Fork add-on(tailscale-https)
         tailscaleIpv4AddressKey(currentNetworkInterfaces), // Fork add-on(tailscale-https)
       ).pipe(Effect.map((status) => status?.httpsServeEnabled ?? null)), // Fork add-on(tailscale-https)

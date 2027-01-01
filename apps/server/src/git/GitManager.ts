@@ -1096,7 +1096,13 @@ export const make = Effect.gen(function* () {
     branch: string | null,
     expectedBranch?: string,
   ) {
-    const result = yield* pushCurrentBranchWithPushSafe({ gitCore, cwd, branch, expectedBranch, fallback: () => gitCore.pushCurrentBranch(cwd, branch, { expectedBranch }) }); // Fork add-on(push-safe-git-actions)
+    const result = yield* pushCurrentBranchWithPushSafe({
+      gitCore,
+      cwd,
+      branch,
+      expectedBranch,
+      fallback: () => gitCore.pushCurrentBranch(cwd, branch, { expectedBranch }),
+    }); // Fork add-on(push-safe-git-actions)
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -2613,14 +2619,15 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.map((result) => result.stdout.trim().length > 0));
 
     return yield* Effect.gen(function* () {
-      const [configuredRemote, configuredMerge] = yield* Effect.all(
-        [
-          readLookupConfigValue(cwd, `branch.${headContext.localBranch}.remote`),
-          gitCore.readConfigValue(cwd, `branch.${headContext.localBranch}.merge`),
-        ],
-        { concurrency: "unbounded" },
+      const configuredRemote = yield* readLookupConfigValue(
+        cwd,
+        `branch.${headContext.localBranch}.remote`,
       );
-      if (configuredRemote !== null && configuredRemote !== "." && configuredMerge !== null) {
+      if (
+        configuredRemote !== null &&
+        configuredRemote !== "." &&
+        (yield* gitCore.readConfigValue(cwd, `branch.${headContext.localBranch}.merge`)) !== null
+      ) {
         return false;
       }
 
@@ -4811,12 +4818,7 @@ export const make = Effect.gen(function* () {
         ) {
           return false;
         }
-        yield* gitCore.execute({
-          operation: "GitManager.preparePullRequestThread.releaseWorktree",
-          cwd: input.cwd,
-          args: ["worktree", "remove", "--", reservedPath],
-          timeoutMs: 15_000,
-        });
+        yield* gitCore.pruneWorktrees({ cwd: input.cwd, path: reservedPath });
         return true;
       });
 

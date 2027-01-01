@@ -258,9 +258,8 @@ export function UsagePage() {
   );
 
   const updatePreferences = (patch: Partial<UsagePagePreferences>) => {
-    const nextPreferences = { ...preferences, ...patch };
-    setPreferences(nextPreferences);
-    saveUsagePagePreferences(nextPreferences);
+    setPreferences((current) => ({ ...current, ...patch }));
+    saveUsagePagePreferences(patch);
   };
   const selectWindow = createForkUsageWindowSelector(updatePreferences, setWindowSelection); // Fork add-on(usage-all-time)
   const selectMetric = (nextMetric: UsageMetric) => {

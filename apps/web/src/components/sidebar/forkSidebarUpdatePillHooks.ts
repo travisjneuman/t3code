@@ -23,7 +23,7 @@ export function useForkHostUpdate(input: {
   readonly isInteractionDisabled: boolean;
   readonly isIdleTooltip: boolean;
   readonly baseTooltip: string;
-  readonly setProviderCheck: (value: "button" | "dialog" | null) => void;
+  readonly setIsCheckingProviders: (checking: boolean) => void;
   readonly checkProviderUpdates: (options?: { readonly quiet?: boolean }) => Promise<unknown>;
   readonly runEverything: () => Promise<void>;
   readonly baseAction: () => Promise<void>;
@@ -48,9 +48,9 @@ export function useForkHostUpdate(input: {
     if (input.isInteractionDisabled) return;
     refreshHost();
     if (input.runsEverything && input.isSourceUpdate) {
-      input.setProviderCheck("button");
+      input.setIsCheckingProviders(true);
       void input.checkProviderUpdates({ quiet: true }).finally(() => {
-        input.setProviderCheck(null);
+        input.setIsCheckingProviders(false);
         setRunRequest((request) => request + 1);
       });
       return;

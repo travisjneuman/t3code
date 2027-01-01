@@ -9,6 +9,7 @@ import type {
   CommandId,
   EnvironmentId,
   NodeId,
+  ProjectId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -116,6 +117,7 @@ export interface LocalDelegationParentRun {
 
 export interface LocalDelegationDispatchContext {
   readonly input: OrchestratorMcpDelegateTaskInput;
+  readonly originalTask: string;
   readonly parentRun: LocalDelegationParentRun;
   readonly target: OrchestratorMcpForkHooks.ResolvedDelegationTarget;
   readonly runtimeMode: RuntimeMode;
@@ -137,6 +139,8 @@ export const make = Effect.gen(function* () {
     args: {
       readonly scope: McpInvocationContext.McpThreadInvocationScope;
       readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+      readonly projectId?: ProjectId | undefined;
+      readonly cwd?: string | undefined;
       readonly parentRun: LocalDelegationParentRun;
       readonly request: OrchestratorMcpDelegateTaskInput;
       readonly title: string | undefined;
@@ -147,6 +151,7 @@ export const make = Effect.gen(function* () {
       ) => Effect.Effect<string | undefined, E2>;
       readonly resolveTargetRechecking: (args: {
         readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+        readonly projectId?: ProjectId | undefined;
         readonly target: OrchestratorMcpTarget | undefined;
         readonly providers: ReadonlyArray<ServerProvider>;
         readonly cwd: string | undefined;
@@ -183,6 +188,7 @@ export const make = Effect.gen(function* () {
       parent: args.parent,
       request: args.request,
       isRetry: args.isRetry,
+      cwd: args.cwd,
     });
     if (cachedDelegation !== null) return cachedDelegation;
 
@@ -192,6 +198,7 @@ export const make = Effect.gen(function* () {
       request: args.request,
       title: args.title,
       isRetry: args.isRetry,
+      cwd: args.cwd,
       delegateRemote: args.delegateRemote,
       readResult: args.readRemoteResult,
     });
@@ -199,6 +206,8 @@ export const make = Effect.gen(function* () {
 
     const { policy, target, runtimeMode, interactionMode } = yield* base.resolveLocalDelegation({
       parent: args.parent,
+      projectId: args.projectId,
+      cwd: args.cwd,
       request: args.request,
       isRetry: args.isRetry,
       loadProviders: args.loadProviders,
@@ -215,6 +224,7 @@ export const make = Effect.gen(function* () {
     };
     return yield* dispatch({
       input: effectiveInput,
+      originalTask: args.request.task,
       parentRun: args.parentRun,
       target,
       runtimeMode,
