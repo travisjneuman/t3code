@@ -354,7 +354,7 @@ export function makeReleaseLookup<
         }),
       );
     }
-    return { fileName, expected, releaseAssets };
+    return { fileName, expected, releaseAssets, checksums };
   });
 
   return { fetchNamedReleaseAsset, publishedArchive };

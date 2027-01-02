@@ -2215,6 +2215,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                         model: session.model ?? undefined,
                         reasoningEffort: effort,
                         runtimePolicy: turnInput.runtimePolicy,
+                        pullRequestLinking: turnInput.appThread.captain == null,
                         agentScope: { thread: turnInput.appThread, provider: MUSE_PROVIDER }, // Fork add-on(agent-instructions)
                       }) +
                       (hasBrowserTools ? `\n${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()}\n` : ""),
