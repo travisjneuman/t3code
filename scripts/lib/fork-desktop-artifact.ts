@@ -343,7 +343,7 @@ export function macStagePackageMetadata(
   };
 }
 
-const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v1";
+const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v2";
 const MAC_OVERLAY_VERSION_PATTERN = /^[0-9A-Za-z._+-]+$/u;
 const ASAR_UNPACK_GLOB_METACHARS = /[\\*?[\]{}(),]/;
 
@@ -1013,8 +1013,36 @@ export const applyBuildConfigOverrides = Effect.fn(
     }
     buildConfig.extraMetadata = { t3codeSourceRepositoryPath: repoRoot };
     if (isRecord(buildConfig.mac)) {
+      const forkAssetCatalogPath = path.join(repoRoot, "assets/ndev/Assets.car");
+      const hasForkAssetCatalog = NodeFS.existsSync(forkAssetCatalogPath);
+      const rawExtraResources = buildConfig.mac.extraResources;
+      const forkExtraResources = Array.isArray(rawExtraResources)
+        ? rawExtraResources.flatMap((entry) => {
+            if (isRecord(entry) && entry.to === "Assets.car") {
+              return hasForkAssetCatalog ? [{ ...entry, from: forkAssetCatalogPath }] : [];
+            }
+            return [entry];
+          })
+        : rawExtraResources;
+      const rawExtendInfo = buildConfig.mac.extendInfo;
+      const forkExtendInfo =
+        !hasForkAssetCatalog && isRecord(rawExtendInfo)
+          ? Object.fromEntries(
+              Object.entries(rawExtendInfo).filter(([key]) => key !== "CFBundleIconName"),
+            )
+          : rawExtendInfo;
+      const {
+        extraResources: _ignoredExtraResources,
+        extendInfo: _ignoredExtendInfo,
+        ...macRest
+      } = buildConfig.mac;
       buildConfig.mac = {
-        ...buildConfig.mac,
+        ...macRest,
+        ...(forkExtraResources !== undefined &&
+        (!Array.isArray(forkExtraResources) || forkExtraResources.length > 0)
+          ? { extraResources: forkExtraResources }
+          : {}),
+        ...(forkExtendInfo !== undefined ? { extendInfo: forkExtendInfo } : {}),
         protocols: rewriteT3ProtocolSchemes(buildConfig.mac.protocols),
       };
     }
