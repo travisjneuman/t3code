@@ -18,6 +18,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import * as ForkServerHooks from "./forkServerHooks.ts";
+export type { ForkServerModelMeta } from "./forkServerHooks.ts"; // Fork add-on(model-sorting)
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import {
   KeybindingCommand,

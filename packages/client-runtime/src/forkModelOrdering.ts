@@ -1,7 +1,8 @@
-// Fork-owned: clean multi-vendor and version-aware model sorting for Settings & model pickers.
-// Keeps explicit user `modelOrder` pinned first, groups multi-vendor slugs (`vendor/model`,
-// e.g. Pi, OpenCode, Hermes) cleanly by vendor, and orders versioned model families newest-first
-// (e.g. gemini-4 before gemini-3.8 before gemini-2.5).
+// Fork-owned: clean multi-vendor, tier/intelligence, and version-aware model sorting for
+// Settings & model pickers across Web, Desktop, Mobile, and Mobile-Nitro.
+import type { ServerProviderModel } from "@t3tools/contracts/server";
+
+import { MODEL_CATEGORY_META, resolveModelIntel } from "./forkModelIntel.ts";
 
 export interface ForkSortableModelItem {
   readonly slug: string;
@@ -38,7 +39,6 @@ function parseModelSortKey(model: ForkSortableModelItem): ParsedModelSortKey {
     const numStr = match[1];
     if (!numStr) continue;
     const parts = numStr.split(".").map(Number);
-    // Skip 4-digit years / date stamps (e.g. 04-2026) when picking model generation version.
     if (parts[0] !== undefined && parts[0] >= 1000) continue;
     bestVersion = parts;
     bestIndex = match.index ?? -1;
@@ -71,9 +71,9 @@ function compareVersionDesc(a: ReadonlyArray<number>, b: ReadonlyArray<number>):
 
 /**
  * Returns a comparator rank map for unordered models when a provider exposes namespaced
- * multi-vendor slugs (`vendor/model`, e.g. Pi, OpenCode, Hermes), grouping by vendor and placing
- * newer versions ahead of older ones within each family. Single-vendor curated lists without `/`
- * keep their upstream order.
+ * multi-vendor slugs (`vendor/model`, e.g. Pi, OpenCode, Hermes), ordering by tier category
+ * (Subscriptions -> Free Ultra-Fast -> Free Frontier -> Metered API), benchmark score desc,
+ * and newest version first within each vendor family.
  */
 export function buildForkModelFallbackOrder<T extends ForkSortableModelItem>(
   models: ReadonlyArray<T>,
@@ -84,7 +84,35 @@ export function buildForkModelFallbackOrder<T extends ForkSortableModelItem>(
 
   const originalRank = new Map(models.map((model, index) => [model.slug, index] as const));
   const parsed = new Map(models.map((model) => [model.slug, parseModelSortKey(model)] as const));
+  const intels = new Map(
+    models.map((model) => [
+      model.slug,
+      resolveModelIntel({
+        slug: model.slug,
+        name: model.name ?? model.slug,
+        isCustom: false,
+        capabilities: null,
+        ...("modelMeta" in model ? { modelMeta: (model as ServerProviderModel).modelMeta } : {}),
+        ...("subProvider" in model
+          ? { subProvider: (model as ServerProviderModel).subProvider }
+          : {}),
+      }),
+    ]),
+  );
+
   const sorted = [...models].sort((a, b) => {
+    if (a.slug === "default") return -1;
+    if (b.slug === "default") return 1;
+
+    const intelA = intels.get(a.slug)!;
+    const intelB = intels.get(b.slug)!;
+
+    const catCmp =
+      MODEL_CATEGORY_META[intelA.category].order - MODEL_CATEGORY_META[intelB.category].order;
+    if (catCmp !== 0) return catCmp;
+
+    if (intelA.score !== intelB.score) return intelB.score - intelA.score;
+
     const keyA = parsed.get(a.slug)!;
     const keyB = parsed.get(b.slug)!;
 

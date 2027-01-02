@@ -2376,14 +2376,20 @@
     {
       "id": "model-sorting",
       "tier": "feature",
-      "title": "Dynamic provider model sorting and live toggle regrouping",
-      "summary": "Immediately regroups models on enable/disable toggle (Favorites -> Enabled -> Hidden) without closing or refreshing Settings, and sorts multi-vendor model lists cleanly by vendor and newest version first.",
-      "upstream": "Upstream holds individually toggled rows in their old group until remount/bulk toggle and leaves multi-vendor lists in raw backend order.",
+      "title": "Model Intelligence, server-side noise filtering, and live toggle regrouping",
+      "summary": "Filters paid OpenRouter/OpenCode clutter at the Pi server boundary (-88% WS payload), surfaces live billing/rank/context/size/release badges with collapsible category groups, filter chips, sort modes, and 1-click Curate Best Models, and immediately regroups models on enable/disable toggle across all clients.",
+      "upstream": "Upstream holds individually toggled rows in their old group until remount/bulk toggle, dumps all 600+ paid aggregator models raw, and shows no billing tier, benchmark grade, or release metadata.",
       "docs": ["docs/user/fork-behavior.md"],
       "dependsOn": ["core"],
-      "surfaces": ["web", "desktop", "mobile", "mobile-nitro"],
-      "files": ["packages/client-runtime/src/forkModelOrdering.ts"],
+      "surfaces": ["server", "web", "desktop", "mobile", "mobile-nitro"],
+      "files": [
+        "packages/client-runtime/src/forkModelOrdering.ts",
+        "packages/client-runtime/src/forkModelIntel.ts",
+        "apps/web/src/components/settings/ForkModelIntelControls.tsx"
+      ],
       "hooks": [
+        "packages/contracts/src/server.ts",
+        "packages/provider-pi/src/server/status.ts",
         "packages/client-runtime/src/modelOrdering.ts",
         "apps/web/src/components/settings/ProviderModelsSection.tsx",
         "apps/mobile/src/features/settings/SettingsProviderModelsRouteScreen.tsx",

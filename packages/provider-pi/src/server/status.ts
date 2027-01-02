@@ -124,10 +124,11 @@ function parseDiscoveredModels(
     }
     const slug = `${provider}/${id}`;
     if (seen.has(slug)) continue;
+    if (!ForkStatusHooks.shouldIncludeDiscoveredPiModel(provider, id, model)) continue; // Fork add-on(model-sorting)
     seen.add(slug);
     parsed.push({
       slug,
-      ...ForkStatusHooks.brandedPiModelMetadata(provider, id, recordString(model, "name")),
+      ...ForkStatusHooks.brandedPiModelMetadata(provider, id, recordString(model, "name"), model),
       ...(provider === "openai" ? { supersedes: [`openai-codex/${id}`] } : {}), // Fork add-on(retired-models): Pi's ChatGPT login replaced openai-codex.
       isCustom: false,
       capabilities: piModelCapabilities(

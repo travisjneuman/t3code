@@ -39,8 +39,19 @@ export const ForkServerProviderAuthFields = {
   loginExpiresAt: ForwardCompatibleOptional(IsoDateTime),
 };
 
+export const ForkServerModelMeta = Schema.Struct({
+  contextWindow: Schema.optional(PositiveInt),
+  maxTokens: Schema.optional(PositiveInt),
+  inputCostPerM: Schema.optional(Schema.Number),
+  outputCostPerM: Schema.optional(Schema.Number),
+  reasoning: Schema.optional(Schema.Boolean),
+  vision: Schema.optional(Schema.Boolean),
+});
+export type ForkServerModelMeta = typeof ForkServerModelMeta.Type;
+
 export const ForkServerProviderModelFields = {
   supersedes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  modelMeta: ForwardCompatibleOptional(ForkServerModelMeta),
 };
 
 export const ForkServerEventLoopStallFields = {
