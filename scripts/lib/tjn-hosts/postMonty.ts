@@ -2819,11 +2819,11 @@ export async function runFullMontyCli(
       };
     });
 
-    // activate-idle touches only T3 service-state/service restart while auth-sync touches Pi/OpenCode
-    // configs and read-only OAuth/CLI probes, so both stages can overlap safely.
+    // Serialize activate-idle before auth-sync (~0.8s) so Windows OpenSSH 9.5p2 never receives two
+    // concurrent stdin-piped ControlMaster mux channels on the same host (which drops stdin EOF).
     let freshAuthReport: FleetAuthSyncReport | undefined;
     let deferredHosts: string[] = [];
-    const activateIdleWork = runStage("activate-idle", async () => {
+    await runStage("activate-idle", async () => {
       if (!effectiveActivateIdle) {
         return { status: "skipped", detail: "--activate-idle not set" };
       }
@@ -2852,7 +2852,7 @@ export async function runFullMontyCli(
       return { detail: parts.join(", ") };
     });
 
-    const authSyncWork = runStage("auth-sync", async () => {
+    await runStage("auth-sync", async () => {
       if (effectiveSkipAuthSync) {
         return { status: "skipped", detail: "--skip-auth-sync set" };
       }
@@ -2867,17 +2867,6 @@ export async function runFullMontyCli(
         detail: `${authReport.status} (${authReport.summary})`,
       };
     });
-
-    const [activateSettled, authSettled] = await Promise.allSettled([
-      activateIdleWork,
-      authSyncWork,
-    ]);
-    if (activateSettled.status === "rejected") {
-      throw activateSettled.reason;
-    }
-    if (authSettled.status === "rejected") {
-      throw authSettled.reason;
-    }
 
     let postMontyReport: PostMontyReport | undefined;
     await runStage("verify-post-monty", async () => {
