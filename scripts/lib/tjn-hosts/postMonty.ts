@@ -1979,32 +1979,36 @@ export async function runPostMontyCheck(
   const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
   const now = new Date();
 
+  // Serialize remote host probes before checkFleetAuthParity so Windows OpenSSH ControlMaster
+  // never runs two concurrent stdin-piped channels against the same host simultaneously.
+  const remoteProbesAndAuthPromise = Promise.all(
+    selectedHosts.map((name) => probeHostWithGrace(() => probeRemoteHost(name, cfg.hosts[name]!))),
+  ).then(async (probes) => {
+    const auth =
+      options.precomputedAuthReport !== undefined
+        ? {
+            status: options.precomputedAuthReport.status,
+            summary: options.precomputedAuthReport.summary,
+            report: options.precomputedAuthReport,
+          }
+        : await checkFleetAuthParity(cfg, selectedHosts, includeLocal);
+    return { probes, auth };
+  });
+
   const [
     localProbe,
-    remoteProbes,
+    { probes: remoteProbes, auth: fleetAuthCheck },
     servicesParity,
     ownerCoreParity,
     addonsAndAuth,
     peerLinkMesh,
-    fleetAuthCheck,
   ] = await Promise.all([
     includeLocal ? probeHostWithGrace(() => probeLocalHost(t3Home)) : Promise.resolve(null),
-    Promise.all(
-      selectedHosts.map((name) =>
-        probeHostWithGrace(() => probeRemoteHost(name, cfg.hosts[name]!)),
-      ),
-    ),
+    remoteProbesAndAuthPromise,
     checkServicesAndCliParity(options.servicesResultFile, now),
     checkOwnerCoreParity(options.repoRoot),
     checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
     checkPeerLinkMesh(t3Home, now),
-    options.precomputedAuthReport !== undefined
-      ? Promise.resolve({
-          status: options.precomputedAuthReport.status,
-          summary: options.precomputedAuthReport.summary,
-          report: options.precomputedAuthReport,
-        })
-      : checkFleetAuthParity(cfg, selectedHosts, includeLocal),
   ]);
 
   const initialHosts: HostLiveProbe[] = [

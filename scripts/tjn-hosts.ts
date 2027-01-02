@@ -527,6 +527,53 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+async function markDesktopHostReleaseRunning(sha: string): Promise<void> {
+  const configuredHome = process.env.T3CODE_HOME?.trim();
+  const t3Home =
+    configuredHome && configuredHome.length > 0
+      ? NodePath.resolve(configuredHome)
+      : NodePath.join(NodeOS.homedir(), ".t3");
+  const userdataDir = NodePath.join(t3Home, "userdata");
+  const recordPath = NodePath.join(userdataDir, "host-release.json");
+  const exitPath = NodePath.join(userdataDir, "host-release.exit");
+  try {
+    const recordStat = await NodeFSP.lstat(recordPath);
+    if (!recordStat.isFile() || recordStat.isSymbolicLink()) return;
+    const existing: unknown = JSON.parse(await NodeFSP.readFile(recordPath, "utf8"));
+    if (!record(existing)) return;
+    if (
+      typeof existing.pid === "number" &&
+      Number.isSafeInteger(existing.pid) &&
+      existing.pid > 0 &&
+      isProcessAlive(existing.pid)
+    ) {
+      return;
+    }
+    const shortSha = sha.slice(0, 12);
+    // oxlint-disable-next-line effecttsgo/global-date -- standalone Promise CLI timestamp for desktop host-release sync.
+    const startedAt = Date.now();
+    const updated = {
+      build: typeof existing.build === "string" ? existing.build : shortSha,
+      commit: sha,
+      pid: process.pid,
+      startedAt,
+      operation: "build-local",
+      refusal: null,
+    };
+    const tmp = `${recordPath}.${process.pid}.tmp`;
+    await NodeFSP.writeFile(tmp, JSON.stringify(updated), { flag: "wx", mode: 0o600, flush: true });
+    try {
+      await NodeFSP.rename(tmp, recordPath);
+    } catch (error) {
+      await NodeFSP.rm(tmp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    await NodeFSP.rm(exitPath, { force: true }).catch(() => undefined);
+  } catch {
+    // Best-effort sync; never fail build-local if optional desktop state is absent.
+  }
+}
+
 async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promise<void> {
   const configuredHome = process.env.T3CODE_HOME?.trim();
   const t3Home =
@@ -1146,7 +1193,10 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
           "All hosts may be staged, but the desktop will not queue activation without the result file.",
       },
     ]);
-    await journal.step(null, "clear-result", () => clearResultFile(resultPath));
+    await journal.step(null, "clear-result", async () => {
+      await clearResultFile(resultPath);
+      await markDesktopHostReleaseRunning(sha);
+    });
     const plan = await journal.step(null, "preflight", async () => ({
       ...(await localBuildPreflight(sha, cfg.repository)),
       // Delivery is opt-in: an unreadable protocol disables delivery (non-strict receivers fall

@@ -113,6 +113,9 @@ const SINGLE_TURN_TIMEOUT = "3 minutes";
 const SCOPED_TSGO_TIMEOUT = "45 seconds";
 const SCOPED_TSGO_DIAGNOSTIC_LIMIT = 80;
 
+const MECHANICAL_CONFLICT_MEDIUM_MAX_FILES = 8;
+const isPostMergeAuditEnabled = () => process.env.T3CODE_POST_MERGE_AUDIT === "1";
+
 function effectiveMergeAgentEffort(
   configuredEffort: string,
   phase: MergeAgentPhase,
@@ -123,7 +126,9 @@ function effectiveMergeAgentEffort(
 ): string {
   const shouldCapToMedium =
     phase === "repairing" ||
-    (phase === "resolving" && options?.conflictCount !== undefined && options.conflictCount <= 3) ||
+    (phase === "resolving" &&
+      options?.conflictCount !== undefined &&
+      options.conflictCount <= MECHANICAL_CONFLICT_MEDIUM_MAX_FILES) ||
     (phase === "build-repair" &&
       options?.failureLength !== undefined &&
       options.failureLength < SMALL_BUILD_FAILURE_CHARS);
@@ -137,10 +142,12 @@ const MERGE_AGENT_RULES = [
   "Keep upstream's text and code everywhere; never revert or reword an upstream change.",
   `Every fork line in an upstream file carries "${FORK_MARKER}(<id>)" on that line, naming its add-on id, not on a separate comment above a block. Keep each marker's id when moving it. Preserve each fork behavior, not obsolete upstream scaffolding.`,
   `Leave no unexplained marked-line loss: move markers with moved code, and report obsolete marked lines instead of recreating removed scaffolding. Never add markers to lines that do not carry fork behavior.`,
-  "Fork features live in fork-owned files. The fork's identity lives in apps/desktop/src/remote-apps/RemoteAppDistribution.ts and packages/shared/src/branding.ts.",
+  "Plug-in first: keep new or adapted fork logic in sibling `fork*Hooks.ts(x)` / fork-owned files instead of growing inline blocks in upstream files (keep upstream hooks minimal 1-liners). The fork's identity lives in apps/desktop/src/remote-apps/RemoteAppDistribution.ts and packages/shared/src/branding.ts.",
+  "Retire aggressively: whenever upstream natively solves a fork fix, delete the obsolete hook and any dead helper code, and record it in `dispositions`.",
+  "Zero-regression perf, token, security & lint bar: obey `Effect.fn`/`Effect.fnUntraced`, JSDoc <=4 lines, no raw `JSON.parse`/`try/catch` inside `Effect.gen`, no `useMemo`/`useCallback` in `apps/web/` (React Compiler), semantic theme tokens, GT i18n (`fork-translations/`), no uncached polling/FS walks or sync EventLoop I/O, no prompt-cache busters or unfolded large logs, and zero private hostnames/IPs/vault paths.",
   "Where upstream renamed or moved code a fork add-on uses, update the add-on and every reference to the moved module or renamed identifier, not just the first.",
   "Relevant conflict hunks, upstream commit subjects, HEAD markers, and matching add-on entries are already provided inline below. Do not read full fork/addons.json, docs/internals/fork-add-ons.md, or scripts/fork-addons.ts.",
-  "Exact verbatim `<<<<<<< ... >>>>>>>` conflict blocks are included below when resolving conflicts. Call `edit` directly in Turn 1 using those verbatim blocks; do NOT `grep` for conflict markers before or after editing. Edit the target files directly and stop as soon as all conflict markers or build errors are fixed; the harness verifies markers and builds deterministically.",
+  "Strict 2-turn batch discipline: exact verbatim `<<<<<<< ... >>>>>>>` conflict blocks are included below. Call `edit` directly in Turn 1 for every straightforward hunk, and batch ALL additional `read` calls in parallel in Turn 1 (never re-read a file already in context) followed by ALL remaining `edit` calls in parallel in Turn 2. Do NOT `grep` for conflict markers before or after editing; stop as soon as conflicts or build errors are fixed.",
   "Change only what the task needs.",
 ].join(" ");
 const NIGHTLY_TAG_GLOB = "v*-nightly.*";
@@ -3397,6 +3404,109 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  // Deterministic post-merge manifest check so unlisted fork files or marker drift surface cleanly.
+  const verifyForkAddonsManifest = Effect.fn("desktop.localSourceUpdates.verifyForkAddonsManifest")(
+    function* (repo: string, label: string) {
+      const scriptPath = environment.path.join(repo, "scripts", "fork-addons.ts");
+      if (!(yield* fileSystem.exists(scriptPath).pipe(Effect.orElseSucceed(() => false)))) return;
+      const result = yield* runCommand({
+        operation: "merge",
+        command: "node",
+        args: ["scripts/fork-addons.ts", "--verify"],
+        cwd: repo,
+      });
+      if (result.exitCode !== 0) {
+        yield* logSourceWarning("post-merge fork-addons --verify reported issues", {
+          repositoryPath: repo,
+          label,
+          output: trimOutput(result),
+        });
+      }
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.void,
+        ),
+      ),
+  );
+
+  // Opt-in read-only audit (`T3CODE_POST_MERGE_AUDIT=1`) running strictly on the configured
+  // maintenance models (`repairAgents`) to record hotspot/retirement/token wins after a merge.
+  const runPostMergeOptimizationAudit = Effect.fn(
+    "desktop.localSourceUpdates.runPostMergeOptimizationAudit",
+  )(
+    function* (repo: string, label: string) {
+      if (!isPostMergeAuditEnabled()) return;
+      const logResult = yield* runCommand({
+        operation: "inspect",
+        command: "git",
+        args: ["log", "--oneline", "-n", "40", "HEAD^1..HEAD^2"],
+        cwd: repo,
+      });
+      if (logResult.exitCode !== 0 || logResult.stdout.trim().length === 0) return;
+      const agents = yield* repairAgents;
+      const lead = agents[0];
+      if (!lead || lead.agent !== "pi") return;
+      const auditPrompt = [
+        `Read-only post-merge optimization audit for ${label} (do NOT edit any files).`,
+        "Inspect the newly merged upstream commits below and return a terse Markdown checklist (<30 lines) of: (1) any fork hooks/add-ons now superseded by upstream that can be retired, (2) any new polling/SQLite/render/token regressions, and (3) any high-ROI plug-in optimization opportunities.",
+        `Commits:\n${logResult.stdout.trim()}`,
+      ].join("\n\n");
+      const result = yield* runCommand({
+        operation: "inspect",
+        command: "pi",
+        args: [
+          "-p",
+          auditPrompt,
+          "--model",
+          lead.model,
+          "--thinking",
+          lead.effort,
+          "--tools",
+          "read,grep,find,ls",
+          "--no-mcp",
+          "--no-extensions",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--no-context-files",
+          "--no-approve",
+        ],
+        cwd: repo,
+      }).pipe(
+        Effect.timeout("2 minutes"),
+        Effect.orElseSucceed(() => ({ exitCode: 1, stdout: "", stderr: "timed out" })),
+      );
+      if (result.exitCode === 0 && result.stdout.trim().length > 0) {
+        const auditPath = environment.path.join(
+          environment.baseDir,
+          "userdata",
+          "post-merge-audit.md",
+        );
+        yield* fileSystem
+          .writeFileString(
+            auditPath,
+            `# Post-Merge Optimization Audit (${label})\n\n${result.stdout.trim()}\n`,
+          )
+          .pipe(Effect.ignore);
+        yield* logSourceInfo("wrote post-merge optimization audit", {
+          repositoryPath: repo,
+          label,
+          auditPath,
+          agent: repairAgentLabel(lead),
+        });
+      }
+    },
+    (effect) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.void,
+        ),
+      ),
+  );
+
   // Fails with the merge still open, like mergeUpstream; callers abort it.
   const commitUpstreamMerge = Effect.fn("desktop.localSourceUpdates.commitUpstreamMerge")(
     function* (repo: string, target: string, label: string, agent: boolean) {
@@ -3416,6 +3526,8 @@ const make = Effect.gen(function* () {
         cwd: repo,
       });
       yield* logUpstreamFixOverlaps(repo, label);
+      yield* verifyForkAddonsManifest(repo, label);
+      yield* runPostMergeOptimizationAudit(repo, label);
     },
   );
 
