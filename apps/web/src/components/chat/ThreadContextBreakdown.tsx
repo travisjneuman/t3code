@@ -259,7 +259,7 @@ function ContextUsageTotals(props: { readonly usage: ContextWindowSnapshot }) {
   return (
     <div className="flex flex-col">
       {rows.map(([label, tokens]) =>
-        tokens === null ? null : (
+        tokens == null ? null : (
           <ThreadDetailsStatRow key={label} label={label}>
             {formatContextWindowTokens(tokens, locale)}
           </ThreadDetailsStatRow>

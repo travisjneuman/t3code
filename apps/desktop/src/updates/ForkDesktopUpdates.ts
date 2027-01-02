@@ -621,16 +621,22 @@ export const makeLocalSource = Effect.gen(function* () {
         return {
           checked: false,
           state: yield* Ref.get(updateStateRef),
+          feedFailed: false,
         };
       }
       const checked = yield* checkForUpdates(reason);
+      const state = yield* Ref.get(updateStateRef);
       return {
         checked,
-        state: yield* Ref.get(updateStateRef),
+        state,
+        feedFailed: checked && state.status === "error" && state.errorContext === "check",
       };
     }),
     download: downloadExplicitly(),
-    downloadAccepted: downloadExplicitly,
+    downloadAccepted: (accepts) =>
+      downloadExplicitly(accepts).pipe(
+        Effect.map((result) => ({ ...result, feedFailed: false })),
+      ),
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),

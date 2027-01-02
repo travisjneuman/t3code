@@ -14,7 +14,7 @@ import {
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { getProviderModelCapabilities } from "../../providerModels";
-import type { ScopedSettingsPatch } from "./scopedSettings";
+import type { ScopedSettingsPatch } from "@t3tools/client-runtime/state/scoped-server-settings";
 
 /**
  * Persists the resolved primary effort/select option explicitly so hosts with

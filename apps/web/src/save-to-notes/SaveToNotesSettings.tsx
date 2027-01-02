@@ -4,7 +4,7 @@
  */
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 
-import type { ScopedSettingsPatch } from "../components/settings/scopedSettings";
+import type { ScopedSettingsPatch } from "@t3tools/client-runtime/state/scoped-server-settings";
 import { SettingResetButton, SettingsRow } from "../components/settings/settingsLayout";
 import { useSearchableSetting } from "../components/settings/settingsSearch";
 import {
