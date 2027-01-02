@@ -630,6 +630,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       }),
       Effect.map((response) => trackToolReplies(response, pending)),
       Effect.map(normalizeMcpHttpResponse),
+      Effect.map((response) =>
+        ForkHooks.stabilizeToolsListHttpResponse(
+          response,
+          admitted.thread?.providerSessionId,
+          admitted.toolExposure,
+        ),
+      ), // Fork add-on(serve-efficiency)
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
         linkExpiresAt === undefined
@@ -2286,7 +2293,10 @@ export const layerMilestoneEvents = Layer.effectDiscard(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerMilestoneEvents,
+    ForkHooks.layerForkTools(toolkitRegistration), // Fork add-on(agent-instructions)
+  ).pipe(Layer.provide(ToolFailures.layer)),
 );

@@ -50,11 +50,13 @@ import {
   balanceWorker,
   BURST_REFRESH_WORKER_THRESHOLD,
   checkExplicitTarget,
+  clearBurstReservationLedger,
   failoverWorker,
   maybeTriggerBurstQuotaRefresh,
   preferConfiguredSubscriptionTarget,
   quotaBucketKey,
   recordPromptCacheAffinity,
+  releaseWorkerBurstSlot,
   reserveWorkerBurstSlot,
 } from "./WorkerBalance.ts";
 
@@ -120,6 +122,7 @@ export function releasePendingSlotReservation(
   reservation: { readonly rootThreadId: ThreadId; readonly reservationId: string } | undefined,
 ): void {
   if (reservation === undefined) return;
+  releaseWorkerBurstSlot(reservation.reservationId);
   const bucket = pendingSlotsByRoot.get(reservation.rootThreadId);
   if (bucket === undefined) return;
   bucket.delete(reservation.reservationId);
@@ -131,6 +134,7 @@ export function releasePendingSlotReservation(
 /** Clears all in-memory pending admission slot reservations. */
 export function clearPendingSlotReservations(): void {
   pendingSlotsByRoot.clear();
+  clearBurstReservationLedger();
 }
 
 function withRootSlotLock<A, E, R>(

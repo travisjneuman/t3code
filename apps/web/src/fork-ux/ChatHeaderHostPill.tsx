@@ -6,8 +6,12 @@
  */
 import { useAtomValue } from "@effect/atom-react";
 import { connectionListStatus } from "@t3tools/client-runtime/connection";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+import {
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
 import {
   threadRuntimeCanArchive,
   threadRuntimeIsActive,
@@ -18,11 +22,16 @@ import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ArrowRightLeftIcon, ChevronDownIcon, SendIcon } from "lucide-react";
 import { useState } from "react";
 
+import { armFreshSession } from "../components/chat/freshSessionArms";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
+import { toastManager } from "../components/ui/toast";
+import { ForkContextHudPill } from "../fork-chat/ForkContextHudPill";
+import { buildForkRolloverHandoffPayload } from "../fork-chat/forkHandoffCommand";
 import { sendThreadToBestHost } from "../fork-environments/sendToBestHost";
 import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
@@ -33,7 +42,7 @@ import {
   useEnvironment,
 } from "../state/environments";
 import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
-import { environmentThreadShells } from "../state/threads";
+import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { hostAccentColor } from "./hostColors";
 
@@ -323,9 +332,65 @@ function ChatHeaderHostPillInner({ environmentId, threadRef }: ChatHeaderHostPil
   );
 }
 
-/** Sleek chat header host identity pill; hidden when fewer than 2 environments are connected. */
+function ChatHeaderContextHudPillInner({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const gt = useGT();
+  const detailState = useAtomValue(environmentThreadDetails.stateAtom(threadRef));
+  const projection = Option.getOrNull(detailState.data);
+  if (projection === null) return null;
+
+  const activeProviderThread = projection.providerThreads.find(
+    (providerThread) => providerThread.id === projection.thread.activeProviderThreadId,
+  );
+  const turns = keptProviderTurns(projection);
+  const liveUsage = latestProviderTurnTokenUsage(turns, projection, activeProviderThread);
+  if (liveUsage === null) return null;
+
+  const recentTurnTotals = turns
+    .map((turn) => turn.tokenUsage?.usedTokens)
+    .filter((value): value is number => typeof value === "number" && value > 0);
+
+  const handleRollover = async () => {
+    const payload = buildForkRolloverHandoffPayload({
+      sourceThreadId: threadRef.threadId,
+      nextGoal: projection.thread.title || gt`Continue active task in fresh context window`,
+      targetEnvironmentId: threadRef.environmentId,
+    });
+    armFreshSession(scopedThreadKey(threadRef));
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).catch(() => undefined);
+    }
+    toastManager.add({
+      type: "info",
+      title: gt`Fresh context rollover armed for your next message`,
+      timeout: 3000,
+    });
+  };
+
+  return (
+    <ForkContextHudPill
+      usage={{
+        usedTokens: liveUsage.usedTokens,
+        inputTokens: liveUsage.inputTokens,
+        cachedInputTokens: liveUsage.cachedInputTokens,
+        outputTokens: liveUsage.outputTokens,
+        maxTokens: liveUsage.maxTokens ?? null,
+        recentTurnTotals,
+      }}
+      onRollover={handleRollover}
+    />
+  );
+}
+
+/** Sleek chat header host identity pill + live Context HUD pill. */
 export function ChatHeaderHostPill(props: ChatHeaderHostPillProps) {
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  if (connectedEnvironmentIds.length < 2) return null;
-  return <ChatHeaderHostPillInner {...props} />;
+  const hudPill =
+    props.threadRef !== null ? <ChatHeaderContextHudPillInner threadRef={props.threadRef} /> : null;
+  if (connectedEnvironmentIds.length < 2) return hudPill;
+  return (
+    <>
+      {hudPill}
+      <ChatHeaderHostPillInner {...props} />
+    </>
+  );
 }

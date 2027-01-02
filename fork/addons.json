@@ -125,6 +125,7 @@
       "registry": "apps/web/src/forkRootHosts.tsx",
       "hookedFrom": ["apps/web/src/routes/__root.tsx"],
       "addons": [
+        "agent-instructions",
         "command-center",
         "core",
         "maintenance-queue",
@@ -148,7 +149,7 @@
       "name": "composer banners",
       "registry": "apps/web/src/forkComposerBanners.ts",
       "hookedFrom": ["apps/web/src/components/ChatView.tsx"],
-      "addons": ["other-agents"]
+      "addons": ["agent-instructions", "other-agents"]
     },
     {
       "name": "thread menu",
@@ -736,6 +737,7 @@
         "apps/web/src/fork-chat/forkHandoffCommand.ts"
       ],
       "hooks": [
+        "apps/server/src/mcp/McpHttpServer.ts",
         "apps/server/src/mcp/OrchestratorMcpService.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapter.ts",

@@ -165,6 +165,7 @@ export const make = (
         DIRECT_TOOLS,
         MAX_SESSIONS,
         announceListChanged,
+        options?.mode,
       ); // Fork add-on(serve-efficiency)
       return searchResult(
         found.map(({ name, description }) => ({ name, description })),

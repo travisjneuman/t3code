@@ -15,13 +15,19 @@ import type {
   OrchestrationV2ThreadShell,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderInteractionMode, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export const AMP_HANDOFF_MAX_CONSTRAINTS = 12;
@@ -480,4 +486,71 @@ export const prepareAmpHandoffFromProjection = Effect.fn(
     title: options?.title,
   });
   return { packet, markdown, spawnSpec } as const;
+});
+
+export const AMP_HANDOFF_PREPARE_TOOL_NAME = "t3_amp_handoff_prepare";
+
+export const AmpHandoffPrepareToolInput = Schema.Struct({
+  threadId: Schema.optional(ThreadId),
+  focusPrompt: Schema.optional(TrimmedNonEmptyString),
+  title: Schema.optional(TrimmedNonEmptyString),
+});
+
+export const AmpHandoffPrepareToolResult = Schema.Struct({
+  packet: AmpHandoffPacket,
+  markdown: Schema.String,
+  nextTitle: Schema.String,
+  packetDigest: Schema.String,
+});
+
+export const AmpHandoffPrepareTool = Tool.make(AMP_HANDOFF_PREPARE_TOOL_NAME, {
+  description:
+    "Extract a compact, deterministic Amp-style /handoff packet and pristine child-thread prompt from the current (or specified) thread without replaying raw transcript history.",
+  parameters: AmpHandoffPrepareToolInput,
+  success: AmpHandoffPrepareToolResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [ProjectionStore.ProjectionStoreV2, McpInvocationContext.McpInvocationContext],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const AmpHandoffPrepareToolkit = Toolkit.make(AmpHandoffPrepareTool);
+
+export const ampHandoffPrepareLayer = McpToolAccess.toLayer(AmpHandoffPrepareToolkit, {
+  [AMP_HANDOFF_PREPARE_TOOL_NAME]: McpToolAccess.readsAsCaller((params) =>
+    Effect.gen(function* () {
+      const invocation = yield* McpInvocationContext.McpInvocationContext;
+      const scope = yield* McpInvocationContext.requireThreadScope(
+        invocation,
+        AMP_HANDOFF_PREPARE_TOOL_NAME,
+      );
+      const targetThreadId = params.threadId ?? scope.thread.threadId;
+      const prepared = yield* prepareAmpHandoffFromProjection(targetThreadId, {
+        focusPrompt: params.focusPrompt,
+        title: params.title,
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: error instanceof Error ? error.message : String(error),
+            }),
+        ),
+      );
+      if (prepared === undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Thread ${targetThreadId} was not found or has been deleted.`,
+        });
+      }
+      return {
+        packet: prepared.spawnSpec.packet,
+        markdown: prepared.markdown,
+        nextTitle: prepared.spawnSpec.title,
+        packetDigest: prepared.spawnSpec.packetDigest,
+      };
+    }),
+  ),
 });

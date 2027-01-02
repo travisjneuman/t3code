@@ -2,6 +2,8 @@
  * Fork add-on(serve-efficiency): zero-LLM Wake-Up Digest modal (`Mod+Shift+W`)
  * with 1-click "File Brief to Notes" and pop-out-safe `useOwnerWindow` listeners.
  */
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   formatCompactTokenCount,
   formatWakeupDigestMarkdown,
@@ -12,17 +14,23 @@ import {
   type WakeupDigestEntry,
 } from "@t3tools/client-runtime/fork-fleet-selectors";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { useNavigate } from "@tanstack/react-router";
+import { getMessages, mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
+  ArrowRightLeftIcon,
   BellRingIcon,
   CheckCircle2Icon,
   ClockIcon,
   FileTextIcon,
   ListChecksIcon,
+  RefreshCwIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { armFreshSession } from "../components/chat/freshSessionArms";
+import { ITEM_ICON_CLASS, type CommandPaletteActionItem } from "../components/CommandPalette.logic";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -36,9 +44,33 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { Kbd, KbdGroup } from "../components/ui/kbd";
+import { toastManager } from "../components/ui/toast";
 import type { MessageResolver } from "../i18n/messages";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readThreadShell } from "../state/entities";
+import { useEnvironments } from "../state/environments";
+import { environmentThreadShells } from "../state/threads";
+import { buildThreadRouteParams } from "../threadRoutes";
 import { isHTMLElementOfAnyWindow, useOwnerWindow } from "~/lib/ownerWindow";
 import { textDirection } from "~/textDirection";
+import {
+  buildForkHandoffPayload,
+  buildForkRolloverHandoffPayload,
+  FORK_HANDOFF_COMMAND_METADATA,
+  isForkHandoffSlashCommand,
+  parseForkHandoffCommand,
+} from "./forkHandoffCommand";
+import { openTeleportForThread } from "./ForkTeleportBanner";
+
+export const OPEN_WAKEUP_DIGEST_EVENT = "t3:fork:open-wakeup-digest";
+const DEFAULT_WAKEUP_LOOKBACK_MS = 8 * 60 * 60 * 1000;
+const AUTO_WAKEUP_AWAY_THRESHOLD_MS = 15 * 60 * 1000;
+
+/** Dispatches the custom window event that opens the Wake-Up Digest modal. */
+export function openWakeupDigest(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(OPEN_WAKEUP_DIGEST_EVENT));
+}
 
 export interface ForkWakeupDigestFilePayload {
   readonly markdown: string;
@@ -423,4 +455,221 @@ export function ForkWakeupDigestModal({
       </DialogPopup>
     </Dialog>
   );
+}
+
+function ForkWakeupDigestHostBody({
+  sinceMs,
+  onClose,
+}: {
+  readonly sinceMs: number;
+  readonly onClose: () => void;
+}) {
+  const navigate = useNavigate();
+  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const { environments } = useEnvironments();
+  const hostLabels = new Map(environments.map((env) => [env.environmentId, env.label]));
+  const threads: ReadonlyArray<SwarmThreadNodeInput> = shells.map((shell) => ({
+    ...shell,
+    hostLabel: hostLabels.get(shell.environmentId) ?? null,
+  }));
+
+  const handleFileBriefToNotes = async (payload: ForkWakeupDigestFilePayload) => {
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      throw new Error("Clipboard API unavailable");
+    }
+    await navigator.clipboard.writeText(payload.markdown);
+  };
+
+  return (
+    <ForkWakeupDigestModal
+      open
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) onClose();
+      }}
+      threads={threads}
+      sinceMs={sinceMs}
+      enableShortcut={false}
+      onSelectThread={({ environmentId, threadId }) => {
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+        });
+      }}
+      onFileBriefToNotes={handleFileBriefToNotes}
+    />
+  );
+}
+
+/**
+ * Root dialog host for `ForkWakeupDigestModal`. Renders `null` while closed so it adds zero
+ * subscriptions or DOM cost; auto-opens only after >=15m away when unattended events exist.
+ */
+export function ForkWakeupDigestHost() {
+  const ownerWindow = useOwnerWindow();
+  const [open, setOpen] = useState(false);
+  const [sinceMs, setSinceMs] = useState(() => Date.now() - DEFAULT_WAKEUP_LOOKBACK_MS);
+  const hiddenAtRef = useRef<number | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to open event, Mod+Shift+W shortcut, and visibility return to show wake-up digest when unattended events exist.
+  useEffect(() => {
+    const handleOpenEvent = () => {
+      setSinceMs(Date.now() - DEFAULT_WAKEUP_LOOKBACK_MS);
+      setOpen(true);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
+      if (event.key.toLowerCase() !== "w") return;
+      if (isEditableTarget(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen((current) => {
+        if (!current) setSinceMs(Date.now() - DEFAULT_WAKEUP_LOOKBACK_MS);
+        return !current;
+      });
+    };
+    const handleVisibilityChange = () => {
+      const doc = ownerWindow.document;
+      if (doc.visibilityState === "hidden") {
+        hiddenAtRef.current = Date.now();
+        return;
+      }
+      const hiddenAt = hiddenAtRef.current;
+      hiddenAtRef.current = null;
+      if (hiddenAt === null) return;
+      const now = Date.now();
+      if (now - hiddenAt < AUTO_WAKEUP_AWAY_THRESHOLD_MS) return;
+      const shells = appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom);
+      const digest = selectWakeupDigest(shells, hiddenAt, { nowMs: now });
+      if (!digest.isEmpty) {
+        setSinceMs(hiddenAt);
+        setOpen(true);
+      }
+    };
+
+    ownerWindow.addEventListener(OPEN_WAKEUP_DIGEST_EVENT, handleOpenEvent);
+    ownerWindow.addEventListener("keydown", handleKeyDown);
+    ownerWindow.document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      ownerWindow.removeEventListener(OPEN_WAKEUP_DIGEST_EVENT, handleOpenEvent);
+      ownerWindow.removeEventListener("keydown", handleKeyDown);
+      ownerWindow.document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [ownerWindow]);
+
+  if (!open) return null;
+  return <ForkWakeupDigestHostBody sinceMs={sinceMs} onClose={() => setOpen(false)} />;
+}
+
+/** Command Palette actions for Wake-Up Digest, `/handoff`, and Harness Teleport. */
+export function buildForkChatPaletteActions(
+  input: {
+    readonly threadSearchQuery: string;
+    readonly activeThreadRef: ScopedThreadRef | null;
+  },
+  resolve: MessageResolver = mSource,
+): ReadonlyArray<CommandPaletteActionItem> {
+  const isMac = isApplePlatform();
+  const actions: Array<CommandPaletteActionItem> = [
+    {
+      kind: "action",
+      value: "action:fork:open-wakeup-digest",
+      searchTerms: ["wakeup", "wake-up", "digest", "away", "summary", "brief", "fleet"],
+      title: resolve(msg("Open Wake-Up Digest (While You Were Away)")),
+      description: isMac ? "⌘⇧W" : "Ctrl+Shift+W",
+      icon: <ListChecksIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openWakeupDigest();
+      },
+    },
+  ];
+
+  const threadRef = input.activeThreadRef;
+  if (threadRef === null) return actions;
+
+  if (isForkHandoffSlashCommand(input.threadSearchQuery)) {
+    const parsed = parseForkHandoffCommand(input.threadSearchQuery);
+    if (parsed.kind === "parsed") {
+      actions.unshift({
+        kind: "action",
+        value: "action:fork:handoff-inline",
+        searchTerms: ["handoff", "/handoff", parsed.command.nextGoal],
+        title: `${FORK_HANDOFF_COMMAND_METADATA.label} ${parsed.command.nextGoal}`,
+        description: resolve(FORK_HANDOFF_COMMAND_METADATA.description),
+        icon: <RefreshCwIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          const m = await getMessages();
+          const payload = buildForkHandoffPayload({
+            sourceThreadId: threadRef.threadId,
+            command: parsed.command,
+            targetEnvironmentId: threadRef.environmentId,
+          });
+          armFreshSession(scopedThreadKey(threadRef));
+          if (typeof navigator !== "undefined" && navigator.clipboard) {
+            await navigator.clipboard
+              .writeText(JSON.stringify(payload, null, 2))
+              .catch(() => undefined);
+          }
+          if (parsed.command.targetHarness !== null) {
+            openTeleportForThread(threadRef.environmentId, threadRef.threadId, {
+              id: `handoff-${Date.now().toString(36)}`,
+              threadId: threadRef.threadId,
+              targetHarness: parsed.command.targetHarness,
+              status: "dispatched_unconfirmed",
+              packetJson: JSON.stringify(payload, null, 2),
+              createdAt: new Date().toISOString(),
+            });
+          }
+          toastManager.add({
+            type: "info",
+            title: m(msg("Handoff context armed for fresh session")),
+            timeout: 3000,
+          });
+        },
+      });
+    }
+  }
+
+  actions.push(
+    {
+      kind: "action",
+      value: "action:fork:handoff-fresh",
+      searchTerms: ["handoff", "/handoff", "rollover", "fresh", "context", "amp"],
+      title: `${FORK_HANDOFF_COMMAND_METADATA.label}: ${resolve(msg("Start fresh context handoff"))}`,
+      description: resolve(FORK_HANDOFF_COMMAND_METADATA.description),
+      icon: <RefreshCwIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        const m = await getMessages();
+        const shell = readThreadShell(threadRef);
+        const payload = buildForkRolloverHandoffPayload({
+          sourceThreadId: threadRef.threadId,
+          nextGoal: shell?.title || m(msg("Continue current task in fresh context window")),
+          targetEnvironmentId: threadRef.environmentId,
+        });
+        armFreshSession(scopedThreadKey(threadRef));
+        if (typeof navigator !== "undefined" && navigator.clipboard) {
+          await navigator.clipboard
+            .writeText(JSON.stringify(payload, null, 2))
+            .catch(() => undefined);
+        }
+        toastManager.add({
+          type: "info",
+          title: m(msg("Fresh context handoff armed for your next message")),
+          timeout: 3000,
+        });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:fork:teleport-harness",
+      searchTerms: ["teleport", "harness", "codex", "claude", "agy", "pi", "hermes", "opencode"],
+      title: resolve(msg("Teleport thread to another harness")),
+      icon: <ArrowRightLeftIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openTeleportForThread(threadRef.environmentId, threadRef.threadId);
+      },
+    },
+  );
+
+  return actions;
 }

@@ -5,17 +5,32 @@
  */
 import * as NodeChildProcess from "node:child_process";
 
+import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { prepareAmpHandoffFromProjection } from "../orchestration-v2/forkAmpHandoff.ts";
+import { readNeedsEyesProjection } from "../orchestration-v2/forkNeedsEyesProjection.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  COLD_ARCHIVE_READ_TOOL_NAME,
+  ColdArchiveReadInput,
+  t3ColdArchiveRead,
+} from "./forkColdArchiveTool.ts";
 import * as McpGateway from "./McpGateway.ts";
 import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
-import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
+import * as McpInvocationContext from "./McpInvocationContext.ts";
+import * as McpToolAccess from "./McpToolAccess.ts";
 import type { StdioServer } from "./StdioMcp.ts";
 
 export const MCP_EXEC_TOOL_NAME = "mcp_exec";
@@ -82,7 +97,7 @@ export interface McpCodeModeDispatcher<T3Error = Error, UpstreamError = Error> {
    * `McpThreadInvocationScope` (must go through `McpToolAccess`-checked handlers).
    */
   readonly callT3Tool: (input: {
-    readonly scope: McpThreadInvocationScope;
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
     readonly tool: string;
     readonly args: Readonly<Record<string, unknown>>;
   }) => Effect.Effect<unknown, T3Error>;
@@ -91,7 +106,7 @@ export interface McpCodeModeDispatcher<T3Error = Error, UpstreamError = Error> {
    * route lookup and `gatewayStillAllows` verification have succeeded.
    */
   readonly callUpstreamTool: (input: {
-    readonly scope: McpThreadInvocationScope;
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
     readonly server: string;
     readonly target: AuthorizedUpstreamTarget;
     readonly tool: string;
@@ -360,7 +375,7 @@ function terminateWorker(child: NodeChildProcess.ChildProcess): Effect.Effect<vo
  * for the calling thread on every single proxied invocation.
  */
 export const authorizeUpstreamProxyCall = Effect.fn("forkMcpCodeMode.authorizeUpstreamProxyCall")(
-  function* (scope: McpThreadInvocationScope, server: string) {
+  function* (scope: McpInvocationContext.McpThreadInvocationScope, server: string) {
     const gateway = yield* McpGateway.McpGateway;
     const settingsService = yield* ServerSettings.ServerSettingsService;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -423,7 +438,7 @@ export const authorizeUpstreamProxyCall = Effect.fn("forkMcpCodeMode.authorizeUp
  */
 export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandboxedMcpCode")(
   function* <T3Error = Error, UpstreamError = Error>(
-    scope: McpThreadInvocationScope,
+    scope: McpInvocationContext.McpThreadInvocationScope,
     input: McpCodeModeExecInput,
     dispatcher: McpCodeModeDispatcher<T3Error, UpstreamError>,
   ): Effect.fn.Return<
@@ -728,3 +743,134 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
     };
   },
 );
+
+export const McpCodeModeToolInput = Schema.Struct({
+  code: TrimmedNonEmptyString,
+  timeoutMs: Schema.optional(PositiveInt),
+  maxToolCalls: Schema.optional(PositiveInt),
+  maxOutputBytes: Schema.optional(PositiveInt),
+});
+
+export const McpCodeModeToolResult = Schema.Struct({
+  result: Schema.Unknown,
+  logs: Schema.Array(Schema.String),
+  toolCallsMade: NonNegativeInt,
+  durationMs: NonNegativeInt,
+  outputBytes: NonNegativeInt,
+  truncatedLogs: Schema.Boolean,
+});
+
+export const McpCodeModeTool = Tool.make(MCP_EXEC_TOOL_NAME, {
+  description:
+    "Execute a short sandboxed JavaScript snippet (Node --permission, 64 MiB heap, 30s timeout, 25 tool calls, 64 KiB output) that composes read-only T3 MCP tools via mcp.call('t3', tool, args).",
+  parameters: McpCodeModeToolInput,
+  success: McpCodeModeToolResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpGateway.McpGateway,
+    ServerSettings.ServerSettingsService,
+    ProjectionStore.ProjectionStoreV2,
+    ServerConfig.ServerConfig,
+    ServerEnvironment.ServerEnvironment,
+    McpInvocationContext.McpInvocationContext,
+  ],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const McpCodeModeToolkit = Toolkit.make(McpCodeModeTool);
+
+const decodeColdArchiveReadInput = Schema.decodeUnknownEffect(ColdArchiveReadInput);
+
+export const mcpCodeModeLayer = McpToolAccess.toLayer(McpCodeModeToolkit, {
+  [MCP_EXEC_TOOL_NAME]: McpToolAccess.readsAsCaller((params) =>
+    Effect.gen(function* () {
+      const invocation = yield* McpInvocationContext.McpInvocationContext;
+      const scope = yield* McpInvocationContext.requireThreadScope(invocation, MCP_EXEC_TOOL_NAME);
+      const config = yield* ServerConfig.ServerConfig;
+      const environment = yield* ServerEnvironment.ServerEnvironment;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      return yield* executeSandboxedMcpCode<McpCodeModeError, McpCodeModeError>(scope, params, {
+        callT3Tool: ({ tool, args }) => {
+          if (tool === COLD_ARCHIVE_READ_TOOL_NAME) {
+            return decodeColdArchiveReadInput(args).pipe(
+              Effect.mapError(
+                (error) =>
+                  new McpCodeModeError({
+                    code: "execution_error",
+                    message: String(error),
+                  }),
+              ),
+              Effect.flatMap((input) =>
+                t3ColdArchiveRead(input).pipe(
+                  Effect.provideService(ServerConfig.ServerConfig, config),
+                  Effect.mapError(
+                    (error) =>
+                      new McpCodeModeError({
+                        code: "execution_error",
+                        message: error.message,
+                      }),
+                  ),
+                ),
+              ),
+            );
+          }
+          if (tool === "t3_needs_eyes") {
+            const maxItems = typeof args.maxItems === "number" ? args.maxItems : undefined;
+            return readNeedsEyesProjection({ maxItems }).pipe(
+              Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
+              Effect.provideService(ServerEnvironment.ServerEnvironment, environment),
+              Effect.mapError(
+                (error) =>
+                  new McpCodeModeError({
+                    code: "execution_error",
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+              ),
+            );
+          }
+          if (tool === "t3_amp_handoff_prepare") {
+            const focusPrompt = typeof args.focusPrompt === "string" ? args.focusPrompt : undefined;
+            const title = typeof args.title === "string" ? args.title : undefined;
+            return prepareAmpHandoffFromProjection(scope.thread.threadId, {
+              focusPrompt,
+              title,
+            }).pipe(
+              Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
+              Effect.mapError(
+                (error) =>
+                  new McpCodeModeError({
+                    code: "execution_error",
+                    message: error instanceof Error ? error.message : String(error),
+                  }),
+              ),
+            );
+          }
+          return Effect.fail(
+            new McpCodeModeError({
+              code: "permission_denied",
+              message: `Tool "${tool}" is not in the mcp_exec read-only built-in allowlist.`,
+            }),
+          );
+        },
+        callUpstreamTool: ({ server: upstreamName }) =>
+          Effect.fail(
+            new McpCodeModeError({
+              code: "permission_denied",
+              message: `Upstream server "${upstreamName}" must be invoked directly through its routed MCP tool rather than mcp_exec.`,
+            }),
+          ),
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: error.code === "permission_denied" ? "capability_denied" : "invalid_request",
+              message: error.message,
+            }),
+        ),
+      );
+    }),
+  ),
+});

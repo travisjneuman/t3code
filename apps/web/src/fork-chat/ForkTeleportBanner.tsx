@@ -2,7 +2,10 @@
  * Fork add-on(serve-efficiency): 1-click Harness Teleport selector and
  * `dispatched_unconfirmed` reconciliation banner with zero continuous animations.
  */
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react";
 import {
   ArrowRightLeftIcon,
@@ -16,6 +19,7 @@ import {
 import { useState } from "react";
 
 import { ComposerBanner } from "../components/chat/ComposerBanner";
+import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -28,7 +32,11 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../components/ui/dialog";
+import { toastManager } from "../components/ui/toast";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readThreadShell } from "../state/entities";
 import { cn } from "~/lib/utils";
+import { buildForkRolloverHandoffPayload } from "./forkHandoffCommand";
 
 export const TELEPORT_HARNESS_IDS = ["codex", "claude", "agy", "pi", "hermes", "opencode"] as const;
 
@@ -384,4 +392,172 @@ export function ForkTeleportBanner({
       ) : null}
     </div>
   );
+}
+
+interface ForkTeleportBannerEntry {
+  readonly visible: boolean;
+  readonly teleport: ForkTeleportSessionState | null;
+}
+
+const teleportBannerStateAtom = Atom.make<ReadonlyMap<string, ForkTeleportBannerEntry>>(
+  new Map(),
+).pipe(Atom.keepAlive, Atom.withLabel("fork-chat:teleport-banner"));
+
+function teleportKey(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return `${environmentId}\u0000${threadId}`;
+}
+
+function updateTeleportEntry(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  updater: (current: ForkTeleportBannerEntry | undefined) => ForkTeleportBannerEntry | undefined,
+): void {
+  const key = teleportKey(environmentId, threadId);
+  const current = appAtomRegistry.get(teleportBannerStateAtom);
+  const nextValue = updater(current.get(key));
+  const next = new Map(current);
+  if (nextValue === undefined) {
+    next.delete(key);
+  } else {
+    next.set(key, nextValue);
+  }
+  appAtomRegistry.set(teleportBannerStateAtom, next);
+}
+
+/** Opens the Harness Teleport composer banner for a thread (and optionally stages a target harness). */
+export function openTeleportForThread(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  initialPacket?: ForkTeleportSessionState | null,
+): void {
+  updateTeleportEntry(environmentId, threadId, (current) => ({
+    visible: true,
+    teleport: initialPacket ?? current?.teleport ?? null,
+  }));
+}
+
+/** Dismisses the Harness Teleport composer banner for a thread. */
+export function closeTeleportForThread(environmentId: EnvironmentId, threadId: ThreadId): void {
+  updateTeleportEntry(environmentId, threadId, () => undefined);
+}
+
+function resolveCurrentHarness(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): TeleportHarnessId | null {
+  const shell = readThreadShell(scopeThreadRef(environmentId, threadId));
+  const instance = shell?.providerInstanceId.toLowerCase() ?? "";
+  for (const id of TELEPORT_HARNESS_IDS) {
+    if (instance.includes(id)) return id;
+  }
+  return null;
+}
+
+/**
+ * Appends the Harness Teleport & reconciliation banner only when opened or unconfirmed for this
+ * thread; returns `items` unchanged otherwise so idle composers have zero extra chrome.
+ */
+export function useForkTeleportBanner(
+  items: ReadonlyArray<ComposerBannerStackItem>,
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+): ReadonlyArray<ComposerBannerStackItem> {
+  const gt = useGT();
+  const entries = useAtomValue(teleportBannerStateAtom);
+  const entry = entries.get(teleportKey(environmentId, threadId));
+  if (entry === undefined || (!entry.visible && entry.teleport === null)) {
+    return items;
+  }
+
+  const currentHarness = resolveCurrentHarness(environmentId, threadId);
+
+  const handleTeleport = async (targetHarness: TeleportHarnessId) => {
+    const shell = readThreadShell(scopeThreadRef(environmentId, threadId));
+    const payload = buildForkRolloverHandoffPayload({
+      sourceThreadId: threadId,
+      nextGoal: shell?.title || gt`Continue thread in target harness`,
+      targetHarness,
+      targetEnvironmentId: environmentId,
+    });
+    const packetJson = JSON.stringify(payload, null, 2);
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(packetJson).catch(() => undefined);
+    }
+    const created: ForkTeleportSessionState = {
+      id: `teleport-${Date.now().toString(36)}`,
+      threadId,
+      targetHarness,
+      status: "dispatched_unconfirmed",
+      packetJson,
+      createdAt: new Date().toISOString(),
+    };
+    updateTeleportEntry(environmentId, threadId, () => ({
+      visible: true,
+      teleport: created,
+    }));
+    toastManager.add({
+      type: "info",
+      title: gt`Teleport packet copied for ${{ harness: formatHarnessLabel(targetHarness) }}`,
+      timeout: 3000,
+    });
+  };
+
+  const handleCheckConfirm = () => {
+    updateTeleportEntry(environmentId, threadId, (current) =>
+      current?.teleport
+        ? { visible: false, teleport: { ...current.teleport, status: "resumed" } }
+        : undefined,
+    );
+    closeTeleportForThread(environmentId, threadId);
+    toastManager.add({
+      type: "success",
+      title: gt`Teleport confirmed`,
+      timeout: 2500,
+    });
+  };
+
+  const handleRetry = async () => {
+    const current = entry.teleport;
+    if (current === null) return;
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(current.packetJson).catch(() => undefined);
+    }
+    toastManager.add({
+      type: "info",
+      title: gt`Teleport packet copied again`,
+      timeout: 2500,
+    });
+  };
+
+  const handleRecall = () => {
+    closeTeleportForThread(environmentId, threadId);
+    toastManager.add({
+      type: "info",
+      title: gt`Teleport recalled`,
+      timeout: 2500,
+    });
+  };
+
+  return [
+    ...items,
+    {
+      id: `fork-teleport-banner:${threadId}`,
+      variant: "default",
+      icon: <ArrowRightLeftIcon />,
+      title: gt`Harness Teleport`,
+      dismissLabel: gt`Dismiss harness teleport`,
+      closesOnEscape: true,
+      onDismiss: () => closeTeleportForThread(environmentId, threadId),
+      children: (
+        <ForkTeleportBanner
+          currentHarness={currentHarness}
+          teleport={entry.teleport}
+          onTeleport={handleTeleport}
+          onCheckConfirm={handleCheckConfirm}
+          onRetry={handleRetry}
+          onRecall={handleRecall}
+        />
+      ),
+    },
+  ];
 }

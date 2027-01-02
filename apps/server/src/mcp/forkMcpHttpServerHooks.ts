@@ -3,13 +3,22 @@
  * forge lookup gating (serve-efficiency), extracted from McpHttpServer.ts.
  */
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 
 import * as HermesMcpBridge from "../hermes/HermesMcpBridge.ts";
+import {
+  AmpHandoffPrepareToolkit,
+  ampHandoffPrepareLayer,
+} from "../orchestration-v2/forkAmpHandoff.ts";
+import { NeedsEyesToolkit, needsEyesLayer } from "../orchestration-v2/forkNeedsEyesProjection.ts";
+import { ColdArchiveReadToolkit, coldArchiveReadLayer } from "./forkColdArchiveTool.ts";
+import { McpCodeModeToolkit, mcpCodeModeLayer } from "./forkMcpCodeMode.ts";
 import { canonicalizeToolsListHttpResponse } from "./forkMcpPrefixStableProxy.ts";
+import type * as McpHttpServer from "./McpHttpServer.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 
@@ -101,3 +110,12 @@ export const catchHermesRefusal = <A, R>(
 
 /** Stabilizes buffered JSON `tools/list` responses for byte-0 KV-cache prefix preservation. */
 export const stabilizeToolsListHttpResponse = canonicalizeToolsListHttpResponse;
+
+/** Registers fork-owned MCP tools (cold archive slice/grep, sandboxed mcp_exec, needs-eyes, amp handoff). */
+export const layerForkTools = (register: typeof McpHttpServer.toolkitRegistration) =>
+  Layer.mergeAll(
+    register(ColdArchiveReadToolkit, coldArchiveReadLayer),
+    register(McpCodeModeToolkit, mcpCodeModeLayer),
+    register(NeedsEyesToolkit, needsEyesLayer),
+    register(AmpHandoffPrepareToolkit, ampHandoffPrepareLayer),
+  );

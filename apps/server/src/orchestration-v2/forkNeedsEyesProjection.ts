@@ -2,7 +2,13 @@
  * Fork add-on(serve-efficiency): read-only "Needs Eyes" aggregate projection.
  * Emits only opaque IDs, sanitized single-line titles, deep links, and counts (zero transcripts/tokens).
  */
-import { EnvironmentId, NonNegativeInt, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  NonNegativeInt,
+  PositiveInt,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   latestResultCompletedAt,
   type OrchestrationV2ThreadShell,
@@ -12,8 +18,11 @@ import { bareThreadLinkHref } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export const NEEDS_EYES_DEFAULT_MAX_ITEMS = 50;
@@ -176,3 +185,37 @@ export const readNeedsEyesProjection = Effect.fn("forkNeedsEyesProjection.readNe
     });
   },
 );
+
+export const NEEDS_EYES_TOOL_NAME = "t3_needs_eyes";
+
+export const NeedsEyesToolInput = Schema.Struct({
+  maxItems: Schema.optional(PositiveInt),
+});
+
+export const NeedsEyesTool = Tool.make(NEEDS_EYES_TOOL_NAME, {
+  description:
+    "Return a compact read-only Needs Eyes summary of running, approval-blocked, and completed-unread threads (opaque IDs, titles, deep links, and counts; zero transcripts).",
+  parameters: NeedsEyesToolInput,
+  success: NeedsEyesProjection,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [ProjectionStore.ProjectionStoreV2, ServerEnvironment.ServerEnvironment],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
+
+export const NeedsEyesToolkit = Toolkit.make(NeedsEyesTool);
+
+export const needsEyesLayer = McpToolAccess.toLayer(NeedsEyesToolkit, {
+  [NEEDS_EYES_TOOL_NAME]: McpToolAccess.reads((params) =>
+    readNeedsEyesProjection({ maxItems: params.maxItems }).pipe(
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: error instanceof Error ? error.message : String(error),
+          }),
+      ),
+    ),
+  ),
+});

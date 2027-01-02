@@ -31,6 +31,7 @@ import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { forkReviewGovernor } from "../orchestration-v2/forkReviewGovernor.ts";
 import { lookupReadOnlyDelegation, storeReadOnlyDelegation } from "./DelegationCache.ts"; // Fork add-on(fleet-worker-routing)
 import * as DelegationPolicy from "./DelegationPolicy.ts";
 import type { FleetAutoDispatchTarget } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
@@ -183,9 +184,30 @@ export const make = Effect.gen(function* () {
         foldDelegationResult(withRouting(result, policy.routing), coldArchiveDir),
       ),
       Effect.tap((result) =>
-        policy.cacheInput === undefined || policy.isRetry
-          ? Effect.void
-          : storeReadOnlyDelegation(policy.cacheInput, result).pipe(Effect.asVoid),
+        Effect.gen(function* () {
+          if (policy.reviewReservationKey !== undefined) {
+            if (
+              result.status === "failed" ||
+              result.status === "cancelled" ||
+              result.status === "interrupted"
+            ) {
+              forkReviewGovernor.markFailed(policy.reviewReservationKey);
+            } else {
+              const now = yield* Clock.currentTimeMillis;
+              forkReviewGovernor.markCompleted(policy.reviewReservationKey, meta.taskId, now);
+            }
+          }
+          if (policy.cacheInput !== undefined && !policy.isRetry) {
+            yield* storeReadOnlyDelegation(policy.cacheInput, result).pipe(Effect.asVoid);
+          }
+        }),
+      ),
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          if (policy.reviewReservationKey !== undefined) {
+            forkReviewGovernor.markFailed(policy.reviewReservationKey);
+          }
+        }),
       ),
     );
 
