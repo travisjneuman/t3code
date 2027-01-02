@@ -67,6 +67,7 @@ function ForkWorkflowMemberRow({
   provider,
   providers,
   providerEntries,
+  anyInstanceBadge,
   driver,
   onOpen,
 }: {
@@ -76,6 +77,7 @@ function ForkWorkflowMemberRow({
   readonly provider: ServerProvider | undefined;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly anyInstanceBadge: boolean;
   readonly driver: ProviderDriverKind | undefined;
   readonly onOpen: (threadId: string, intent: SideThreadOpenIntent) => void;
 }) {
@@ -101,6 +103,7 @@ function ForkWorkflowMemberRow({
             driver={driver}
             provider={provider}
             providerEntries={providerEntries}
+            anyInstanceBadge={anyInstanceBadge}
             status={member.status}
             compact
           />
@@ -219,6 +222,7 @@ export function ForkWorkflowExpandedList({
   provider,
   providers,
   providerEntries,
+  anyInstanceBadge,
   driver,
   onOpenThread,
 }: {
@@ -232,6 +236,7 @@ export function ForkWorkflowExpandedList({
   readonly provider: ServerProvider | undefined;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly anyInstanceBadge: boolean;
   readonly driver: ProviderDriverKind | undefined;
   readonly onOpenThread: (threadId: string, intent: SideThreadOpenIntent) => void;
 }) {
@@ -290,6 +295,7 @@ export function ForkWorkflowExpandedList({
                     provider={provider}
                     providers={providers}
                     providerEntries={providerEntries}
+                    anyInstanceBadge={anyInstanceBadge}
                     driver={driver}
                     onOpen={onOpenThread}
                   />
@@ -308,6 +314,7 @@ export function ForkWorkflowExpandedList({
           provider={provider}
           providers={providers}
           providerEntries={providerEntries}
+          anyInstanceBadge={anyInstanceBadge}
           driver={driver}
           onOpen={onOpenThread}
         />

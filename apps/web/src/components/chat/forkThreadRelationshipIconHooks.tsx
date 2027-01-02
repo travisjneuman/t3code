@@ -19,7 +19,7 @@ export interface ForkThreadRelationshipIconProps {
   driver?: ProviderDriverKind | undefined;
   provider?: ServerProvider | undefined;
   providerEntries?: ReadonlyArray<ProviderInstanceEntry>;
-  /** For rows that can't take `providerEntries` but sit in the same list as rows that do. */
+  /** Whether any row in the same list may draw a badge, when `providerEntries` alone can't tell. */
   anyInstanceBadge?: boolean;
   status: string | null;
   fallbackIcon?: LucideIcon;

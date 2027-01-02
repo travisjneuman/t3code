@@ -32,6 +32,7 @@ export function ThreadLineageWorkflowRow({
   provider,
   providers,
   providerEntries,
+  anyInstanceBadge,
   driver,
   onOpenThread,
   onStop,
@@ -45,6 +46,7 @@ export function ThreadLineageWorkflowRow({
   readonly provider: ServerProvider | undefined;
   readonly providers: ReadonlyArray<ServerProvider> | undefined;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly anyInstanceBadge: boolean;
   readonly driver: ProviderDriverKind | undefined;
   readonly onOpenThread: (threadId: string, intent: SideThreadOpenIntent) => void;
   readonly onStop?: (() => void) | undefined;
@@ -80,6 +82,7 @@ export function ThreadLineageWorkflowRow({
           provider={provider}
           providers={providers}
           providerEntries={providerEntries}
+          anyInstanceBadge={anyInstanceBadge}
           driver={driver}
           onOpenThread={onOpenThread}
         />

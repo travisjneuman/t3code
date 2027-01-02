@@ -171,6 +171,7 @@ function ForkRelationshipRowContent(props: {
   readonly providerDriver: ProviderDriverKind | undefined;
   readonly provider: ServerProvider | undefined;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly anyInstanceBadge: boolean;
   readonly fallbackIcon: LucideIcon;
   readonly rowStatus: string | null;
   readonly threadTitle: string;
@@ -190,6 +191,7 @@ function ForkRelationshipRowContent(props: {
         driver={props.isSubagent && !props.isParent ? props.providerDriver : undefined}
         provider={props.provider}
         providerEntries={props.providerEntries}
+        anyInstanceBadge={props.anyInstanceBadge}
         fallbackIcon={props.fallbackIcon}
         status={props.rowStatus}
         compact={props.compact}
@@ -286,6 +288,7 @@ export function buildForkRelationshipRow(props: {
   readonly providerDriver: ProviderDriverKind | undefined;
   readonly provider: ServerProvider | undefined;
   readonly providerEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly anyInstanceBadge: boolean;
   readonly fallbackIcon: LucideIcon;
   readonly rowStatus: string | null;
   readonly threadTitle: string;
@@ -317,6 +320,7 @@ export function buildForkRelationshipRow(props: {
       providerDriver={props.providerDriver}
       provider={props.provider}
       providerEntries={props.providerEntries}
+      anyInstanceBadge={props.anyInstanceBadge}
       fallbackIcon={props.fallbackIcon}
       rowStatus={props.rowStatus}
       threadTitle={props.threadTitle}
