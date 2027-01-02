@@ -2266,6 +2266,7 @@
       "dependsOn": ["host-releases"],
       "surfaces": ["build", "desktop", "server", "web"],
       "files": [
+        "scripts/lib/tjn-hosts/activateIdle.ts",
         "scripts/lib/tjn-hosts/authSync.ts",
         "scripts/lib/tjn-hosts/nvidia.ts",
         "scripts/lib/tjn-hosts/postMonty.ts",
@@ -2385,7 +2386,8 @@
       "files": [
         "packages/client-runtime/src/forkModelOrdering.ts",
         "packages/client-runtime/src/forkModelIntel.ts",
-        "apps/web/src/components/settings/ForkModelIntelControls.tsx"
+        "apps/web/src/components/settings/ForkModelIntelControls.tsx",
+        "scripts/refresh-model-intel.ts"
       ],
       "hooks": [
         "packages/contracts/src/server.ts",

@@ -19,6 +19,7 @@ import {
   type Host,
   type HostConfig,
 } from "./remote.ts";
+import { runActivateIdleFleet } from "./activateIdle.ts";
 import { checkFleetAuthParity, runFleetAuthSync, type FleetAuthSyncReport } from "./authSync.ts";
 import { withFullAiupDefault } from "./services.ts";
 
@@ -199,6 +200,7 @@ export interface PostMontyOptions {
 export type FullMontyStageName =
   | "preflight"
   | "build-fleet"
+  | "activate-idle"
   | "auth-sync"
   | "verify-post-monty"
   | "receipt";
@@ -222,6 +224,7 @@ export interface FullMontyState {
   options: {
     skipServices: boolean;
     skipAuthSync?: boolean;
+    activateIdle?: boolean;
     soakSeconds: number;
     writeReceipt: boolean;
     summary: string | null;
@@ -237,6 +240,7 @@ export interface FullMontyCliOptions {
   readonly resume: boolean;
   readonly skipServices: boolean;
   readonly skipAuthSync?: boolean | undefined;
+  readonly activateIdle?: boolean | undefined;
   readonly soakSeconds: number;
   readonly writeReceipt: boolean;
   readonly summary?: string | undefined;
@@ -257,6 +261,7 @@ export const FULL_MONTY_STATE_FILE = NodePath.join(
 const FULL_MONTY_STAGES: readonly FullMontyStageName[] = [
   "preflight",
   "build-fleet",
+  "activate-idle",
   "auth-sync",
   "verify-post-monty",
   "receipt",
@@ -2165,6 +2170,7 @@ function freshFullMontyState(
     options: {
       skipServices: options.skipServices,
       skipAuthSync: options.skipAuthSync ?? false,
+      activateIdle: options.activateIdle ?? false,
       soakSeconds: options.soakSeconds,
       writeReceipt: options.writeReceipt,
       summary: options.summary?.trim() || null,
@@ -2172,6 +2178,7 @@ function freshFullMontyState(
     stages: {
       preflight: emptyStage(),
       "build-fleet": emptyStage(),
+      "activate-idle": emptyStage(),
       "auth-sync": emptyStage(),
       "verify-post-monty": emptyStage(),
       receipt: emptyStage(),
@@ -2304,8 +2311,11 @@ export async function runFullMontyCli(
       preflight:
         "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
       "build-fleet": options.skipServices
-        ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)${launchdPlanSuffix}`
-        : `build-local --expect-sha ${headSha} overlapped with services-update --full-aiup${launchdPlanSuffix}`,
+        ? `prebuild Mac dist + build-local --expect-sha ${headSha} (services-update skipped via --skip-services)${launchdPlanSuffix}`
+        : `prebuild Mac dist + build-local --expect-sha ${headSha} overlapped with services-update --full-aiup${launchdPlanSuffix}`,
+      "activate-idle": options.activateIdle
+        ? `activate staged ${headSha.slice(0, 12)} on idle remote hosts (defers any busy host)`
+        : "skip (--activate-idle not set)",
       "auth-sync": options.skipAuthSync
         ? "skip (--skip-auth-sync set)"
         : "ToS-safe Tier 1 API key + non-secret config HMAC sync & Tier 2/3 OAuth/CF health radar",
@@ -2319,7 +2329,8 @@ export async function runFullMontyCli(
       const action = alreadyDone
         ? "SKIP"
         : (stage === "receipt" && !options.writeReceipt) ||
-            (stage === "auth-sync" && options.skipAuthSync === true)
+            (stage === "auth-sync" && options.skipAuthSync === true) ||
+            (stage === "activate-idle" && options.activateIdle !== true)
           ? "SKIP"
           : "RUN";
       out(
@@ -2470,6 +2481,28 @@ export async function runFullMontyCli(
           ...(launchdNote !== null ? [launchdNote] : []),
         ].join("; "),
       };
+    });
+
+    await runStage("activate-idle", async () => {
+      if (!options.activateIdle) {
+        return { status: "skipped", detail: "--activate-idle not set" };
+      }
+      const results = await runActivateIdleFleet(cfg, {
+        expectSha: headSha,
+        dryRun: false,
+        writeOut: out,
+      });
+      const activated = results.filter((r) => r.status === "activated").length;
+      const already = results.filter((r) => r.status === "already-active").length;
+      const deferred = results.filter((r) => r.status === "deferred-busy").length;
+      const errors = results.filter((r) => r.status === "error").length;
+      const parts = [
+        `${activated} activated`,
+        ...(already > 0 ? [`${already} current`] : []),
+        ...(deferred > 0 ? [`${deferred} deferred (busy)`] : []),
+        ...(errors > 0 ? [`${errors} error(s)`] : []),
+      ];
+      return { detail: parts.join(", ") };
     });
 
     await runStage("auth-sync", async () => {

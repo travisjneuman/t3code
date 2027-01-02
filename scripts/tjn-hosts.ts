@@ -48,6 +48,7 @@ import {
   type ResourceRow,
 } from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
+import { runActivateIdleFleet } from "./lib/tjn-hosts/activateIdle.ts";
 import { runFleetAuthSync } from "./lib/tjn-hosts/authSync.ts";
 import { nvidiaStatus } from "./lib/tjn-hosts/nvidia.ts";
 import { runFullMontyCli, runPostMontyCheck } from "./lib/tjn-hosts/postMonty.ts";
@@ -72,8 +73,9 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts status
        node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
        node scripts/tjn-hosts.ts auth-sync [<host>|--all] [--dry-run] [--skip-validate] [--sync-reusable-oauth] [--json]
-       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
-       node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
+       node scripts/tjn-hosts.ts activate-idle [<host>|--all] [--expect-sha <full-sha>] [--dry-run]
+       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--activate-idle] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
+       node scripts/tjn-hosts.ts compact <host>|--all --confirm-idle [--if-bloated] [--dry-run]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
@@ -732,6 +734,52 @@ async function verifyLocalDistFallbackForSha(
   }
 }
 
+async function ensureLocalDistForSha(sha: string): Promise<boolean> {
+  if (process.env.T3CODE_SHIP_DIST === "0") {
+    writeOut("dist-bundle: disabled via T3CODE_SHIP_DIST=0; hosts will compile locally.");
+    return false;
+  }
+  if (await hasLocalDistForSha(sha)) {
+    return true;
+  }
+  const sha12 = sha.slice(0, 12);
+  try {
+    const [headSha, dirtyTracked] = await Promise.all([
+      git("rev-parse", "HEAD"),
+      git("status", "--porcelain", "--untracked-files=no", "--", "apps", "packages"),
+    ]);
+    if (headSha.trim() !== sha || dirtyTracked.trim().length > 0) {
+      return false;
+    }
+    writeOut(
+      `dist-bundle: prebuilding shared web+server dist once on Mac for ${sha12} (skips remote Vite/TS compiles)...`,
+    );
+    const startMs = performance.now();
+    await run("vp", ["run", "--filter", "@t3tools/web", "--filter", "t3", "build"], {
+      cwd: ROOT,
+      env: {
+        ...process.env,
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+        T3CODE_FORK_BUILD: sha12,
+      },
+    });
+    const webDistDir = NodePath.join(ROOT, "apps", "web", "dist");
+    const serverDistDir = NodePath.join(ROOT, "apps", "server", "dist");
+    await Promise.all([
+      NodeFSP.writeFile(NodePath.join(serverDistDir, ".t3-dist-sha"), `${sha}\n`),
+      NodeFSP.writeFile(NodePath.join(webDistDir, ".t3-dist-sha"), `${sha}\n`),
+    ]);
+    const secs = ((performance.now() - startMs) / 1000).toFixed(1);
+    writeOut(`dist-bundle: Mac prebuild ready for ${sha12} in ${secs}s; shipping to build hosts.`);
+    return true;
+  } catch (error) {
+    writeOut(
+      `dist-bundle: Mac prebuild failed (${error instanceof Error ? error.message.split("\n")[0] : String(error)}); hosts will compile locally.`,
+    );
+    return false;
+  }
+}
+
 async function hasLocalDistForSha(sha: string): Promise<boolean> {
   if (process.env.T3CODE_SHIP_DIST === "0") {
     writeOut("dist-bundle: disabled via T3CODE_SHIP_DIST=0; hosts will compile locally.");
@@ -954,7 +1002,7 @@ async function shipDistBundleToBuildHosts(
   if (primaryBuildHosts.length === 0) {
     return reuseDistByHost;
   }
-  if (!(await hasLocalDistForSha(sha))) {
+  if (!(await ensureLocalDistForSha(sha))) {
     return reuseDistByHost;
   }
   const hostManifests = await Promise.all(
@@ -3372,6 +3420,8 @@ async function main() {
   let resume = false;
   let skipServices = false;
   let skipAuthSync = false;
+  let activateIdle = false;
+  let ifBloated = false;
   let skipValidate = false;
   let syncReusableOAuth = false;
   let writeReceipt = false;
@@ -3389,25 +3439,31 @@ async function main() {
       command === "rollback" ||
       command === "service-install";
     const expectsHost = changingCommand || command === "stage-host";
-    const expectsSha = command === "build-local" || command === "stage-host";
+    const expectsSha =
+      command === "build-local" || command === "stage-host" || command === "activate-idle";
     if (
       arg === "--all" &&
-      (command === "prune" ||
+      (command === "compact" ||
+        command === "prune" ||
         command === "service-install" ||
         command === "doctor" ||
         command === "cli-update" ||
-        command === "auth-sync") &&
+        command === "auth-sync" ||
+        command === "activate-idle") &&
       !all
     ) {
       all = true;
     } else if (arg === "--confirm-idle" && changingCommand && !idle) {
       idle = true;
+    } else if (arg === "--if-bloated" && command === "compact" && !ifBloated) {
+      ifBloated = true;
     } else if (
       arg === "--dry-run" &&
       (changingCommand ||
         command === "cli-update" ||
         command === "full-monty" ||
-        command === "auth-sync") &&
+        command === "auth-sync" ||
+        command === "activate-idle") &&
       !dryRun
     ) {
       dryRun = true;
@@ -3459,6 +3515,8 @@ async function main() {
       skipServices = true;
     } else if (arg === "--skip-auth-sync" && command === "full-monty" && !skipAuthSync) {
       skipAuthSync = true;
+    } else if (arg === "--activate-idle" && command === "full-monty" && !activateIdle) {
+      activateIdle = true;
     } else if (arg === "--write-receipt" && command === "full-monty" && !writeReceipt) {
       writeReceipt = true;
     } else if (arg === "--local" && command === "nvidia-status" && !localOnly) {
@@ -3494,7 +3552,8 @@ async function main() {
       (expectsHost ||
         command === "doctor" ||
         command === "cli-update" ||
-        command === "auth-sync") &&
+        command === "auth-sync" ||
+        command === "activate-idle") &&
       !hostName
     ) {
       hostName = arg;
@@ -3515,6 +3574,7 @@ async function main() {
       "status",
       "doctor",
       "auth-sync",
+      "activate-idle",
       "full-monty",
       "compact",
       "prune",
@@ -3526,7 +3586,10 @@ async function main() {
       "nvidia-status",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
-    ((command === "doctor" || command === "cli-update" || command === "auth-sync") &&
+    ((command === "doctor" ||
+      command === "cli-update" ||
+      command === "auth-sync" ||
+      command === "activate-idle") &&
       all &&
       Boolean(hostName)) ||
     (command === "doctor" && !postMonty && (jsonOutput || soakSeconds !== undefined)) ||
@@ -3617,6 +3680,24 @@ async function main() {
     }
     return;
   }
+  if (command === "activate-idle") {
+    const selectedHosts = hostName ? [hostName] : Object.keys(cfg.hosts);
+    requireState(
+      selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
+      "Unknown configured host.",
+    );
+    const targetSha = expectSha ?? (await git("rev-parse", "HEAD")).trim();
+    const results = await runActivateIdleFleet(cfg, {
+      expectSha: targetSha,
+      dryRun,
+      selectedHosts,
+      writeOut,
+    });
+    if (results.some((r) => r.status === "error")) {
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (command === "full-monty") {
     const list = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
     await runFullMontyCli(cfg, {
@@ -3626,6 +3707,7 @@ async function main() {
       resume,
       skipServices,
       skipAuthSync,
+      activateIdle,
       soakSeconds: soakSeconds ?? 15,
       writeReceipt,
       ...(receiptSummary === undefined ? {} : { summary: receiptSummary }),
@@ -3754,31 +3836,38 @@ async function main() {
     "Unknown configured host.",
   );
   if (command === "compact") {
-    const name = selected[0]!;
-    const host = cfg.hosts[name]!;
-    if (dryRun) {
+    const BLOAT_DB_BYTES = 2 * 1024 * 1024 * 1024;
+    const BLOAT_EXTENTS = 200_000;
+    for (const name of selected) {
+      const host = cfg.hosts[name]!;
       const before = await snapshot(host, cfg.repository);
       const preflight = await compactPreflight(host, before);
-      await printDryRun(
-        [
-          `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
-          `${name}: DB ${formatBytes(preflight.totalDbBytes)} (${formatBytes(preflight.dbBytes)} + ${formatBytes(preflight.walBytes)} WAL), free disk ${formatBytes(preflight.freeDiskBytes)} (need >= ${formatBytes(preflight.requiredDiskBytes)})${preflight.extents !== null ? `, extents ${preflight.extents.toLocaleString("en-US")}` : ""}`,
-        ],
-        [name],
-        compactSteps(name, host, before, preflight),
-      );
-      return;
-    }
-    await changing("compact", [name], "per-host", async (journal) => {
-      const { before, preflight } = await journal.step(null, "preflight", async () => {
-        const snap = await snapshot(host, cfg.repository);
-        const check = await compactPreflight(host, snap);
-        return { before: snap, preflight: check };
+      const bloated =
+        preflight.totalDbBytes >= BLOAT_DB_BYTES ||
+        (preflight.extents !== null && preflight.extents >= BLOAT_EXTENTS);
+      if (ifBloated && !bloated) {
+        writeOut(
+          `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+        );
+        continue;
+      }
+      if (dryRun) {
+        await printDryRun(
+          [
+            `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
+            `${name}: DB ${formatBytes(preflight.totalDbBytes)} (${formatBytes(preflight.dbBytes)} + ${formatBytes(preflight.walBytes)} WAL), free disk ${formatBytes(preflight.freeDiskBytes)} (need >= ${formatBytes(preflight.requiredDiskBytes)})${preflight.extents !== null ? `, extents ${preflight.extents.toLocaleString("en-US")}` : ""}`,
+          ],
+          [name],
+          compactSteps(name, host, before, preflight),
+        );
+        continue;
+      }
+      await changing("compact", [name], "per-host", async (journal) => {
+        journal.plan(compactSteps(name, host, before, preflight));
+        const result = await journal.step(name, "compact", () => compactHost(host, before));
+        writeOut(formatCompactReport(name, result));
       });
-      journal.plan(compactSteps(name, host, before, preflight));
-      const result = await journal.step(name, "compact", () => compactHost(host, before));
-      writeOut(formatCompactReport(name, result));
-    });
+    }
     return;
   }
   if (command === "service-install") {
