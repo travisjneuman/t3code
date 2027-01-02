@@ -29,6 +29,10 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
 import * as OrchestratorMcpForkHooks from "../agent-instructions/OrchestratorMcpForkHooks.ts";
+import {
+  finalizeCaptainDelegationResult,
+  prepareCaptainDelegationInput,
+} from "../orchestration-v2/forkCaptainFleetHooks.ts";
 import type * as McpInvocationContext from "./McpInvocationContext.ts";
 
 type CapabilityProviderEntry = OrchestratorMcpCapabilitiesResult["providers"][number];
@@ -178,34 +182,55 @@ export const make = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, ETa
     readonly title: string | undefined;
     readonly isRetry: boolean;
   }) {
-    const cachedDelegation = yield* base.lookupCachedReadOnlyResult({
+    const captainRequest = prepareCaptainDelegationInput({
+      scope: args.scope,
       parent: args.parent,
       request: args.request,
+    });
+    const cachedDelegation = yield* base.lookupCachedReadOnlyResult({
+      parent: args.parent,
+      request: captainRequest,
       isRetry: args.isRetry,
       cwd: args.cwd,
     });
-    if (cachedDelegation !== null) return { earlyResult: cachedDelegation } as const;
+    if (cachedDelegation !== null) {
+      return {
+        earlyResult: finalizeCaptainDelegationResult({
+          scope: args.scope,
+          parent: args.parent,
+          result: cachedDelegation,
+        }),
+      } as const;
+    }
 
     const autoRemoteDelegation = yield* base.tryAutoDispatchRemote({
       scope: args.scope,
       parent: args.parent,
-      request: args.request,
+      request: captainRequest,
       title: args.title,
       isRetry: args.isRetry,
       cwd: args.cwd,
       delegateRemote: deps.delegateRemote,
       readResult: (taskId) =>
-        args.request.mode === "wait"
-          ? deps.awaitTask(args.scope, taskId, taskId, args.request.timeoutMs)
+        captainRequest.mode === "wait"
+          ? deps.awaitTask(args.scope, taskId, taskId, captainRequest.timeoutMs)
           : deps.readTask(args.scope, taskId, "delegate_task"),
     });
-    if (autoRemoteDelegation !== null) return { earlyResult: autoRemoteDelegation } as const;
+    if (autoRemoteDelegation !== null) {
+      return {
+        earlyResult: finalizeCaptainDelegationResult({
+          scope: args.scope,
+          parent: args.parent,
+          result: autoRemoteDelegation,
+        }),
+      } as const;
+    }
 
     const { policy, target, runtimeMode, interactionMode } = yield* base.resolveLocalDelegation({
       parent: args.parent,
       projectId: args.projectId,
       cwd: args.cwd,
-      request: args.request,
+      request: captainRequest,
       isRetry: args.isRetry,
       loadProviders: deps.loadProviders,
       parentWorkspaceCwd: deps.parentWorkspaceCwd,
@@ -213,7 +238,7 @@ export const make = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, ETa
       resolveRuntimeMode: deps.resolveRuntimeMode,
       resolveInteractionMode: deps.resolveInteractionMode,
     });
-    const { isolation: _ignoredIsolation, ...restRequest } = args.request;
+    const { isolation: _ignoredIsolation, ...restRequest } = captainRequest;
     const effectiveInput: OrchestratorMcpDelegateTaskInput = {
       ...restRequest,
       ...(policy.isolation === undefined ? {} : { isolation: policy.isolation }),
@@ -222,7 +247,7 @@ export const make = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, ETa
     return {
       earlyResult: undefined,
       input: effectiveInput,
-      originalTask: args.request.task,
+      originalTask: captainRequest.task,
       target,
       runtimeMode,
       interactionMode,
@@ -233,7 +258,16 @@ export const make = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, ETa
           readonly commandId: CommandId;
         },
         resultEffect: Effect.Effect<OrchestratorMcpDelegateTaskResult, E, R>,
-      ) => base.finalizeDelegation(policy, meta, resultEffect),
+      ) =>
+        base.finalizeDelegation(policy, meta, resultEffect).pipe(
+          Effect.map((result) =>
+            finalizeCaptainDelegationResult({
+              scope: args.scope,
+              parent: args.parent,
+              result,
+            }),
+          ),
+        ),
     } as const;
   });
 

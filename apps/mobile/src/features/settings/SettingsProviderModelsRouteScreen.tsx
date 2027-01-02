@@ -10,6 +10,14 @@ import {
   resolveRemoteOperateAccess,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
+  applyModelIntelToListing,
+  computeCuratedModelSelection,
+  type ModelFilterPreset,
+  type ModelSortMode,
+  nextModelFilterPreset,
+  nextModelSortMode,
+} from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
+import {
   favoriteModelPatch,
   forgetModelPatch,
   hideAllQuestion,
@@ -137,6 +145,8 @@ function ProviderModels(props: {
   const { environment, instanceId, notice } = props;
   const provider = useProviderModels(environment, instanceId, props.readOnly);
   const [query, setQuery] = useState("");
+  const [filterPreset, setFilterPreset] = useState<ModelFilterPreset>("all"); // Fork add-on(model-sorting)
+  const [sortMode, setSortMode] = useState<ModelSortMode>("recommended"); // Fork add-on(model-sorting)
   const [editing, setEditing] = useState<CustomModelMode | null>(null);
   if (provider === null) {
     return (
@@ -148,11 +158,20 @@ function ProviderModels(props: {
   }
   const { description, lists, locks, providers, settings, saveInstance, write } = provider;
   const { driver } = description.row;
-  const listing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
+  const rawListing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
+  const listing = applyModelIntelToListing(rawListing, filterPreset, sortMode); // Fork add-on(model-sorting)
   const saveCustomModels = (next: typeof lists.customModels) =>
     saveInstance(withCustomModels(description.instance, next));
   const hide = (slugs: ReadonlyArray<string>, hidden: boolean) =>
     void write(hideModelsPatch(instanceId, slugs, hidden));
+  // Fork add-on(model-sorting): 1-tap Curate Best Models using shared Model Intel engine.
+  const curateBest = () => {
+    const { keepVisible, hideSlugs } = computeCuratedModelSelection(lists.models, {
+      favoriteModels: lists.favorites.map((entry) => entry.model),
+    });
+    if (keepVisible.length > 0) void write(hideModelsPatch(instanceId, keepVisible, false));
+    if (hideSlugs.length > 0) void write(hideModelsPatch(instanceId, hideSlugs, true));
+  };
 
   return (
     <>
@@ -162,6 +181,11 @@ function ProviderModels(props: {
         <ProviderModelList
           query={query}
           onQuery={setQuery}
+          filterPreset={filterPreset}
+          onCycleFilter={() => setFilterPreset(nextModelFilterPreset)}
+          sortMode={sortMode}
+          onCycleSort={() => setSortMode(nextModelSortMode)}
+          onCurateBest={curateBest}
           listing={listing}
           counts={providerModelCounts(lists.models, listing, m)}
           note={providerModelsNote(locks, driver, environment.label, listing.rows, m)}

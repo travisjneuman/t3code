@@ -8,6 +8,7 @@ import {
 } from "@t3tools/shared/toolOutput";
 import * as Predicate from "effect/Predicate";
 
+import { archiveOutput, getColdArchiveStateDir } from "../thread-retention/ColdArchive.ts"; // Fork add-on(thread-retention)
 import { offloadToolOutputImagesSync } from "./toolImageStore.ts"; // Fork add-on(thread-retention)
 
 type ToolItem = Extract<
@@ -17,6 +18,8 @@ type ToolItem = Extract<
 
 /** `compactDynamicToolOutput` parses results up to this size, so a shorter one must stay valid JSON. */
 const MAX_STORED_TEXT_LENGTH = 128 * 1024;
+const MAX_SERIALIZED_ITEM_BYTES = 256 * 1024; // Fork add-on(thread-retention)
+const FILE_CHANGE_COLD_ARCHIVE_MIN_BYTES = 8 * 1024; // Fork add-on(thread-retention)
 const MAX_EXPIRED_INPUT_LENGTH = 4 * 1024;
 const REMOVED_MARKER_LENGTH = 64;
 const MAX_DEPTH = 32;
@@ -46,11 +49,50 @@ function capStrings(value: unknown, max: number, depth = 0): unknown {
     : value;
 }
 
+// Fork add-on(thread-retention): lossless zstd offload for >8 KiB file_change diffs and >256 KiB dynamic_tool payloads.
+function offloadTextToColdArchive(
+  text: string | undefined,
+  minBytes: number,
+  stateDir: string | undefined,
+): string | undefined {
+  if (text === undefined || stateDir === undefined || text.length < minBytes) return text;
+  if (Buffer.byteLength(text, "utf8") <= minBytes) return text;
+  try {
+    return archiveOutput(stateDir, text);
+  } catch {
+    return text;
+  }
+}
+
+function capDynamicToolTotalSize(output: unknown, stateDir: string | undefined): unknown {
+  if (output === undefined || output === null) return output;
+  let serialized: string;
+  try {
+    serialized = typeof output === "string" ? output : JSON.stringify(output);
+  } catch {
+    return output;
+  }
+  if (Buffer.byteLength(serialized, "utf8") <= MAX_SERIALIZED_ITEM_BYTES) return output;
+  if (stateDir !== undefined) {
+    try {
+      return archiveOutput(
+        stateDir,
+        serialized,
+        typeof output === "string" ? undefined : { json: true },
+      );
+    } catch {
+      // Fall back to bounded truncation when cold archive is unwritable.
+    }
+  }
+  return keepEnds(serialized, MAX_SERIALIZED_ITEM_BYTES);
+}
+
 /** Bounds what one tool call can add to the database. */
 export function capToolItemForStorage(
   item: OrchestrationV2TurnItem,
   options?: { readonly stateDir?: string }, // Fork add-on(thread-retention)
 ): OrchestrationV2TurnItem {
+  const archiveDir = options?.stateDir ?? getColdArchiveStateDir(); // Fork add-on(thread-retention)
   switch (item.type) {
     case "command_execution": {
       const input = keepEnds(item.input, MAX_STORED_TEXT_LENGTH);
@@ -64,11 +106,39 @@ export function capToolItemForStorage(
       // An MCP app's frame receives its call's exact arguments and result.
       if (Predicate.hasProperty(item.output, MCP_APP_OUTPUT_KEY)) return item;
       const input = capStrings(item.input, MAX_STORED_TEXT_LENGTH);
-      const output = offloadToolOutputImagesSync(
+      const imageOffloaded = offloadToolOutputImagesSync(
         capStrings(item.output, MAX_STORED_TEXT_LENGTH),
         options?.stateDir,
       ); // Fork add-on(thread-retention)
+      const output = capDynamicToolTotalSize(imageOffloaded, archiveDir); // Fork add-on(thread-retention)
       return input === item.input && output === item.output ? item : { ...item, input, output };
+    }
+    case "file_change": {
+      // Fork add-on(thread-retention): keep SQLite rows lean by offloading >8 KiB diffs losslessly to zstd Cold Archive.
+      if (archiveDir === undefined) return item;
+      const diffStr = offloadTextToColdArchive(
+        item.diffStr,
+        FILE_CHANGE_COLD_ARCHIVE_MIN_BYTES,
+        archiveDir,
+      );
+      const oldStr = offloadTextToColdArchive(
+        item.oldStr,
+        FILE_CHANGE_COLD_ARCHIVE_MIN_BYTES,
+        archiveDir,
+      );
+      const newStr = offloadTextToColdArchive(
+        item.newStr,
+        FILE_CHANGE_COLD_ARCHIVE_MIN_BYTES,
+        archiveDir,
+      );
+      return diffStr === item.diffStr && oldStr === item.oldStr && newStr === item.newStr
+        ? item
+        : {
+            ...item,
+            ...(diffStr !== undefined ? { diffStr } : {}),
+            ...(oldStr !== undefined ? { oldStr } : {}),
+            ...(newStr !== undefined ? { newStr } : {}),
+          };
     }
     default:
       return item;

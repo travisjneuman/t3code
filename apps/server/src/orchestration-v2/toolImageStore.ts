@@ -289,3 +289,59 @@ export async function offloadToolOutputImagesAsync(
   }
   return offloadBlockAsync(output, stateDir);
 }
+
+const TOOL_IMAGE_FILENAME_RE = /^([0-9a-f]{64})\.(?:png|jpeg|webp|gif|bin)$/;
+const TOOL_IMAGE_GC_DEFAULT_MIN_AGE_MS = 60 * 60 * 1000;
+
+export interface ToolImageGcResult {
+  readonly removedFiles: number;
+  readonly removedBytes: number;
+}
+
+/**
+ * Removes unreferenced offloaded tool images older than `minAgeMs` (default 1h grace).
+ */
+export async function gcToolImages(
+  stateDir: string,
+  referencedSha256s: ReadonlySet<string>,
+  options: { readonly nowMs: number; readonly minAgeMs?: number },
+): Promise<ToolImageGcResult> {
+  const root = NodePath.join(stateDir, TOOL_IMAGES_DIR_NAME);
+  const cutoffMs =
+    options.nowMs - Math.max(0, options.minAgeMs ?? TOOL_IMAGE_GC_DEFAULT_MIN_AGE_MS);
+  let shards: ReadonlyArray<NodeFS.Dirent>;
+  try {
+    shards = await NodeFS.promises.readdir(root, { withFileTypes: true });
+  } catch {
+    return { removedFiles: 0, removedBytes: 0 };
+  }
+  let removedFiles = 0;
+  let removedBytes = 0;
+  for (const shard of shards) {
+    if (!shard.isDirectory()) continue;
+    const shardPath = NodePath.join(root, shard.name);
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = await NodeFS.promises.readdir(shardPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const match = TOOL_IMAGE_FILENAME_RE.exec(entry.name);
+      if (match === null) continue;
+      if (referencedSha256s.has(match[1]!)) continue;
+      const filePath = NodePath.join(shardPath, entry.name);
+      try {
+        const stat = await NodeFS.promises.stat(filePath);
+        if (stat.mtimeMs > cutoffMs) continue;
+        await NodeFS.promises.rm(filePath, { force: true });
+        removedFiles += 1;
+        removedBytes += stat.size;
+      } catch {
+        // Ignore concurrent removals.
+      }
+    }
+  }
+  return { removedFiles, removedBytes };
+}

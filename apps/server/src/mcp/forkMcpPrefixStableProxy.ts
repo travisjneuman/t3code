@@ -368,9 +368,11 @@ export function canonicalizeToolsListResponse(
   const normalized = Array.isArray(payload)
     ? payload.map((entry) => canonicalizeToolsListEnvelope(entry, sessionId, mode, cache))
     : canonicalizeToolsListEnvelope(payload, sessionId, mode, cache);
+  // `canonicalizeToolsListEnvelope` already deeply sorted every object & schema required array,
+  // so serialize directly without a second `sortKeysDeep` pass.
   return {
     payload: normalized,
-    json: canonicalJsonStringify(normalized, { sortSchemaRequired: true }),
+    json: JSON.stringify(normalized) ?? "null",
   };
 }
 

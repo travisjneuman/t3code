@@ -374,10 +374,16 @@ export const make = Effect.gen(function* () {
     Effect.forkScoped,
   );
 
+  const MAX_QUOTA_REFRESH_INTERVAL = Duration.minutes(30); // Fork add-on(agent-instructions): never exceed WorkerBalance's 30m staleness window.
   const interval = settingsService.getSettings.pipe(
-    Effect.map(
-      (settings) => resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
-    ),
+    Effect.map((settings) => {
+      const configured =
+        resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval;
+      return Duration.isPositive(configured) &&
+        Duration.isGreaterThan(configured, MAX_QUOTA_REFRESH_INTERVAL)
+        ? MAX_QUOTA_REFRESH_INTERVAL
+        : configured;
+    }),
     Effect.orElseSucceed(() => DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL),
   );
   yield* Effect.forever(

@@ -199,7 +199,13 @@ const makeHandler = Effect.gen(function* () {
       )
         return HttpServerResponse.empty({ status: 404 });
       const stdioResponse = yield* route.handle(method, sessionId, body);
-      return toolsListRequest ? canonicalizeToolsListHttpResponse(stdioResponse) : stdioResponse; // Fork add-on(agent-instructions)
+      return toolsListRequest
+        ? canonicalizeToolsListHttpResponse(
+            stdioResponse,
+            sessionId ?? `${providerSessionId}:${name}`,
+            "deferred-proxy",
+          )
+        : stdioResponse; // Fork add-on(agent-instructions)
     }
     const { upstream } = route;
     const forwarded: Record<string, string> = {};
@@ -327,7 +333,11 @@ const makeHandler = Effect.gen(function* () {
       },
     );
     return toolsListRequest && response.status >= 200 && response.status < 300
-      ? canonicalizeToolsListHttpResponse(streamedResponse)
+      ? canonicalizeToolsListHttpResponse(
+          streamedResponse,
+          issued ?? sessionId ?? `${providerSessionId}:${name}`,
+          "deferred-proxy",
+        )
       : streamedResponse; // Fork add-on(agent-instructions)
   }).pipe(
     Effect.catch((cause) =>

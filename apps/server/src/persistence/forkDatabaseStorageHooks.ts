@@ -29,6 +29,20 @@ const IDLE_RAMP_TARGET_MS = 12;
 const IDLE_LARGE_PASS_PAGES = 16_384;
 const ACTIVE_TURNS_CHECK_INTERVAL_NANOS = 2_000_000_000n;
 
+let databaseLayoutGeneration = 0;
+
+/**
+ * Bumps the cached SQLite layout generation after an online VACUUM + `auto_vacuum = INCREMENTAL`
+ * upgrade so `DatabaseStorage.readLayout` re-reads `PRAGMA auto_vacuum` without a server restart.
+ */
+export function invalidateDatabaseLayoutCache(): void {
+  databaseLayoutGeneration += 1;
+}
+
+export function getDatabaseLayoutGeneration(): number {
+  return databaseLayoutGeneration;
+}
+
 export function makeDatabaseStorageHooks(deps: {
   readonly sql: SqlClient.SqlClient;
   readonly fs: FileSystem.FileSystem;

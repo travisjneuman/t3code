@@ -94,6 +94,7 @@ export interface IssuedBearerSession {
 // MCP client tokens are restricted to /mcp; HTTP API and WebSocket RPC would bypass their access cap.
 const MCP_CLIENT_SUBJECT = "mcp-client";
 const MCP_CLIENT_SESSION_TTL = Duration.days(30);
+const PEER_LINK_SLIDING_TTL = Duration.days(180); // Fork add-on(session-lifetime)
 // A peer link's session moves back out to its full lifetime when a call finds it this far
 // short, so a used link never expires and a busy one writes at most once per step.
 const PEER_LINK_RENEWAL_STEP = Duration.days(1);
@@ -1745,10 +1746,15 @@ export const make = Effect.gen(function* () {
     expiresAt: DateTime.DateTime,
   ) {
     const now = yield* DateTime.now;
+    const peerTtl = sessionLifetime(config.settingsPath, PEER_LINK_SLIDING_TTL); // Fork add-on(session-lifetime)
     const renewed = DateTime.add(now, {
-      milliseconds: Duration.toMillis(MCP_CLIENT_SESSION_TTL),
+      milliseconds: Duration.toMillis(peerTtl),
     });
-    if (DateTime.distance(expiresAt, renewed).pipe(Duration.isLessThan(PEER_LINK_RENEWAL_STEP))) {
+    // Never shrink an existing expiry or write to SQLite when already within PEER_LINK_RENEWAL_STEP.
+    if (
+      !DateTime.isGreaterThan(renewed, expiresAt) ||
+      DateTime.distance(expiresAt, renewed).pipe(Duration.isLessThan(PEER_LINK_RENEWAL_STEP))
+    ) {
       return DateTime.toUtc(expiresAt);
     }
     const current = yield* sessions
@@ -1824,9 +1830,9 @@ export const make = Effect.gen(function* () {
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
-        // Fork add-on(session-lifetime): a link lasts as long as an app session; outside agents keep upstream's lifetime.
+        // Fork add-on(session-lifetime): a link lasts 180d (or configured session lifetime); outside agents keep upstream's lifetime.
         ttl: input.peerLink
-          ? sessionLifetime(config.settingsPath, MCP_CLIENT_SESSION_TTL) // Fork add-on(session-lifetime)
+          ? sessionLifetime(config.settingsPath, PEER_LINK_SLIDING_TTL) // Fork add-on(session-lifetime)
           : MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,

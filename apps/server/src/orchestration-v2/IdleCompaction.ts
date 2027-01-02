@@ -22,6 +22,8 @@ const MIN_CONTEXT_TOKENS = COMPACTION_SUGGESTION_MIN_TOKENS;
 // Start this long before the cache expires: enough for the session to resume
 // and send the compaction while the cache is still warm.
 const LEAD_MS = 2 * 60_000;
+const DEFAULT_NON_CLAUDE_CACHE_TTL_MS = 5 * 60_000; // Fork add-on(serve-efficiency)
+const IDLE_COMPACTION_DRIVERS = new Set(["claudeAgent", "codex", "antigravity", "pi"]); // Fork add-on(serve-efficiency)
 const CLAUDE_SESSION_CRON_TASK_PREFIX = "claude-session-cron:";
 
 // ScheduleWakeup and session crons live only in the Claude process without
@@ -141,9 +143,11 @@ export function idleCompactionWindow(
   const providerThread = providerThreads.find(
     (candidate) => candidate.id === thread.activeProviderThreadId,
   );
-  // The thread's current selection receives the /compact, so it must still be this Claude session.
+  // The thread's current selection receives the /compact, so it must still be this session.
+  // Fork add-on(serve-efficiency): enable idle compaction for Codex, Antigravity, and Pi in addition to Claude.
   if (
-    providerThread?.driver !== "claudeAgent" ||
+    providerThread === undefined ||
+    !IDLE_COMPACTION_DRIVERS.has(providerThread.driver) ||
     providerThread.id !== latestRun.providerThreadId ||
     providerThread.providerInstanceId !== thread.providerInstanceId ||
     latestRun.providerInstanceId !== thread.providerInstanceId ||
@@ -153,7 +157,14 @@ export function idleCompactionWindow(
     return null;
   const usage = latestTokenUsage(providerTurns, providerThread.id);
   if ((usage?.usedTokens ?? 0) < MIN_CONTEXT_TOKENS) return null;
-  const endMs = promptCacheEndMs(usage);
+  let endMs = promptCacheEndMs(usage);
+  if (endMs === null && providerThread.driver !== "claudeAgent") {
+    const anchorMs =
+      Date.parse(usage?.updatedAt ?? "") || DateTime.toEpochMillis(latestRun.completedAt);
+    if (Number.isFinite(anchorMs) && anchorMs > 0) {
+      endMs = anchorMs + DEFAULT_NON_CLAUDE_CACHE_TTL_MS;
+    }
+  }
   if (endMs === null || nowMs >= endMs) return null;
   return {
     runId: latestRun.id,

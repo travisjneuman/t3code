@@ -4,6 +4,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeChildProcess from "node:child_process";
 
 import { withTerminalLease } from "../workspace/workspaceLease.ts";
+import { worktreeBootstrapEnv } from "../vcs/forkWorktreeBootstrap.ts"; // Fork add-on(serve-efficiency)
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResourceMonitorProcessTableEntry } from "@t3tools/contracts/resourceTelemetry";
 import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
@@ -3829,9 +3830,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               withShellPreparationTimeout,
             );
+            const worktreeEnv = worktreeBootstrapEnv(session.cwd); // Fork add-on(serve-efficiency)
             const terminalEnv = createTerminalSpawnEnv(
               baseEnv,
-              session.runtimeEnv,
+              Object.keys(worktreeEnv).length > 0
+                ? { ...worktreeEnv, ...session.runtimeEnv }
+                : session.runtimeEnv,
               session.runtimeUnsetEnv,
               platform,
               yield* HostProcess.HomeDirectory,

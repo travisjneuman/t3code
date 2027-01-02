@@ -211,7 +211,7 @@ export function ForkModelIntelBadges({
       render={
         <span
           tabIndex={0}
-          className="hidden shrink-0 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[34rem]/models:inline-flex"
+          className="inline-flex shrink-0 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       }
       label={<span className="whitespace-pre-line text-xs">{tooltipLines.join("\n")}</span>}
@@ -224,13 +224,16 @@ export function ForkModelIntelBadges({
       </span>
       {intel.grade ? (
         <span
-          className={cn("rounded border px-1 py-0 text-3xs font-semibold leading-4", gradeStyle)}
+          className={cn(
+            "hidden rounded border px-1 py-0 text-3xs font-semibold leading-4 @min-[34rem]/models:inline",
+            gradeStyle,
+          )}
         >
           {intel.grade}
         </span>
       ) : null}
       {ctxLabel ? (
-        <span className="rounded border border-border/60 bg-muted/30 px-1 py-0 text-3xs leading-4 text-muted-foreground">
+        <span className="hidden rounded border border-border/60 bg-muted/30 px-1 py-0 text-3xs leading-4 text-muted-foreground @min-[34rem]/models:inline">
           {ctxLabel}
         </span>
       ) : null}

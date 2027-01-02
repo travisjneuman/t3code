@@ -12,7 +12,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ServerConfig from "../config.ts";
-import { resolveOutput } from "../thread-retention/ColdArchive.ts";
+import { resolveOutputAsync } from "../thread-retention/ColdArchive.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 
@@ -103,42 +103,97 @@ function countLines(text: string): number {
  * content-addressed cold-archive marker under `baseDir` and returns only the
  * requested bounded slice or grep matches.
  */
-export function readColdArchiveSlice(
-  baseDir: string,
-  input: ColdArchiveReadInput,
-): Effect.Effect<ColdArchiveReadResult, OrchestratorMcpFailure> {
-  const parsedMarker = parseColdArchiveMarker(input.marker);
-  if (parsedMarker === null) {
-    return Effect.fail(
-      invalidRequest(
+export const readColdArchiveSlice = Effect.fn("forkColdArchiveTool.readColdArchiveSlice")(
+  function* (
+    baseDir: string,
+    input: ColdArchiveReadInput,
+  ): Effect.fn.Return<ColdArchiveReadResult, OrchestratorMcpFailure> {
+    const parsedMarker = parseColdArchiveMarker(input.marker);
+    if (parsedMarker === null) {
+      return yield* invalidRequest(
         "Invalid cold archive marker. Expected [cold-archive:<zstd|gzip>:<sha256>:<bytes>].",
-      ),
-    );
-  }
+      );
+    }
 
-  const trimmedMarker = input.marker.trim();
-  const resolved = resolveOutput(baseDir, trimmedMarker);
-  if (resolved === trimmedMarker) {
-    return Effect.fail(
-      notFound(`Cold archive entry for ${parsedMarker.sha256.slice(0, 12)} was not found.`),
-    );
-  }
+    const trimmedMarker = input.marker.trim();
+    const resolved = yield* Effect.promise(() => resolveOutputAsync(baseDir, trimmedMarker));
+    if (resolved === trimmedMarker) {
+      return yield* notFound(
+        `Cold archive entry for ${parsedMarker.sha256.slice(0, 12)} was not found.`,
+      );
+    }
 
-  const totalChars = resolved.length;
-  const totalLines = countLines(resolved);
+    const totalChars = resolved.length;
+    const totalLines = countLines(resolved);
 
-  if (input.mode === "slice") {
-    const offset = Math.min(totalChars, Math.max(0, input.offset ?? 0));
+    if (input.mode === "slice") {
+      const offset = Math.min(totalChars, Math.max(0, input.offset ?? 0));
+      const limit = Math.min(
+        MAX_SLICE_LIMIT_CHARS,
+        Math.max(1, input.limit ?? DEFAULT_SLICE_LIMIT_CHARS),
+      );
+      const end = Math.min(totalChars, offset + limit);
+      const content = resolved.slice(offset, end);
+      const hasMore = end < totalChars;
+      return {
+        marker: trimmedMarker,
+        mode: "slice" as const,
+        codec: parsedMarker.codec,
+        totalBytes: parsedMarker.bytes,
+        totalChars,
+        totalLines,
+        offset,
+        limit,
+        hasMore,
+        ...(hasMore ? { nextOffset: end } : {}),
+        content,
+      };
+    }
+
+    const pattern = input.pattern ?? "";
+    const compiled = compileSafeGrepRegex(pattern, input.caseSensitive === true);
+    if (typeof compiled === "string") {
+      return yield* invalidRequest(compiled);
+    }
+
+    const offset = Math.max(0, input.offset ?? 0);
     const limit = Math.min(
-      MAX_SLICE_LIMIT_CHARS,
-      Math.max(1, input.limit ?? DEFAULT_SLICE_LIMIT_CHARS),
+      MAX_GREP_LIMIT_MATCHES,
+      Math.max(1, input.limit ?? DEFAULT_GREP_LIMIT_MATCHES),
     );
-    const end = Math.min(totalChars, offset + limit);
-    const content = resolved.slice(offset, end);
-    const hasMore = end < totalChars;
-    return Effect.succeed({
+    const lines = resolved.split(/\r?\n/);
+    const matches: Array<ColdArchiveGrepMatch> = [];
+    let totalMatches = 0;
+    let emittedChars = 0;
+    let truncatedByBudget = false;
+
+    for (let index = 0; index < lines.length; index += 1) {
+      const rawLine = lines[index] ?? "";
+      const testWindow =
+        rawLine.length > MAX_GREP_LINE_CHARS * 4
+          ? rawLine.slice(0, MAX_GREP_LINE_CHARS * 4)
+          : rawLine;
+      if (!compiled.test(testWindow)) continue;
+      totalMatches += 1;
+      if (totalMatches <= offset) continue;
+      if (matches.length >= limit || truncatedByBudget) continue;
+
+      const clippedLine =
+        rawLine.length <= MAX_GREP_LINE_CHARS
+          ? rawLine
+          : `${rawLine.slice(0, MAX_GREP_LINE_CHARS - 3)}...`;
+      if (emittedChars + clippedLine.length > MAX_GREP_RESPONSE_CHARS && matches.length > 0) {
+        truncatedByBudget = true;
+        continue;
+      }
+      emittedChars += clippedLine.length;
+      matches.push({ lineNumber: index + 1, line: clippedLine });
+    }
+
+    const hasMore = totalMatches > offset + matches.length;
+    return {
       marker: trimmedMarker,
-      mode: "slice",
+      mode: "grep" as const,
       codec: parsedMarker.codec,
       totalBytes: parsedMarker.bytes,
       totalChars,
@@ -146,68 +201,13 @@ export function readColdArchiveSlice(
       offset,
       limit,
       hasMore,
-      ...(hasMore ? { nextOffset: end } : {}),
-      content,
-    });
-  }
-
-  const pattern = input.pattern ?? "";
-  const compiled = compileSafeGrepRegex(pattern, input.caseSensitive === true);
-  if (typeof compiled === "string") {
-    return Effect.fail(invalidRequest(compiled));
-  }
-
-  const offset = Math.max(0, input.offset ?? 0);
-  const limit = Math.min(
-    MAX_GREP_LIMIT_MATCHES,
-    Math.max(1, input.limit ?? DEFAULT_GREP_LIMIT_MATCHES),
-  );
-  const lines = resolved.split(/\r?\n/);
-  const matches: Array<ColdArchiveGrepMatch> = [];
-  let totalMatches = 0;
-  let emittedChars = 0;
-  let truncatedByBudget = false;
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const rawLine = lines[index] ?? "";
-    const testWindow =
-      rawLine.length > MAX_GREP_LINE_CHARS * 4
-        ? rawLine.slice(0, MAX_GREP_LINE_CHARS * 4)
-        : rawLine;
-    if (!compiled.test(testWindow)) continue;
-    totalMatches += 1;
-    if (totalMatches <= offset) continue;
-    if (matches.length >= limit || truncatedByBudget) continue;
-
-    const clippedLine =
-      rawLine.length <= MAX_GREP_LINE_CHARS
-        ? rawLine
-        : `${rawLine.slice(0, MAX_GREP_LINE_CHARS - 3)}...`;
-    if (emittedChars + clippedLine.length > MAX_GREP_RESPONSE_CHARS && matches.length > 0) {
-      truncatedByBudget = true;
-      continue;
-    }
-    emittedChars += clippedLine.length;
-    matches.push({ lineNumber: index + 1, line: clippedLine });
-  }
-
-  const hasMore = totalMatches > offset + matches.length;
-  return Effect.succeed({
-    marker: trimmedMarker,
-    mode: "grep",
-    codec: parsedMarker.codec,
-    totalBytes: parsedMarker.bytes,
-    totalChars,
-    totalLines,
-    offset,
-    limit,
-    hasMore,
-    ...(hasMore ? { nextOffset: offset + matches.length } : {}),
-    pattern,
-    totalMatches,
-    matches,
-  });
-}
+      ...(hasMore ? { nextOffset: offset + matches.length } : {}),
+      pattern,
+      totalMatches,
+      matches,
+    };
+  },
+);
 
 /** Reads a cold-archive slice or grep query using the server's configured `stateDir`. */
 export const t3ColdArchiveRead = Effect.fn("forkColdArchiveTool.t3ColdArchiveRead")(function* (

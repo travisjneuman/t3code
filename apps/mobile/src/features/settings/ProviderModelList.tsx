@@ -1,5 +1,13 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import {
+  CURATE_BEST_MODELS_LABEL,
+  formatModelIntelSummaryParts,
+  modelFilterPresetLabel,
+  modelSortModeLabel,
+  type ModelFilterPreset,
+  type ModelSortMode,
+} from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
+import {
   dropIndex,
   edgeScrollSpeed,
   gapShift,
@@ -91,6 +99,11 @@ function edgeScroller() {
 export function ProviderModelList(props: {
   readonly query: string;
   readonly onQuery: (query: string) => void;
+  readonly filterPreset?: ModelFilterPreset; // Fork add-on(model-sorting)
+  readonly onCycleFilter?: () => void; // Fork add-on(model-sorting)
+  readonly sortMode?: ModelSortMode; // Fork add-on(model-sorting)
+  readonly onCycleSort?: () => void; // Fork add-on(model-sorting)
+  readonly onCurateBest?: () => void; // Fork add-on(model-sorting)
   readonly listing: ReturnType<typeof listProviderModels>;
   readonly counts: string;
   readonly note: string;
@@ -106,6 +119,7 @@ export function ProviderModelList(props: {
   readonly onStar: (row: ListedModel) => void;
 }) {
   const gt = useGT();
+  const m = useMessages(); // Fork add-on(model-sorting)
   const { listing, canHide, canStar, customModels } = props;
   const { shown, filtering, favoriteCount, builtIn, allBuiltInHidden } = listing;
   const search = listing.filterable
@@ -244,28 +258,52 @@ export function ProviderModelList(props: {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
           ListHeaderComponent={
-            filtering ? null : (
-              <View className="px-5 pb-2">
-                <SettingsSection separated title={props.counts} footer={props.note}>
-                  {customModels === null ? null : (
-                    <ListActionRow
-                      icon="plus"
-                      label={gt`Add custom model`}
-                      disabled={!customModels}
-                      onPress={props.onAdd}
-                    />
-                  )}
-                  {builtIn.length === 0 ? null : (
-                    <ListActionRow
-                      icon={allBuiltInHidden ? "eye" : "eye.slash"}
-                      label={allBuiltInHidden ? gt`Show all` : gt`Hide all`}
-                      disabled={!canHide}
-                      onPress={() => props.onHideAll(!allBuiltInHidden)}
-                    />
-                  )}
-                </SettingsSection>
-              </View>
-            )
+            <View className="px-5 pb-2">
+              <SettingsSection
+                separated
+                title={props.counts}
+                footer={filtering ? undefined : props.note}
+              >
+                {builtIn.length > 1 && props.onCycleFilter !== undefined ? (
+                  <ListActionRow
+                    icon="line.3.horizontal.decrease.circle"
+                    label={m(modelFilterPresetLabel(props.filterPreset ?? "all"))}
+                    onPress={props.onCycleFilter}
+                  />
+                ) : null}
+                {builtIn.length > 1 && props.onCycleSort !== undefined ? (
+                  <ListActionRow
+                    icon="line.3.horizontal"
+                    label={m(modelSortModeLabel(props.sortMode ?? "recommended"))}
+                    onPress={props.onCycleSort}
+                  />
+                ) : null}
+                {!filtering && builtIn.length > 2 && props.onCurateBest !== undefined ? (
+                  <ListActionRow
+                    icon="slider.horizontal.3"
+                    label={m(CURATE_BEST_MODELS_LABEL)}
+                    disabled={!canHide}
+                    onPress={props.onCurateBest}
+                  />
+                ) : null}
+                {!filtering && customModels !== null ? (
+                  <ListActionRow
+                    icon="plus"
+                    label={gt`Add custom model`}
+                    disabled={!customModels}
+                    onPress={props.onAdd}
+                  />
+                ) : null}
+                {!filtering && builtIn.length > 0 ? (
+                  <ListActionRow
+                    icon={allBuiltInHidden ? "eye" : "eye.slash"}
+                    label={allBuiltInHidden ? gt`Show all` : gt`Hide all`}
+                    disabled={!canHide}
+                    onPress={() => props.onHideAll(!allBuiltInHidden)}
+                  />
+                ) : null}
+              </SettingsSection>
+            </View>
           }
           ListEmptyComponent={
             <Text className="px-7 pt-4 text-base text-foreground-muted">
@@ -342,6 +380,7 @@ function ModelRow(props: {
   const topRadius = lifted ? 12 : index === 0 ? LIST_SECTION_RADIUS : 0;
   const bottomRadius = lifted ? 12 : last ? LIST_SECTION_RADIUS : 0;
   const details = [
+    ...formatModelIntelSummaryParts(model), // Fork add-on(model-sorting)
     ...(model.name.toLowerCase() === model.slug.toLowerCase() ? [] : [model.slug]),
     ...describeModelCapabilities(model, props.flagMissingReasoning, m),
     ...(model.isCustom ? [gt({ context: "badge, user-added model" })`custom`] : []),

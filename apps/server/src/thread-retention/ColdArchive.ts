@@ -22,6 +22,18 @@ const COLD_ARCHIVE_DIR_NAME = "cold-archive";
 const COLD_ARCHIVE_STATS_CACHE_TTL_MS = 60_000;
 const COLD_ARCHIVE_SHARD_CONCURRENCY = 4;
 const COLD_ARCHIVE_STAT_CONCURRENCY = 16;
+const COLD_ARCHIVE_GC_DEFAULT_MIN_AGE_MS = 60 * 60 * 1000;
+const SHA256_FILENAME_RE = /^([0-9a-f]{64})\.(?:zst|gz)$/;
+
+let registeredColdArchiveStateDir: string | undefined;
+
+export function setColdArchiveStateDir(stateDir: string | undefined): void {
+  registeredColdArchiveStateDir = stateDir;
+}
+
+export function getColdArchiveStateDir(): string | undefined {
+  return registeredColdArchiveStateDir;
+}
 
 interface CachedColdArchiveStats {
   readonly value: ColdArchiveStats;
@@ -39,7 +51,12 @@ const zstdCompressAsync =
   typeof (NodeZlib as { readonly zstdCompress?: unknown }).zstdCompress === "function"
     ? NodeUtil.promisify(NodeZlib.zstdCompress)
     : undefined;
+const zstdDecompressAsync =
+  typeof (NodeZlib as { readonly zstdDecompress?: unknown }).zstdDecompress === "function"
+    ? NodeUtil.promisify(NodeZlib.zstdDecompress)
+    : undefined;
 const gzipAsync = NodeUtil.promisify(NodeZlib.gzip);
+const gunzipAsync = NodeUtil.promisify(NodeZlib.gunzip);
 
 function hasZstd(): boolean {
   return (
@@ -187,7 +204,31 @@ export function resolveOutput(baseDir: string, value: string): string {
 }
 
 /**
- * Resolves a cold-archived `output` field on a single fetched turn item on demand.
+ * Asynchronously resolves a cold-archive marker back to its exact original UTF-8 text
+ * using libuv worker-pool decompression so callers avoid blocking the Node event loop.
+ */
+export async function resolveOutputAsync(baseDir: string, value: string): Promise<string> {
+  const marker = parseColdArchiveMarker(value);
+  if (marker === null) return value;
+  try {
+    const filePath = archiveFilePath(baseDir, marker.codec, marker.sha256);
+    const compressed = await NodeFS.promises.readFile(filePath);
+    let raw: Buffer;
+    if (marker.codec === "zstd") {
+      if (zstdDecompressAsync === undefined) return value;
+      raw = await zstdDecompressAsync(compressed);
+    } else {
+      raw = await gunzipAsync(compressed);
+    }
+    if (raw.byteLength !== marker.bytes) return value;
+    return raw.toString("utf8");
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Resolves a cold-archived `output` or `file_change` diff field on a single fetched turn item on demand.
  * Never throws; leaves non-marker or unreadable items untouched.
  */
 export function resolveColdArchivedOutput(
@@ -211,6 +252,23 @@ export function resolveColdArchivedOutput(
       }
     }
     return { ...item, output: resolved };
+  }
+  if (item.type === "file_change") {
+    const diffStr =
+      typeof item.diffStr === "string" ? resolveOutput(baseDir, item.diffStr) : item.diffStr;
+    const oldStr =
+      typeof item.oldStr === "string" ? resolveOutput(baseDir, item.oldStr) : item.oldStr;
+    const newStr =
+      typeof item.newStr === "string" ? resolveOutput(baseDir, item.newStr) : item.newStr;
+    if (diffStr === item.diffStr && oldStr === item.oldStr && newStr === item.newStr) {
+      return item;
+    }
+    return {
+      ...item,
+      ...(diffStr !== undefined ? { diffStr } : {}),
+      ...(oldStr !== undefined ? { oldStr } : {}),
+      ...(newStr !== undefined ? { newStr } : {}),
+    };
   }
   return item;
 }
@@ -308,4 +366,61 @@ export async function coldArchiveStats(baseDir: string, nowMs?: number): Promise
     });
   coldArchiveStatsInFlight.set(baseDir, probe);
   return probe;
+}
+
+export interface ColdArchiveGcResult {
+  readonly removedFiles: number;
+  readonly removedBytes: number;
+}
+
+/**
+ * Removes unreferenced cold-archive files older than `minAgeMs` (default 1h grace period
+ * so in-flight writes are never swept). Never throws on missing directories or races.
+ */
+export async function gcColdArchive(
+  baseDir: string,
+  referencedSha256s: ReadonlySet<string>,
+  options: { readonly nowMs: number; readonly minAgeMs?: number },
+): Promise<ColdArchiveGcResult> {
+  const root = NodePath.join(baseDir, COLD_ARCHIVE_DIR_NAME);
+  const cutoffMs =
+    options.nowMs - Math.max(0, options.minAgeMs ?? COLD_ARCHIVE_GC_DEFAULT_MIN_AGE_MS);
+  let shards: ReadonlyArray<NodeFS.Dirent>;
+  try {
+    shards = await NodeFS.promises.readdir(root, { withFileTypes: true });
+  } catch {
+    return { removedFiles: 0, removedBytes: 0 };
+  }
+  let removedFiles = 0;
+  let removedBytes = 0;
+  for (const shard of shards) {
+    if (!shard.isDirectory()) continue;
+    const shardPath = NodePath.join(root, shard.name);
+    let entries: ReadonlyArray<NodeFS.Dirent>;
+    try {
+      entries = await NodeFS.promises.readdir(shardPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const match = SHA256_FILENAME_RE.exec(entry.name);
+      if (match === null) continue;
+      if (referencedSha256s.has(match[1]!)) continue;
+      const filePath = NodePath.join(shardPath, entry.name);
+      try {
+        const stat = await NodeFS.promises.stat(filePath);
+        if (stat.mtimeMs > cutoffMs) continue;
+        await NodeFS.promises.rm(filePath, { force: true });
+        removedFiles += 1;
+        removedBytes += stat.size;
+      } catch {
+        // Ignore concurrent removals.
+      }
+    }
+  }
+  if (removedFiles > 0) {
+    invalidateColdArchiveStatsCache(baseDir);
+  }
+  return { removedFiles, removedBytes };
 }

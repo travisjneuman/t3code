@@ -181,6 +181,71 @@ function buildModelReferenceRepairPatch(
   return Object.keys(patch).length === 0 ? null : (patch as ServerSettingsPatch);
 }
 
+/**
+ * Unhides `$0` `google-ai-ultra/*` 4th-gen models in Pi's picker when discovered and currently
+ * hidden alongside visible metered `google/*` API models, and migrates metered `google/gemini-helium`
+ * textGenerationModelSelection to `$0` `google-ai-ultra/gemini-helium` to stop paid API leakage.
+ */
+function buildGoogleAiUltraUnhidePatch(
+  settings: ServerSettings,
+  snapshot: ReadonlyArray<ServerProvider>,
+): ServerSettingsPatch | null {
+  const patch: Record<string, unknown> = {};
+  const nextPreferences = settings.providerModelPreferences
+    ? { ...settings.providerModelPreferences }
+    : undefined;
+  let prefsChanged = false;
+
+  for (const provider of snapshot) {
+    if (provider.driver !== "pi" || !provider.enabled) continue;
+    const ultraFourthGen = provider.models
+      .map((model) => model.slug)
+      .filter(
+        (slug) =>
+          slug.startsWith("google-ai-ultra/") &&
+          (slug.includes("gemini-4-") || slug.includes("gemini-helium")),
+      );
+    if (ultraFourthGen.length === 0) continue;
+
+    // Migrate metered `google/gemini-helium` textGenerationModelSelection to $0 Ultra OAuth.
+    const textGen = settings.textGenerationModelSelection;
+    if (
+      textGen?.instanceId === provider.instanceId &&
+      textGen.model === "google/gemini-helium" &&
+      ultraFourthGen.includes("google-ai-ultra/gemini-helium")
+    ) {
+      patch.textGenerationModelSelection = {
+        ...textGen,
+        model: "google-ai-ultra/gemini-helium",
+      };
+    }
+
+    const pref = nextPreferences?.[provider.instanceId];
+    if (pref === undefined || pref.hiddenModels.length === 0) continue;
+    const hiddenSet = new Set(pref.hiddenModels);
+    const hasHiddenUltra = ultraFourthGen.some((slug) => hiddenSet.has(slug));
+    const hasVisibleMeteredGoogle = provider.models.some(
+      (model) =>
+        model.slug.startsWith("google/") &&
+        (model.slug.includes("gemini-4-") || model.slug.includes("gemini-helium")) &&
+        !hiddenSet.has(model.slug),
+    );
+    if (hasHiddenUltra && hasVisibleMeteredGoogle && nextPreferences !== undefined) {
+      const ultraToUnhide = new Set(ultraFourthGen);
+      nextPreferences[provider.instanceId] = {
+        ...pref,
+        hiddenModels: pref.hiddenModels.filter((slug) => !ultraToUnhide.has(slug)),
+      };
+      prefsChanged = true;
+    }
+  }
+
+  if (prefsChanged && nextPreferences !== undefined) {
+    patch.providerModelPreferences = nextPreferences;
+  }
+  return Object.keys(patch).length === 0 ? null : (patch as ServerSettingsPatch);
+}
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const providers = yield* ProviderRegistry.ProviderRegistry;
@@ -188,13 +253,26 @@ export const layer = Layer.effectDiscard(
     // Fork add-on(serve-efficiency): untrace 0ms no-op snapshot checks; trace only actual repairs.
     const repair = Effect.fnUntraced(
       function* (snapshot: ReadonlyArray<ServerProvider>) {
+        const currentSettings = yield* serverSettings.getSettings;
         const renames = collectModelRenames(snapshot);
-        if (renames.size === 0) return;
-        const patch = buildModelReferenceRepairPatch(yield* serverSettings.getSettings, renames);
+        const renamePatch =
+          renames.size === 0 ? null : buildModelReferenceRepairPatch(currentSettings, renames);
+        const ultraPatch = buildGoogleAiUltraUnhidePatch(
+          renamePatch
+            ? ({ ...currentSettings, ...renamePatch } as ServerSettings)
+            : currentSettings,
+          snapshot,
+        );
+        const patch =
+          renamePatch === null
+            ? ultraPatch
+            : ultraPatch === null
+              ? renamePatch
+              : ({ ...renamePatch, ...ultraPatch } as ServerSettingsPatch);
         if (patch === null) return;
         yield* Effect.gen(function* () {
           yield* serverSettings.updateSettings(patch);
-          yield* Effect.logInfo("Moved saved model references to their successors.", {
+          yield* Effect.logInfo("Repaired saved model references and $0 provider defaults.", {
             renames: Object.fromEntries(
               [...renames].map(([instanceId, slugs]) => [instanceId, Object.fromEntries(slugs)]),
             ),

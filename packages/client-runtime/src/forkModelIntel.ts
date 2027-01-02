@@ -452,13 +452,13 @@ const CATALOG_SEEDS: ReadonlyArray<CatalogSeed> = [
   },
   {
     match: /(?:^|\/)gemini-3(?:\.\d+)?-flash(?:-preview|-high|-low)?$/i,
-    grade: "A",
-    score: 81,
+    grade: "B",
+    score: 72,
     released: "2026-03",
-    size: "Fast",
+    size: "Legacy Fast",
     speed: "fast",
     contextWindow: 1_000_000,
-    note: "Fast Gemini 3 Flash general & coding model (1M ctx)",
+    note: "Pre-4th-gen Gemini 3 Flash model (1M ctx); prefer Gemini 4 Helium",
   },
   {
     match: /(?:^|\/)gemini-2\.5-pro$/i,
@@ -988,11 +988,53 @@ function classifyTierAndCategory(
   return { billingTier: "api", category: "other" };
 }
 
+const REFRESHED_VENDOR_ALIASES: Readonly<Record<string, string>> = {
+  xai: "x-ai",
+  "google-ai-ultra": "google",
+  "google-antigravity": "google",
+  "google-gemini-cli": "google",
+  "google-vertex": "google",
+  "openai-api": "openai",
+  "openai-codex": "openai",
+};
+
+const MODEL_INTEL_CACHE_MAX = 512;
+const modelIntelCache = new Map<string, ModelIntel>();
+
+function lookupRefreshedModelMeta(
+  vendorId: string,
+  modelId: string,
+  normalizedSlug: string,
+): RefreshedModelMetaEntry | null {
+  const direct = REFRESHED_MODEL_META[modelId] ?? REFRESHED_MODEL_META[normalizedSlug];
+  if (direct !== undefined) return direct;
+  const aliasVendor = REFRESHED_VENDOR_ALIASES[vendorId];
+  if (aliasVendor !== undefined) {
+    const aliased = REFRESHED_MODEL_META[`${aliasVendor}/${modelId}`];
+    if (aliased !== undefined) return aliased;
+  }
+  const stripped = modelId.replace(SEED_STRIP_SUFFIX_RE, "");
+  if (stripped !== modelId) {
+    const strippedDirect =
+      REFRESHED_MODEL_META[stripped] ??
+      (aliasVendor !== undefined
+        ? REFRESHED_MODEL_META[`${aliasVendor}/${stripped}`]
+        : undefined) ??
+      (vendorId ? REFRESHED_MODEL_META[`${vendorId}/${stripped}`] : undefined);
+    if (strippedDirect !== undefined) return strippedDirect;
+  }
+  return null;
+}
+
 export function resolveModelIntel(model: ModelIntelInput): ModelIntel {
+  const meta = model.modelMeta;
+  const cacheKey = `${model.slug}\0${model.subProvider ?? ""}\0${meta?.contextWindow ?? ""}\0${meta?.inputCostPerM ?? ""}\0${meta?.outputCostPerM ?? ""}\0${meta?.reasoning ?? ""}\0${meta?.vision ?? ""}`;
+  const cached = modelIntelCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
   const { vendorId, modelId } = splitModelSlug(model.slug);
   const normalizedSlug = vendorId ? `${vendorId}/${modelId}` : modelId;
-  const refreshed = REFRESHED_MODEL_META[modelId] ?? REFRESHED_MODEL_META[normalizedSlug] ?? null;
-  const meta = model.modelMeta;
+  const refreshed = lookupRefreshedModelMeta(vendorId, modelId, normalizedSlug);
   const inputCostPerM = meta?.inputCostPerM ?? refreshed?.inputCostPerM ?? null;
   const outputCostPerM = meta?.outputCostPerM ?? refreshed?.outputCostPerM ?? null;
   const { billingTier, category } = classifyTierAndCategory(
@@ -1024,7 +1066,7 @@ export function resolveModelIntel(model: ModelIntelInput): ModelIntel {
       (contextWindow !== null && contextWindow >= 1_000_000 ? 4 : 0) +
       (meta?.reasoning === true ? 3 : 0);
 
-  return {
+  const resolved: ModelIntel = {
     billingTier,
     category,
     vendorId,
@@ -1042,6 +1084,12 @@ export function resolveModelIntel(model: ModelIntelInput): ModelIntel {
     note: seed?.note ?? null,
     curatedPick: seed?.curatedPick === true,
   };
+  if (modelIntelCache.size >= MODEL_INTEL_CACHE_MAX) {
+    const oldest = modelIntelCache.keys().next().value;
+    if (oldest !== undefined) modelIntelCache.delete(oldest);
+  }
+  modelIntelCache.set(cacheKey, resolved);
+  return resolved;
 }
 
 export function formatContextShort(tokens: number | null): string | null {
@@ -1191,10 +1239,15 @@ export function computeCuratedModelSelection(
     }
   } else {
     const vendorCounts: Record<string, number> = {};
+    const hasGoogleAiUltra = distinctVendors.has("google-ai-ultra");
 
     for (const { model, intel } of scored) {
       if (picked.has(model.slug)) continue;
-      const cap = CURATED_VENDOR_CAPS[intel.vendorId] ?? 2;
+      // When $0 Google AI Ultra OAuth is available, prefer it over metered `google/*` API models.
+      const cap =
+        hasGoogleAiUltra && intel.vendorId === "google"
+          ? 0
+          : (CURATED_VENDOR_CAPS[intel.vendorId] ?? 2);
       const cur = vendorCounts[intel.vendorId] ?? 0;
       if (cur >= cap) continue;
       // Prefer curated flagship picks or S/A+ rated models.
@@ -1215,4 +1268,98 @@ export function computeCuratedModelSelection(
   const keepVisible = builtIn.filter((m) => picked.has(m.slug)).map((m) => m.slug);
   const hideSlugs = builtIn.filter((m) => !picked.has(m.slug)).map((m) => m.slug);
   return { keepVisible, hideSlugs };
+}
+
+export const CURATE_BEST_MODELS_LABEL = msg("Curate best");
+
+export const MODEL_FILTER_PRESET_OPTIONS: ReadonlyArray<{
+  readonly id: ModelFilterPreset;
+  readonly label: string;
+}> = [
+  { id: "all", label: msg("All") },
+  { id: "free", label: msg("Free ($0)") },
+  { id: "sub", label: msg("Subscriptions") },
+  { id: "api", label: msg("API") },
+  { id: "top-rated", label: msg("Top Rated") },
+  { id: "1m-ctx", label: msg("1M+ Context") },
+  { id: "ultra-fast", label: msg("Ultra-Fast") },
+];
+
+export const MODEL_SORT_MODE_OPTIONS: ReadonlyArray<{
+  readonly id: ModelSortMode;
+  readonly label: string;
+}> = [
+  { id: "recommended", label: msg("Recommended") },
+  { id: "newest", label: msg("Newest") },
+  { id: "free-first", label: msg("Free First") },
+  { id: "context", label: msg("Largest Context") },
+  { id: "vendor", label: msg("Vendor A-Z") },
+];
+
+export function nextModelFilterPreset(current: ModelFilterPreset): ModelFilterPreset {
+  const index = MODEL_FILTER_PRESET_OPTIONS.findIndex((entry) => entry.id === current);
+  return MODEL_FILTER_PRESET_OPTIONS[(index + 1) % MODEL_FILTER_PRESET_OPTIONS.length]!.id;
+}
+
+export function nextModelSortMode(current: ModelSortMode): ModelSortMode {
+  const index = MODEL_SORT_MODE_OPTIONS.findIndex((entry) => entry.id === current);
+  return MODEL_SORT_MODE_OPTIONS[(index + 1) % MODEL_SORT_MODE_OPTIONS.length]!.id;
+}
+
+export function modelFilterPresetLabel(preset: ModelFilterPreset): string {
+  return MODEL_FILTER_PRESET_OPTIONS.find((entry) => entry.id === preset)?.label ?? msg("All");
+}
+
+export function modelSortModeLabel(mode: ModelSortMode): string {
+  return MODEL_SORT_MODE_OPTIONS.find((entry) => entry.id === mode)?.label ?? msg("Recommended");
+}
+
+/** Compact inline badge tokens (billing, grade, context) for mobile & narrow-viewport rows. */
+export function formatModelIntelSummaryParts(model: ServerProviderModel): ReadonlyArray<string> {
+  const intel = resolveModelIntel(model);
+  const parts: Array<string> = [formatBillingBadge(intel)];
+  if (intel.grade !== null) parts.push(intel.grade);
+  const ctx = formatContextShort(intel.contextWindow);
+  if (ctx !== null) parts.push(ctx);
+  return parts;
+}
+
+/** Applies Model Intel filter preset and sort mode to a `listProviderModels` result without mutating it. */
+export function applyModelIntelToListing<
+  T extends {
+    readonly shown: ReadonlyArray<{ readonly model: ServerProviderModel; readonly group: string }>;
+    readonly filtering: boolean;
+  },
+>(listing: T, filterPreset: ModelFilterPreset, sortMode: ModelSortMode): T {
+  if (filterPreset === "all" && sortMode === "recommended") {
+    return listing;
+  }
+  const filtered =
+    filterPreset === "all"
+      ? listing.shown
+      : listing.shown.filter((row) =>
+          matchesModelFilterPreset(row.model, resolveModelIntel(row.model), filterPreset),
+        );
+  const sorted =
+    sortMode === "recommended"
+      ? filtered
+      : [...filtered].sort((left, right) => {
+          if (left.group !== right.group) {
+            const rank = (group: string) =>
+              group === "favorite" ? 0 : group === "visible" ? 1 : 2;
+            return rank(left.group) - rank(right.group);
+          }
+          return compareModelsBySortMode(
+            left.model,
+            right.model,
+            resolveModelIntel(left.model),
+            resolveModelIntel(right.model),
+            sortMode,
+          );
+        });
+  return {
+    ...listing,
+    shown: sorted,
+    filtering: listing.filtering || filterPreset !== "all",
+  };
 }

@@ -87,6 +87,7 @@ import {
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { bootstrapCreatedWorktree } from "../vcs/forkWorktreeBootstrap.ts"; // Fork add-on(serve-efficiency)
 import {
   FORK_PR_LOOKUP_CACHE_TTL,
   shouldSkipBackgroundDefaultBranchLookupEarly,
@@ -1195,6 +1196,7 @@ export const make = Effect.gen(function* () {
       ...options,
       submodules,
     });
+    yield* bootstrapCreatedWorktree(input.cwd, result.worktree.path); // Fork add-on(serve-efficiency)
     if (input.newRefName && input.baseRefName) {
       yield* shareBranchBase(input.cwd, input.newRefName);
     }

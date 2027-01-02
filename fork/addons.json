@@ -727,10 +727,10 @@
         "packages/provider-pi/src/server/forkMcpInjectionHooks.ts",
         "apps/server/src/orchestration-v2/forkReviewGovernor.ts",
         "apps/server/src/orchestration-v2/forkAmpHandoff.ts",
+        "apps/server/src/orchestration-v2/forkCaptainFleetHooks.ts",
         "apps/server/src/orchestration-v2/forkNeedsEyesProjection.ts",
         "apps/server/src/mcp/forkMcpPrefixStableProxy.ts",
         "apps/server/src/mcp/forkMcpCodeMode.ts",
-        "apps/server/src/mcp/forkMcp20260728.ts",
         "apps/server/src/mcp/forkColdArchiveTool.ts",
         "packages/client-runtime/src/forkFleetSelectors.ts",
         "apps/web/src/fork-chat/ForkContextHudPill.tsx",
@@ -749,6 +749,7 @@
         "apps/server/src/orchestration-v2/Orchestrator.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
         "apps/server/src/provider/CodexDeveloperInstructions.ts",
+        "apps/server/src/usage/UsageLimitSources.ts",
         "apps/web/src/components/chat/CompactComposerControlsMenu.tsx",
         "apps/web/src/components/chat/ComposerControlsBar.tsx",
         "apps/web/src/components/settings/SettingsPanels.tsx",
@@ -1848,6 +1849,7 @@
         "apps/server/src/usage/usageScanCacheHooks.ts",
         "apps/server/src/vcs/GitVcsDriverHooks.ts",
         "apps/server/src/vcs/checkpointCaptureIndexHooks.ts",
+        "apps/server/src/vcs/forkWorktreeBootstrap.ts",
         "apps/server/src/workspace/forkTaskFolderStoreHooks.ts",
         "apps/server/src/workspace/forkWorkspaceFoldersHooks.ts",
         "apps/web/src/browser/forkElectronBrowserHostHooks.ts",
@@ -1877,6 +1879,8 @@
         "apps/server/src/mcp/McpToolExposure.ts",
         "apps/server/src/mcp/OrchestratorMcpService.ts",
         "apps/server/src/observability/EventLoopMonitor.ts",
+        "apps/server/src/orchestration-v2/IdleCompaction.ts",
+        "apps/server/src/orchestration-v2/IdleCompactionService.ts",
         "apps/server/src/orchestration-v2/ProjectStore.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
         "apps/server/src/orchestration-v2/ProjectionStore.ts",
@@ -1905,6 +1909,7 @@
         "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
         "apps/server/src/serverRuntimeStartup.ts",
         "apps/server/src/storageCleanup.ts",
+        "apps/server/src/terminal/Manager.ts",
         "apps/server/src/usage/UsageService.ts",
         "apps/server/src/usage/usageScanCache.ts",
         "apps/server/src/vcs/GitVcsDriver.ts",
@@ -2426,7 +2431,9 @@
         "packages/client-runtime/package.json",
         "packages/client-runtime/src/modelOrdering.ts",
         "apps/web/src/components/settings/ProviderModelsSection.tsx",
+        "apps/mobile/src/features/settings/ProviderModelList.tsx",
         "apps/mobile/src/features/settings/SettingsProviderModelsRouteScreen.tsx",
+        "apps/mobile-nitro/src/features/settings/ProviderModelList.tsx",
         "apps/mobile-nitro/src/features/settings/ProviderModelsScreen.tsx"
       ],
       "unmarkedUpstreamEdits": {
@@ -2443,7 +2450,10 @@
       "dependsOn": ["core"],
       "surfaces": ["server"],
       "files": ["apps/server/src/textGeneration/ForkUtilityCascade.ts"],
-      "hooks": ["apps/server/src/textGeneration/TextGeneration.ts"]
+      "hooks": [
+        "apps/server/src/textGeneration/TextGeneration.ts",
+        "packages/provider-pi/src/server/textGeneration.ts"
+      ]
     }
   ]
 }

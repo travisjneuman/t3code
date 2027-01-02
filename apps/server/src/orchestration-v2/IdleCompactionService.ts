@@ -77,12 +77,18 @@ export const make = Effect.gen(function* () {
       while (true) {
         const current = yield* settings.getSettings;
         const thread = yield* projections.getThread(threadId);
-        const claudeInstance = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
-          ? current.providerInstances[thread.providerInstanceId]?.driver === "claudeAgent"
-          : thread.providerInstanceId === "claudeAgent";
+        // Fork add-on(serve-efficiency): support idle compaction on Codex, Antigravity, and Pi as well as Claude.
+        const driver = Object.hasOwn(current.providerInstances, thread.providerInstanceId)
+          ? current.providerInstances[thread.providerInstanceId]?.driver
+          : thread.providerInstanceId;
+        const supportedDriver =
+          driver === "claudeAgent" ||
+          driver === "codex" ||
+          driver === "antigravity" ||
+          driver === "pi";
         const mode = resolveIdleCompaction(current, thread.providerInstanceId);
         if (
-          !claudeInstance ||
+          !supportedDriver ||
           mode === "off" ||
           !resolveProjectProviderInstanceEnabled(
             current,

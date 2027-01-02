@@ -9,6 +9,17 @@ import {
   resolveRemoteOperateAccess,
 } from "@t3tools/client-runtime/provider-instance-settings";
 import {
+  applyModelIntelToListing,
+  computeCuratedModelSelection,
+  CURATE_BEST_MODELS_LABEL,
+  modelFilterPresetLabel,
+  modelSortModeLabel,
+  type ModelFilterPreset,
+  type ModelSortMode,
+  nextModelFilterPreset,
+  nextModelSortMode,
+} from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
+import {
   favoriteModelPatch,
   forgetModelPatch,
   hideAllQuestion,
@@ -132,6 +143,8 @@ function ProviderModels(props: {
   const { environment, instanceId, notice } = props;
   const provider = useProviderModels(environment, instanceId, props.readOnly);
   const [query, setQuery] = useState("");
+  const [filterPreset, setFilterPreset] = useState<ModelFilterPreset>("all"); // Fork add-on(model-sorting)
+  const [sortMode, setSortMode] = useState<ModelSortMode>("recommended"); // Fork add-on(model-sorting)
   // The custom model form is a route of its own, and saves through this page.
   const pageKey = `${environment.environmentId}:${instanceId}`;
   useLayoutEffect(() => {
@@ -172,7 +185,8 @@ function ProviderModels(props: {
     );
   }
   const { description, lists, locks, providers, settings, write } = provider;
-  const listing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
+  const rawListing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
+  const listing = applyModelIntelToListing(rawListing, filterPreset, sortMode); // Fork add-on(model-sorting)
   const { filtering, builtIn, allBuiltInHidden } = listing;
   const customModels = supportsCustomModels(description.row.driver);
   const openForm = (mode: Parameters<typeof startCustomModel>[0]) =>
@@ -181,6 +195,14 @@ function ProviderModels(props: {
     });
   const hide = (slugs: ReadonlyArray<string>, hidden: boolean) =>
     void write(hideModelsPatch(instanceId, slugs, hidden));
+  // Fork add-on(model-sorting): 1-tap Curate Best Models using shared Model Intel engine.
+  const curateBest = () => {
+    const { keepVisible, hideSlugs } = computeCuratedModelSelection(lists.models, {
+      favoriteModels: lists.favorites.map((entry) => entry.model),
+    });
+    if (keepVisible.length > 0) void write(hideModelsPatch(instanceId, keepVisible, false));
+    if (hideSlugs.length > 0) void write(hideModelsPatch(instanceId, hideSlugs, true));
+  };
   return (
     <View layout={{ flex: 1 }}>
       <NavigationBar
@@ -198,52 +220,79 @@ function ProviderModels(props: {
       />
       <ProviderModelList
         header={
-          filtering ? null : (
-            <View layout={{ paddingBottom: 8 }}>
-              <GroupedSection
-                separated
-                title={providerModelCounts(lists.models, listing, m)}
-                footer={providerModelsNote(
-                  locks,
-                  description.row.driver,
-                  environment.label,
-                  listing.rows,
-                  m,
-                )}
-              >
-                {customModels ? (
-                  <ActionRow
-                    key="add"
-                    icon="plus"
-                    title={m(msg("Add custom model"))}
-                    disabled={locks.customModels !== null}
-                    onPress={() => openForm({ kind: "add" })}
-                  />
-                ) : null}
-                {builtIn.length === 0 ? null : (
-                  <ActionRow
-                    key="all"
-                    icon={allBuiltInHidden ? "eye" : "eye.slash"}
-                    title={allBuiltInHidden ? m(msg("Show all")) : m(msg("Hide all"))}
-                    disabled={locks.lists !== null}
-                    onPress={async () => {
-                      const slugs = builtIn.map(({ slug }) => slug);
-                      if (
-                        !allBuiltInHidden &&
-                        !(await confirm({
-                          ...hideAllQuestion(slugs.length, environment.label, m),
-                          destructive: true,
-                        }))
-                      ) {
-                        return;
-                      }
-                      hide(slugs, !allBuiltInHidden);
-                    }}
-                  />
-                )}
-              </GroupedSection>
-            </View>
-          )
+          <View layout={{ paddingBottom: 8 }}>
+            <GroupedSection
+              separated
+              title={providerModelCounts(lists.models, listing, m)}
+              footer={
+                filtering
+                  ? undefined
+                  : providerModelsNote(
+                      locks,
+                      description.row.driver,
+                      environment.label,
+                      listing.rows,
+                      m,
+                    )
+              }
+            >
+              {builtIn.length > 1 ? (
+                <ActionRow
+                  key="filter"
+                  icon="line.3.horizontal.decrease.circle"
+                  title={m(modelFilterPresetLabel(filterPreset))}
+                  onPress={() => setFilterPreset(nextModelFilterPreset)}
+                />
+              ) : null}
+              {builtIn.length > 1 ? (
+                <ActionRow
+                  key="sort"
+                  icon="arrow.up.arrow.down"
+                  title={m(modelSortModeLabel(sortMode))}
+                  onPress={() => setSortMode(nextModelSortMode)}
+                />
+              ) : null}
+              {!filtering && builtIn.length > 2 ? (
+                <ActionRow
+                  key="curate"
+                  icon="sparkles"
+                  title={m(CURATE_BEST_MODELS_LABEL)}
+                  disabled={locks.lists !== null}
+                  onPress={curateBest}
+                />
+              ) : null}
+              {!filtering && customModels ? (
+                <ActionRow
+                  key="add"
+                  icon="plus"
+                  title={m(msg("Add custom model"))}
+                  disabled={locks.customModels !== null}
+                  onPress={() => openForm({ kind: "add" })}
+                />
+              ) : null}
+              {!filtering && builtIn.length > 0 ? (
+                <ActionRow
+                  key="all"
+                  icon={allBuiltInHidden ? "eye" : "eye.slash"}
+                  title={allBuiltInHidden ? m(msg("Show all")) : m(msg("Hide all"))}
+                  disabled={locks.lists !== null}
+                  onPress={async () => {
+                    const slugs = builtIn.map(({ slug }) => slug);
+                    if (
+                      !allBuiltInHidden &&
+                      !(await confirm({
+                        ...hideAllQuestion(slugs.length, environment.label, m),
+                        destructive: true,
+                      }))
+                    ) {
+                      return;
+                    }
+                    hide(slugs, !allBuiltInHidden);
+                  }}
+                />
+              ) : null}
+            </GroupedSection>
+          </View>
         }
         empty={
           filtering

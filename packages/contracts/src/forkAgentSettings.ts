@@ -100,7 +100,7 @@ const NullableModelSelection = Schema.NullOr(ModelSelection);
 export const AgentMainReservePercent = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 100 }),
 );
-export const DEFAULT_AGENT_MAIN_RESERVE_PERCENT = 25;
+export const DEFAULT_AGENT_MAIN_RESERVE_PERCENT = 20;
 const NullableWorkerTimeLimit = Schema.NullOr(AgentWorkerTimeLimitMinutes);
 
 /**

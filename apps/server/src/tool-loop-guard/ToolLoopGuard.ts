@@ -5,11 +5,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous SHA-256 hashing avoids retaining raw tool inputs or outputs in memory
 import * as NodeCrypto from "node:crypto";
 
-import type {
-  ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
-  ThreadId,
+import {
+  MessageId,
+  type ProviderSessionId,
+  type ProviderThreadId,
+  type ProviderTurnId,
+  type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_TOOL_LOOP_GUARD_MODE,
@@ -80,6 +81,9 @@ export interface ToolLoopIncident {
   readonly forcedStrategyPivot?: ForcedStrategyPivotAdvisory;
 }
 
+const MAX_HASH_SLICE_CHARS = 8 * 1024;
+const MAX_SEEN_DIFF_STAT_HASHES = 16;
+
 interface TurnWindow {
   readonly threadId: ThreadId;
   readonly providerThreadId: ProviderThreadId;
@@ -88,6 +92,7 @@ interface TurnWindow {
   readonly entries: ToolObservation[];
   readonly fileDiffStats: Map<string, string>;
   readonly touchedFiles: Set<string>;
+  readonly seenDiffStatHashes: Set<string>;
   diffStatHash: string;
   reportedCycleKey: string | null;
   semanticLastTupleKey: string | null;
@@ -95,11 +100,20 @@ interface TurnWindow {
   semanticDistinctArgHashes: Set<string>;
   semanticTools: Set<string>;
   reportedSemanticTupleKey: string | null;
+  steeredPivotKeys: Set<string>;
   interrupted: boolean;
 }
 
+/** O(1) bounded SHA-256 over head 8 KiB + tail 8 KiB + length so 128 KiB+ tool outputs never stall the event loop. */
 function sha256Hex(value: string): string {
-  return NodeCrypto.createHash("sha256").update(value).digest("hex");
+  const hash = NodeCrypto.createHash("sha256");
+  if (value.length <= MAX_HASH_SLICE_CHARS * 2) {
+    return hash.update(value).digest("hex");
+  }
+  hash.update(value.slice(0, MAX_HASH_SLICE_CHARS));
+  hash.update(`\0len:${value.length}\0`);
+  hash.update(value.slice(-MAX_HASH_SLICE_CHARS));
+  return hash.digest("hex");
 }
 
 const EMPTY_DIFF_STAT_HASH = sha256Hex("empty-diff-stat").slice(0, 16);
@@ -454,6 +468,7 @@ export class ToolLoopGuard {
       entries: [],
       fileDiffStats: new Map(),
       touchedFiles: new Set(),
+      seenDiffStatHashes: new Set([EMPTY_DIFF_STAT_HASH]),
       diffStatHash: EMPTY_DIFF_STAT_HASH,
       reportedCycleKey: null,
       semanticLastTupleKey: null,
@@ -461,6 +476,7 @@ export class ToolLoopGuard {
       semanticDistinctArgHashes: new Set(),
       semanticTools: new Set(),
       reportedSemanticTupleKey: null,
+      steeredPivotKeys: new Set(),
       interrupted: false,
     };
     this.turns.set(key, created);
@@ -580,8 +596,29 @@ export class ToolLoopGuard {
           turn.fileDiffStats.set(update.path, update.statHash);
         }
         turn.diffStatHash = computeDiffStatHash(turn.fileDiffStats);
-        if (touchedNewFile || turn.diffStatHash !== previousDiffStatHash) {
+        // Flip-flop edits (A -> B -> A) revisit a previously seen diffStatHash and are NOT real progress.
+        const revisitedPriorState =
+          turn.diffStatHash !== previousDiffStatHash &&
+          turn.seenDiffStatHashes.has(turn.diffStatHash);
+        if (!turn.seenDiffStatHashes.has(turn.diffStatHash)) {
+          if (turn.seenDiffStatHashes.size >= MAX_SEEN_DIFF_STAT_HASHES) {
+            const oldestHash = turn.seenDiffStatHashes.values().next().value;
+            if (oldestHash !== undefined) turn.seenDiffStatHashes.delete(oldestHash);
+          }
+          turn.seenDiffStatHashes.add(turn.diffStatHash);
+        }
+        if (
+          (touchedNewFile || turn.diffStatHash !== previousDiffStatHash) &&
+          !revisitedPriorState
+        ) {
           this.resetSemanticNoProgress(turn);
+        }
+        if (revisitedPriorState) {
+          return this.recordSemanticFailure(turn, {
+            toolName: "file_change",
+            argHash: sha256Hex(`${item.id}\0${turn.diffStatHash}`),
+            normalizedErrorSignature: `edit_flip_flop:${turn.diffStatHash}`,
+          });
         }
       }
       return null;
@@ -627,6 +664,13 @@ export class ToolLoopGuard {
     return true;
   }
 
+  markPivotSteered(threadId: ThreadId, providerTurnId: ProviderTurnId, cycleHash: string): boolean {
+    const turn = this.turns.get(this.keyOf(threadId, providerTurnId));
+    if (turn === undefined || turn.steeredPivotKeys.has(cycleHash)) return false;
+    turn.steeredPivotKeys.add(cycleHash);
+    return true;
+  }
+
   clearTurn(providerTurnId: ProviderTurnId): void {
     for (const [key, turn] of this.turns) {
       if (turn.providerTurnId === providerTurnId) {
@@ -641,6 +685,9 @@ export interface ToolLoopGuardWatchInput {
   readonly driver: ProviderDriverKind;
   readonly interruptTurn: (
     input: ProviderAdapter.ProviderAdapterInterruptInput,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
+  readonly steerTurn?: (
+    input: ProviderAdapter.ProviderAdapterSteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterError>;
   readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
   readonly serverSettings: Option.Option<ServerSettings.ServerSettingsService["Service"]>;
@@ -699,6 +746,47 @@ export function makeToolLoopGuardWatch(input: ToolLoopGuardWatchInput) {
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("tool-loop-guard.interrupt-failed", {
+            providerSessionId: input.providerSessionId,
+            driver: input.driver,
+            threadId: incident.threadId,
+            providerTurnId: incident.providerTurnId,
+            cause,
+          }),
+        ),
+      ),
+  );
+
+  const steerDelegatedTurnPivot = Effect.fn("ToolLoopGuard.steerDelegatedTurnPivot")(
+    function* (incident: ToolLoopIncident, pivotMessage: string) {
+      if (input.steerTurn === undefined || !(yield* input.isSessionCurrent())) return;
+      const { providerThread, run } = yield* input.projectionStore.getProviderControlContext(
+        incident.threadId,
+        {
+          providerThreadId: incident.providerThreadId,
+          providerTurnId: incident.providerTurnId,
+        },
+      );
+      if (providerThread === undefined || run === undefined) return;
+      yield* input.steerTurn({
+        threadId: incident.threadId,
+        runId: run.id,
+        providerThread,
+        providerTurnId: incident.providerTurnId,
+        message: {
+          messageId: MessageId.make(
+            `tool-loop-pivot:${incident.providerTurnId}:${incident.cycleHash}`,
+          ),
+          text: pivotMessage,
+          attachments: [],
+          createdBy: "system",
+          creationSource: "server",
+        },
+      });
+    },
+    (effect, incident) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("tool-loop-guard.steer-pivot-failed", {
             providerSessionId: input.providerSessionId,
             driver: input.driver,
             threadId: incident.threadId,
@@ -773,6 +861,14 @@ export function makeToolLoopGuardWatch(input: ToolLoopGuardWatchInput) {
     if (mode === "interrupt" && guard.markInterrupted(incident.threadId, incident.providerTurnId)) {
       // Fork detached so awaiting turn interruption never blocks the session event pump.
       yield* interruptDelegatedTurn(incident).pipe(Effect.forkDetach, Effect.asVoid);
+    } else if (
+      input.steerTurn !== undefined &&
+      guard.markPivotSteered(incident.threadId, incident.providerTurnId, incident.cycleHash)
+    ) {
+      const pivotMessage =
+        incident.forcedStrategyPivot?.message ??
+        `Tool Loop Guard: repeated ${incident.period}-step tool cycle (${incident.tools.join(", ")}) detected ${incident.repeats} times without progress. Stop repeating the same calls; pivot strategy or report the blocker concisely.`;
+      yield* steerDelegatedTurnPivot(incident, pivotMessage).pipe(Effect.forkDetach, Effect.asVoid);
     }
   });
 

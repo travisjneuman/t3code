@@ -1,3 +1,4 @@
+import { formatModelIntelSummaryParts } from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
 import { placeInGroups, rowMoves, type RowPlace } from "@t3tools/client-runtime/grouped-row-drag";
 import {
   describeModelCapabilities,
@@ -181,6 +182,7 @@ function ModelRowContent(props: ModelListProps & { readonly place: Place }) {
   const canMove = canHide && !listing.filtering && !hidden && count > 1;
   const favorite = group === "favorite";
   const details = [
+    ...formatModelIntelSummaryParts(model), // Fork add-on(model-sorting)
     ...(model.name.toLowerCase() === model.slug.toLowerCase() ? [] : [model.slug]),
     ...describeModelCapabilities(model, listing.flagMissingReasoning, m),
     ...(model.isCustom ? [m(msg({ context: "badge, user-added model" })`custom`)] : []),

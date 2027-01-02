@@ -1,10 +1,5 @@
 /**
- * Brand names for providers and models that agent gateways report by id, so
- * Hermes and Pi rows read like the vendor's own picker: "Codex" and
- * "GPT-6.1-Sol" rather than "openai-codex" and "gpt-6.1-sol".
- * Fork add-on: provider and model brand names.
- *
- * @module modelBrandNames
+ * Brand names for gateway providers and models (Hermes/Pi). Fork add-on: model-brand-names.
  */
 import { formatModelSlugName } from "./model.ts";
 
@@ -16,9 +11,10 @@ import { formatModelSlugName } from "./model.ts";
 const PROVIDER_BRANDS: Readonly<Record<string, string>> = {
   "openai-codex": "Codex",
   openai: "OpenAI",
-  "openai-api": "OpenAI",
+  "openai-api": "OpenAI API",
   gemini: "Gemini",
   google: "Gemini",
+  "google-ai-ultra": "Google AI Ultra",
   "google-gemini-cli": "Gemini CLI",
   "google-antigravity": "Antigravity",
   "google-vertex": "Vertex AI",
@@ -26,6 +22,9 @@ const PROVIDER_BRANDS: Readonly<Record<string, string>> = {
   "xai-oauth": "Grok",
   xai: "xAI",
   anthropic: "Claude",
+  cerebras: "Cerebras",
+  groq: "Groq",
+  opencode: "OpenCode",
   openrouter: "OpenRouter",
   "kilo-gateway": "Kilo",
   kilo: "Kilo",

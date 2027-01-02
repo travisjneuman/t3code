@@ -324,17 +324,51 @@ function runGitNumstat(cwd: string, args: ReadonlyArray<string>): Effect.Effect<
 }
 
 /**
- * Reads a bounded `git diff --numstat HEAD` summary for `cwd` (200 ms timeout, lock-free).
- * Returns `null` when unavailable or when no diff exists relative to `HEAD`.
+ * Reads a bounded `git diff --numstat HEAD` plus untracked files (`git ls-files --others --exclude-standard`)
+ * summary for `cwd` (200 ms timeout, lock-free) so new untracked source files never falsely trip
+ * doc/copy-only short-circuiting. Returns `null` when unavailable or when no changes exist.
  */
 export const readWorkingTreeDiffSummary = Effect.fn(
   "ForkReviewGovernor.readWorkingTreeDiffSummary",
 )(function* (cwd: string | undefined): Effect.fn.Return<ReviewDiffSummary | null> {
   if (cwd === undefined || cwd.trim().length === 0) return null;
-  const output = yield* runGitNumstat(cwd, ["diff", "--numstat", "HEAD"]);
-  if (output === null) return null;
-  const parsed = parseGitNumstat(output);
-  return parsed.files.length === 0 ? null : parsed;
+  const [diffOutput, untrackedOutput] = yield* Effect.all(
+    [
+      runGitNumstat(cwd, ["diff", "--numstat", "HEAD"]),
+      runGitNumstat(cwd, ["ls-files", "--others", "--exclude-standard"]),
+    ],
+    { concurrency: 2 },
+  );
+  if (diffOutput === null && untrackedOutput === null) return null;
+  const parsed: ReviewDiffSummary =
+    diffOutput !== null ? parseGitNumstat(diffOutput) : { files: [], totalChangedLines: 0 };
+  const untrackedFiles =
+    untrackedOutput === null
+      ? []
+      : untrackedOutput
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+  if (parsed.files.length === 0 && untrackedFiles.length === 0) return null;
+  if (untrackedFiles.length === 0) return parsed;
+  const seenPaths = new Set(parsed.files.map((entry) => entry.path));
+  const mergedFiles: Array<ReviewDiffFileStat> = [...parsed.files];
+  let addedLines = 0;
+  for (const file of untrackedFiles) {
+    if (seenPaths.has(file)) continue;
+    seenPaths.add(file);
+    // Treat each untracked non-doc file as exceeding the tiny doc/copy line threshold.
+    const additions = isDocOrCopyPath(file) ? 1 : FORK_REVIEW_DOC_SHORT_CIRCUIT_MAX_LINES + 1;
+    mergedFiles.push({ path: file, additions, deletions: 0 });
+    addedLines += additions;
+  }
+  const baseTotal =
+    parsed.totalChangedLines ??
+    parsed.files.reduce((sum, entry) => sum + entry.additions + entry.deletions, 0);
+  return {
+    files: mergedFiles,
+    totalChangedLines: baseTotal + addedLines,
+  };
 });
 
 function pruneMapBySize<K, V>(map: Map<K, V>, maxSize: number): void {

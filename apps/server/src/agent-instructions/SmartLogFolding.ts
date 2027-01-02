@@ -5,7 +5,7 @@
  *
  * @module agent-instructions/SmartLogFolding
  */
-import { archiveOutput } from "../thread-retention/ColdArchive.ts";
+import { archiveOutput, writeColdArchiveEntryAsync } from "../thread-retention/ColdArchive.ts";
 
 const DEFAULT_MAX_CHARS = 24_000;
 const DEFAULT_HEAD_CHARS = 6_000;
@@ -100,6 +100,61 @@ export function foldLargeToolText(
       marker = archiveOutput(trimmedBaseDir, text);
     } catch {
       // Never fail a worker or tool return if the cold archive directory is unwritable.
+      marker = undefined;
+    }
+  }
+
+  const notice =
+    marker !== undefined
+      ? `[... folded ${omittedChars} chars / ${omittedLines} lines of output; full verbatim log archived losslessly at ${marker} ...]`
+      : `[... folded ${omittedChars} chars / ${omittedLines} lines of output; cold archive unavailable ...]`;
+
+  const foldedText = [head, notice, tail].filter((part) => part.length > 0).join("\n\n");
+
+  return {
+    text: foldedText,
+    folded: true,
+    ...(marker === undefined ? {} : { marker }),
+    omittedChars,
+    omittedLines,
+  };
+}
+
+/**
+ * Async variant of `foldLargeToolText` that offloads zstd compression and disk writes to the
+ * libuv worker pool so large tool/worker outputs never stall the Node event loop.
+ */
+export async function foldLargeToolTextAsync(
+  baseDir: string | null,
+  text: string,
+  options?: FoldLargeToolTextOptions,
+): Promise<FoldedToolTextResult> {
+  const maxChars = Math.max(0, Math.floor(options?.maxChars ?? DEFAULT_MAX_CHARS));
+  const headChars = Math.max(0, Math.floor(options?.headChars ?? DEFAULT_HEAD_CHARS));
+  const tailChars = Math.max(0, Math.floor(options?.tailChars ?? DEFAULT_TAIL_CHARS));
+
+  if (text.length <= maxChars || headChars + tailChars >= text.length) {
+    return { text, folded: false };
+  }
+
+  const headEnd = safeHeadEnd(text, headChars);
+  const tailStart = tailChars > 0 ? safeTailStart(text, text.length - tailChars) : text.length;
+  if (headEnd >= tailStart) {
+    return { text, folded: false };
+  }
+
+  const head = text.slice(0, headEnd);
+  const omitted = text.slice(headEnd, tailStart);
+  const tail = text.slice(tailStart);
+  const omittedChars = omitted.length;
+  const omittedLines = countLines(omitted);
+
+  let marker: string | undefined;
+  const trimmedBaseDir = baseDir?.trim() ?? "";
+  if (trimmedBaseDir.length > 0) {
+    try {
+      marker = await writeColdArchiveEntryAsync(trimmedBaseDir, text);
+    } catch {
       marker = undefined;
     }
   }

@@ -1153,3 +1153,91 @@ export function selectMobileHomeWidgets(
     all: [fleetGlance, needsYou, wakeupBrief],
   };
 }
+
+export type AttentionQueueTier = "blocker" | "captain" | "error" | "running" | "unread";
+
+export interface AttentionQueueInput extends SwarmThreadNodeInput {
+  readonly isCaptain?: boolean | null | undefined;
+  readonly hasUnseenCompletion?: boolean | undefined;
+}
+
+export interface AttentionQueueItem {
+  readonly id: ThreadId;
+  readonly environmentId: EnvironmentId;
+  readonly title: string;
+  readonly tier: AttentionQueueTier;
+  readonly priority: number;
+  readonly sortMs: number;
+}
+
+const ATTENTION_PRIORITY: Readonly<Record<AttentionQueueTier, number>> = {
+  blocker: 0,
+  captain: 1,
+  error: 2,
+  running: 3,
+  unread: 4,
+};
+
+/**
+ * Unified "Needs You" attention queue selector shared across Web, Desktop, Mobile, and Mobile-Nitro.
+ * Ranks threads strictly by human-unblock urgency: blockers -> captain escalations -> failed -> running -> unread.
+ */
+export function selectAttentionQueue(
+  threads: ReadonlyArray<AttentionQueueInput>,
+): ReadonlyArray<AttentionQueueItem> {
+  const items: Array<AttentionQueueItem> = [];
+  for (const thread of threads) {
+    if (thread.deletedAt != null || thread.archivedAt != null) continue;
+    const isBlocker =
+      thread.hasPendingApprovals === true ||
+      thread.hasPendingUserInput === true ||
+      thread.hasActionableProposedPlan === true ||
+      thread.pendingSubagentRequest != null ||
+      (thread.pendingGuestMessageCount ?? 0) > 0;
+    const isFailed =
+      thread.runtime?.status === "error" ||
+      thread.latestRun?.status === "failed" ||
+      Boolean(thread.runtime?.lastError);
+    const isRunning =
+      thread.remoteWorking === true ||
+      thread.runtime?.status === "running" ||
+      thread.latestRun?.status === "running" ||
+      thread.latestRun?.status === "queued" ||
+      thread.latestRun?.status === "preparing" ||
+      thread.latestRun?.status === "starting" ||
+      thread.latestRun?.status === "waiting";
+    let tier: AttentionQueueTier | null = null;
+    if (isBlocker) {
+      tier = "blocker";
+    } else if (thread.isCaptain === true && (thread.hasUnseenCompletion === true || isFailed)) {
+      tier = "captain";
+    } else if (isFailed) {
+      tier = "error";
+    } else if (isRunning) {
+      tier = "running";
+    } else if (thread.hasUnseenCompletion === true) {
+      tier = "unread";
+    }
+    if (tier === null) continue;
+    const sortMs = Math.max(
+      Date.parse(thread.latestRun?.completedAt ?? "") || 0,
+      Date.parse(thread.latestRun?.startedAt ?? "") || 0,
+      Date.parse(thread.updatedAt) || 0,
+    );
+    items.push({
+      id: thread.id,
+      environmentId: thread.environmentId,
+      title: thread.title,
+      tier,
+      priority: ATTENTION_PRIORITY[tier],
+      sortMs,
+    });
+  }
+  items.sort(
+    (left, right) =>
+      left.priority - right.priority ||
+      right.sortMs - left.sortMs ||
+      left.id.localeCompare(right.id),
+  );
+  return items;
+}

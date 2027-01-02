@@ -195,19 +195,25 @@ function extractPorcelainPaths(statusStdout: string): ReadonlyArray<string> {
   return paths;
 }
 
-function computeGitStatusHash(repoRoot: string, statusStdout: string): string {
+async function computeGitStatusHashAsync(repoRoot: string, statusStdout: string): Promise<string> {
   const hash = NodeCrypto.createHash("sha256");
   hash.update(statusStdout);
   if (statusStdout.trim().length > 0) {
-    // Fold dirty file size + mtime so subsequent edits to already-modified files invalidate immediately.
-    for (const relPath of extractPorcelainPaths(statusStdout)) {
-      const fullPath = NodePath.resolve(repoRoot, relPath);
-      try {
-        const stat = NodeFS.statSync(fullPath);
-        hash.update(`\0${relPath}\0${stat.size}\0${stat.mtimeMs}\n`);
-      } catch {
-        hash.update(`\0${relPath}\0missing\n`);
-      }
+    // Fold dirty file size + mtime asynchronously so event loop never blocks on up to 64 stat calls.
+    const paths = extractPorcelainPaths(statusStdout);
+    const stats = await Promise.all(
+      paths.map(async (relPath) => {
+        const fullPath = NodePath.resolve(repoRoot, relPath);
+        try {
+          const stat = await NodeFS.promises.stat(fullPath);
+          return `\0${relPath}\0${stat.size}\0${stat.mtimeMs}\n`;
+        } catch {
+          return `\0${relPath}\0missing\n`;
+        }
+      }),
+    );
+    for (const entry of stats) {
+      hash.update(entry);
     }
   }
   return hash.digest("hex");
@@ -265,22 +271,24 @@ const fetchWorkspaceGitFingerprint = (cwd: string): Effect.Effect<WorkspaceGitFi
     ],
     { concurrency: 2 },
   ).pipe(
-    Effect.map(([revParseStdout, statusStdout]) => {
-      if (revParseStdout === null || statusStdout === null) return null;
+    Effect.flatMap(([revParseStdout, statusStdout]) => {
+      if (revParseStdout === null || statusStdout === null) return Effect.succeed(null);
       const lines = revParseStdout
         .replace(/\r\n?/g, "\n")
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line.length > 0);
-      if (lines.length < 2) return null;
+      if (lines.length < 2) return Effect.succeed(null);
       const repoRoot = lines[0]!;
       const gitHeadOid = lines[lines.length - 1]!;
-      if (!GIT_OID_PATTERN.test(gitHeadOid)) return null;
-      return {
-        repoRoot,
-        gitHeadOid,
-        gitStatusHash: computeGitStatusHash(repoRoot, statusStdout),
-      } satisfies WorkspaceGitFingerprint;
+      if (!GIT_OID_PATTERN.test(gitHeadOid)) return Effect.succeed(null);
+      return Effect.promise(() => computeGitStatusHashAsync(repoRoot, statusStdout)).pipe(
+        Effect.map((gitStatusHash): WorkspaceGitFingerprint => ({
+          repoRoot,
+          gitHeadOid,
+          gitStatusHash,
+        })),
+      );
     }),
   );
 

@@ -234,8 +234,17 @@ function isFreeUnmeteredModelSlug(normalized: string): boolean {
   if (normalized.startsWith("cerebras/")) return true;
   if (normalized.startsWith("groq/")) return true;
   if (
+    (normalized.startsWith("kilo/") || normalized.startsWith("kilo-gateway/")) &&
+    (normalized.endsWith(":free") || normalized.endsWith("/free"))
+  ) {
+    return true;
+  }
+  if (
     normalized.startsWith("opencode/") &&
-    (normalized.endsWith(":free") || normalized.endsWith("-free") || normalized.endsWith("/free"))
+    (normalized === "opencode/big-pickle" ||
+      normalized.endsWith(":free") ||
+      normalized.endsWith("-free") ||
+      normalized.endsWith("/free"))
   ) {
     return true;
   }

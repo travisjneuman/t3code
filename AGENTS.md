@@ -91,6 +91,8 @@ Consult the [internal docs](docs/README.md#internals) for unfamiliar constraints
 
 ## Verification <!-- Fork add-on(owner-policy) -->
 
+> **Fork Precedence:** Owner Core Rules and this `## Verification` section supersede upstream's `## Verifying` and `## Pull requests` sections below. Do not run unsolicited tests, full builds, lint sweeps, or browser checks; commit all owned work cleanly without AI attribution and never push to or open PRs against upstream. <!-- Fork add-on(owner-policy) -->
+
 - Do not create test databases, data copies, backups, or duplicate owner state unless the maintainer specifically requests them. Never read or copy `~/.t3/userdata`, secrets, settings, sessions, or scheduled work as test fixtures without specific authorization. <!-- Fork add-on(owner-policy) -->
 - Do not add or run tests, lint, typechecks, check scripts, validation builds, deployment rehearsals, or extra browser verification unless the maintainer specifically requests them. <!-- Fork add-on(owner-policy) -->
 - T3 updates may create the installer's temporary database recovery copy during a version switch; remove it after success or rollback. <!-- Fork add-on(owner-policy) -->

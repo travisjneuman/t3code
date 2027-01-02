@@ -36,6 +36,7 @@ import * as ServerConfig from "../config.ts";
 import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import { ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION } from "../orchestration-v2/ProjectionStore.ts";
+import { invalidateDatabaseLayoutCache } from "../persistence/forkDatabaseStorageHooks.ts";
 import { forkParked } from "../serverActivation.ts";
 import { coldArchiveStats } from "../thread-retention/ColdArchive.ts";
 
@@ -612,6 +613,7 @@ const make = Effect.gen(function* () {
       const completedAtMs = yield* Clock.currentTimeMillis;
       yield* writeLastAutoFullVacuumAtMs(completedAtMs);
       hostResourcesCache.delete(config.dbPath);
+      invalidateDatabaseLayoutCache();
 
       const after = yield* readDatabaseVacuumMetrics;
       const beforeBytes = before.totalBytes;

@@ -47,6 +47,7 @@ const knownThreads = new Map<
 >();
 // Deeper than any worker level, so a bad record cannot loop forever.
 const MAX_ANCESTOR_WALK = 16;
+const MAX_KNOWN_THREADS = 4_096;
 
 export function setForkAgentResolver(next: (scope: ForkAgentResolvedScope) => ForkAgentResolution) {
   resolver = next;
@@ -56,13 +57,19 @@ function otherThreadId(id: string | null | undefined, self: string): string | un
   return typeof id === "string" && id !== self ? id : undefined;
 }
 
-/** Records a thread's project, parent, and root so later lookups by id alone resolve. */
+/** Records a thread's project, parent, and root in a bounded LRU so lookups stay O(1) without leaking memory. */
 export function rememberForkAgentThread(thread: ForkAgentThread): void {
+  knownThreads.delete(thread.id);
   knownThreads.set(thread.id, {
     projectId: thread.projectId,
     parentThreadId: otherThreadId(thread.lineage?.parentThreadId, thread.id),
     rootThreadId: otherThreadId(thread.lineage?.rootThreadId, thread.id),
   });
+  while (knownThreads.size > MAX_KNOWN_THREADS) {
+    const oldest = knownThreads.keys().next().value;
+    if (oldest === undefined) break;
+    knownThreads.delete(oldest);
+  }
 }
 
 /** The thread's ancestors, nearest first, through every remembered parent, then its root. */

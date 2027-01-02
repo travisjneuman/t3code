@@ -62,6 +62,7 @@ export const observePumpEvent = Effect.fnUntraced(function* <
       providerSessionId: entry.runtime.providerSessionId,
       driver: entry.runtime.driver,
       interruptTurn: entry.exposedRuntime.interruptTurn,
+      steerTurn: entry.exposedRuntime.steerTurn,
       projectionStore: deps.projectionStore,
       serverSettings: deps.serverSettings,
       isSessionCurrent: () =>

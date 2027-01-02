@@ -11,8 +11,10 @@ import * as HostProcess from "./HostProcess.ts";
 const GIB = 1024 * 1024 * 1024;
 const WRITER_CACHE_BASE_KIB = 64 * 1024;
 const WRITER_CACHE_LARGE_RAM_KIB = 128 * 1024;
-const MMAP_STANDARD_BYTES = 256 * 1024 * 1024;
-const MMAP_LARGE_RAM_BYTES = 512 * 1024 * 1024;
+const MMAP_STANDARD_BYTES = 128 * 1024 * 1024;
+const MMAP_LARGE_RAM_BYTES = 256 * 1024 * 1024;
+const MMAP_WINDOWS_BYTES = 64 * 1024 * 1024;
+const WINDOWS_MMAP_MAX_DB_BYTES = GIB;
 const MMAP_MIN_RAM_BYTES = 8 * GIB;
 const LARGE_RAM_BYTES = 24 * GIB;
 const SIXTY_FOUR_BIT_ARCHS = new Set(["x64", "arm64", "ppc64", "s390x", "loong64", "riscv64"]);
@@ -89,7 +91,18 @@ export const resolveWorkerPragmas = Effect.fnUntraced(function* (
 
   let mmapSize = 0;
   if (totalMemBytes >= MMAP_MIN_RAM_BYTES && (yield* isLocalMmapSafe(filename))) {
-    mmapSize = totalMemBytes >= LARGE_RAM_BYTES ? MMAP_LARGE_RAM_BYTES : MMAP_STANDARD_BYTES;
+    const platform = yield* HostProcess.Platform;
+    if (platform === "win32") {
+      const dbBytes = yield* Effect.promise(() =>
+        NodeFSP.stat(filename).then(
+          (stats) => stats.size,
+          () => 0,
+        ),
+      );
+      mmapSize = dbBytes > WINDOWS_MMAP_MAX_DB_BYTES ? 0 : MMAP_WINDOWS_BYTES;
+    } else {
+      mmapSize = totalMemBytes >= LARGE_RAM_BYTES ? MMAP_LARGE_RAM_BYTES : MMAP_STANDARD_BYTES;
+    }
   }
   return { mmapSize, writerCacheKiB };
 });

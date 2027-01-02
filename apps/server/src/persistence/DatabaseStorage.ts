@@ -23,7 +23,10 @@ import * as ServerConfig from "../config.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
-import { makeDatabaseStorageHooks } from "./forkDatabaseStorageHooks.ts"; // Fork add-on(serve-efficiency)
+import {
+  getDatabaseLayoutGeneration,
+  makeDatabaseStorageHooks,
+} from "./forkDatabaseStorageHooks.ts"; // Fork add-on(serve-efficiency)
 import { WAL_SIZE_LIMIT_BYTES } from "./Sqlite.ts";
 
 // Without a backlog, new writes soon reuse free pages, so return only a few each minute.
@@ -99,10 +102,12 @@ const make = Effect.gen(function* () {
         readonly pageSize: number;
         readonly autoVacuum: number;
         readonly incrementalVacuum: boolean;
+        readonly generation: number; // Fork add-on(serve-efficiency)
       }
     | undefined;
-  const readLayout = Effect.suspend(() =>
-    layout !== undefined
+  const readLayout = Effect.suspend(() => {
+    const generation = getDatabaseLayoutGeneration(); // Fork add-on(serve-efficiency)
+    return layout !== undefined && layout.generation === generation
       ? Effect.succeed(layout)
       : Effect.gen(function* () {
           const size = yield* sql<{ readonly page_size: number }>`PRAGMA page_size`;
@@ -112,10 +117,11 @@ const make = Effect.gen(function* () {
             pageSize: size[0]?.page_size ?? 0,
             autoVacuum,
             incrementalVacuum: autoVacuum === 2,
+            generation,
           };
           return layout;
-        }),
-  );
+        });
+  });
   const readPages = Effect.gen(function* () {
     const { pageSize, incrementalVacuum } = yield* readLayout;
     const pages = yield* sql<{ readonly page_count: number }>`PRAGMA page_count`;

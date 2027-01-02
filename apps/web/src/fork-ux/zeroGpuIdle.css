@@ -1,20 +1,21 @@
 /*
  * Zero-GPU Idle Mode & Battery Saver styles. Unlayered so overrides win over Tailwind utilities.
- * Keeps laptop GPUs and fans silent while T3 is hidden, unfocused, or running on battery.
+ * Keeps laptop GPUs and fans silent while T3 is hidden, unfocused, or running on battery
+ * without triggering full-DOM `*` style recalc storms on focus/blur transitions.
  * Fork add-on(serve-efficiency).
  */
 html[data-fork-window-idle="true"] {
   --visible-animation-state: paused;
   --visible-animation-will-change: auto;
+  scroll-behavior: auto !important;
 }
 
-html[data-fork-window-idle="true"],
-html[data-fork-window-idle="true"] *,
-html[data-fork-window-idle="true"] *::before,
-html[data-fork-window-idle="true"] *::after {
+html[data-fork-window-idle="true"] .live-activity-focus,
+html[data-fork-window-idle="true"] .live-activity-focus-counter,
+html[data-fork-window-idle="true"] .live-tool-shine,
+html[data-fork-window-idle="true"] [class*="animate-"] {
   animation-play-state: paused !important;
   transition-duration: 0s !important;
-  scroll-behavior: auto !important;
 }
 
 html[data-fork-on-battery="true"] .live-activity-focus,

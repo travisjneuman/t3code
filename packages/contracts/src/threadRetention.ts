@@ -68,7 +68,7 @@ export const ThreadRetentionSettingsFields = {
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_THREAD_RETENTION_DAYS)),
   ),
   workerToolOutputRetentionDays: Schema.NullOr(ThreadRetentionDays).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_THREAD_RETENTION_DAYS)),
   ),
 };
 

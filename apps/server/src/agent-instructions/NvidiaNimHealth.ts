@@ -167,7 +167,8 @@ function hasReasoningCapability(model: ServerProviderModel): boolean {
 }
 
 function readContextWindow(model: ServerProviderModel): number | null {
-  const raw = (model as { readonly contextWindow?: unknown }).contextWindow;
+  const raw =
+    model.modelMeta?.contextWindow ?? (model as { readonly contextWindow?: unknown }).contextWindow;
   return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : null;
 }
 

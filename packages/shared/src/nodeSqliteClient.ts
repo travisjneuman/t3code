@@ -536,8 +536,8 @@ const quietRollback = (
 // Read-transaction cleanup succeeds after worker exit because it can no longer change anything.
 const endsReadTransaction = (sql: string) => /^\s*ROLLBACK\b|^\s*COMMIT\b/i.test(sql);
 
-// WAL readers run concurrently; one worker serialized every read behind the slowest transaction.
-const READER_POOL_SIZE = 4;
+// WAL readers run concurrently; cap at 2 to reduce WAL/mmap pressure on multi-GB desktop DBs.
+const READER_POOL_SIZE = 2; // Fork add-on(serve-efficiency)
 const READER_STARTUP_TIMEOUT = Duration.seconds(10);
 const READER_RETRY_DELAY = Duration.seconds(1);
 const READER_RETRY_MAX_DELAY = Duration.minutes(1);

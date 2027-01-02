@@ -114,6 +114,7 @@ function parseDiscoveredModels(
   const activeModelId = recordString(activeModel, "id");
   const seen = new Set<string>();
   const parsed: Array<ServerProviderModel> = [];
+  const includePiModel = ForkStatusHooks.createPiModelFilter(); // Fork add-on(model-sorting)
   for (const model of models) {
     const provider = recordString(model, "provider");
     const id = recordString(model, "id");
@@ -124,7 +125,7 @@ function parseDiscoveredModels(
     }
     const slug = `${provider}/${id}`;
     if (seen.has(slug)) continue;
-    if (!ForkStatusHooks.shouldIncludeDiscoveredPiModel(provider, id, model)) continue; // Fork add-on(model-sorting)
+    if (!includePiModel(provider, id, model)) continue; // Fork add-on(model-sorting)
     seen.add(slug);
     parsed.push({
       slug,
