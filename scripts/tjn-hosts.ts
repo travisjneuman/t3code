@@ -545,6 +545,7 @@ async function markDesktopHostReleaseRunning(sha: string): Promise<void> {
       typeof existing.pid === "number" &&
       Number.isSafeInteger(existing.pid) &&
       existing.pid > 0 &&
+      existing.pid !== process.pid &&
       isProcessAlive(existing.pid)
     ) {
       return;
@@ -598,6 +599,7 @@ async function syncDesktopHostReleaseRecord(sha: string, nightly: string): Promi
       typeof existing.pid === "number" &&
       Number.isSafeInteger(existing.pid) &&
       existing.pid > 0 &&
+      existing.pid !== process.pid &&
       isProcessAlive(existing.pid)
     ) {
       return;
