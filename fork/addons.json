@@ -2397,6 +2397,18 @@
         "apps/mobile/src/features/settings/SettingsProviderModelsRouteScreen.tsx",
         "apps/mobile-nitro/src/features/settings/ProviderModelsScreen.tsx"
       ]
+    },
+    {
+      "id": "utility-cascade",
+      "tier": "feature",
+      "title": "3.5s Fail-Fast Utility Cascade with Circuit Breaker",
+      "summary": "Routes lightweight T3 utility turns (titles, branch names, commit drafts, PR descriptions, transcription cleanup) through cerebras/inkling-2-small -> groq/openai/gpt-oss-120b (3.5s fail-fast + 5m circuit breaker) -> google-ai-ultra/gemini-helium with transparent fallthrough.",
+      "upstream": "Upstream runs every utility turn directly on the user's configured provider without free-tier ultra-fast offloading or circuit-breaker failover.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core"],
+      "surfaces": ["server"],
+      "files": ["apps/server/src/textGeneration/ForkUtilityCascade.ts"],
+      "hooks": ["apps/server/src/textGeneration/TextGeneration.ts"]
     }
   ]
 }

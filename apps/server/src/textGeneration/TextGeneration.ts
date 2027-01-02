@@ -18,6 +18,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as ForkUtilityCascade from "./ForkUtilityCascade.ts"; // Fork add-on(utility-cascade)
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -93,6 +94,16 @@ export const make = Effect.gen(function* () {
     }
     const instances = yield* registry.listInstances;
     const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
+    const cascaded = yield* ForkUtilityCascade.tryUtilityCascade({
+      operation,
+      snapshots,
+      resolvePiService: () => resolveInstance(registry, operation, "pi" as ProviderInstanceId),
+      executeGated: (instanceId, effect) => installationGate.execute(instanceId, effect),
+      invoke,
+    }); // Fork add-on(utility-cascade)
+    if (cascaded !== null) {
+      return cascaded;
+    }
     const investigates = (instanceId: string) =>
       instances.some(
         (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,

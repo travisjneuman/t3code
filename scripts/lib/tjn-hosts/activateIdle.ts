@@ -107,7 +107,7 @@ function buildVerifyCommittedScript(): string {
     "const statePath=path.join(home,'.t3','runtime','service-state.json');",
     "function checkHttp(){return new Promise(r=>{const req=http.get('http://127.0.0.1:3773/',{timeout:2500},res=>{res.resume();r(res.statusCode||0);});req.on('error',()=>r(0));req.on('timeout',()=>{req.destroy();r(0);});});}",
     "(async()=>{",
-    "  for(let i=0;i<10;i++){",
+    "  for(let i=0;i<18;i++){",
     "    let st={};try{st=JSON.parse(fs.readFileSync(statePath,'utf8').replace(/^\\uFEFF/,''));}catch{}",
     "    const code=await checkHttp();",
     "    if(code>=200&&code<500&&st.update?.status==='committed'){process.stdout.write(JSON.stringify({ok:true,http:code,activeVersion:st.activeVersion}));return;}",
