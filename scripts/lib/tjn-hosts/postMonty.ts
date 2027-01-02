@@ -2433,15 +2433,13 @@ async function swapMacAppIfNeeded(
     out(
       `[full-monty] --swap-mac-app: building @t3tools/desktop and packaging ${buildVersion}+${sha12}...`,
     );
-    await run("vp", ["run", "--filter", "@t3tools/desktop", "build"], {
-      cwd: repoRoot,
+    await run("vp", ["run", "build"], {
+      cwd: NodePath.join(repoRoot, "apps", "desktop"),
       env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
     });
     await run(
-      "vp",
+      process.execPath,
       [
-        "exec",
-        "tsx",
         "scripts/build-desktop-artifact.ts",
         "--platform",
         "mac",
