@@ -185,13 +185,7 @@ import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { visibleClock } from "~/lib/visibleClock";
 import { useThreadHasUnsentDraft } from "../../composerDraftStore";
-import {
-  ForkContinuedFromLine,
-  forkRowItemAttrs,
-  ForkSlimRowLeading,
-  ForkThreadCardBody,
-  renderForkRowToken,
-} from "./forkSidebarThreadRowHooks"; // Fork add-on(core)
+import { forkSidebarRow } from "./forkSidebarThreadRowHooks"; // Fork add-on(core)
 import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 
 // The fields thread rows show. Provider status pushes refresh `checkedAt`,
@@ -479,7 +473,7 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
-        <ForkContinuedFromLine thread={thread} /* Fork add-on(other-agents) */ />
+        <forkSidebarRow.ContinuedFromLine thread={thread} /* Fork add-on(other-agents) */ />
         {previousProviderNames.length > 0 ? (
           <div className="flex min-w-0 items-center gap-2">
             <ArrowRightLeftIcon className="size-3 shrink-0 stroke-muted-foreground" />
@@ -1511,7 +1505,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ...sortable.listeners,
         }
       : { style: undefined }),
-    ...forkRowItemAttrs(variant), // Fork add-on(compact-cards)
+    ...forkSidebarRow.itemAttrs(variant), // Fork add-on(compact-cards)
   };
   const destinationVerb = sortable?.isDragging
     ? props.dropVerb
@@ -1851,13 +1845,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     />
   ) : null;
   const itemNode = (token: SidebarRowToken): ReactNode => {
-    const forkTokenNode = renderForkRowToken(token, {
-      projectDisplayName: props.projectDisplayName,
-      environmentLabel: props.environmentLabel,
+    const forkTokenNode = forkSidebarRow.token(
+      token,
+      props,
       environmentIcon,
       compactEnvironment,
       titleStretches,
-    }); // Fork add-on(compact-cards)
+    ); // Fork add-on(compact-cards)
     if (forkTokenNode !== undefined) return forkTokenNode;
     switch (token.id) {
       case "projectIcon":
@@ -2206,17 +2200,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         >
           {/* `contents` keeps one-line rows a single flex row. */}
           <div className={multiline ? "flex h-6 min-w-0 items-center gap-2.5" : "contents"}>
-            <ForkSlimRowLeading // Fork add-on(compact-cards,subagent-tree)
+            <forkSidebarRow.SlimLeading // Fork add-on(compact-cards,subagent-tree)
+              rowProps={props}
               inFolder={inFolder}
               outline={outline}
               showProjectIcon={shows("projectIcon")}
-              dimmed={!props.isActive || variantAction === "unsettle"}
               dimmedClassName={DIMMED_PROJECT_ICON_CLASS_NAME}
-              project={props.project}
-              projectIconFallbacks={projectIconFallbacks}
               projectFavicon={projectFavicon}
               threadKey={threadKey}
-              subagentCount={props.subagentCount}
             />
             {draftIndicator}
             {title}
@@ -2573,7 +2564,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           {captainLineNode}
-          <ForkThreadCardBody // Fork add-on(core)
+          <forkSidebarRow.CardBody // Fork add-on(core)
+            rowProps={props}
             middleFolds={middleFolds}
             titleLine={titleLine}
             titleWraps={titleWraps}
@@ -2581,11 +2573,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             lineBadgeRoomClassName={LINE_BADGE_ROOM_CLASS_NAME}
             titleLineItems={titleLineItems}
             metaLine={metaLine}
-            thread={thread}
             threadKey={threadKey}
-            subagentCount={props.subagentCount}
-            environmentLabel={props.environmentLabel}
-            environmentMachine={props.environmentMachine}
             terminalStatusIcon={terminalStatusIcon}
             prBadge={prBadge}
             providerStack={providerIcon}

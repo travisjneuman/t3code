@@ -52,43 +52,43 @@ export function forkRowItemAttrs(
 /** Renders fork-customized projectName and environment row tokens; returns undefined for others. */
 export function renderForkRowToken(
   token: SidebarRowToken,
-  input: {
+  rowProps: {
     readonly projectDisplayName: string | null;
     readonly environmentLabel: string | null;
-    readonly environmentIcon: ReactNode;
-    readonly compactEnvironment: ReactNode;
-    readonly titleStretches: boolean;
   },
+  environmentIcon: ReactNode,
+  compactEnvironment: ReactNode,
+  titleStretches: boolean,
 ): ReactNode | undefined {
   if (token.id === "projectName") {
-    return input.projectDisplayName ? (
+    return rowProps.projectDisplayName ? (
       <span
         data-fork-card-part="project"
         className={cn(
           "truncate font-normal text-secondary-label text-xs",
-          sidebarRowItemFlexClassName(token, input.titleStretches),
+          sidebarRowItemFlexClassName(token, titleStretches),
         )}
-        dir={textDirection(input.projectDisplayName)}
+        dir={textDirection(rowProps.projectDisplayName)}
       >
-        {input.projectDisplayName}
+        {rowProps.projectDisplayName}
       </span>
     ) : null;
   }
   if (token.id === "environment") {
-    if (input.environmentLabel === null) return null;
+    if (rowProps.environmentLabel === null) return null;
     return token.form === "compact" ? (
-      input.compactEnvironment
+      compactEnvironment
     ) : (
       <span
         className={cn(
           "flex items-center gap-1.5 text-secondary-label text-xs",
-          sidebarRowItemFlexClassName(token, input.titleStretches),
+          sidebarRowItemFlexClassName(token, titleStretches),
         )}
       >
-        {input.environmentIcon}
-        <ForkHostAccentDot label={input.environmentLabel} />
-        <span className="min-w-0 truncate" dir={textDirection(input.environmentLabel)}>
-          {input.environmentLabel}
+        {environmentIcon}
+        <ForkHostAccentDot label={rowProps.environmentLabel} />
+        <span className="min-w-0 truncate" dir={textDirection(rowProps.environmentLabel)}>
+          {rowProps.environmentLabel}
         </span>
       </span>
     );
@@ -98,37 +98,42 @@ export function renderForkRowToken(
 
 /** Renders compact slim-row favicon sizing and nested subagent toggle before the row title. */
 export function ForkSlimRowLeading(props: {
+  readonly rowProps: {
+    readonly isActive: boolean;
+    readonly variantAction: string;
+    readonly project: ProjectFaviconProject | null;
+    readonly projectIconFallbacks?: ReadonlyArray<ProjectFaviconProject> | undefined;
+    readonly subagentCount: number;
+  };
   readonly inFolder: boolean;
   readonly outline: boolean;
   readonly showProjectIcon: boolean;
-  readonly dimmed: boolean;
   readonly dimmedClassName: string;
-  readonly project: ProjectFaviconProject | null;
-  readonly projectIconFallbacks: ReadonlyArray<ProjectFaviconProject>;
   readonly projectFavicon: ReactNode;
   readonly threadKey: string;
-  readonly subagentCount: number;
 }) {
+  const dimmed = !props.rowProps.isActive || props.rowProps.variantAction === "unsettle";
+  const projectIconFallbacks = props.rowProps.projectIconFallbacks ?? [];
   return (
     <>
       {props.inFolder || !props.showProjectIcon ? null : (
         <span
           className={cn(
             "flex shrink-0 items-center transition-opacity",
-            props.dimmed && props.dimmedClassName,
+            dimmed && props.dimmedClassName,
           )}
         >
-          {props.project ? (
+          {props.rowProps.project ? (
             <ProjectFavicon
-              project={props.project}
-              fallbackProjects={props.projectIconFallbacks}
+              project={props.rowProps.project}
+              fallbackProjects={projectIconFallbacks}
               className="size-3"
             />
           ) : null}
         </span>
       )}
       {props.outline && props.showProjectIcon ? props.projectFavicon : null}
-      <SubagentToggle threadKey={props.threadKey} count={props.subagentCount} />
+      <SubagentToggle threadKey={props.threadKey} count={props.rowProps.subagentCount} />
     </>
   );
 }
@@ -164,6 +169,12 @@ export function ForkThreadCardMetaLine(props: {
 
 /** Renders the compact-tagged middle title line and fork bottom meta line for card rows. */
 export function ForkThreadCardBody(props: {
+  readonly rowProps: {
+    readonly thread: SidebarThreadSummary;
+    readonly subagentCount: number;
+    readonly environmentLabel: string | null;
+    readonly environmentMachine: EnvironmentMachineKind;
+  };
   readonly middleFolds: boolean;
   readonly titleLine: Exclude<SidebarRowLine, "hidden">;
   readonly titleWraps: boolean;
@@ -171,11 +182,7 @@ export function ForkThreadCardBody(props: {
   readonly lineBadgeRoomClassName: string;
   readonly titleLineItems: ReactNode;
   readonly metaLine: ReactNode;
-  readonly thread: SidebarThreadSummary;
   readonly threadKey: string;
-  readonly subagentCount: number;
-  readonly environmentLabel: string | null;
-  readonly environmentMachine: EnvironmentMachineKind;
   readonly terminalStatusIcon: ReactNode;
   readonly prBadge: ReactNode;
   readonly providerStack: ReactNode;
@@ -201,11 +208,11 @@ export function ForkThreadCardBody(props: {
       <ForkThreadCardMetaLine
         titleLine={props.titleLine}
         metaLine={props.metaLine}
-        thread={props.thread}
+        thread={props.rowProps.thread}
         threadKey={props.threadKey}
-        subagentCount={props.subagentCount}
-        environmentLabel={props.environmentLabel}
-        environmentMachine={props.environmentMachine}
+        subagentCount={props.rowProps.subagentCount}
+        environmentLabel={props.rowProps.environmentLabel}
+        environmentMachine={props.rowProps.environmentMachine}
         terminalStatusIcon={props.terminalStatusIcon}
         prBadge={props.prBadge}
         providerStack={props.providerStack}
@@ -213,3 +220,11 @@ export function ForkThreadCardBody(props: {
     </>
   );
 }
+
+export const forkSidebarRow = {
+  ContinuedFromLine: ForkContinuedFromLine,
+  itemAttrs: forkRowItemAttrs,
+  token: renderForkRowToken,
+  SlimLeading: ForkSlimRowLeading,
+  CardBody: ForkThreadCardBody,
+} as const;

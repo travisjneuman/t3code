@@ -16,7 +16,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -37,6 +36,7 @@ import {
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { makeThreadPullRequestSweepGate } from "./forkThreadPullRequestHooks.ts"; // Fork add-on(serve-efficiency)
 
 class ThreadPullRequestServiceV2 extends Context.Service<
   ThreadPullRequestServiceV2,
@@ -136,6 +136,7 @@ export const make = Effect.gen(function* () {
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
+  const sweepGate = makeThreadPullRequestSweepGate(); // Fork add-on(serve-efficiency)
 
   const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
     for (const thread of threads) pendingBackfill.delete(thread.id);
@@ -297,13 +298,11 @@ export const make = Effect.gen(function* () {
         : snapshot.threads.find((thread) => thread.id === request.threadId);
     let requested = findRequested();
     // A thread without a branch can still link pull requests from its tracked folders.
-    const projectShells =
-      request.threadId === null
-        ? yield* projectStore.listShells()
-        : requested?.archivedAt === null
-          ? yield* projectStore.listShells({ projectIds: [requested.projectId] })
-          : [];
-    const projects = new Map(projectShells.map((project) => [project.id, project]));
+    let projectShells =
+      request.threadId !== null && requested?.archivedAt === null
+        ? yield* projectStore.listShells({ projectIds: [requested.projectId] })
+        : [];
+    let projects = new Map(projectShells.map((project) => [project.id, project]));
     const turnProject = requested && projects.get(requested.projectId);
     if (
       requested !== undefined &&
@@ -339,6 +338,17 @@ export const make = Effect.gen(function* () {
           pendingBackfill.has(thread.id)) &&
         (thread.branch !== null || thread.branchPullRequest != null),
     );
+    sweepGate.recordSweep(request.threadId, threads.length, pendingBackfill.size); // Fork add-on(serve-efficiency)
+    if (request.threadId === null) {
+      if (threads.length === 0) {
+        noPullRequestRechecks.retain(new Map());
+        return;
+      }
+      projectShells = yield* projectStore.listShells({
+        projectIds: [...new Set(threads.map((thread) => thread.projectId))],
+      }); // Fork add-on(serve-efficiency)
+      projects = new Map(projectShells.map((project) => [project.id, project]));
+    }
     // Threads whose worktree is gone fall back to the project root, so they share its lookup.
     // A worktree folder can outlive its .git, and git there fails with not_a_repository.
     // An unreadable .git keeps the worktree rather than failing the whole group.
@@ -655,6 +665,7 @@ export const make = Effect.gen(function* () {
     Effect.andThen(notifyLinkedThreads(event), refreshForEvent(event, listeningSince));
 
   const refreshForEvent = (event: OrchestrationV2DomainEvent, listeningSince: DateTime.Utc) => {
+    sweepGate.onDomainEvent(event.type); // Fork add-on(serve-efficiency)
     switch (event.type) {
       case "thread.created":
       case "thread.unarchived":
@@ -722,17 +733,11 @@ export const make = Effect.gen(function* () {
       ),
     );
     yield* forkParked(
-      Effect.gen(function* () {
-        yield* worker.enqueue({ threadId: null, refresh: false, backfill: true });
-        yield* worker.drain;
-        yield* Effect.gen(function* () {
-          // The sweep only catches pull requests opened outside a turn, which
-          // nobody sees without a client. Thread events still refresh headless work.
-          if (!(yield* backgroundPolicy.shouldRunOpportunisticWork)) return;
-          yield* worker.enqueue({ threadId: null, refresh: false });
-          yield* worker.drain;
-        }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.delay("1 minute"));
-      }).pipe(Effect.asVoid),
+      sweepGate.runPeriodicSweeps({
+        worker,
+        shouldRunOpportunisticWork: backgroundPolicy.shouldRunOpportunisticWork,
+        hasPendingWork: () => queuedThreadRequests.size > 0 || pendingBackfill.size > 0,
+      }), // Fork add-on(serve-efficiency)
     );
   });
 

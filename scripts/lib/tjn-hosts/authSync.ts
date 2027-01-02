@@ -26,16 +26,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  powershellArgs,
-  psQuote,
-  record,
-  run,
-  shellQuote,
-  sshControlMasterArgs,
-  type Host,
-  type HostConfig,
-} from "./remote.ts";
+import { record, sshNodeJson, type Host, type HostConfig } from "./remote.ts";
 
 export type AuthGateStatus = "PASS" | "WARN" | "FAIL";
 
@@ -575,7 +566,7 @@ function buildRemoteNodeProbeScript(): string {
   // Single-hop zero-value probe: returns only HMAC-SHA256 digests, config hashes, and booleans.
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');",
-    "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const inc=JSON.parse(__STDIN__);",
     "const nonce=String(inc.nonce||'');",
     "const home=os.homedir();",
     "const t3Home=typeof inc.t3Home==='string'&&inc.t3Home.length>0?inc.t3Home:path.join(home,'.t3');",
@@ -612,7 +603,7 @@ function buildRemoteNodeApplyScript(): string {
   // Fails closed if an existing auth.json or settings.json fails to read or parse (only ENOENT -> {}).
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');",
-    "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const inc=JSON.parse(__STDIN__);",
     "const home=os.homedir();",
     "const isWin=process.platform==='win32';",
     "function wAtom(p,obj,mode){fs.mkdirSync(path.dirname(p),{recursive:true});const tmp=p+'.'+process.pid+'.'+crypto.randomBytes(2).toString('hex')+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj,null,2)+'\\n',{encoding:'utf8',mode});fs.renameSync(tmp,p);if(!isWin&&mode){try{fs.chmodSync(p,mode);}catch{}}}",
@@ -626,55 +617,13 @@ function buildRemoteNodeApplyScript(): string {
   ].join("");
 }
 
-function buildRemoteNodeArgs(host: Host, script: string): string[] {
-  const b64 = Buffer.from(script, "utf8").toString("base64");
-  const nodeArgv = host.node.length > 0 ? host.node : ["node"];
-  const argv = [...nodeArgv, "-e", `eval(Buffer.from('${b64}','base64').toString('utf8'))`];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const psScript = `${env ? `${env}\n` : ""}& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(psScript)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
-  ];
-}
-
-async function sshRunWithStdin(host: Host, script: string, stdinPayload: string): Promise<string> {
-  return run("ssh", buildRemoteNodeArgs(host, script), { input: stdinPayload });
-}
-
 async function probeRemoteAuthSnapshot(
   name: string,
   host: Host,
   probePayload: RemoteProbePayload,
 ): Promise<HostAuthSnapshot> {
   try {
-    const raw = await sshRunWithStdin(
-      host,
-      buildRemoteNodeProbeScript(),
-      JSON.stringify(probePayload),
-    );
+    const raw = await sshNodeJson(host, buildRemoteNodeProbeScript(), JSON.stringify(probePayload));
     const parsed: unknown = JSON.parse(raw.trim());
     if (!record(parsed)) {
       throw new Error("Invalid JSON from remote auth probe");
@@ -717,7 +666,7 @@ async function probeRemoteAuthSnapshot(
 }
 
 async function applyRemoteAuthPayload(host: Host, payload: Record<string, unknown>): Promise<void> {
-  await sshRunWithStdin(host, buildRemoteNodeApplyScript(), JSON.stringify(payload));
+  await sshNodeJson(host, buildRemoteNodeApplyScript(), JSON.stringify(payload));
 }
 
 function buildReauthCommand(host: Host | null, target: string): string {

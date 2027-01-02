@@ -57,44 +57,48 @@ export function useForkModelPicker<
   return {
     visibleModels,
     toggleGroup: hermes.toggleGroup,
-    comboboxProps: (args: {
-      readonly baseAllItemKeys: ReadonlyArray<string>;
-      readonly baseFilteredItemKeys: ReadonlyArray<string>;
-      readonly selectedModelKeySet: ReadonlySet<string>;
-      readonly onSelectModelKey: (
-        modelKey: string,
-        details: ComboboxPrimitive.Root.ChangeEventDetails,
-      ) => void;
-    }) => ({
-      items: [...args.baseAllItemKeys, ...hermes.groupKeys],
-      filteredItems: resolveFilteredKeys(args.baseFilteredItemKeys),
-      onValueChange: (
+    comboboxItems: (
+      baseAllItemKeys: ReadonlyArray<string>,
+      baseFilteredItemKeys: ReadonlyArray<string>,
+    ) => ({
+      items: [...baseAllItemKeys, ...hermes.groupKeys],
+      filteredItems: resolveFilteredKeys(baseFilteredItemKeys),
+    }),
+    onSelect:
+      (
+        selectedModelKeySet: ReadonlySet<string>,
+        onSelectModelKey: (
+          modelKey: string,
+          details: ComboboxPrimitive.Root.ChangeEventDetails,
+        ) => void,
+      ) =>
+      (
         value: string | string[] | null,
         details: ComboboxPrimitive.Root.ChangeEventDetails,
-      ) => {
+      ): void => {
         const modelKey = Array.isArray(value)
-          ? (value.find((key) => !args.selectedModelKeySet.has(key)) ??
-            [...args.selectedModelKeySet].find((key) => !value.includes(key)))
+          ? (value.find((key) => !selectedModelKeySet.has(key)) ??
+            [...selectedModelKeySet].find((key) => !value.includes(key)))
           : value;
         if (typeof modelKey !== "string") return;
         if (hermes.toggleGroup(modelKey)) return;
-        args.onSelectModelKey(modelKey, details);
+        onSelectModelKey(modelKey, details);
       },
+    listMeta: <TExtra extends Record<string, unknown>>(
+      baseFilteredItemKeys: ReadonlyArray<string>,
+      extraData: TExtra,
+    ) => ({
+      itemKeys: resolveFilteredKeys(baseFilteredItemKeys),
+      extraData: { ...extraData, expandedHermesGroups: hermes.expandedGroups },
     }),
-    listProps: <TExtra extends Record<string, unknown>>(args: {
-      readonly baseFilteredItemKeys: ReadonlyArray<string>;
-      readonly extraData: TExtra;
-      readonly renderItem: (item: { readonly item: string; readonly index: number }) => ReactNode;
-    }) => ({
-      itemKeys: resolveFilteredKeys(args.baseFilteredItemKeys),
-      extraData: { ...args.extraData, expandedHermesGroups: hermes.expandedGroups },
-      renderItem: (entry: { readonly item: string; readonly index: number }): ReactNode => {
+    renderItem:
+      (baseRenderItem: (props: { item: string; index: number }) => ReactNode) =>
+      (entry: { item: string; index: number }): ReactNode => {
         const group = hermes.groupFor(entry.item);
         if (group !== undefined) {
           return <HermesModelGroupRow index={entry.index} group={group} />;
         }
-        return args.renderItem(entry);
+        return baseRenderItem(entry);
       },
-    }),
   };
 }

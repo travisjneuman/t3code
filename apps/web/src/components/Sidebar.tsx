@@ -307,15 +307,7 @@ import {
   useComposerDraftStore,
   usePromotingDraftThreadKeys,
 } from "../composerDraftStore";
-import {
-  ForkSettledMoreButton,
-  ForkSidebarSections,
-  SessionSearchResults,
-  filterNonHermesThreads,
-  showForkSidebarThreadMenu,
-  useForkFleetThreadFilter,
-  useForkSidebarHooks,
-} from "./sidebar/forkSidebarHooks"; // Fork add-on(core)
+import { forkSidebar } from "./sidebar/forkSidebarHooks"; // Fork add-on(core)
 import { useComposerHandleContext } from "../composerHandleContext";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
@@ -1295,7 +1287,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const showRecentSearches = recentSearchesOpen && !isSearchingThreads && recentSearches.length > 0;
   const showThreadList = !isSearchingThreads && !showRecentSearches;
   const allThreads = useQuietThreadShells(isSearchingThreads);
-  const { fleetHostFilter, threads } = useForkFleetThreadFilter(allThreads, excludedEnvironmentIds); // Fork add-on(compact-cards)
+  const { fleetHostFilter, threads } = forkSidebar.useFleetFilter(
+    allThreads,
+    excludedEnvironmentIds,
+  ); // Fork add-on(compact-cards)
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1575,7 +1570,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     optimisticDrop,
     renamingRow:
       renamingThreadKey === null ? null : { key: renamingThreadKey, section: renamingSection },
-    threads: filterNonHermesThreads(listedThreads, providerEntriesByEnvironment), // Fork add-on(hermes)
+    threads: forkSidebar.filterNonHermesThreads(listedThreads, providerEntriesByEnvironment), // Fork add-on(hermes)
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
@@ -1787,10 +1782,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ...(state ? { state } : {}),
     });
   };
-  const fork = useForkSidebarHooks({
+  const fork = forkSidebar.useHooks({
     // Fork add-on(core)
     newThread: { projectGroups, newThreadContext, primaryEnvironmentId, isMobile, setOpenMobile },
     joinMenuGroups,
+    router,
     subagents: {
       threads,
       activeThreadKey: routeThreadKey,
@@ -3315,96 +3311,99 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         messages,
       );
       const groups = joinableGroups(selectedThreads);
-      const clicked = await fork.showBulkContextMenu(
-        {
-          threads: selectedThreads,
-          settledKeys: settledThreadKeysRef.current,
-          snoozedKeys: snoozedThreadKeysRef.current,
-          serverConfigs,
-          projectGroups: projectGroupsRef.current,
-          projectScopeKeys,
-          setProjectScopeKeys,
-          openProjectSettings,
-          projectByKey,
-        },
-        [
-          [
-            ...(unpinMenuItem
-              ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
-              : []),
-            ...(canSnoozeSelection
-              ? [
-                  {
-                    id: "snooze",
-                    label: gt`Snooze (${{ count }})`,
-                    disabled: !canOperateThreads(selectedThreads, true),
-                    children: [
-                      ...snoozePresets.map((preset) => ({
-                        id: `snooze:${preset.id}`,
-                        label: preset.label,
-                        detail: preset.whenLabel,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                      })),
-                      {
-                        id: "snooze:custom",
-                        label: gt`Custom…`,
-                        separatorBefore: snoozePresets.length > 0,
-                        disabled: !canOperateThreads(selectedThreads, true),
-                      },
-                    ],
-                  },
-                ]
-              : []),
-            {
-              id: "settle",
-              label: gt`Settle (${{ count: settlingThreads.length }})`,
-              disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
-            },
-            ...(markUnreadThreads.length > 0
-              ? [
-                  {
-                    id: "mark-unread",
-                    label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
-                  },
-                ]
-              : []),
-          ],
-          [
-            ...(titleRegenerationMenuItem
-              ? [
-                  {
-                    ...titleRegenerationMenuItem,
-                    disabled:
-                      titleRegenerationMenuItem.disabled ||
-                      !canOperateThreads(regeneratableTitleThreads),
-                  },
-                ]
-              : []),
-            ...(groups
-              ? buildGroupMenuItems(
-                  {
-                    grouped: selectedThreads.some((thread) => thread.group),
-                    groups,
-                    disabled: !canOperateThreads(selectedThreads),
-                  },
-                  messages,
-                )
-              : []),
-            ...(canOperateThreads(selectedThreads)
-              ? buildCaptainMoveItems(readCaptainsFor(selectedThreads), messages)
-              : []),
-          ],
-          [
-            {
-              id: "delete",
-              label: gt`Delete (${{ count }})`,
-              destructive: true,
-              disabled: !canOperateThreads(selectedThreads),
-            },
-          ],
-        ],
-        (items) => api.contextMenu.show(items, position, source),
-      ); // Fork add-on(multi-select-menu)
+      const bulk = fork.bulkMenu({
+        threads: selectedThreads,
+        settledKeys: settledThreadKeysRef.current,
+        snoozedKeys: snoozedThreadKeysRef.current,
+        serverConfigs,
+        projectGroups: projectGroupsRef.current,
+        projectScopeKeys,
+        setProjectScopeKeys,
+        openProjectSettings,
+        projectByKey,
+      }); // Fork add-on(multi-select-menu)
+      const clicked = await bulk.run(() =>
+        api.contextMenu.show(
+          bulk.joinMenuGroups([
+            [
+              ...(unpinMenuItem
+                ? [{ ...unpinMenuItem, disabled: !canOperateThreads(pinnedSelectedThreads) }]
+                : []),
+              ...(canSnoozeSelection
+                ? [
+                    {
+                      id: "snooze",
+                      label: gt`Snooze (${{ count }})`,
+                      disabled: !canOperateThreads(selectedThreads, true),
+                      children: [
+                        ...snoozePresets.map((preset) => ({
+                          id: `snooze:${preset.id}`,
+                          label: preset.label,
+                          detail: preset.whenLabel,
+                          disabled: !canOperateThreads(selectedThreads, true),
+                        })),
+                        {
+                          id: "snooze:custom",
+                          label: gt`Custom…`,
+                          separatorBefore: snoozePresets.length > 0,
+                          disabled: !canOperateThreads(selectedThreads, true),
+                        },
+                      ],
+                    },
+                  ]
+                : []),
+              {
+                id: "settle",
+                label: gt`Settle (${{ count: settlingThreads.length }})`,
+                disabled: settlingThreads.length === 0 || !canOperateThreads(settlingThreads, true),
+              },
+              ...(markUnreadThreads.length > 0
+                ? [
+                    {
+                      id: "mark-unread",
+                      label: gt`Mark unread (${{ count: markUnreadThreads.length }})`,
+                    },
+                  ]
+                : []),
+            ],
+            [
+              ...(titleRegenerationMenuItem
+                ? [
+                    {
+                      ...titleRegenerationMenuItem,
+                      disabled:
+                        titleRegenerationMenuItem.disabled ||
+                        !canOperateThreads(regeneratableTitleThreads),
+                    },
+                  ]
+                : []),
+              ...(groups
+                ? buildGroupMenuItems(
+                    {
+                      grouped: selectedThreads.some((thread) => thread.group),
+                      groups,
+                      disabled: !canOperateThreads(selectedThreads),
+                    },
+                    messages,
+                  )
+                : []),
+              ...(canOperateThreads(selectedThreads)
+                ? buildCaptainMoveItems(readCaptainsFor(selectedThreads), messages)
+                : []),
+            ],
+            [
+              {
+                id: "delete",
+                label: gt`Delete (${{ count }})`,
+                destructive: true,
+                disabled: !canOperateThreads(selectedThreads),
+              },
+            ],
+          ]),
+          position,
+          source,
+        ),
+      );
       if (clicked._tag === "Failure" || clicked.value === null) return;
       const actionTargets =
         clicked.value === "unpin"
@@ -3671,53 +3670,63 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           (thread.lastVisitedAt === undefined || canOperate);
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
-        const clicked = await showForkSidebarThreadMenu({
-          thread,
-          threadRef,
-          router,
-          options: {
-            canOperate,
-            canTriage: threadTriagePermitted(threadRef.environmentId),
-            ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
-              ? { grouped: !!thread.group }
-              : {}),
-            captain: captainMenuState(thread, readEnvironmentCaptainsEnabled(thread.environmentId)),
-            captains: readCaptainsFor([thread]),
-            // Listed here only when its captain on another machine is gone.
-            canLeaveCaptain: linkedCaptainOf(thread) !== null,
-            branch: thread.branch ?? null,
-            isPinned,
-            isSettled,
-            isSnoozed,
-            canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-            isRegeneratingTitle,
-            isRunning: !threadRuntimeCanArchive(thread.runtime),
-            hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
-            canToggleUnread,
-            canShareWithGuest: appAtomRegistry.get(canShareWithGuestAtom(threadRef.environmentId)),
-            canMoveWorkspace: canMoveThreadWorkspace(thread),
-            canContinueElsewhere:
-              threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
-            canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-            canRename: !fromSearch,
-            // With Labs off, an open window still offers its way back.
-            canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
-            isPoppedOut: wasPoppedOut,
-            ...(threadKey === routeThreadKey
-              ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
-              : {}),
-            supports: {
-              settlement: configLoaded,
-              snooze: configLoaded,
-              pinning: configLoaded,
-              titleRegeneration: configLoaded,
-            },
-            snoozePresets,
-            confirmsDelete: confirmThreadDelete,
-          },
-          messages,
-          show: (items) => api.contextMenu.show(items, position, source, { minWidth: 176 }),
-        }); // Fork add-on(core)
+        const forkMenu = fork.threadMenu(thread, threadRef); // Fork add-on(core)
+        const clicked = await forkMenu.run(() =>
+          api.contextMenu.show(
+            forkMenu.buildItems(
+              {
+                canOperate,
+                canTriage: threadTriagePermitted(threadRef.environmentId),
+                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                  ? { grouped: !!thread.group }
+                  : {}),
+                captain: captainMenuState(
+                  thread,
+                  readEnvironmentCaptainsEnabled(thread.environmentId),
+                ),
+                captains: readCaptainsFor([thread]),
+                // Listed here only when its captain on another machine is gone.
+                canLeaveCaptain: linkedCaptainOf(thread) !== null,
+                branch: thread.branch ?? null,
+                isPinned,
+                isSettled,
+                isSnoozed,
+                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                isRegeneratingTitle,
+                isRunning: !threadRuntimeCanArchive(thread.runtime),
+                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
+                canToggleUnread,
+                canShareWithGuest: appAtomRegistry.get(
+                  canShareWithGuestAtom(threadRef.environmentId),
+                ),
+                canMoveWorkspace: canMoveThreadWorkspace(thread),
+                canContinueElsewhere:
+                  threadCanStartHandoff(thread.handoff) &&
+                  readCanMoveThreads(threadRef.environmentId),
+                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+                canRename: !fromSearch,
+                // With Labs off, an open window still offers its way back.
+                canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
+                isPoppedOut: wasPoppedOut,
+                ...(threadKey === routeThreadKey
+                  ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
+                  : {}),
+                supports: {
+                  settlement: configLoaded,
+                  snooze: configLoaded,
+                  pinning: configLoaded,
+                  titleRegeneration: configLoaded,
+                },
+                snoozePresets,
+                confirmsDelete: confirmThreadDelete,
+              },
+              messages,
+            ),
+            position,
+            source,
+            { minWidth: 176 },
+          ),
+        );
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           threadActionRequiresOperate(clicked.value) &&
@@ -4222,7 +4231,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               </p>
             )
           ) : null}
-          <SessionSearchResults query={threadSearchQuery} /* Fork add-on(session-search) */ />
+          <forkSidebar.SessionSearchResults
+            query={threadSearchQuery}
+            /* Fork add-on(session-search) */
+          />
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
@@ -4751,7 +4763,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   })()}
                   {settledShelfExpanded && hiddenSettledCount > 0 ? (
                     <li className="list-none" onContextMenu={(event) => event.preventDefault()}>
-                      <ForkSettledMoreButton // Fork add-on(compact-cards)
+                      <forkSidebar.SettledMoreButton // Fork add-on(compact-cards)
                         baseClassName={REVEAL_ROW_CLASS_NAME}
                         disabled={olderSettledShelf.loading}
                         onClick={() => {
@@ -4777,15 +4789,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
                                 },
                               )}`}
-                      </ForkSettledMoreButton>
+                      </forkSidebar.SettledMoreButton>
                     </li>
                   ) : null}
                 </ul>
               </SidebarSortableContext>
             </DndContext>
           ) : null}
-          <ForkSidebarSections hidden={isSearchingThreads} />{" "}
-          {/* Fork add-on(hermes, other-agents) */}
+          <forkSidebar.Sections
+            hidden={isSearchingThreads} /* Fork add-on(hermes, other-agents) */
+          />
         </SidebarGroup>
       </SidebarContent>
       <SidebarChromeFooter isElectron={isElectron} />

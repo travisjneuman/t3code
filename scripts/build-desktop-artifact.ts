@@ -2762,6 +2762,8 @@ const stageMacIcons = Effect.fn("build-desktop-artifact.stageMacIcons")(function
     });
   }
 
+  if (yield* Fork.tryStagePrebuiltMacIcons(stageResourcesDir, sourcePng)) return; // Fork add-on(ndev-icons)
+
   const tmpRoot = yield* fs.makeTempDirectoryScoped({
     directory: stageResourcesDir, // Fork add-on(ndev-icons): icon packaging stays inside the build stage.
     prefix: "t3code-icon-build-",

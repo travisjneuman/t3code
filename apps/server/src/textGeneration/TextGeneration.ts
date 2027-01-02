@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock"; // Fork add-on(utility-cascade)
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -78,6 +79,7 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
+  const utilityCache = ForkUtilityCascade.createUtilityDedupCache(); // Fork add-on(utility-cascade)
   const generate = Effect.fn("TextGeneration.generate")(function* <A>(
     operation: TextGenerationOp,
     selection: ModelSelection,
@@ -88,30 +90,52 @@ export const make = Effect.gen(function* () {
     ) => Effect.Effect<A, TextGenerationError>,
     options?: {
       readonly admissionTimeout?: BranchNameGenerationInput["responseTimeout"];
+      readonly cacheInput?: unknown; // Fork add-on(utility-cascade)
     },
   ) {
+    // Fork add-on(utility-cascade): 5-min LRU dedup hit returns in 0ms & 0 tokens across all utility backends.
+    const cacheKey =
+      options?.cacheInput !== undefined && ForkUtilityCascade.isUtilityOperation(operation)
+        ? ForkUtilityCascade.computeUtilityCacheKey(operation, options.cacheInput)
+        : undefined;
+    if (cacheKey !== undefined) {
+      const cached = utilityCache.get<A>(cacheKey, yield* Clock.currentTimeMillis);
+      if (cached !== undefined) return cached;
+    }
+    const rememberUtilityResult = (result: A): Effect.Effect<A> =>
+      cacheKey === undefined
+        ? Effect.succeed(result)
+        : Clock.currentTimeMillis.pipe(
+            Effect.map((nowMs) => {
+              utilityCache.set(cacheKey, result, nowMs);
+              return result;
+            }),
+          );
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
-    if (textGenerator !== undefined && operation !== "generateReviewGuide") {
-      return yield* invoke(
-        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
-        selection,
-      );
-    }
     const instances = yield* registry.listInstances;
     const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
+    // Fork add-on(utility-cascade): try $0 Pi cascade before configured textGenerator or primary provider.
     const cascaded = yield* ForkUtilityCascade.tryUtilityCascade({
       operation,
       projectId: projectId ?? null,
       snapshots,
+      cacheInput: options?.cacheInput,
+      dedupCache: utilityCache,
       getSettings: () =>
         serverSettings.getSettings.pipe(Effect.catchCause(() => Effect.succeed(null))),
       resolvePiService: (instanceId) => resolveInstance(registry, operation, instanceId),
       executeGated: (instanceId, effect) => installationGate.execute(instanceId, effect),
       invoke,
-    }); // Fork add-on(utility-cascade)
+    });
     if (cascaded !== null) {
       return cascaded;
+    }
+    if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+      return yield* invoke(
+        TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
+        selection,
+      ).pipe(Effect.flatMap(rememberUtilityResult)); // Fork add-on(utility-cascade)
     }
     const investigates = (instanceId: string) =>
       instances.some(
@@ -207,14 +231,16 @@ export const make = Effect.gen(function* () {
             ),
           ),
         )
-        .pipe(Effect.raceFirst(admissionTimeout));
+        .pipe(Effect.raceFirst(admissionTimeout), Effect.flatMap(rememberUtilityResult)); // Fork add-on(utility-cascade)
     }
-    return yield* installationGate.execute(
-      selection.instanceId,
-      resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) => invoke(service, selection)),
-      ),
-    );
+    return yield* installationGate
+      .execute(
+        selection.instanceId,
+        resolveInstance(registry, operation, selection.instanceId).pipe(
+          Effect.flatMap((service) => invoke(service, selection)),
+        ),
+      )
+      .pipe(Effect.flatMap(rememberUtilityResult)); // Fork add-on(utility-cascade)
   });
   return TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
@@ -223,6 +249,7 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateCommitMessage({ ...input, modelSelection }),
+        { cacheInput: input }, // Fork add-on(utility-cascade)
       );
     }),
     generatePrContent: Effect.fn("TextGeneration.generatePrContent")(function (input) {
@@ -231,6 +258,7 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
+        { cacheInput: input }, // Fork add-on(utility-cascade)
       );
     }),
     generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function (input) {
@@ -241,7 +269,7 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
-        { admissionTimeout: input.responseTimeout }, // Fork add-on(utility-cascade)
+        { admissionTimeout: input.responseTimeout, cacheInput: input }, // Fork add-on(utility-cascade)
       );
     }),
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {
@@ -261,6 +289,7 @@ export const make = Effect.gen(function* () {
         null,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
+        { cacheInput: input }, // Fork add-on(utility-cascade)
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function* (input) {
@@ -283,6 +312,7 @@ export const make = Effect.gen(function* () {
             ...resolvedInput,
             modelSelection,
           }),
+        { cacheInput: resolvedInput }, // Fork add-on(utility-cascade)
       );
     }),
   });

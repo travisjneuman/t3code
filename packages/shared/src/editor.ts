@@ -1,4 +1,5 @@
 import type { EDITORS } from "@t3tools/contracts/editor";
+import * as Context from "effect/Context"; // Fork add-on(serve-efficiency)
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -17,6 +18,24 @@ import {
 } from "./shell.ts";
 
 type Editor = (typeof EDITORS)[number];
+
+// Fork add-on(serve-efficiency): optional caching hooks for app dir listings and `--version` probes.
+export interface EditorResolutionHooksService {
+  readonly readApplicationDirectory: <R>(
+    root: string,
+    read: () => Effect.Effect<ReadonlyArray<string>, never, R>,
+  ) => Effect.Effect<ReadonlyArray<string>, never, R>;
+  readonly memoizeEditorCommandProbe: <R>(
+    command: string,
+    isZed: boolean,
+    probe: () => Effect.Effect<boolean, never, R>,
+  ) => Effect.Effect<boolean, never, R | FileSystem.FileSystem>;
+}
+
+export const EditorResolutionHooks = Context.Reference<EditorResolutionHooksService | undefined>(
+  "@t3tools/shared/editor/EditorResolutionHooks",
+  { defaultValue: () => undefined },
+);
 
 // The nearest Zed folder identifies the channel, even below a user named zedpreview.
 const isPrereleaseZedPath = (filePath: string) => {
@@ -159,6 +178,7 @@ export const resolveEditorCommand = Effect.fn("editor.resolveEditorCommand")(fun
 
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
+  const editorHooks = yield* EditorResolutionHooks; // Fork add-on(serve-efficiency)
   const home = env.HOME;
   const names = installNames[editor.id] ?? [editor.label];
   const command = editor.commands[0];
@@ -170,7 +190,10 @@ export const resolveEditorCommand = Effect.fn("editor.resolveEditorCommand")(fun
     const roots = [...(home ? [path.join(home, "Applications")] : []), "/Applications"];
     for (const root of roots) {
       // JetBrains Toolbox appends versions to bundle names; accept exact and versioned names.
-      const entries = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+      const readRoot = () => fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
+      const entries = yield* editorHooks
+        ? editorHooks.readApplicationDirectory(root, readRoot)
+        : readRoot(); // Fork add-on(serve-efficiency)
       const bundles = new Set(names.map((name) => `${name}.app`));
       for (const entry of entries) {
         if (names.some((name) => entry === `${name}.app` || isVersionedBundle(entry, name))) {
@@ -316,7 +339,11 @@ export const resolveEditorCommand = Effect.fn("editor.resolveEditorCommand")(fun
       const accepted =
         !probed ||
         (probeCursor && isWsl && (yield* isIdeLauncher(resolved))) ||
-        (yield* isEditorCommand(resolved, probeZed));
+        (yield* editorHooks
+          ? editorHooks.memoizeEditorCommandProbe(resolved, probeZed, () =>
+              isEditorCommand(resolved, probeZed),
+            )
+          : isEditorCommand(resolved, probeZed)); // Fork add-on(serve-efficiency)
       if (!accepted) {
         rejected.add(resolved);
         continue;

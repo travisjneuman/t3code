@@ -1,7 +1,5 @@
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import type { ServerProvider } from "@t3tools/contracts/server"; // Fork add-on(serve-efficiency)
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime"; // Fork add-on(serve-efficiency)
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -74,15 +72,6 @@ const isHealthyCatalogRefreshDue = (
     wallElapsedMs < 0 ||
     wallElapsedMs >= HEALTHY_CATALOG_REFRESH_MIN_AGE_MS ||
     monoElapsedNanos >= HEALTHY_CATALOG_REFRESH_MIN_AGE_NANOS
-  );
-};
-
-// Fork add-on(serve-efficiency): skip routine interval probes while Hermes is already ready/authenticated until the 30m catalog window.
-const shouldRefreshHermesOnInterval = (snapshot: ServerProvider): boolean => {
-  if (snapshot.status !== "ready" || snapshot.auth.status !== "authenticated") return true;
-  const elapsedMs = DateTime.toEpochMillis(DateTime.nowUnsafe()) - Date.parse(snapshot.checkedAt);
-  return (
-    Number.isNaN(elapsedMs) || elapsedMs < 0 || elapsedMs >= HEALTHY_CATALOG_REFRESH_MIN_AGE_MS
   );
 };
 
@@ -178,7 +167,6 @@ export const HermesDriver: ProviderDriver<HermesSettings, HermesDriverEnv> = {
       initialSnapshot: (settings) =>
         makePendingHermesProvider(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
-      refreshOnInterval: shouldRefreshHermesOnInterval, // Fork add-on(serve-efficiency)
     }).pipe(
       Effect.mapError(
         (cause) =>

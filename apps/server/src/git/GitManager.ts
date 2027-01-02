@@ -88,6 +88,11 @@ import {
 } from "@t3tools/provider-core/server/handoffBudget";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import {
+  FORK_PR_LOOKUP_CACHE_TTL,
+  shouldSkipBackgroundDefaultBranchLookupEarly,
+  shouldSkipBackgroundDefaultBranchPrLookup,
+} from "./forkPrLookupHooks.ts"; // Fork add-on(serve-efficiency)
+import {
   conventionalCommitsTextGenerationPolicy,
   customTextGenerationPolicy,
   repositoryConventionsTextGenerationPolicy,
@@ -339,7 +344,7 @@ const SHORT_SHA_LENGTH = 7;
 const TOAST_DESCRIPTION_MAX = 72;
 const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 const STATUS_RESULT_CACHE_CAPACITY = 2_048;
-const PR_LOOKUP_CACHE_TTL = Duration.seconds(60);
+const PR_LOOKUP_CACHE_TTL = FORK_PR_LOOKUP_CACHE_TTL; // Fork add-on(serve-efficiency)
 const PR_LOOKUP_NO_OPEN_PR_CACHE_TTL = Duration.minutes(5);
 const PR_LOOKUP_FAILURE_BASE_TTL = Duration.seconds(20);
 const PR_LOOKUP_FAILURE_MAX_TTL = Duration.minutes(15);
@@ -2759,6 +2764,16 @@ export const make = Effect.gen(function* () {
     headContext: BranchHeadContext,
     defaultBranch: string | null,
   ) {
+    if (
+      shouldSkipBackgroundDefaultBranchPrLookup({
+        background: yield* GitVcsDriver.BackgroundGitWork,
+        branch: headContext.headBranch,
+        defaultBranch,
+        isCrossRepository: headContext.isCrossRepository,
+      })
+    ) {
+      return null;
+    } // Fork add-on(serve-efficiency)
     const parsedByNumber = new Map<number, PullRequestInfo>();
 
     const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
@@ -4228,6 +4243,24 @@ export const make = Effect.gen(function* () {
       `defaultBranch\u0000${defaultRemoteName}`,
       gitCore.resolveDefaultBranchName(cacheCwd, defaultRemoteName),
     ).pipe(Effect.orElseSucceed(() => null));
+    if (
+      yield* shouldSkipBackgroundDefaultBranchLookupEarly({
+        background: yield* GitVcsDriver.BackgroundGitWork,
+        branch,
+        defaultBranch,
+        remoteNames,
+        remoteName,
+        defaultRemoteName,
+        upstreamRef,
+        readGhResolved: () =>
+          remember(
+            `config\u0000remote.${defaultRemoteName}.gh-resolved`,
+            gitCore.readConfigValue(cacheCwd, `remote.${defaultRemoteName}.gh-resolved`),
+          ).pipe(Effect.orElseSucceed(() => null)),
+      })
+    ) {
+      return null;
+    } // Fork add-on(serve-efficiency)
     const cacheKey = prLookupCacheKey(cacheCwd, {
       branch,
       upstreamRef,

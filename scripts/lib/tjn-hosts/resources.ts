@@ -8,14 +8,11 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import {
-  powershellArgs,
-  psQuote,
   record,
   releaseVersion,
   requireState,
   run,
-  shellQuote,
-  sshControlMasterArgs,
+  sshNodeModule,
   type Host,
   type Snapshot,
 } from "./remote.ts";
@@ -166,6 +163,7 @@ export interface CompactResult {
 }
 
 const AGENT_BINARIES = new Set([
+  "agy",
   "claude",
   "codex",
   "opencode",
@@ -184,39 +182,6 @@ const AGENT_ARG_PATTERN =
 
 const SELF_IGNORE_PATTERN =
   /tjn-hosts\.ts|resources\.ts|server-runtime\.json|--input-type=module-typescript/i;
-
-function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
-  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
-  const argv = [...host.node, "--input-type=module-typescript", "-", payload];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const script = `${env}\n& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
-  ];
-}
 
 function isAgentProcess(comm: string, args: string): boolean {
   if (SELF_IGNORE_PATTERN.test(args)) return false;
@@ -430,6 +395,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 const AGENT_BINARIES = new Set([
+  "agy",
   "claude",
   "codex",
   "opencode",
@@ -567,7 +533,7 @@ function probeWindowsDynamic(pid) {
     \`$targetPid = \${pidExpr}\`,
     "$rss = $null",
     "if ($targetPid) { $p = Get-Process -Id $targetPid -ErrorAction SilentlyContinue; if ($p) { $rss = [math]::Round($p.WorkingSet64 / 1MB, 2) } }",
-    "$procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(claude|codex|opencode|hermes|pi|grok|copilot|openbot|antigravity|node|bun|python|python3|uv|deno)(\\\\.exe)?$' } | ForEach-Object { @{ pid = [int]$_.ProcessId; name = [string]$_.Name; cmd = [string]$_.CommandLine } }",
+    "$procs = Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(agy|claude|codex|opencode|hermes|pi|grok|copilot|openbot|antigravity|node|bun|python|python3|uv|deno)(\\\\.exe)?$' } | ForEach-Object { @{ pid = [int]$_.ProcessId; name = [string]$_.Name; cmd = [string]$_.CommandLine } }",
     "@{ cpu = $cpu; rssMb = $rss; procs = @($procs) } | ConvertTo-Json -Compress -Depth 4",
   ].join("\\n");
   const args = [
@@ -709,9 +675,7 @@ try {
 `;
 
 export async function probeHostResources(host: Host): Promise<HostResourceReport> {
-  const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home }), {
-    input: RESOURCE_PROBE_SOURCE,
-  });
+  const output = await sshNodeModule(host, RESOURCE_PROBE_SOURCE, { t3Home: host.t3Home });
   const parsed: unknown = JSON.parse(output);
   requireState(
     record(parsed) &&
@@ -1157,9 +1121,7 @@ export async function probeLocalDbBreakdown(
 }
 
 export async function probeHostDbBreakdown(host: Host): Promise<DbBreakdownReport> {
-  const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home }), {
-    input: DB_BREAKDOWN_PROBE_SOURCE,
-  });
+  const output = await sshNodeModule(host, DB_BREAKDOWN_PROBE_SOURCE, { t3Home: host.t3Home });
   const parsed: unknown = JSON.parse(output);
   requireState(
     record(parsed) && typeof parsed.dbPath === "string" && Array.isArray(parsed.tables),
@@ -1767,16 +1729,12 @@ try {
 
 export async function compactPreflight(host: Host, before: Snapshot): Promise<CompactPreflight> {
   requireState(before.runtime !== null, "Host has no active server runtime; refusing compact.");
-  const output = await run(
-    "ssh",
-    remoteNodeArgs(host, {
-      mode: "preflight",
-      host,
-      before,
-      expectedServerVersion: releaseVersion(before.state.activeVersion),
-    }),
-    { input: COMPACT_HOST_SOURCE },
-  );
+  const output = await sshNodeModule(host, COMPACT_HOST_SOURCE, {
+    mode: "preflight",
+    host,
+    before,
+    expectedServerVersion: releaseVersion(before.state.activeVersion),
+  });
   const parsed: unknown = JSON.parse(output);
   requireState(
     record(parsed) &&
@@ -1791,16 +1749,12 @@ export async function compactPreflight(host: Host, before: Snapshot): Promise<Co
 
 export async function compactHost(host: Host, before: Snapshot): Promise<CompactResult> {
   requireState(before.runtime !== null, "Host has no active server runtime; refusing compact.");
-  const output = await run(
-    "ssh",
-    remoteNodeArgs(host, {
-      mode: "compact",
-      host,
-      before,
-      expectedServerVersion: releaseVersion(before.state.activeVersion),
-    }),
-    { input: COMPACT_HOST_SOURCE },
-  );
+  const output = await sshNodeModule(host, COMPACT_HOST_SOURCE, {
+    mode: "compact",
+    host,
+    before,
+    expectedServerVersion: releaseVersion(before.state.activeVersion),
+  });
   const parsed: unknown = JSON.parse(output);
   requireState(
     record(parsed) &&

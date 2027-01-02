@@ -118,19 +118,37 @@ export const pruneExpiredAuthAndReceipts = Effect.fnUntraced(function* (input: {
     yield* betweenPages;
     if (expiredLinks.length < purgeBatchSize) break;
   }
-  for (let cursor = 0; receiptRowId > 0;) {
-    const oldReceipts = yield* sql<{
-      readonly row_id: number;
-      readonly command_id: string;
-    }>`
-      SELECT rowid AS row_id, command_id
-      FROM orchestration_command_receipts
-      WHERE rowid > ${cursor}
-        AND rowid <= ${receiptRowId}
-        AND accepted_at < ${retentionCutoffIso}
-      ORDER BY rowid ASC
-      LIMIT ${pageSize}
-    `.pipe(NodeSqliteClient.readOnly);
+  let cursor: { readonly acceptedAt: string; readonly rowId: number } | undefined;
+  for (; receiptRowId > 0;) {
+    const oldReceipts = yield* (
+      cursor === undefined
+        ? sql<{
+            readonly row_id: number;
+            readonly command_id: string;
+            readonly accepted_at: string;
+          }>`
+            SELECT rowid AS row_id, command_id, accepted_at
+            FROM orchestration_command_receipts
+            WHERE accepted_at < ${retentionCutoffIso}
+              AND rowid <= ${receiptRowId}
+            ORDER BY accepted_at ASC, rowid ASC
+            LIMIT ${pageSize}
+          `
+        : sql<{
+            readonly row_id: number;
+            readonly command_id: string;
+            readonly accepted_at: string;
+          }>`
+            SELECT rowid AS row_id, command_id, accepted_at
+            FROM orchestration_command_receipts
+            WHERE accepted_at < ${retentionCutoffIso}
+              AND accepted_at >= ${cursor.acceptedAt}
+              AND (accepted_at > ${cursor.acceptedAt} OR rowid > ${cursor.rowId})
+              AND rowid <= ${receiptRowId}
+            ORDER BY accepted_at ASC, rowid ASC
+            LIMIT ${pageSize}
+          `
+    ).pipe(NodeSqliteClient.readOnly);
     if (oldReceipts.length === 0) break;
     const ids = oldReceipts.map((row) => row.command_id);
     yield* Effect.yieldNow;
@@ -139,7 +157,9 @@ export const pruneExpiredAuthAndReceipts = Effect.fnUntraced(function* (input: {
     yield* Effect.yieldNow;
     yield* betweenPages;
     if (oldReceipts.length < pageSize) break;
-    cursor = oldReceipts.at(-1)?.row_id ?? cursor;
+    const last = oldReceipts.at(-1);
+    if (last === undefined) break;
+    cursor = { acceptedAt: last.accepted_at, rowId: last.row_id };
   }
   return deletedOldReceiptCount;
 });

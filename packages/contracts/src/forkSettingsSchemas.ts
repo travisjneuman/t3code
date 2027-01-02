@@ -1,8 +1,6 @@
 /**
  * Fork add-on(core): fork-owned settings schema fields, defaults, and helpers
  * extracted from settings.ts to keep upstream diffs minimal.
- *
- * @module contracts/forkSettingsSchemas
  */
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -32,50 +30,45 @@ const ForkDisabledByDefaultEnabledField = Schema.Boolean.pipe(
   Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
 );
 
-/**
- * Fork add-on(removable-providers,codex-hidden-models): applies fork defaults and
- * extra fields to CodexSettings.
- */
-export const withForkCodexSettingsFields = <
+/** Fork add-on(removable-providers,codex-hidden-models): applies fork defaults and fields to CodexSettings. */
+export function withForkCodexSettings<
   const Fields extends Schema.Struct.Fields & {
-    readonly enabled: typeof ForkDisabledByDefaultEnabledField;
+    readonly enabled: Schema.Top;
   },
->(
-  fields: Fields,
-): Fields & typeof CodexHiddenModelsSettingFields => ({
-  ...fields,
-  enabled: ForkDisabledByDefaultEnabledField,
-  ...CodexHiddenModelsSettingFields,
-});
+>(schema: Schema.Struct<Fields>) {
+  const formSchema = Schema.resolveAnnotations(schema)?.providerSettingsFormSchema;
+  const mapped = schema.mapFields((fields) => ({
+    ...fields,
+    enabled: ForkDisabledByDefaultEnabledField,
+    ...CodexHiddenModelsSettingFields,
+  }));
+  return formSchema === undefined
+    ? mapped
+    : mapped.pipe(Schema.annotate({ providerSettingsFormSchema: formSchema }));
+}
 
 const ForkUsageHistoryRetentionDays = Schema.Union([
   Schema.Int.check(Schema.isGreaterThan(0)),
   Schema.Literal("unlimited"),
 ]).pipe(Schema.withDecodingDefault(Effect.succeed("unlimited" as const)));
 
-/**
- * Fork add-on(core,usage-all-time): spreads fork server settings fields and keeps
- * all scanned usage days by default for all-time usage views.
- */
-export const withForkServerSettingsFields = <
+/** Fork add-on(core,usage-all-time): spreads fork server settings fields and sets unlimited retention default. */
+export function withForkServerSettings<
   const Fields extends Schema.Struct.Fields & {
-    readonly usageHistoryRetentionDays: typeof ForkUsageHistoryRetentionDays;
+    readonly usageHistoryRetentionDays: Schema.Top;
   },
->(
-  fields: Fields,
-): Fields & typeof ForkServerSettingsFields => ({
-  ...fields,
-  ...ForkServerSettingsFields,
-  usageHistoryRetentionDays: ForkUsageHistoryRetentionDays,
-});
+>(schema: Schema.Struct<Fields>) {
+  return schema.mapFields((fields) => ({
+    ...fields,
+    ...ForkServerSettingsFields,
+    usageHistoryRetentionDays: ForkUsageHistoryRetentionDays,
+  }));
+}
 
 const FORK_DISABLED_PROVIDER_DRIVERS = ["claudeAgent", "hermes", "openbot"] as const;
 const FORK_ENABLED_DEFAULT_INSTANCES = ["codex"] as const;
 
-/**
- * Fork add-on(removable-providers,hermes,openbot): builds the default disabled driver
- * set and enabled default instance set with fork overrides applied.
- */
+/** Fork add-on(removable-providers,hermes,openbot): builds provider default sets with fork overrides. */
 export function makeForkProviderDefaultSets(
   upstreamDisabledDrivers: ReadonlyArray<ProviderDriverKind>,
 ): {

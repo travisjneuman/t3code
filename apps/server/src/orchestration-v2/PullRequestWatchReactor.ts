@@ -32,7 +32,6 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as Scope from "effect/Scope";
@@ -59,6 +58,7 @@ import {
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
 import { runChecksPassLoop } from "./forkPullRequestWatchHooks.ts"; // Fork add-on(serve-efficiency)
+import { makeWatchSweepGate } from "./forkThreadPullRequestHooks.ts"; // Fork add-on(serve-efficiency)
 
 /** Full sweeps spend the account's shared host quota on reviews as well as CI. */
 const SWEEP_MINUTES = 2;
@@ -1222,8 +1222,10 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
     // sweep would otherwise be taken as old news and never wake the thread. A push or rerun
     // clears a watch's checks answer, and its queued wakes wait for the read that sets it again.
+    const watchSweepGate = makeWatchSweepGate(); // Fork add-on(serve-efficiency)
     yield* forkParked(
       Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) => {
+        watchSweepGate.onLifecycleEvent(event.type); // Fork add-on(serve-efficiency)
         if (event.type !== "thread.pull-request-synced") return Effect.void;
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined ||
@@ -1269,9 +1271,11 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     );
     yield* forkParked(
       // Feeds resolve their projects inside the sweep's shared reads, before they fork.
-      pullRequests
-        .withSharedProjectReads(Effect.andThen(sweepPass, follow))
-        .pipe(Effect.repeat(Schedule.spaced(`${SWEEP_MINUTES} minutes`)), Effect.asVoid),
+      watchSweepGate.runSweepLoop({
+        interval: `${SWEEP_MINUTES} minutes`,
+        hasActiveWatches: () => currentGroups.length > 0 || lives.size > 0,
+        runSweep: pullRequests.withSharedProjectReads(Effect.andThen(sweepPass, follow)),
+      }), // Fork add-on(serve-efficiency)
     );
   });
 

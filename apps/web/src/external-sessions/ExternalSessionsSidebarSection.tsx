@@ -411,7 +411,7 @@ export function ExternalSessionsSidebarSection() {
   );
   const [syncRepairsExpanded, setSyncRepairsExpanded] = useState(false);
   const [revealed, setRevealed] = useState(0);
-  const nowMinute = useNowMinute();
+  const [mountedAt] = useState(() => Date.now());
   const { isMobile, setOpenMobile } = useSidebar();
   const navigate = useNavigate();
   const runContinue = useAtomCommand(externalSessionContinue, { reportFailure: false });
@@ -462,9 +462,9 @@ export function ExternalSessionsSidebarSection() {
     shownByHost.set(entry.environmentId, (shownByHost.get(entry.environmentId) ?? 0) + 1);
   }
 
-  // `nowMinute` is the UTC minute ("YYYY-MM-DDTHH:mm"); its ticks age sessions
-  // out of the first view. Entries come newest first.
-  const now = Date.parse(`${nowMinute}Z`);
+  // Anchor the 3-day first-view cutoff without subscribing the whole section to the
+  // 60s clock; individual visible rows subscribe via ExternalSessionAgeLabel/HoverActivity.
+  const now = entries.length > 0 ? Math.max(mountedAt, updatedAtMs(entries[0]!)) : mountedAt;
   const active = entries.filter((entry) => entry.session.liveness === "running");
   const rest = entries.filter((entry) => entry.session.liveness !== "running");
   const firstViewCount = rest.findIndex((entry) => now - updatedAtMs(entry) >= FIRST_VIEW_MS);

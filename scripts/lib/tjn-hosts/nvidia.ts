@@ -6,7 +6,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { powershellArgs, psQuote, record, shellQuote, type Host } from "./remote.ts";
+import {
+  powershellArgs,
+  psQuote,
+  record,
+  shellQuote,
+  sshControlMasterArgs,
+  type Host,
+} from "./remote.ts";
 
 const NVIDIA_MODELS_URL = "https://integrate.api.nvidia.com/v1/models";
 const FETCH_TIMEOUT_MS = 10_000;
@@ -283,6 +290,7 @@ function remoteCountArgs(host: Host): string[] {
     "ServerAliveInterval=10",
     "-o",
     "ServerAliveCountMax=1",
+    ...sshControlMasterArgs(),
     host.ssh,
     command,
   ];

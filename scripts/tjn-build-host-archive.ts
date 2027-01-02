@@ -911,8 +911,9 @@ async function main() {
         hash.update(value);
         hash.update("\0");
       };
-      // Decouple SEA binary cache from commit SHA and T3CODE_FORK_BUILD (carried by fork-build.json).
-      updateField("cacheSchema", "sidecar-v1");
+      // Decouple SEA binary cache from commit SHA, nightly version string, and T3CODE_FORK_BUILD
+      // (all carried by fork-build.json); hash only cliBuildChannel so identical server sources hit cache across nightlies.
+      updateField("cacheSchema", "sidecar-v2");
       const treeLines = (
         await git([
           "ls-tree",
@@ -943,7 +944,10 @@ async function main() {
       for (const line of treeLines) {
         updateField("gitTree", line);
       }
-      updateField("version", confirmedVersion);
+      const cliBuildChannel = /^[^-+]+-(?:nightly|preview)\./u.test(confirmedVersion)
+        ? "nightly"
+        : "latest";
+      updateField("cliBuildChannel", cliBuildChannel);
       updateField("seaNodeVersion", confirmedSeaNodeVersion);
       updateField("platformKey", platformKey);
       updateField("installHash", installHash);

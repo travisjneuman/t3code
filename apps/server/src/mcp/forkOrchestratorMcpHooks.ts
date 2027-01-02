@@ -2,15 +2,12 @@
  * Fork add-on(agent-instructions, fleet-worker-routing, serve-efficiency): bounded unhealthy
  * CLI re-probes, agent-facing capability filtering + headroom decoration, and unified local
  * delegation pre-routing/caching/policy orchestration extracted from OrchestratorMcpService.ts.
- *
- * @module mcp/forkOrchestratorMcpHooks
  */
 import type {
   CommandId,
   EnvironmentId,
   NodeId,
   ProjectId,
-  RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -50,147 +47,144 @@ export const refreshUnhealthyProviders = Effect.fnUntraced(function* <E, R>(
   yield* Fiber.await(probeFiber).pipe(Effect.timeoutOption(Duration.millis(1_000)));
 });
 
-/**
- * Omits unavailable providers and single-choice no-op model options for agent callers, and
- * attaches worker-balance headroom to each available provider entry.
- */
-export const finalizeCapabilityProviders =
-  (input: {
-    readonly providers: ReadonlyArray<ServerProvider>;
-    readonly isAgentCaller: boolean;
-    readonly inheritedInstanceId: ProviderInstanceId | undefined;
-    readonly searchTerms: ReadonlyArray<string>;
-  }) =>
-  (
+/** Filters unavailable providers and no-op options for agent callers, attaching headroom. */
+export const finalizeCapabilityProviders = (input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly isAgentCaller: boolean;
+  readonly inheritedInstanceId: ProviderInstanceId | undefined;
+  readonly searchTerms: ReadonlyArray<string>;
+}) =>
+  Effect.fnUntraced(function* (
     entries: ReadonlyArray<CapabilityProviderEntry>,
-  ): Effect.Effect<Array<CapabilityProviderEntry>> =>
-    Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      return entries.flatMap((entry, index): Array<CapabilityProviderEntry> => {
-        const provider = input.providers[index];
-        if (provider === undefined) return [];
-        const available = entry.constraints.length === 0;
-        if (input.isAgentCaller && !available) {
-          const isInherited = input.inheritedInstanceId === provider.instanceId;
-          const providerText = foldSearchText(
-            `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
-          );
-          const matchesSearch =
-            input.searchTerms.length > 0 &&
-            input.searchTerms.every((term) => providerText.includes(term));
-          if (!isInherited && !matchesSearch) return [];
-          return [
-            {
-              providerInstanceId: entry.providerInstanceId,
-              driverKind: entry.driverKind,
-              displayName: entry.displayName,
-              models: [],
-              canRunChildTask: false,
-              canRunCrossProviderChildTask: false,
-              constraints: [...entry.constraints],
-            },
-          ];
-        }
-        const models = input.isAgentCaller
-          ? entry.models.map((model) => {
-              if (model.options === undefined) return model;
-              const filtered = model.options.filter((option) => option.values.length > 1);
-              if (filtered.length === model.options.length) return model;
-              const { options: _omitted, ...rest } = model;
-              return filtered.length === 0 ? rest : { ...rest, options: filtered };
-            })
-          : entry.models;
+  ): Effect.fn.Return<Array<CapabilityProviderEntry>> {
+    const now = yield* Clock.currentTimeMillis;
+    return entries.flatMap((entry, index): Array<CapabilityProviderEntry> => {
+      const provider = input.providers[index];
+      if (provider === undefined) return [];
+      const available = entry.constraints.length === 0;
+      if (input.isAgentCaller && !available) {
+        const isInherited = input.inheritedInstanceId === provider.instanceId;
+        const providerText = foldSearchText(
+          `${provider.instanceId} ${provider.driver} ${provider.displayName ?? ""}`,
+        );
+        const matchesSearch =
+          input.searchTerms.length > 0 &&
+          input.searchTerms.every((term) => providerText.includes(term));
+        if (!isInherited && !matchesSearch) return [];
         return [
           {
-            ...entry,
-            models,
-            ...OrchestratorMcpForkHooks.headroomField(provider, now),
+            providerInstanceId: entry.providerInstanceId,
+            driverKind: entry.driverKind,
+            displayName: entry.displayName,
+            models: [],
+            canRunChildTask: false,
+            canRunCrossProviderChildTask: false,
+            constraints: [...entry.constraints],
           },
         ];
-      });
+      }
+      const models = input.isAgentCaller
+        ? entry.models.map((model) => {
+            if (model.options === undefined) return model;
+            const filtered = model.options.filter((option) => option.values.length > 1);
+            if (filtered.length === model.options.length) return model;
+            const { options: _omitted, ...rest } = model;
+            return filtered.length === 0 ? rest : { ...rest, options: filtered };
+          })
+        : entry.models;
+      return [
+        {
+          ...entry,
+          models,
+          ...OrchestratorMcpForkHooks.headroomField(provider, now),
+        },
+      ];
     });
+  });
 
-export interface LocalDelegationParentRun {
-  readonly id: RunId;
-  readonly rootNodeId: NodeId;
-}
-
-export interface LocalDelegationDispatchContext {
-  readonly input: OrchestratorMcpDelegateTaskInput;
-  readonly originalTask: string;
-  readonly parentRun: LocalDelegationParentRun;
-  readonly target: OrchestratorMcpForkHooks.ResolvedDelegationTarget;
-  readonly runtimeMode: RuntimeMode;
-  readonly interactionMode: ProviderInteractionMode;
-  readonly finalize: <E, R>(
-    meta: {
-      readonly parentThreadId: ThreadId;
-      readonly taskId: NodeId;
-      readonly commandId: CommandId;
+export interface OrchestratorMcpForkFacadeDeps<E1, E2, E3, E4, E5, E6, E7, ETask> {
+  readonly refreshInstance: (instanceId: ProviderInstanceId) => Effect.Effect<unknown, E1>;
+  readonly loadProviders: Effect.Effect<ReadonlyArray<ServerProvider>, E2>;
+  readonly parentWorkspaceCwd: (
+    parent: Pick<OrchestrationV2ThreadProjection, "thread">,
+  ) => Effect.Effect<string | undefined, E3>;
+  readonly resolveTargetRechecking: (args: {
+    readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly projectId?: ProjectId | undefined;
+    readonly target: OrchestratorMcpTarget | undefined;
+    readonly providers: ReadonlyArray<ServerProvider>;
+    readonly cwd: string | undefined;
+    readonly skipProjectEnablementFilter: boolean;
+    readonly skipAgentModeRefusal: boolean;
+    readonly skipAdvertisedModelCheck: boolean;
+  }) => Effect.Effect<OrchestratorMcpForkHooks.ResolvedDelegationTarget, E4>;
+  readonly resolveRuntimeMode: (
+    parentMode: RuntimeMode,
+    requestedMode: OrchestratorMcpRuntimeMode | undefined,
+    target: OrchestratorMcpForkHooks.ResolvedDelegationTarget,
+  ) => Effect.Effect<RuntimeMode, E5>;
+  readonly resolveInteractionMode: (
+    parentMode: ProviderInteractionMode,
+    requestedMode: OrchestratorMcpInteractionMode | undefined,
+  ) => Effect.Effect<ProviderInteractionMode, E6>;
+  readonly delegateRemote: (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    remoteInput: OrchestratorMcpDelegateTaskInput & {
+      readonly target: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
+        readonly environmentId: EnvironmentId;
+      };
     },
-    resultEffect: Effect.Effect<OrchestratorMcpDelegateTaskResult, E, R>,
-  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, E, R>;
+  ) => Effect.Effect<{ readonly taskId: NodeId }, E7>;
+  readonly awaitTask: (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    taskId: NodeId,
+    wakePolicyRequestKey: string,
+    requestedTimeoutMs: number | undefined,
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, ETask>;
+  readonly readTask: (
+    scope: McpInvocationContext.McpThreadInvocationScope,
+    taskId: NodeId,
+    source?: "delegate_task",
+  ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, ETask>;
 }
 
-export const make = Effect.gen(function* () {
+export const make = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, ETask>(
+  deps: OrchestratorMcpForkFacadeDeps<E1, E2, E3, E4, E5, E6, E7, ETask>,
+) {
   const base = yield* OrchestratorMcpForkHooks.make;
 
-  const runLocalDelegation = Effect.fnUntraced(function* <E1, E2, E3, E4, E5, E6, E7, E8, R>(
-    args: {
-      readonly scope: McpInvocationContext.McpThreadInvocationScope;
-      readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
-      readonly projectId?: ProjectId | undefined;
-      readonly cwd?: string | undefined;
-      readonly parentRun: LocalDelegationParentRun;
-      readonly request: OrchestratorMcpDelegateTaskInput;
-      readonly title: string | undefined;
-      readonly isRetry: boolean;
-      readonly loadProviders: Effect.Effect<ReadonlyArray<ServerProvider>, E1>;
-      readonly parentWorkspaceCwd: (
-        parent: Pick<OrchestrationV2ThreadProjection, "thread">,
-      ) => Effect.Effect<string | undefined, E2>;
-      readonly resolveTargetRechecking: (args: {
-        readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
-        readonly projectId?: ProjectId | undefined;
-        readonly target: OrchestratorMcpTarget | undefined;
-        readonly providers: ReadonlyArray<ServerProvider>;
-        readonly cwd: string | undefined;
-        readonly skipProjectEnablementFilter: boolean;
-        readonly skipAgentModeRefusal: boolean;
-        readonly skipAdvertisedModelCheck: boolean;
-      }) => Effect.Effect<OrchestratorMcpForkHooks.ResolvedDelegationTarget, E3>;
-      readonly resolveRuntimeMode: (
-        parentMode: RuntimeMode,
-        requestedMode: OrchestratorMcpRuntimeMode | undefined,
-        target: OrchestratorMcpForkHooks.ResolvedDelegationTarget,
-      ) => Effect.Effect<RuntimeMode, E4>;
-      readonly resolveInteractionMode: (
-        parentMode: ProviderInteractionMode,
-        requestedMode: OrchestratorMcpInteractionMode | undefined,
-      ) => Effect.Effect<ProviderInteractionMode, E5>;
-      readonly delegateRemote: (
-        scope: McpInvocationContext.McpThreadInvocationScope,
-        remoteInput: OrchestratorMcpDelegateTaskInput & {
-          readonly target: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
-            readonly environmentId: EnvironmentId;
-          };
-        },
-      ) => Effect.Effect<{ readonly taskId: NodeId }, E6>;
-      readonly readRemoteResult: (
-        taskId: NodeId,
-      ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, E7>;
+  const refreshUnhealthy = (unhealthy: ReadonlyArray<Pick<ServerProvider, "instanceId">>) =>
+    refreshUnhealthyProviders(unhealthy, deps.refreshInstance);
+
+  const finalizeCapabilities = Effect.fnUntraced(function* (
+    result: OrchestratorMcpCapabilitiesResult,
+    context: {
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly isAgentCaller: boolean;
+      readonly inheritedInstanceId: ProviderInstanceId | undefined;
+      readonly searchTerms: ReadonlyArray<string>;
     },
-    dispatch: (
-      context: LocalDelegationDispatchContext,
-    ) => Effect.Effect<OrchestratorMcpDelegateTaskResult, E8, R>,
-  ) {
+  ): Effect.fn.Return<OrchestratorMcpCapabilitiesResult> {
+    const providers = yield* finalizeCapabilityProviders(context)(result.providers);
+    return { ...result, providers };
+  });
+
+  const prepareLocalDelegation = Effect.fnUntraced(function* (args: {
+    readonly scope: McpInvocationContext.McpThreadInvocationScope;
+    readonly parent: Pick<OrchestrationV2ThreadProjection, "thread">;
+    readonly projectId?: ProjectId | undefined;
+    readonly cwd?: string | undefined;
+    readonly request: OrchestratorMcpDelegateTaskInput;
+    readonly title: string | undefined;
+    readonly isRetry: boolean;
+  }) {
     const cachedDelegation = yield* base.lookupCachedReadOnlyResult({
       parent: args.parent,
       request: args.request,
       isRetry: args.isRetry,
       cwd: args.cwd,
     });
-    if (cachedDelegation !== null) return cachedDelegation;
+    if (cachedDelegation !== null) return { earlyResult: cachedDelegation } as const;
 
     const autoRemoteDelegation = yield* base.tryAutoDispatchRemote({
       scope: args.scope,
@@ -199,10 +193,13 @@ export const make = Effect.gen(function* () {
       title: args.title,
       isRetry: args.isRetry,
       cwd: args.cwd,
-      delegateRemote: args.delegateRemote,
-      readResult: args.readRemoteResult,
+      delegateRemote: deps.delegateRemote,
+      readResult: (taskId) =>
+        args.request.mode === "wait"
+          ? deps.awaitTask(args.scope, taskId, taskId, args.request.timeoutMs)
+          : deps.readTask(args.scope, taskId, "delegate_task"),
     });
-    if (autoRemoteDelegation !== null) return autoRemoteDelegation;
+    if (autoRemoteDelegation !== null) return { earlyResult: autoRemoteDelegation } as const;
 
     const { policy, target, runtimeMode, interactionMode } = yield* base.resolveLocalDelegation({
       parent: args.parent,
@@ -210,11 +207,11 @@ export const make = Effect.gen(function* () {
       cwd: args.cwd,
       request: args.request,
       isRetry: args.isRetry,
-      loadProviders: args.loadProviders,
-      parentWorkspaceCwd: args.parentWorkspaceCwd,
-      resolveTargetRechecking: args.resolveTargetRechecking,
-      resolveRuntimeMode: args.resolveRuntimeMode,
-      resolveInteractionMode: args.resolveInteractionMode,
+      loadProviders: deps.loadProviders,
+      parentWorkspaceCwd: deps.parentWorkspaceCwd,
+      resolveTargetRechecking: deps.resolveTargetRechecking,
+      resolveRuntimeMode: deps.resolveRuntimeMode,
+      resolveInteractionMode: deps.resolveInteractionMode,
     });
     const { isolation: _ignoredIsolation, ...restRequest } = args.request;
     const effectiveInput: OrchestratorMcpDelegateTaskInput = {
@@ -222,19 +219,28 @@ export const make = Effect.gen(function* () {
       ...(policy.isolation === undefined ? {} : { isolation: policy.isolation }),
       task: policy.task,
     };
-    return yield* dispatch({
+    return {
+      earlyResult: undefined,
       input: effectiveInput,
       originalTask: args.request.task,
-      parentRun: args.parentRun,
       target,
       runtimeMode,
       interactionMode,
-      finalize: (meta, resultEffect) => base.finalizeDelegation(policy, meta, resultEffect),
-    });
+      finalize: <E, R>(
+        meta: {
+          readonly parentThreadId: ThreadId;
+          readonly taskId: NodeId;
+          readonly commandId: CommandId;
+        },
+        resultEffect: Effect.Effect<OrchestratorMcpDelegateTaskResult, E, R>,
+      ) => base.finalizeDelegation(policy, meta, resultEffect),
+    } as const;
   });
 
   return {
     checkRemote: base.checkRemote,
-    runLocalDelegation,
+    refreshUnhealthyProviders: refreshUnhealthy,
+    finalizeCapabilities,
+    prepareLocalDelegation,
   } as const;
 });

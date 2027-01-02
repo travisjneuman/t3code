@@ -6,6 +6,7 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -29,6 +30,88 @@ interface CascadeRung {
 const DEFAULT_TIMEOUT_MS = 3_500;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const CONSECUTIVE_TIMEOUT_TRIP_THRESHOLD = 3;
+const DEFAULT_DEDUP_CACHE_MAX_ENTRIES = 128;
+const DEFAULT_DEDUP_CACHE_TTL_MS = 5 * 60 * 1000;
+
+interface UtilityDedupCacheEntry {
+  readonly value: unknown;
+  readonly expiresAtMs: number;
+}
+
+export interface UtilityDedupCacheOptions {
+  readonly maxEntries?: number | undefined;
+  readonly ttlMs?: number | undefined;
+}
+
+export interface UtilityDedupCache {
+  readonly get: <A>(key: string, nowMs: number) => A | undefined;
+  readonly set: (key: string, value: unknown, nowMs: number) => void;
+  readonly clear: () => void;
+  readonly size: () => number;
+}
+
+function stripVolatileCacheFields(input: unknown): unknown {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return input;
+  const record = input as Record<string, unknown>;
+  const normalized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "modelSelection" || key === "responseTimeout") continue;
+    normalized[key] = value;
+  }
+  return normalized;
+}
+
+/** Deterministic `(operation, hash(prompt))` cache key for utility text generation deduplication. */
+export function computeUtilityCacheKey(operation: string, promptInput: unknown): string {
+  return `${operation}:${canonicalJsonDigest(stripVolatileCacheFields(promptInput))}`;
+}
+
+/** Bounded LRU + TTL cache (default 128 entries, 5 minutes) for repeated utility prompts. */
+export function createUtilityDedupCache(options: UtilityDedupCacheOptions = {}): UtilityDedupCache {
+  const maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_DEDUP_CACHE_MAX_ENTRIES));
+  const ttlMs = Math.max(1_000, Math.floor(options.ttlMs ?? DEFAULT_DEDUP_CACHE_TTL_MS));
+  const entries = new Map<string, UtilityDedupCacheEntry>();
+
+  const pruneExpired = (nowMs: number) => {
+    for (const [key, entry] of entries) {
+      if (nowMs >= entry.expiresAtMs) {
+        entries.delete(key);
+      }
+    }
+  };
+
+  return {
+    get: <A>(key: string, nowMs: number): A | undefined => {
+      const existing = entries.get(key);
+      if (existing === undefined) return undefined;
+      if (nowMs >= existing.expiresAtMs) {
+        entries.delete(key);
+        return undefined;
+      }
+      entries.delete(key);
+      entries.set(key, existing);
+      return existing.value as A;
+    },
+    set: (key: string, value: unknown, nowMs: number): void => {
+      if (entries.size >= maxEntries) {
+        pruneExpired(nowMs);
+      }
+      entries.delete(key);
+      entries.set(key, { value, expiresAtMs: nowMs + ttlMs });
+      while (entries.size > maxEntries) {
+        const oldest = entries.keys().next().value;
+        if (oldest === undefined) break;
+        entries.delete(oldest);
+      }
+    },
+    clear: () => {
+      entries.clear();
+    },
+    size: () => entries.size,
+  };
+}
+
+const defaultUtilityDedupCache = createUtilityDedupCache();
 
 const DEFAULT_CASCADE_MODELS: ReadonlyArray<string> = [
   "cerebras/inkling-2-small",
@@ -95,6 +178,10 @@ function classifyFailure(
   return "provider_fault";
 }
 
+export function isUtilityOperation(operation: string): boolean {
+  return ELIGIBLE_OPERATIONS.has(operation);
+}
+
 export function isUtilityCascadeEnabled(): boolean {
   const raw = process.env.T3_UTILITY_CASCADE?.trim().toLowerCase();
   return raw !== "0" && raw !== "false";
@@ -106,6 +193,8 @@ export const tryUtilityCascade = Effect.fn("ForkUtilityCascade.tryUtilityCascade
   readonly operation: string;
   readonly projectId: ProjectId | null;
   readonly snapshots: ReadonlyArray<ServerProvider>;
+  readonly cacheInput?: unknown;
+  readonly dedupCache?: UtilityDedupCache | undefined;
   readonly getSettings: () => Effect.Effect<ServerSettings | null>;
   readonly resolvePiService: (
     instanceId: ProviderInstanceId,
@@ -119,7 +208,23 @@ export const tryUtilityCascade = Effect.fn("ForkUtilityCascade.tryUtilityCascade
     modelSelection: ModelSelection,
   ) => Effect.Effect<A, TextGenerationError>;
 }) {
-  if (!isUtilityCascadeEnabled() || !ELIGIBLE_OPERATIONS.has(input.operation)) {
+  if (!ELIGIBLE_OPERATIONS.has(input.operation)) {
+    return null;
+  }
+
+  const dedupCache = input.dedupCache ?? defaultUtilityDedupCache;
+  const cacheKey =
+    input.cacheInput !== undefined
+      ? computeUtilityCacheKey(input.operation, input.cacheInput)
+      : undefined;
+  if (cacheKey !== undefined) {
+    const cached = dedupCache.get<A>(cacheKey, yield* Clock.currentTimeMillis);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+
+  if (!isUtilityCascadeEnabled()) {
     return null;
   }
 
@@ -210,6 +315,9 @@ export const tryUtilityCascade = Effect.fn("ForkUtilityCascade.tryUtilityCascade
       if (outcome._tag === "Success") {
         cooldownUntilByRung.delete(rungKey);
         consecutiveTimeoutsByRung.delete(rungKey);
+        if (cacheKey !== undefined) {
+          dedupCache.set(cacheKey, outcome.success, yield* Clock.currentTimeMillis);
+        }
         return outcome.success;
       }
 

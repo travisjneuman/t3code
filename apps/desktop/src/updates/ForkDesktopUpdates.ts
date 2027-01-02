@@ -226,9 +226,16 @@ export const makeLocalSource = Effect.gen(function* () {
     );
   });
 
-  const downloadAvailableUpdate = Effect.gen(function* () {
+  const downloadAvailableUpdate = Effect.fn("desktop.updates.downloadAvailableUpdate")(function* (
+    accepts?: (version: string) => boolean,
+  ) {
     const state = yield* Ref.get(updateStateRef);
-    if (!(yield* Ref.get(updaterConfiguredRef)) || state.status !== "available") {
+    if (
+      !(yield* Ref.get(updaterConfiguredRef)) ||
+      state.status !== "available" ||
+      (accepts !== undefined &&
+        (state.availableVersion === null || !accepts(state.availableVersion)))
+    ) {
       return { accepted: false, completed: false };
     }
 
@@ -289,7 +296,18 @@ export const makeLocalSource = Effect.gen(function* () {
       }),
       Effect.ensuring(finishUpdateAction("download")),
     );
-  }).pipe(Effect.withSpan("desktop.updates.downloadAvailableUpdate"));
+  });
+
+  const downloadExplicitly = Effect.fn("desktop.updates.download")(function* (
+    accepts?: (version: string) => boolean,
+  ) {
+    const result = yield* downloadAvailableUpdate(accepts);
+    return {
+      accepted: result.accepted,
+      completed: result.completed,
+      state: yield* Ref.get(updateStateRef),
+    } satisfies DesktopUpdateActionResult;
+  });
 
   // Tells the primary backend that the coming stop is an update restart, so it
   // keeps its managed tunnel for the backend the updated app starts.
@@ -350,9 +368,6 @@ export const makeLocalSource = Effect.gen(function* () {
     );
   });
 
-  // An install must not find a copy that is being removed.
-  const recoveryLock = yield* Semaphore.make(1);
-
   const previousAppBundlePath = environment.path.join(
     environment.stateDir,
     LocalSourceUpdates.PREVIOUS_APP_BUNDLE_DIR,
@@ -361,7 +376,7 @@ export const makeLocalSource = Effect.gen(function* () {
   const settlePreviousAppBundle = fileSystem
     .remove(previousAppBundlePath, { recursive: true, force: true })
     .pipe(
-      recoveryLock.withPermits(1),
+      localSourceUpdates.withRecoveryLock,
       Effect.catch((error) =>
         logUpdaterWarning("could not remove preserved previous app bundle", {
           errorTag: error._tag,
@@ -371,7 +386,7 @@ export const makeLocalSource = Effect.gen(function* () {
     );
 
   const settleRecoveryOnce = LocalSourceUpdates.settleDatabaseRecovery(environment.stateDir).pipe(
-    recoveryLock.withPermits(1),
+    localSourceUpdates.withRecoveryLock,
     Effect.provideService(FileSystem.FileSystem, fileSystem),
     Effect.flatMap((recovery) =>
       recovery === "absent"
@@ -450,9 +465,9 @@ export const makeLocalSource = Effect.gen(function* () {
             (instance) => instance.stop({ timeout: Duration.seconds(5) }),
             { concurrency: "unbounded" },
           );
-          // The helper waits for this process to exit, swaps the built app
-          // in, and opens it.
-          yield* localSourceUpdates.install.pipe(recoveryLock.withPermits(1));
+          // The helper waits (bounded timeout) for this process to exit, swaps the built app
+          // in, upgrades any detached launchd server if idle, and opens the updated app.
+          yield* localSourceUpdates.withRecoveryLock(localSourceUpdates.install);
           yield* electronApp.quit;
           return { accepted: true, completed: false, failed: false };
         }).pipe(
@@ -614,14 +629,8 @@ export const makeLocalSource = Effect.gen(function* () {
         state: yield* Ref.get(updateStateRef),
       };
     }),
-    download: Effect.gen(function* () {
-      const result = yield* downloadAvailableUpdate;
-      return {
-        accepted: result.accepted,
-        completed: result.completed,
-        state: yield* Ref.get(updateStateRef),
-      } satisfies DesktopUpdateActionResult;
-    }).pipe(Effect.withSpan("desktop.updates.download")),
+    download: downloadExplicitly(),
+    downloadAccepted: downloadExplicitly,
     install: installWithExpectedVersion().pipe(
       Effect.map(({ accepted, completed, state }) => ({ accepted, completed, state })),
     ),

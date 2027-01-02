@@ -208,7 +208,16 @@ const make = Effect.gen(function* () {
       free = pages[0]?.freelist_count ?? 0;
       const backlog = free * pageSize >= DATABASE_COMPACTION_RECOMMENDED_BYTES;
       if (backlog) yield* growWriterCache(pageSize);
-      const limit = backlog ? free : Math.min(free, RECLAIM_PAGES_PER_PASS);
+      const reclaimTuner = yield* forkHooks.beginReclaimPass({
+        freeBytes: free * pageSize,
+        backlog,
+        minBatchSize: RECLAIM_MIN_BATCH_SIZE,
+        maxBatchSize: RECLAIM_MAX_BATCH_SIZE,
+        targetMs: RECLAIM_BATCH_TARGET_MS,
+        defaultPassPages: RECLAIM_PAGES_PER_PASS,
+      }); // Fork add-on(serve-efficiency)
+      batchSize = reclaimTuner.initialBatchSize; // Fork add-on(serve-efficiency)
+      const limit = backlog ? free : Math.min(free, reclaimTuner.passPages); // Fork add-on(serve-efficiency)
       const startedAt = yield* Clock.monotonicTimeNanos;
       let publishedAt = startedAt;
       let walCheckedAt: bigint | undefined;
@@ -227,11 +236,12 @@ const make = Effect.gen(function* () {
         if ((yield* reclaimBatch(batch)) < batch) break;
         // Draining a backlog faster hands one checkpoint more pages, and writes can wait seconds for its sync.
         // Doubling a batch about doubles its hold, so grow only from under half the target.
-        if (!backlog && heldMs < RECLAIM_BATCH_TARGET_MS / 2) {
-          batchSize = Math.min(RECLAIM_MAX_BATCH_SIZE, batchSize * 2);
-        } else if (heldMs > RECLAIM_BATCH_TARGET_MS) {
-          batchSize = Math.max(RECLAIM_MIN_BATCH_SIZE, batchSize / 2);
-        }
+        batchSize = yield* reclaimTuner.nextBatchSize(
+          batchSize,
+          heldMs,
+          (free - reclaimed) * pageSize,
+          now,
+        ); // Fork add-on(serve-efficiency)
         // While a reader holds a snapshot, as the launcher's backup before an update does, the WAL only
         // grows. Checked after a batch, because it takes a commit to shrink the file once the reader ends.
         if (walCheckedAt === undefined || now - walCheckedAt >= 1_000_000_000n) {
@@ -239,7 +249,7 @@ const make = Effect.gen(function* () {
           if (yield* walOverLimit) break;
         }
       }
-      return !backlog && reclaimed >= RECLAIM_PAGES_PER_PASS;
+      return !backlog && reclaimed >= reclaimTuner.passPages; // Fork add-on(serve-efficiency)
     }).pipe(
       Effect.tap(() => forkHooks.afterReclaimPass(free, reclaimed)), // Fork add-on(serve-efficiency)
       Effect.scoped,

@@ -11,7 +11,6 @@ import {
 } from "@t3tools/contracts/project";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import * as Clock from "effect/Clock";
 import { isWslSharePath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as CliError from "effect/cli/CliError";
 import * as Context from "effect/Context";
@@ -24,7 +23,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -45,6 +43,10 @@ import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverride
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
+import {
+  FORK_FOLDER_SYNC_INTERVAL_MS,
+  makeFolderSyncScheduler,
+} from "./forkProjectFolderSyncHooks.ts"; // Fork add-on(serve-efficiency)
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import {
@@ -211,7 +213,7 @@ export class ProjectService extends Context.Service<
   }
 >()("t3/project/ProjectService") {}
 
-const FOLDER_SYNC_INTERVAL_MS = 30_000;
+const FOLDER_SYNC_INTERVAL_MS = FORK_FOLDER_SYNC_INTERVAL_MS; // Fork add-on(serve-efficiency)
 
 export const make = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
@@ -259,24 +261,14 @@ export const make = Effect.gen(function* () {
 
   // Clients read `trackedFolders` off the project, so the stored list is brought back in step
   // with the disk when a project is read, at most this often. Server work reads the disk itself.
-  const folderSyncDue = new Map<ProjectId, number>();
-  const scanningRoots = new Set<string>();
-  // A snapshot forks one sync per project. Run them one at a time to bound filesystem work.
-  const folderScans = yield* Semaphore.make(1);
+  const folderSync = yield* makeFolderSyncScheduler(FOLDER_SYNC_INTERVAL_MS); // Fork add-on(serve-efficiency)
   const syncFolders = Effect.fn("ProjectService.syncFolders")(function* (
     row: ProjectStore.ProjectRow,
+    now: number,
   ) {
-    const now = yield* Clock.currentTimeMillis;
-    // A pending filesystem read can outlive the refresh interval and still hold a libuv worker.
-    if ((folderSyncDue.get(row.projectId) ?? 0) > now || scanningRoots.has(row.workspaceRoot))
-      return;
-    scanningRoots.add(row.workspaceRoot);
-    folderSyncDue.set(row.projectId, now + FOLDER_SYNC_INTERVAL_MS);
     const discovered = yield* discoverFolders(row.workspaceRoot).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
-      folderScans.withPermits(1),
-      Effect.ensuring(Effect.sync(() => scanningRoots.delete(row.workspaceRoot))),
     );
     if (sameProjectFolders(mergeProjectFolders(discovered, row.trackedFolders), row.trackedFolders))
       return;
@@ -300,7 +292,7 @@ export const make = Effect.gen(function* () {
 
   const hydrate = Effect.fn("ProjectService.hydrate")(function* (row: ProjectStore.ProjectRow) {
     if (row.deletedAt === null) {
-      yield* syncFolders(row).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope));
+      yield* folderSync.scheduleIfDue(row, scope, syncFolders); // Fork add-on(serve-efficiency)
     }
     const enrichment =
       row.deletedAt === null

@@ -4,6 +4,7 @@
 // lets Mac UI updates restart in ~2s with zero local session loss.
 // oxlint-disable effecttsgo/node-builtin-import -- standalone Node CLI using only built-ins.
 // oxlint-disable effecttsgo/global-console -- standalone CLI writes directly to stdout/stderr.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- standalone CLI polls launchd and HTTP readiness without Effect runtime.
 // oxlint-disable effecttsgo/global-fetch -- standalone CLI probes local HTTP health without Effect runtime.
 // oxlint-disable t3code/no-global-process-runtime -- standalone CLI runs outside Effect runtime.
 import * as NodeChildProcess from "node:child_process";
@@ -22,6 +23,10 @@ const DEFAULT_SERVER_HOST = "127.0.0.1";
 const NETWORK_SERVER_HOST = "0.0.0.0";
 const SERVER_PORT = 3773;
 const SERVER_PROBE_URL = `http://127.0.0.1:${String(SERVER_PORT)}/`;
+const HEALTH_PROBE_TIMEOUT_MS = 15_000;
+const HEALTH_PROBE_INTERVAL_MS = 250;
+const BOOTOUT_WAIT_TIMEOUT_MS = 8_000;
+const SQLITE_BUSY_TIMEOUT_MS = 5_000;
 const APP_BUNDLE_PATH = process.env.T3CODE_APP_BUNDLE_PATH?.trim() || DEFAULT_APP_BUNDLE_PATH;
 const SNAPSHOT_DIR_NAME = "mac-server-snapshot";
 const SNAPSHOT_APP_NAME = NodePath.basename(APP_BUNDLE_PATH);
@@ -58,6 +63,7 @@ interface Paths {
   readonly runtimeCurrentLauncher: string;
   readonly userdataDir: string;
   readonly dbPath: string;
+  readonly serverRuntimeJsonPath: string;
   readonly settingsJsonPath: string;
   readonly desktopSettingsJsonPath: string;
 }
@@ -98,6 +104,7 @@ function resolvePaths(): Paths {
     runtimeCurrentLauncher: NodePath.join(t3Home, "runtime", "current", "t3"),
     userdataDir,
     dbPath: NodePath.join(userdataDir, "statev2.sqlite"),
+    serverRuntimeJsonPath: NodePath.join(userdataDir, "server-runtime.json"),
     settingsJsonPath: NodePath.join(userdataDir, "settings.json"),
     desktopSettingsJsonPath: NodePath.join(userdataDir, "desktop-settings.json"),
   };
@@ -162,6 +169,34 @@ function resolveBindHost(paths: Paths): string {
 function resolveTailscaleServeEnabled(paths: Paths): boolean {
   const settings = readDesktopSettingsRecord(paths.desktopSettingsJsonPath);
   return settings?.tailscaleServeEnabled === true;
+}
+
+function resolveTailscaleServePort(paths: Paths): number | undefined {
+  const rawEnv = process.env.T3CODE_TAILSCALE_SERVE_PORT?.trim();
+  if (rawEnv && /^\d+$/u.test(rawEnv)) {
+    const parsed = Number.parseInt(rawEnv, 10);
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) return parsed;
+  }
+  const settings = readDesktopSettingsRecord(paths.desktopSettingsJsonPath);
+  const fromSettings = settings?.tailscaleServePort;
+  if (
+    typeof fromSettings === "number" &&
+    Number.isInteger(fromSettings) &&
+    fromSettings >= 1 &&
+    fromSettings <= 65535
+  ) {
+    return fromSettings;
+  }
+  return undefined;
+}
+
+function readRuntimeServerPort(paths: Paths): number {
+  const runtime = readDesktopSettingsRecord(paths.serverRuntimeJsonPath);
+  const port = runtime?.port;
+  if (typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535) {
+    return port;
+  }
+  return SERVER_PORT;
 }
 
 function readInfoPlistKey(infoPlistPath: string, key: string): string | null {
@@ -259,18 +294,27 @@ function syncAppSnapshot(paths: Paths): void {
 
 function countActiveLocalRuns(dbPath: string): number {
   if (!isFile(dbPath)) return 0;
-  const conn = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
+  let conn: InstanceType<typeof NodeSqlite.DatabaseSync> | null = null;
   try {
+    conn = new NodeSqlite.DatabaseSync(dbPath, {
+      readOnly: true,
+      timeout: SQLITE_BUSY_TIMEOUT_MS,
+    });
     const runRow = conn
       .prepare(
-        "SELECT COUNT(*) AS n FROM orchestration_v2_projection_runs WHERE status IN ('queued','preparing','starting','running','waiting')",
+        "SELECT COUNT(*) AS n FROM orchestration_v2_projection_runs WHERE status IN ('queued','preparing','starting','running','waiting','pending')",
       )
       .get() as { readonly n?: number } | undefined;
-    return Number(runRow?.n ?? 0);
-  } catch {
-    return 0;
+    if (typeof runRow?.n !== "number" || !Number.isFinite(runRow.n)) {
+      throw new Error("invalid active-run count result");
+    }
+    return runRow.n;
   } finally {
-    conn.close();
+    try {
+      conn?.close();
+    } catch {
+      // ignore close errors
+    }
   }
 }
 
@@ -285,12 +329,16 @@ function resolveServerRuntime(paths: Paths): ServerRuntimeSpec {
     "--base-dir",
     paths.t3Home,
   ];
+  const tailscaleServePort = resolveTailscaleServePort(paths);
   const baseEnv: Record<string, string> = {
     PATH: buildLaunchdPath(paths.homeDir),
     T3CODE_HOME: paths.t3Home,
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
     LC_CTYPE: "UTF-8",
     ...(resolveTailscaleServeEnabled(paths) ? { T3CODE_TAILSCALE_SERVE: "1" } : {}),
+    ...(tailscaleServePort !== undefined
+      ? { T3CODE_TAILSCALE_SERVE_PORT: String(tailscaleServePort) }
+      : {}),
     ...(LAUNCHD_LABEL !== DEFAULT_LAUNCHD_LABEL ? { T3CODE_LAUNCHD_LABEL: LAUNCHD_LABEL } : {}),
   };
 
@@ -448,6 +496,70 @@ async function probeLocalServer(): Promise<{
   }
 }
 
+async function probeServerHealth(port: number): Promise<{
+  readonly ok: boolean;
+  readonly httpStatus?: number;
+  readonly error?: string;
+}> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${String(port)}/health`, {
+      method: "GET",
+      signal: AbortSignal.timeout(2_000),
+    });
+    return {
+      ok: response.status === 200,
+      httpStatus: response.status,
+    };
+  } catch (cause) {
+    return {
+      ok: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+}
+
+function bootoutAndWait(serviceTarget: string): void {
+  // Unload the LaunchAgent BEFORE swapping the ad-hoc signed app snapshot so macOS AMFI
+  // does not enforce the previous binary's Launch Constraint CDHash on respawn.
+  runLaunchctl(["bootout", serviceTarget]);
+  const waitDeadline = Date.now() + BOOTOUT_WAIT_TIMEOUT_MS;
+  while (Date.now() < waitDeadline) {
+    if (!inspectLaunchctlLoaded(serviceTarget).loaded) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+  }
+}
+
+async function waitForServerReadiness(
+  serviceTarget: string,
+  port: number,
+  stderrLogPath: string,
+): Promise<void> {
+  const deadline = Date.now() + HEALTH_PROBE_TIMEOUT_MS;
+  let lastProbe: { readonly ok: boolean; readonly httpStatus?: number; readonly error?: string } = {
+    ok: false,
+    error: "timed out",
+  };
+  while (Date.now() < deadline) {
+    lastProbe = await probeServerHealth(port);
+    if (lastProbe.ok) {
+      const launchd = inspectLaunchctlLoaded(serviceTarget);
+      console.log(
+        `  Health:     HTTP ${String(lastProbe.httpStatus ?? 200)} OK on http://127.0.0.1:${String(port)}/health (pid=${launchd.pid !== undefined ? String(launchd.pid) : "unknown"})`,
+      );
+      return;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise<void>((resolve) =>
+      setTimeout(resolve, Math.min(HEALTH_PROBE_INTERVAL_MS, remaining)),
+    );
+  }
+  const launchd = inspectLaunchctlLoaded(serviceTarget);
+  console.warn(
+    `  Warning:    http://127.0.0.1:${String(port)}/health did not return HTTP 200 within ${String(Math.round(HEALTH_PROBE_TIMEOUT_MS / 1000))}s (pid=${launchd.pid !== undefined ? String(launchd.pid) : "none"}, ${lastProbe.httpStatus !== undefined ? `HTTP ${String(lastProbe.httpStatus)}` : (lastProbe.error ?? "unreachable")}). Check ${stderrLogPath}.`,
+  );
+}
+
 function readLocalEnvironmentEnabled(filePath: string): {
   readonly exists: boolean;
   readonly value?: boolean;
@@ -568,7 +680,7 @@ async function runStatus(): Promise<void> {
   );
 }
 
-function runInstall(dryRun: boolean): void {
+async function runInstall(dryRun: boolean): Promise<void> {
   requireMacOS();
   const paths = resolvePaths();
   const { domainTarget, serviceTarget } = resolveGuiDomain();
@@ -601,18 +713,20 @@ function runInstall(dryRun: boolean): void {
     return;
   }
 
+  const current = inspectLaunchctlLoaded(serviceTarget);
+  if (current.loaded) {
+    bootoutAndWait(serviceTarget);
+  }
+
   if (runtime.kind === "app-snapshot") {
     syncAppSnapshot(paths);
   }
+  const updatedRuntime = resolveServerRuntime(paths);
+  const updatedPlistXml = renderLaunchAgentPlist(paths, updatedRuntime);
   NodeFS.mkdirSync(paths.launchAgentsDir, { recursive: true });
   NodeFS.mkdirSync(paths.logsDir, { recursive: true });
 
-  const current = inspectLaunchctlLoaded(serviceTarget);
-  if (current.loaded) {
-    runLaunchctl(["bootout", serviceTarget]);
-  }
-
-  NodeFS.writeFileSync(paths.plistPath, plistXml, { encoding: "utf8", mode: 0o644 });
+  NodeFS.writeFileSync(paths.plistPath, updatedPlistXml, { encoding: "utf8", mode: 0o644 });
   runLaunchctl(["enable", serviceTarget]);
   const bootstrap = runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
   if (bootstrap.status !== 0) {
@@ -622,10 +736,11 @@ function runInstall(dryRun: boolean): void {
     );
   }
 
-  console.log(`Installed and loaded ${LAUNCHD_LABEL} (${runtime.description}).`);
+  console.log(`Installed and loaded ${LAUNCHD_LABEL} (${updatedRuntime.description}).`);
   console.log(`  Plist:      ${paths.plistPath}`);
   console.log(`  Stdout log: ${paths.stdoutLogPath}`);
   console.log(`  Stderr log: ${paths.stderrLogPath}`);
+  await waitForServerReadiness(serviceTarget, SERVER_PORT, paths.stderrLogPath);
   printDesktopSettingsInstructions(paths);
 }
 
@@ -674,10 +789,10 @@ function runUninstall(dryRun: boolean): void {
   );
 }
 
-function runUpgradeIfIdle(force: boolean): void {
+async function runUpgradeIfIdle(force: boolean): Promise<void> {
   requireMacOS();
   const paths = resolvePaths();
-  const { serviceTarget } = resolveGuiDomain();
+  const { domainTarget, serviceTarget } = resolveGuiDomain();
   const launchd = inspectLaunchctlLoaded(serviceTarget);
   if (!launchd.loaded) {
     console.log(`LaunchAgent ${serviceTarget} is not loaded; nothing to upgrade.`);
@@ -689,22 +804,34 @@ function runUpgradeIfIdle(force: boolean): void {
     console.log(`Detached launchd snapshot already matches ${appVersion}; no restart needed.`);
     return;
   }
-  const activeRuns = countActiveLocalRuns(paths.dbPath);
-  if (activeRuns > 0 && !force) {
-    console.log(
-      `Deferred launchd upgrade (${snapVersion ?? "unknown"} -> ${appVersion ?? "unknown"}): ${String(activeRuns)} active run(s) in progress.`,
-    );
-    return;
+  if (!force) {
+    const activeRuns = countActiveLocalRuns(paths.dbPath);
+    if (activeRuns > 0) {
+      console.log(
+        `Deferred launchd upgrade (${snapVersion ?? "unknown"} -> ${appVersion ?? "unknown"}): ${String(activeRuns)} active run(s) in progress.`,
+      );
+      return;
+    }
   }
+  bootoutAndWait(serviceTarget);
   syncAppSnapshot(paths);
-  const kick = runLaunchctl(["kickstart", "-k", serviceTarget]);
-  if (kick.status !== 0) {
-    const detail = `${kick.stderr}\n${kick.stdout}`.trim();
-    throw new Error(`launchctl kickstart -k ${serviceTarget} failed: ${detail}`);
+  const runtime = resolveServerRuntime(paths);
+  const plistXml = renderLaunchAgentPlist(paths, runtime);
+  NodeFS.mkdirSync(paths.launchAgentsDir, { recursive: true });
+  NodeFS.mkdirSync(paths.logsDir, { recursive: true });
+  NodeFS.writeFileSync(paths.plistPath, plistXml, { encoding: "utf8", mode: 0o644 });
+  runLaunchctl(["enable", serviceTarget]);
+  const bootstrap = runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
+  if (bootstrap.status !== 0) {
+    const detail = `${bootstrap.stderr}\n${bootstrap.stdout}`.trim();
+    throw new Error(
+      `launchctl bootstrap ${domainTarget} ${paths.plistPath} failed (exit ${String(bootstrap.status)}): ${detail}`,
+    );
   }
   console.log(
-    `Upgraded detached launchd snapshot (${snapVersion ?? "none"} -> ${appVersion ?? "unknown"}) and restarted ${serviceTarget}.`,
+    `Upgraded detached launchd snapshot (${snapVersion ?? "none"} -> ${appVersion ?? "unknown"}) and reloaded ${serviceTarget} (bootout -> swap -> bootstrap).`,
   );
+  await waitForServerReadiness(serviceTarget, SERVER_PORT, paths.stderrLogPath);
 }
 
 function runPair(openInApp: boolean): void {
@@ -738,7 +865,7 @@ function runPair(openInApp: boolean): void {
       const parsed = new URL(rawUrl);
       parsed.protocol = "http:";
       parsed.hostname = "127.0.0.1";
-      parsed.port = String(SERVER_PORT);
+      parsed.port = String(readRuntimeServerPort(paths));
       const scheme = process.env.T3CODE_PROTOCOL_SCHEME?.trim() || "t3code-tjn";
       const deepLink = `${scheme}://pair?pairingUrl=${encodeURIComponent(parsed.toString())}`;
       NodeChildProcess.spawnSync("open", ["-a", APP_BUNDLE_PATH, deepLink], { encoding: "utf8" });
@@ -776,9 +903,9 @@ async function main(): Promise<void> {
   if (command === "status") {
     await runStatus();
   } else if (command === "install") {
-    runInstall(dryRun);
+    await runInstall(dryRun);
   } else if (command === "upgrade-if-idle") {
-    runUpgradeIfIdle(force);
+    await runUpgradeIfIdle(force);
   } else if (command === "pair") {
     runPair(openInApp);
   } else if (command === "uninstall") {

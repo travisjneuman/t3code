@@ -22,7 +22,5 @@ export function makeAuthFlowSessionPolicy(
   return {
     blocksSessions,
     isChangingCredentials: Effect.sync(blocksSessions),
-    stopBeforeAuthenticate: <E, R>(stop: Effect.Effect<void, E, R>): Effect.Effect<void, E, R> =>
-      keepSessionsDuringSignIn ? Effect.void : stop,
   };
 }

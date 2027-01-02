@@ -8,17 +8,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import {
-  powershellArgs,
-  psQuote,
-  record,
-  Refusal,
-  run,
-  shellQuote,
-  sshControlMasterArgs,
-  type Host,
-  type HostConfig,
-} from "./remote.ts";
+import { record, Refusal, run, sshNodeModule, type Host, type HostConfig } from "./remote.ts";
 import { runActivateIdleFleet } from "./activateIdle.ts";
 import { checkFleetAuthParity, runFleetAuthSync, type FleetAuthSyncReport } from "./authSync.ts";
 import { withFullAiupDefault } from "./services.ts";
@@ -195,6 +185,7 @@ export interface PostMontyOptions {
   readonly selectedHosts?: readonly string[] | undefined;
   readonly includeLocal?: boolean | undefined;
   readonly writeOut?: ((line: string) => void) | undefined;
+  readonly precomputedAuthReport?: FleetAuthSyncReport | undefined;
 }
 
 export type FullMontyStageName =
@@ -293,39 +284,6 @@ const HOST_FLEET_BUILD_RESULT_PATH = NodePath.join(
   "t3code-fork",
   "host-fleet-build-result.json",
 );
-
-function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
-  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
-  const argv = [...host.node, "--input-type=module-typescript", "-", payload];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const script = `${env}\n& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
-  ];
-}
 
 // Read-only probe executed over SSH on each remote host. Never reads tokens or secret files.
 const REMOTE_POST_MONTY_PROBE_SOURCE = `
@@ -817,15 +775,11 @@ async function probeLocalHost(t3Home: string): Promise<HostLiveProbe> {
 
 async function probeRemoteHost(name: string, host: Host): Promise<HostLiveProbe> {
   try {
-    const output = await run(
-      "ssh",
-      remoteNodeArgs(host, {
-        t3Home: host.t3Home,
-        pidOnly: false,
-        checkMaintenanceLock: isServeHost(name, host),
-      }),
-      { input: REMOTE_POST_MONTY_PROBE_SOURCE },
-    );
+    const output = await sshNodeModule(host, REMOTE_POST_MONTY_PROBE_SOURCE, {
+      t3Home: host.t3Home,
+      pidOnly: false,
+      checkMaintenanceLock: isServeHost(name, host),
+    });
     const parsed: unknown = JSON.parse(output);
     if (!record(parsed) || !record(parsed.httpHealth) || !record(parsed.database)) {
       throw new Error("Invalid post-monty probe payload.");
@@ -891,8 +845,9 @@ async function probeRemotePidOnly(
   host: Host,
 ): Promise<{ pid: number | null; pidAlive: boolean } | null> {
   try {
-    const output = await run("ssh", remoteNodeArgs(host, { t3Home: host.t3Home, pidOnly: true }), {
-      input: REMOTE_POST_MONTY_PROBE_SOURCE,
+    const output = await sshNodeModule(host, REMOTE_POST_MONTY_PROBE_SOURCE, {
+      t3Home: host.t3Home,
+      pidOnly: true,
     });
     const parsed: unknown = JSON.parse(output);
     if (!record(parsed)) return null;
@@ -1348,7 +1303,8 @@ async function resolveClaudeOwnerCorePath(home: string): Promise<string> {
 
 async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityReport> {
   const home = NodeOS.homedir();
-  const canonicalPath = NodePath.resolve(
+  const configuredCanonical = process.env.T3CODE_OWNER_CORE_FILE?.trim();
+  const siblingCanonical = NodePath.resolve(
     repoRoot,
     "..",
     "_meta.notes",
@@ -1356,16 +1312,24 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
     "Agent Operating Layer",
     "Owner Core Rules.md",
   );
+  let canonicalPath = "";
+  if (configuredCanonical && configuredCanonical.length > 0) {
+    canonicalPath = NodePath.resolve(configuredCanonical);
+  } else if (NodeFS.existsSync(siblingCanonical)) {
+    canonicalPath = siblingCanonical;
+  }
   let canonicalExists = false;
   let canonicalBlock: string | null = null;
   let canonicalSha: string | null = null;
-  try {
-    const raw = await NodeFSP.readFile(canonicalPath, "utf8");
-    canonicalExists = true;
-    canonicalBlock = extractOwnerCoreBlock(raw);
-    canonicalSha = hashOwnerCoreBlock(raw).sha256Short;
-  } catch {
-    // Sibling _meta.notes may be absent in standalone checkouts.
+  if (canonicalPath.length > 0) {
+    try {
+      const raw = await NodeFSP.readFile(canonicalPath, "utf8");
+      canonicalExists = true;
+      canonicalBlock = extractOwnerCoreBlock(raw);
+      canonicalSha = hashOwnerCoreBlock(raw).sha256Short;
+    } catch {
+      // Optional owner-core rules file may be absent in standalone/public checkouts.
+    }
   }
 
   const claudeTargetPath = await resolveClaudeOwnerCorePath(home);
@@ -1437,6 +1401,17 @@ async function checkOwnerCoreParity(repoRoot: string): Promise<OwnerCoreParityRe
           : `${entry.label}=${entry.sha256Short}`,
       );
     }
+  }
+
+  if (!canonicalExists && present.length === 0) {
+    return {
+      status: "PASS",
+      canonicalPath,
+      canonicalExists,
+      canonicalSha256Short: null,
+      targets,
+      summary: "n/a",
+    };
   }
 
   let status: GateStatus = "PASS";
@@ -1963,7 +1938,13 @@ export async function runPostMontyCheck(
     checkOwnerCoreParity(options.repoRoot),
     checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
     checkPeerLinkMesh(t3Home, now),
-    checkFleetAuthParity(cfg, selectedHosts, includeLocal),
+    options.precomputedAuthReport !== undefined
+      ? Promise.resolve({
+          status: options.precomputedAuthReport.status,
+          summary: options.precomputedAuthReport.summary,
+          report: options.precomputedAuthReport,
+        })
+      : checkFleetAuthParity(cfg, selectedHosts, includeLocal),
   ]);
 
   const initialHosts: HostLiveProbe[] = [
@@ -2367,7 +2348,12 @@ export async function runFullMontyCli(
   if (options.resume && !canResume) {
     out(`[full-monty] --resume: no prior state for HEAD ${headSha.slice(0, 12)}; starting fresh.`);
   }
-  await writeFullMontyStateAtomically(stateFile, state);
+  let stateWriteChain: Promise<void> = Promise.resolve();
+  const persistState = (): Promise<void> => {
+    stateWriteChain = stateWriteChain.then(() => writeFullMontyStateAtomically(stateFile, state));
+    return stateWriteChain;
+  };
+  await persistState();
 
   const runStage = async (
     name: FullMontyStageName,
@@ -2386,7 +2372,7 @@ export async function runFullMontyCli(
       detail: null,
     };
     state.updatedAt = new Date().toISOString();
-    await writeFullMontyStateAtomically(stateFile, state);
+    await persistState();
 
     try {
       const result = await fn();
@@ -2399,7 +2385,7 @@ export async function runFullMontyCli(
         detail: result.detail,
       };
       state.updatedAt = new Date(stageEndMs).toISOString();
-      await writeFullMontyStateAtomically(stateFile, state);
+      await persistState();
     } catch (error) {
       const stageEndMs = Date.now();
       const detail = shortError(error);
@@ -2413,7 +2399,7 @@ export async function runFullMontyCli(
       state.status = "failed";
       state.updatedAt = new Date(stageEndMs).toISOString();
       state.finishedAt = state.updatedAt;
-      await writeFullMontyStateAtomically(stateFile, state);
+      await persistState();
       throw error;
     }
   };
@@ -2445,12 +2431,16 @@ export async function runFullMontyCli(
     });
 
     await runStage("build-fleet", async () => {
-      const buildPromise = options.runBuildLocal(headSha);
+      // Trigger macOS launchd upgrade-if-idle as soon as build-local completes instead of waiting
+      // for services-update to finish.
+      const buildAndLaunchdPromise = options
+        .runBuildLocal(headSha)
+        .then(() => tryUpgradeMacLaunchdIfPresent(options.repoRoot, out));
       const servicesPromise = options.skipServices
         ? Promise.resolve<number | null>(null)
         : withFullAiupDefault(true, () => options.runServicesUpdate({ fullAiup: true }));
       const [buildResult, servicesResult] = await Promise.allSettled([
-        buildPromise,
+        buildAndLaunchdPromise,
         servicesPromise,
       ]);
 
@@ -2470,7 +2460,7 @@ export async function runFullMontyCli(
           buildResult.reason instanceof Refusal ? buildResult.reason.exitCode : 4,
         );
       }
-      const launchdNote = await tryUpgradeMacLaunchdIfPresent(options.repoRoot, out);
+      const launchdNote = buildResult.value;
       if (
         !options.skipServices &&
         (servicesResult.status === "rejected" ||
@@ -2489,7 +2479,10 @@ export async function runFullMontyCli(
       };
     });
 
-    await runStage("activate-idle", async () => {
+    // activate-idle touches only T3 service-state/service restart while auth-sync touches Pi/OpenCode
+    // configs and read-only OAuth/CLI probes, so both stages can overlap safely.
+    let freshAuthReport: FleetAuthSyncReport | undefined;
+    const activateIdleWork = runStage("activate-idle", async () => {
       if (!effectiveActivateIdle) {
         return { status: "skipped", detail: "--activate-idle not set" };
       }
@@ -2517,7 +2510,7 @@ export async function runFullMontyCli(
       return { detail: parts.join(", ") };
     });
 
-    await runStage("auth-sync", async () => {
+    const authSyncWork = runStage("auth-sync", async () => {
       if (effectiveSkipAuthSync) {
         return { status: "skipped", detail: "--skip-auth-sync set" };
       }
@@ -2527,10 +2520,22 @@ export async function runFullMontyCli(
         syncReusableOAuth: false, // Never clone OAuth tokens during Full Monty (ToS-safe)
         writeOut: out,
       });
+      freshAuthReport = authReport;
       return {
         detail: `${authReport.status} (${authReport.summary})`,
       };
     });
+
+    const [activateSettled, authSettled] = await Promise.allSettled([
+      activateIdleWork,
+      authSyncWork,
+    ]);
+    if (activateSettled.status === "rejected") {
+      throw activateSettled.reason;
+    }
+    if (authSettled.status === "rejected") {
+      throw authSettled.reason;
+    }
 
     await runStage("verify-post-monty", async () => {
       const report = await runPostMontyCheck(cfg, {
@@ -2539,6 +2544,7 @@ export async function runFullMontyCli(
         soakSeconds: options.soakSeconds,
         json: false,
         writeOut: out,
+        ...(freshAuthReport !== undefined ? { precomputedAuthReport: freshAuthReport } : {}),
       });
       const failedGates = report.matrix
         .filter((row) => row.status === "FAIL")
@@ -2572,7 +2578,7 @@ export async function runFullMontyCli(
     state.status = "succeeded";
     state.updatedAt = new Date(endMs).toISOString();
     state.finishedAt = state.updatedAt;
-    await writeFullMontyStateAtomically(stateFile, state);
+    await persistState();
     printFullMontyTimingTable(state, endMs - runStartMs, out);
   } catch (error) {
     printFullMontyTimingTable(state, Date.now() - runStartMs, out);

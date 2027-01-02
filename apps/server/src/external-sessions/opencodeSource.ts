@@ -40,10 +40,12 @@ import {
 
 const OPENCODE_DRIVER = ProviderDriverKind.make("opencode");
 const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
-const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db(?:-wal|-shm)?$/;
+// Ignore SQLite -shm (shared WAL index) touched by read-only readers to prevent reload loops.
+const OPENCODE_DB_WATCH_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db(?:-wal)?$/;
 const MIRROR_DIR_NAME = "opencode-transcripts";
 const MAX_SESSIONS_PER_DB = 250;
 const MAX_LEGACY_SESSIONS = 250;
+const MAX_TRANSCRIPT_CACHE_ENTRIES = 32;
 
 export interface OpenCodeSourceOptions {
   /**
@@ -58,7 +60,7 @@ export interface OpenCodeSourceOptions {
 interface OpenCodeSessionMeta {
   readonly id: string;
   readonly info: ExternalSessionInfo;
-  readonly messages: ReadonlyArray<ExternalSessionMessage>;
+  readonly transcriptSignature: string;
   readonly startedAtMs: number | null;
   readonly lastActiveAtMs: number;
   readonly version: string | null;
@@ -71,10 +73,39 @@ interface OpenCodeSessionMeta {
   readonly costUsd: number | null;
 }
 
+interface ParsedOpenCodeSession {
+  readonly meta: OpenCodeSessionMeta;
+  readonly messages: ReadonlyArray<ExternalSessionMessage>;
+}
+
 interface IndexedOpenCodeSession {
   readonly path: string;
+  readonly fingerprint: string;
   readonly meta: OpenCodeSessionMeta;
 }
+
+const transcriptSignatureOf = (messages: ReadonlyArray<ExternalSessionMessage>): string => {
+  const last = messages[messages.length - 1];
+  return `${messages.length}:${last?.id ?? ""}:${last?.text.length ?? 0}`;
+};
+
+const sessionFingerprint = (meta: OpenCodeSessionMeta): string => {
+  const { info } = meta;
+  return [
+    info.id,
+    info.title,
+    info.cwd ?? "",
+    info.model ?? "",
+    String(info.updatedAtMs),
+    info.busy ? "1" : "0",
+    info.parentId ?? "",
+    meta.transcriptSignature,
+    String(meta.messageCount ?? ""),
+    String(meta.costUsd ?? ""),
+    String(meta.inputTokens ?? ""),
+    String(meta.outputTokens ?? ""),
+  ].join("\u0000");
+};
 
 const hashKey = (value: string): string =>
   NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 12);
@@ -224,7 +255,7 @@ const selectCol = (columns: ReadonlySet<string>, name: string): string =>
 const readSqliteSessionsV2 = (
   database: NodeSqlite.DatabaseSync,
   tables: ReadonlySet<string>,
-): ReadonlyArray<OpenCodeSessionMeta> => {
+): ReadonlyArray<ParsedOpenCodeSession> => {
   const columns = columnSet(database, "session_v2");
   if (!columns.has("id")) return [];
   const orderCol = columns.has("time_updated")
@@ -271,7 +302,7 @@ const readSqliteSessionsV2 = (
         )
       : null;
 
-  const out: Array<OpenCodeSessionMeta> = [];
+  const out: Array<ParsedOpenCodeSession> = [];
   for (const row of rows) {
     const id = asString(row.id);
     if (id === null) continue;
@@ -349,19 +380,22 @@ const readSqliteSessionsV2 = (
       }),
     };
     out.push({
-      id,
-      info,
+      meta: {
+        id,
+        info,
+        transcriptSignature: transcriptSignatureOf(messages),
+        startedAtMs: createdMs > 0 ? createdMs : null,
+        lastActiveAtMs: updatedMs,
+        version,
+        messageCount: messageCount > 0 ? messageCount : null,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens,
+        cacheWriteTokens,
+        reasoningTokens,
+        costUsd: rawCost,
+      },
       messages,
-      startedAtMs: createdMs > 0 ? createdMs : null,
-      lastActiveAtMs: updatedMs,
-      version,
-      messageCount: messageCount > 0 ? messageCount : null,
-      inputTokens,
-      outputTokens,
-      cacheReadTokens,
-      cacheWriteTokens,
-      reasoningTokens,
-      costUsd: rawCost,
     });
   }
   return out;
@@ -371,7 +405,7 @@ const readSqliteSessionsV1 = (
   database: NodeSqlite.DatabaseSync,
   tables: ReadonlySet<string>,
   seenIds: ReadonlySet<string>,
-): ReadonlyArray<OpenCodeSessionMeta> => {
+): ReadonlyArray<ParsedOpenCodeSession> => {
   const columns = columnSet(database, "session");
   if (!columns.has("id")) return [];
   const orderCol = columns.has("time_updated")
@@ -421,7 +455,7 @@ const readSqliteSessionsV1 = (
         )
       : null;
 
-  const out: Array<OpenCodeSessionMeta> = [];
+  const out: Array<ParsedOpenCodeSession> = [];
   for (const row of rows) {
     const id = asString(row.id);
     if (id === null || seenIds.has(id)) continue;
@@ -525,25 +559,28 @@ const readSqliteSessionsV1 = (
       }),
     };
     out.push({
-      id,
-      info,
+      meta: {
+        id,
+        info,
+        transcriptSignature: transcriptSignatureOf(messages),
+        startedAtMs: createdMs > 0 ? createdMs : null,
+        lastActiveAtMs: updatedMs,
+        version,
+        messageCount: messageCount > 0 ? messageCount : null,
+        inputTokens: hasTokens ? inputTokens : null,
+        outputTokens: hasTokens ? outputTokens : null,
+        cacheReadTokens: hasTokens ? cacheReadTokens : null,
+        cacheWriteTokens: hasTokens ? cacheWriteTokens : null,
+        reasoningTokens: hasTokens ? reasoningTokens : null,
+        costUsd: hasCost ? costUsd : null,
+      },
       messages,
-      startedAtMs: createdMs > 0 ? createdMs : null,
-      lastActiveAtMs: updatedMs,
-      version,
-      messageCount: messageCount > 0 ? messageCount : null,
-      inputTokens: hasTokens ? inputTokens : null,
-      outputTokens: hasTokens ? outputTokens : null,
-      cacheReadTokens: hasTokens ? cacheReadTokens : null,
-      cacheWriteTokens: hasTokens ? cacheWriteTokens : null,
-      reasoningTokens: hasTokens ? reasoningTokens : null,
-      costUsd: hasCost ? costUsd : null,
     });
   }
   return out;
 };
 
-const readSqliteDatabase = (dbPath: string): ReadonlyArray<OpenCodeSessionMeta> => {
+const readSqliteDatabase = (dbPath: string): ReadonlyArray<ParsedOpenCodeSession> => {
   let database: NodeSqlite.DatabaseSync | undefined;
   try {
     database = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -556,17 +593,17 @@ const readSqliteDatabase = (dbPath: string): ReadonlyArray<OpenCodeSessionMeta> 
       const name = asString(row.name);
       if (name !== null) tables.add(name);
     }
-    const results: Array<OpenCodeSessionMeta> = [];
+    const results: Array<ParsedOpenCodeSession> = [];
     const seenIds = new Set<string>();
     if (tables.has("session_v2")) {
       for (const session of readSqliteSessionsV2(database, tables)) {
-        seenIds.add(session.id);
+        seenIds.add(session.meta.id);
         results.push(session);
       }
     }
     if (tables.has("session")) {
       for (const session of readSqliteSessionsV1(database, tables, seenIds)) {
-        seenIds.add(session.id);
+        seenIds.add(session.meta.id);
         results.push(session);
       }
     }
@@ -586,7 +623,7 @@ const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSes
   const messageRoot = NodePath.join(dataDir, "storage", "message");
   const partRoot = NodePath.join(dataDir, "storage", "part");
   const topEntries = yield* listDirectory(sessionRoot);
-  if (topEntries.length === 0) return [] as ReadonlyArray<OpenCodeSessionMeta>;
+  if (topEntries.length === 0) return [] as ReadonlyArray<ParsedOpenCodeSession>;
 
   const sessionFiles: Array<string> = [];
   for (const entry of topEntries) {
@@ -600,7 +637,7 @@ const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSes
     }
   }
 
-  const out: Array<OpenCodeSessionMeta> = [];
+  const out: Array<ParsedOpenCodeSession> = [];
   for (const filePath of sessionFiles.slice(0, MAX_LEGACY_SESSIONS)) {
     const record = parseJsonObject((yield* readText(filePath)) ?? "");
     if (record === null) continue;
@@ -687,19 +724,22 @@ const readLegacyStorageSessions = Effect.fn("OpenCodeSource.readLegacyStorageSes
       }),
     };
     out.push({
-      id,
-      info,
+      meta: {
+        id,
+        info,
+        transcriptSignature: transcriptSignatureOf(messages),
+        startedAtMs: createdMs > 0 ? createdMs : null,
+        lastActiveAtMs: updatedMs,
+        version,
+        messageCount: messageCount > 0 ? messageCount : null,
+        inputTokens: null,
+        outputTokens: null,
+        cacheReadTokens: null,
+        cacheWriteTokens: null,
+        reasoningTokens: null,
+        costUsd: null,
+      },
       messages,
-      startedAtMs: createdMs > 0 ? createdMs : null,
-      lastActiveAtMs: updatedMs,
-      version,
-      messageCount: messageCount > 0 ? messageCount : null,
-      inputTokens: null,
-      outputTokens: null,
-      cacheReadTokens: null,
-      cacheWriteTokens: null,
-      reasoningTokens: null,
-      costUsd: null,
     });
   }
   return out;
@@ -740,10 +780,43 @@ export const makeOpenCodeSource = (options: OpenCodeSourceOptions = {}): Externa
   const dataDirs = resolveOpenCodeDataDirs();
   const entriesByPath = new Map<string, IndexedOpenCodeSession>();
   const entriesById = new Map<string, IndexedOpenCodeSession>();
+  // Metadata-only DB cache; transcripts live on disk and in the bounded LRU below.
   const dbCache = new Map<
     string,
     { readonly stamp: string; readonly sessions: ReadonlyArray<OpenCodeSessionMeta> }
   >();
+  // Cached legacy JSON storage per dataDir so DB watch ticks never rescan storage/.
+  const legacyCache = new Map<string, ReadonlyArray<OpenCodeSessionMeta>>();
+  const transcriptCache = new Map<
+    string,
+    { readonly fingerprint: string; readonly messages: ReadonlyArray<ExternalSessionMessage> }
+  >();
+
+  const putCachedTranscript = (
+    path: string,
+    fingerprint: string,
+    messages: ReadonlyArray<ExternalSessionMessage>,
+  ): void => {
+    if (transcriptCache.has(path)) transcriptCache.delete(path);
+    transcriptCache.set(path, { fingerprint, messages });
+    while (transcriptCache.size > MAX_TRANSCRIPT_CACHE_ENTRIES) {
+      const oldestKey = transcriptCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      transcriptCache.delete(oldestKey);
+    }
+  };
+
+  const getCachedTranscript = (
+    path: string,
+    fingerprint: string,
+  ): ReadonlyArray<ExternalSessionMessage> | undefined => {
+    const cached = transcriptCache.get(path);
+    if (cached === undefined || cached.fingerprint !== fingerprint) return undefined;
+    // Refresh LRU recency on hit.
+    transcriptCache.delete(path);
+    transcriptCache.set(path, cached);
+    return cached.messages;
+  };
 
   const sessionPathFor = (dataDir: string, id: string): string => {
     const hash = hashKey(dataDir);
@@ -753,10 +826,40 @@ export const makeOpenCodeSource = (options: OpenCodeSourceOptions = {}): Externa
       : NodePath.join(stateDir, MIRROR_DIR_NAME, hash, `${fileId}.jsonl`);
   };
 
-  const refresh = Effect.gen(function* () {
+  const refresh = Effect.fnUntraced(function* (includeLegacy: boolean) {
     const nextByPath = new Map<string, IndexedOpenCodeSession>();
     const nextById = new Map<string, IndexedOpenCodeSession>();
     const seenIds = new Set<string>();
+    const seenDbPaths = new Set<string>();
+    const pendingMirrors: Array<{
+      readonly path: string;
+      readonly messages: ReadonlyArray<ExternalSessionMessage>;
+      readonly lastActiveAtMs: number;
+    }> = [];
+
+    const registerSession = (
+      dataDir: string,
+      meta: OpenCodeSessionMeta,
+      messages?: ReadonlyArray<ExternalSessionMessage>,
+    ) => {
+      if (seenIds.has(meta.id)) return;
+      seenIds.add(meta.id);
+      const path = sessionPathFor(dataDir, meta.id);
+      const fingerprint = sessionFingerprint(meta);
+      const indexed: IndexedOpenCodeSession = { path, fingerprint, meta };
+      nextByPath.set(path, indexed);
+      nextById.set(meta.id, indexed);
+      if (entriesByPath.get(path)?.fingerprint !== fingerprint) {
+        const resolvedMessages = messages ?? getCachedTranscript(path, fingerprint);
+        if (stateDir !== undefined && resolvedMessages !== undefined) {
+          pendingMirrors.push({
+            path,
+            messages: resolvedMessages,
+            lastActiveAtMs: meta.lastActiveAtMs,
+          });
+        }
+      }
+    };
 
     for (const dataDir of dataDirs) {
       const entries = yield* listDirectory(dataDir);
@@ -770,42 +873,71 @@ export const makeOpenCodeSource = (options: OpenCodeSourceOptions = {}): Externa
         const dbPath = NodePath.join(dataDir, dbName);
         const mainStat = yield* statSizeMtime(dbPath);
         if (mainStat === null) continue;
+        seenDbPaths.add(dbPath);
         const walStat = yield* statSizeMtime(`${dbPath}-wal`);
         const stamp = `${mainStat.size}:${mainStat.mtimeMs}/${walStat?.size ?? 0}:${walStat?.mtimeMs ?? 0}`;
-        let cached = dbCache.get(dbPath);
-        if (cached === undefined || cached.stamp !== stamp) {
-          const sessions = readSqliteDatabase(dbPath);
-          cached = { stamp, sessions };
-          dbCache.set(dbPath, cached);
-        }
-        for (const meta of cached.sessions) {
-          if (seenIds.has(meta.id)) continue;
-          seenIds.add(meta.id);
-          const path = sessionPathFor(dataDir, meta.id);
-          const indexed: IndexedOpenCodeSession = { path, meta };
-          nextByPath.set(path, indexed);
-          nextById.set(meta.id, indexed);
-          if (stateDir !== undefined) {
-            yield* Effect.promise(() =>
-              ensureTranscriptMirror(path, meta.messages, meta.lastActiveAtMs),
+        const cached = dbCache.get(dbPath);
+        if (cached !== undefined && cached.stamp === stamp) {
+          for (const meta of cached.sessions) registerSession(dataDir, meta);
+        } else {
+          const parsed = readSqliteDatabase(dbPath);
+          const metas = parsed.map((item) => item.meta);
+          dbCache.set(dbPath, { stamp, sessions: metas });
+          for (const item of parsed) registerSession(dataDir, item.meta, item.messages);
+          // Retain only the newest transcripts in the bounded LRU (oldest inserted first).
+          const recentSlice = parsed.slice(0, MAX_TRANSCRIPT_CACHE_ENTRIES);
+          for (let index = recentSlice.length - 1; index >= 0; index -= 1) {
+            const item = recentSlice[index]!;
+            putCachedTranscript(
+              sessionPathFor(dataDir, item.meta.id),
+              sessionFingerprint(item.meta),
+              item.messages,
             );
           }
         }
       }
 
-      const legacySessions = yield* readLegacyStorageSessions(dataDir, seenIds);
-      for (const meta of legacySessions) {
-        if (seenIds.has(meta.id)) continue;
-        seenIds.add(meta.id);
-        const path = sessionPathFor(dataDir, meta.id);
-        const indexed: IndexedOpenCodeSession = { path, meta };
-        nextByPath.set(path, indexed);
-        nextById.set(meta.id, indexed);
-        if (stateDir !== undefined) {
-          yield* Effect.promise(() =>
-            ensureTranscriptMirror(path, meta.messages, meta.lastActiveAtMs),
+      const cachedLegacy = legacyCache.get(dataDir);
+      if (includeLegacy || cachedLegacy === undefined) {
+        const parsedLegacy = yield* readLegacyStorageSessions(dataDir, seenIds);
+        const legacyMetas = parsedLegacy.map((item) => item.meta);
+        legacyCache.set(dataDir, legacyMetas);
+        for (const item of parsedLegacy) registerSession(dataDir, item.meta, item.messages);
+        const recentLegacy = parsedLegacy.slice(0, MAX_TRANSCRIPT_CACHE_ENTRIES);
+        for (let index = recentLegacy.length - 1; index >= 0; index -= 1) {
+          const item = recentLegacy[index]!;
+          putCachedTranscript(
+            sessionPathFor(dataDir, item.meta.id),
+            sessionFingerprint(item.meta),
+            item.messages,
           );
         }
+      } else {
+        for (const meta of cachedLegacy) registerSession(dataDir, meta);
+      }
+    }
+
+    for (const dbPath of dbCache.keys()) {
+      if (!seenDbPaths.has(dbPath)) dbCache.delete(dbPath);
+    }
+
+    for (const mirror of pendingMirrors) {
+      yield* Effect.promise(() =>
+        ensureTranscriptMirror(mirror.path, mirror.messages, mirror.lastActiveAtMs),
+      );
+    }
+
+    const removed: Array<string> = [];
+    const changedOrAdded: Array<string> = [];
+    for (const path of entriesByPath.keys()) {
+      if (!nextByPath.has(path)) {
+        removed.push(path);
+        transcriptCache.delete(path);
+      }
+    }
+    for (const [path, entry] of nextByPath) {
+      if (entriesByPath.get(path)?.fingerprint !== entry.fingerprint) {
+        changedOrAdded.push(path);
       }
     }
 
@@ -813,18 +945,22 @@ export const makeOpenCodeSource = (options: OpenCodeSourceOptions = {}): Externa
     entriesById.clear();
     for (const [path, entry] of nextByPath) entriesByPath.set(path, entry);
     for (const [id, entry] of nextById) entriesById.set(id, entry);
+    return [...removed, ...changedOrAdded] as ReadonlyArray<string>;
   });
 
   return {
     driver: OPENCODE_DRIVER,
     listsUntilArchived: true,
     roots: dataDirs.map((path) => ({ path, recursive: false })),
-    sessionPathsFor: (changed) =>
-      OPENCODE_DB_WATCH_PATTERN.test(NodePath.basename(changed))
-        ? refresh.pipe(Effect.map(() => [...entriesByPath.keys()] as ReadonlyArray<string>))
-        : Effect.succeed([]),
+    sessionPathsFor: (changed) => {
+      const basename = NodePath.basename(changed);
+      if (basename.endsWith("-shm") || !OPENCODE_DB_WATCH_PATTERN.test(basename)) {
+        return Effect.succeed([]);
+      }
+      return refresh(false);
+    },
     discover: (sinceMs) =>
-      refresh.pipe(
+      refresh(true).pipe(
         Effect.map(() => {
           const found: Array<string> = [];
           for (const [path, entry] of entriesByPath) {

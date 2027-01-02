@@ -238,6 +238,7 @@ try {
   next.exec("PRAGMA busy_timeout = 5000;");
   if (workerData.readOnly) {
     next.exec("PRAGMA cache_size = -${READER_CACHE_KIB};");
+    ${ForkSqliteHooks.READER_WORKER_PRAGMA_JS} // Fork add-on(serve-efficiency)
   } else {
     ${ForkSqliteHooks.WRITER_WORKER_PRAGMA_JS}
   }
@@ -633,9 +634,10 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
 }) {
   const label = options.role === "reader" ? "Database reader" : "Database writer";
   const readOnly = options.readOnly;
-  const mmapSize = yield* ForkSqliteHooks.resolveWriterMmapSize(
+  const { mmapSize, writerCacheKiB } = yield* ForkSqliteHooks.resolveWorkerPragmas(
     options.filename,
-    options.role === "writer" && !readOnly,
+    options.role,
+    readOnly,
   ); // Fork add-on(serve-efficiency)
   let current:
     | {
@@ -656,6 +658,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         filename: options.filename,
         readOnly,
         mmapSize,
+        writerCacheKiB, // Fork add-on(serve-efficiency)
         requireWal: options.role === "reader",
         allowExtension: false,
         prepareCacheSize: 200,
@@ -1063,7 +1066,7 @@ const CHECKPOINT_NOTIFY_MS = 50;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 // Sized well above CHECKPOINT_FRAMES because PASSIVE runs during active writes leave a tail that
 // grows the WAL across passes until a quiet gap lets it reset.
-const WRITER_BACKSTOP_FRAMES = 64_000;
+const WRITER_BACKSTOP_FRAMES = ForkSqliteHooks.WRITER_BACKSTOP_FRAMES; // Fork add-on(serve-efficiency)
 
 const checkpointWorkerSource = `
 const { parentPort, workerData } = require("node:worker_threads");
@@ -1071,6 +1074,7 @@ const { DatabaseSync } = require("node:sqlite");
 let db;
 let frames;
 let passive;
+let truncate; // Fork add-on(serve-efficiency)
 let deadline;
 let lastAttempt = 0;
 const check = (force) => {
@@ -1081,6 +1085,7 @@ const check = (force) => {
     db.exec("PRAGMA checkpoint_fullfsync = ON;");
     frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
     passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
+    ${ForkSqliteHooks.CHECKPOINT_WORKER_INIT_PRAGMA_JS} // Fork add-on(serve-efficiency)
   }
   let state = frames.get();
   // While a reader pins the WAL, count new frames instead of retrying on every writer reply.
@@ -1093,6 +1098,9 @@ const check = (force) => {
     state = frames.get();
     if (state.log >= 0 && state.log < lastAttempt) lastAttempt = 0;
   }
+  const reportedLog = state.log; // Fork add-on(serve-efficiency)
+  const reportedCheckpointed = state.checkpointed; // Fork add-on(serve-efficiency)
+  ${ForkSqliteHooks.CHECKPOINT_WORKER_TRUNCATE_JS} // Fork add-on(serve-efficiency)
   const pending = state.busy || state.log > state.checkpointed;
   if (force || attempted || !pending) {
     clearTimeout(deadline);
@@ -1101,7 +1109,7 @@ const check = (force) => {
   // Retry even if a reader pinned frame zero and writes have stopped.
   if (pending) deadline ??= setTimeout(() => run(true), workerData.maxAgeMs);
   else lastAttempt = 0;
-  parentPort.postMessage({ type: "checked", log: state.log, checkpointed: state.checkpointed });
+  parentPort.postMessage({ type: "checked", log: reportedLog, checkpointed: reportedCheckpointed }); // Fork add-on(serve-efficiency)
 };
 const run = (force) => {
   try {
@@ -1143,6 +1151,8 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
           filename,
           frames: CHECKPOINT_FRAMES,
           maxAgeMs: CHECKPOINT_MAX_AGE_MS,
+          journalSizeLimit: ForkSqliteHooks.WAL_JOURNAL_SIZE_LIMIT_BYTES, // Fork add-on(serve-efficiency)
+          truncateFrames: WRITER_BACKSTOP_FRAMES, // Fork add-on(serve-efficiency)
         },
       }),
   );

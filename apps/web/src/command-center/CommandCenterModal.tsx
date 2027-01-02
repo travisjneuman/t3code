@@ -61,6 +61,7 @@ import {
   type ExternalSessionEntry,
 } from "../external-sessions/atoms";
 import { FullMontyTelemetryStrip } from "../fork-ux/FullMontyTelemetryStrip";
+import { hostAccentColor } from "../fork-ux/hostColors";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { useClientSettings } from "../hooks/useSettings";
 import type { MessageResolver } from "../i18n/messages";
@@ -83,62 +84,6 @@ const RECENT_ITEMS_LIMIT = 8;
 const commandCenterThreadShellsAtom = quietThreadShellList(
   environmentThreadShells.visibleThreadShellsAtom,
 );
-
-type HostTone = {
-  readonly badge: string;
-  readonly dot: string;
-};
-
-const HOST_TONES: ReadonlyArray<readonly [token: string, tone: HostTone]> = [
-  [
-    "DESK",
-    {
-      badge: "border-blue-500/20 bg-blue-500/10 text-blue-600 dark:text-blue-400",
-      dot: "bg-blue-500",
-    },
-  ],
-  [
-    "OMARCHY",
-    {
-      badge: "border-violet-500/20 bg-violet-500/10 text-violet-600 dark:text-violet-400",
-      dot: "bg-violet-500",
-    },
-  ],
-  [
-    "YOGA",
-    {
-      badge: "border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
-      dot: "bg-emerald-500",
-    },
-  ],
-  [
-    "SERVE",
-    {
-      badge: "border-amber-500/20 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-      dot: "bg-amber-500",
-    },
-  ],
-  [
-    "LOCAL",
-    {
-      badge: "border-cyan-500/20 bg-cyan-500/10 text-cyan-600 dark:text-cyan-400",
-      dot: "bg-cyan-500",
-    },
-  ],
-];
-
-const FALLBACK_HOST_TONE: HostTone = {
-  badge: "border-border/70 bg-muted/70 text-muted-foreground",
-  dot: "bg-muted-foreground/60",
-};
-
-function resolveHostTone(label: string): HostTone {
-  const upper = label.toUpperCase();
-  for (const [token, tone] of HOST_TONES) {
-    if (upper.includes(token)) return tone;
-  }
-  return FALLBACK_HOST_TONE;
-}
 
 function parseTimestamp(iso: string | null | undefined): number {
   if (!iso) return 0;
@@ -306,15 +251,20 @@ function buildExternalAgentLabel(entry: ExternalSessionEntry): string {
 }
 
 function HostBadge({ label }: { readonly label: string }) {
-  const tone = resolveHostTone(label);
+  const accent = hostAccentColor(label);
   return (
     <span
-      className={cn(
-        "inline-flex max-w-28 shrink-0 items-center gap-1.5 rounded-full border px-1.5 py-0.5 text-3xs leading-none font-medium tracking-wide",
-        tone.badge,
-      )}
+      className="inline-flex max-w-28 shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/60 px-1.5 py-0.5 text-3xs leading-none font-medium tracking-wide text-foreground"
+      style={{
+        borderColor: `color-mix(in srgb, ${accent} 30%, transparent)`,
+        backgroundColor: `color-mix(in srgb, ${accent} 10%, transparent)`,
+      }}
     >
-      <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", tone.dot)} />
+      <span
+        aria-hidden
+        className="size-1.5 shrink-0 rounded-full"
+        style={{ backgroundColor: accent }}
+      />
       <span className="truncate">{label}</span>
     </span>
   );
@@ -709,7 +659,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
       activeExternalItems.push({
         key: `external:${entry.environmentId}:${entry.session.key}`,
         group: "external",
-        title: externalSessionTitle(entry.session),
+        title: externalSessionTitle(entry.session, m),
         hostLabel,
         agentLabel,
         isSubagent: subagent,
@@ -724,7 +674,7 @@ export function CommandCenterModal({ onClose }: { readonly onClose: () => void }
     if (subagent) continue;
     recentSettledItems.push({
       key: `external:${entry.environmentId}:${entry.session.key}`,
-      title: externalSessionTitle(entry.session),
+      title: externalSessionTitle(entry.session, m),
       hostLabel,
       agentLabel,
       badge: {

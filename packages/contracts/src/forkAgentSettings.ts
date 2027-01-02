@@ -528,7 +528,54 @@ function workerTarget(selection: ModelSelection): string {
   });
 }
 
-function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> {
+/** Options for shaping generated Agents instruction text. */
+export interface BuildAgentInstructionsOptions {
+  /** Omit generic delegation rules already emitted by upstream `orchestrationInstructions.ts`. */
+  readonly omitOrchestrationDuplicates?: boolean | undefined;
+}
+
+const AUTO_DELEGATION_LINE =
+  "- Delegate work that splits into independent pieces, with native subagents or delegate_task as T3's subagent rules say; do small or sequential work yourself. Review every worker's result.";
+const DEFAULT_WORKER_MODEL_LINE = "- Workers run on your own model unless a task needs another.";
+const SINGLE_USE_WORKERS_LINE =
+  "- Workers are single-use. Each review round is a new delegate_task with the original brief, your findings, and any open objections, plus a new clientRequestId. Never message a child thread to continue it.";
+const ASYNC_NO_POLL_LINE =
+  '- Use mode "async", then end your turn; finished workers wake you. Do not poll.';
+const DEFAULT_DELEGATION_DEPTH_LINE = `- If your task came from delegate_task, you may delegate pieces that clearly split off, under these same rules, up to ${DEFAULT_AGENT_DELEGATION_DEPTH} levels of workers in all. The top of your task says whether you may.`;
+
+/**
+ * Generated delegation lines already covered by upstream `orchestrationInstructions.ts`.
+ * Stripped when the provider session already delivers T3's orchestration instructions.
+ */
+export const ORCHESTRATION_DUPLICATE_AGENT_LINES: ReadonlySet<string> = new Set([
+  AUTO_DELEGATION_LINE,
+  DEFAULT_WORKER_MODEL_LINE,
+  SINGLE_USE_WORKERS_LINE,
+  ASYNC_NO_POLL_LINE,
+  DEFAULT_DELEGATION_DEPTH_LINE,
+]);
+
+/** Removes upstream-covered delegation lines from an already-built agent instructions string. */
+export function stripOrchestrationDuplicateAgentInstructions(text: string): string {
+  if (text === "") return "";
+  return text
+    .split("\n\n")
+    .map((section) =>
+      section
+        .split("\n")
+        .filter((line) => !ORCHESTRATION_DUPLICATE_AGENT_LINES.has(line))
+        .join("\n")
+        .trim(),
+    )
+    .filter((section) => section !== "")
+    .join("\n\n");
+}
+
+function delegationLines(
+  settings: AgentSettings,
+  options?: BuildAgentInstructionsOptions,
+): ReadonlyArray<string | null> {
+  const omitDuplicates = options?.omitOrchestrationDuplicates === true;
   const review = settings.agentReviewWorkerModelSelection;
   const research = settings.agentResearchWorkerModelSelection;
   const balancing = agentBalancesWorkers(settings);
@@ -542,14 +589,18 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
   return [
     settings.agentDelegationMode === "always"
       ? "- You orchestrate: plan, brief workers, review their results, and integrate. Hand all implementation, research, and review work to workers; do only small fixes yourself."
-      : "- Delegate work that splits into independent pieces, with native subagents or delegate_task as T3's subagent rules say; do small or sequential work yourself. Review every worker's result.",
+      : omitDuplicates
+        ? null
+        : AUTO_DELEGATION_LINE,
     settings.agentDelegationMode === "always"
       ? "- Delegate with the t3-code delegate_task tool, not native subagents. This replaces T3's native-first subagent rule in this thread."
       : null,
     settings.agentWorkerModelSelection === null
       ? settings.agentWorkerModelSelectionFixed
         ? "- No general worker target is configured. Fixed mode refuses delegation for roles without a role-specific target."
-        : "- Workers run on your own model unless a task needs another."
+        : omitDuplicates
+          ? null
+          : DEFAULT_WORKER_MODEL_LINE
       : `- ${settings.agentWorkerModelSelectionFixed ? "Fixed worker target" : "Default worker target"}: ${workerTarget(settings.agentWorkerModelSelection)}.`,
     review === null
       ? null
@@ -572,13 +623,13 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
     settings.fleetWorkerRoutingEnabled
       ? "- Fleet worker routing is on: when this host is busy or avoided, read-only or advisory delegate_task results may recommend an idle preferred linked peer environment."
       : null,
-    "- Workers are single-use. Each review round is a new delegate_task with the original brief, your findings, and any open objections, plus a new clientRequestId. Never message a child thread to continue it.",
+    omitDuplicates ? null : SINGLE_USE_WORKERS_LINE,
     settings.agentReviewRounds === "once"
       ? "- When the work is done, have one review worker check the combined result, fix what it finds, then finish."
       : settings.agentReviewRounds === "until-clean"
         ? "- When the work is done, run review rounds with fresh review workers until a round finds nothing to fix (server-capped at 2 rounds)."
         : null,
-    '- Use mode "async", then end your turn; finished workers wake you. Do not poll.',
+    omitDuplicates ? null : ASYNC_NO_POLL_LINE,
     settings.agentWorkerTimeLimitMinutes === null
       ? null
       : `- T3 stops a worker that runs longer than ${settings.agentWorkerTimeLimitMinutes} ${settings.agentWorkerTimeLimitMinutes === 1 ? "minute" : "minutes"}; size each task to finish well inside that.`,
@@ -590,7 +641,8 @@ function delegationLines(settings: AgentSettings): ReadonlyArray<string | null> 
       : settings.agentPushPolicy === "never"
         ? "- Workers never commit or push."
         : "- You handle git and publishing; workers never commit or push.",
-    settings.agentMaxDelegationDepth === 1
+    settings.agentMaxDelegationDepth === 1 ||
+    (omitDuplicates && settings.agentMaxDelegationDepth === DEFAULT_AGENT_DELEGATION_DEPTH)
       ? null
       : `- If your task came from delegate_task, you may delegate pieces that clearly split off, under these same rules, up to ${settings.agentMaxDelegationDepth} levels of workers in all. The top of your task says whether you may.`,
   ];
@@ -644,19 +696,19 @@ function agentProviderInstructionsFor(
  * The instruction text for one resolved set of Agents settings; empty when
  * nothing is set. `provider` is the driver kind, which adds its own text.
  */
-export function buildAgentInstructionsText(settings: AgentSettings, provider?: string): string {
+export function buildAgentInstructionsText(
+  settings: AgentSettings,
+  provider?: string,
+  options?: BuildAgentInstructionsOptions,
+): string {
   const rules = [
-    ...(settings.agentDelegationMode === "off" ? [] : delegationLines(settings)),
+    ...(settings.agentDelegationMode === "off" ? [] : delegationLines(settings, options)),
     ...policyLines(settings),
   ].filter((line) => line !== null);
   const sections: string[] = [];
   if (rules.length > 0) {
-    sections.push(
-      [
-        "Inside T3 Code, these rules replace conflicting ones in CLAUDE.md or AGENTS.md.",
-        ...rules,
-      ].join("\n"),
-    );
+    // Preamble is emitted once by `forkAgentInstructionsBlock` / `codexForkAgentContext`.
+    sections.push(rules.join("\n"));
   }
   if (settings.agentInstructions !== "") sections.push(settings.agentInstructions);
   const providerText = agentProviderInstructionsFor(settings, provider);

@@ -1100,6 +1100,7 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
     // Fork add-on(serve-efficiency)
     baseInterval: TAILSCALE_SERVE_REPAIR_INTERVAL,
     readHolder,
+    isHealthy: (holder) => holder === "ours" && confirmed,
     onHolder: (holder) =>
       holder === "none" || holder === "dead" || (holder === "ours" && !confirmed)
         ? publish("repaired").pipe(

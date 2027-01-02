@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -343,9 +344,99 @@ export function macStagePackageMetadata(
   };
 }
 
-const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v2";
+const MAC_OVERLAY_FORMAT_VERSION = "t3code-mac-overlay-v3";
 const MAC_OVERLAY_VERSION_PATTERN = /^[0-9A-Za-z._+-]+$/u;
 const ASAR_UNPACK_GLOB_METACHARS = /[\\*?[\]{}(),]/;
+const PREBUILT_ICNS_MTIME_TOLERANCE_MS = 2_000;
+
+function buildServerCompileCacheRunnerSource(
+  helperPath: string,
+  clonedResourcesDir: string,
+): string {
+  return `require(${JSON.stringify(helperPath)}).generatePreparedServerCache(${JSON.stringify(clonedResourcesDir)}).then(()=>process.exit(0),e=>{console.error(e);process.exit(1)})\n`;
+}
+
+async function hashFileOrMissing(filePath: string): Promise<string> {
+  try {
+    const bytes = await NodeFSP.readFile(filePath);
+    return NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+  } catch {
+    return "missing";
+  }
+}
+
+async function hashDirectoryTree(rootDir: string, path: Path.Path): Promise<string> {
+  const hash = NodeCrypto.createHash("sha256");
+  const walk = async (currentDir: string): Promise<boolean> => {
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = await NodeFSP.readdir(currentDir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      const fullPath = path.join(currentDir, entry.name);
+      const relPath = path.relative(rootDir, fullPath).replaceAll("\\", "/");
+      if (entry.isDirectory()) {
+        hash.update(`dir:${relPath}\0`);
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        const bytes = await NodeFSP.readFile(fullPath);
+        hash.update(`file:${relPath}:${String(bytes.byteLength)}\0`);
+        hash.update(bytes);
+        hash.update("\0");
+      } else if (entry.isSymbolicLink()) {
+        const target = await NodeFSP.readlink(fullPath);
+        hash.update(`link:${relPath}->${target}\0`);
+      }
+    }
+    return true;
+  };
+  const exists = await walk(rootDir);
+  return exists ? hash.digest("hex") : "missing";
+}
+
+/** Reuses a prebuilt sibling `app-icon.icns` + PNG to skip serial `sips` calls when up-to-date. */
+export const tryStagePrebuiltMacIcons = Effect.fn("fork.desktopArtifact.tryStagePrebuiltMacIcons")(
+  function* (stageResourcesDir: string, sourcePng: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const prebuiltIcnsPath = path.join(path.dirname(sourcePng), "app-icon.icns");
+    const [pngStatOpt, icnsStatOpt] = yield* Effect.all([
+      fs.stat(sourcePng).pipe(Effect.option),
+      fs.stat(prebuiltIcnsPath).pipe(Effect.option),
+    ]);
+    if (Option.isNone(pngStatOpt) || Option.isNone(icnsStatOpt)) return false;
+    const pngStat = pngStatOpt.value;
+    const icnsStat = icnsStatOpt.value;
+    if (icnsStat.type !== "File" || Number(icnsStat.size) <= 0) return false;
+    const pngMtimeMs = Option.map(pngStat.mtime, (date) => date.getTime()).pipe(
+      Option.getOrElse(() => Number.NaN),
+    );
+    const icnsMtimeMs = Option.map(icnsStat.mtime, (date) => date.getTime()).pipe(
+      Option.getOrElse(() => Number.NaN),
+    );
+    if (
+      Number.isFinite(pngMtimeMs) &&
+      Number.isFinite(icnsMtimeMs) &&
+      icnsMtimeMs + PREBUILT_ICNS_MTIME_TOLERANCE_MS < pngMtimeMs
+    ) {
+      return false;
+    }
+
+    const iconPngPath = path.join(stageResourcesDir, "icon.png");
+    const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
+    yield* fs.remove(iconPngPath, { force: true }).pipe(Effect.ignore);
+    yield* fs.remove(iconIcnsPath, { force: true }).pipe(Effect.ignore);
+    yield* fs.copyFile(sourcePng, iconPngPath);
+    yield* fs.copyFile(prebuiltIcnsPath, iconIcnsPath);
+    yield* Effect.log(
+      `[desktop-artifact] Reused prebuilt macOS icon (${prebuiltIcnsPath}); skipped sips/iconutil.`,
+    );
+    return true;
+  },
+);
 
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeOverlayBasePackageJson = Schema.decodeEffect(
@@ -459,6 +550,10 @@ export const computeMacOverlayBaseHash = Effect.fn(
     .readFile(path.join(input.repoRoot, "pnpm-lock.yaml"))
     .pipe(Effect.orElseSucceed(() => new Uint8Array(0)));
   const pnpmLockSha256 = NodeCrypto.createHash("sha256").update(pnpmLockBytes).digest("hex");
+  const [ndevAssetsSha256, ndevAssetCatalogSha256] = yield* Effect.all([
+    Effect.promise(() => hashDirectoryTree(path.join(input.repoRoot, "assets/ndev"), path)),
+    Effect.promise(() => hashFileOrMissing(path.join(input.repoRoot, "assets/ndev/Assets.car"))),
+  ]);
   const devDeps: Record<string, unknown> = desktopPackageJson.devDependencies;
   const devDepsElectron = typeof devDeps.electron === "string" ? devDeps.electron : "";
   const payload = canonicalJsonString({
@@ -472,6 +567,8 @@ export const computeMacOverlayBaseHash = Effect.fn(
     resourceMonitor: resourceMonitorFingerprint,
     appleSpeech: appleSpeechTreeHash,
     macModifierPair: macModifierPairTreeHash,
+    ndevAssetsSha256,
+    ndevAssetCatalogSha256,
     pnpmLockSha256,
     desktopDependencies: desktopPackageJson.dependencies,
     serverDependencies: serverPackageJson.dependencies,
@@ -793,6 +890,63 @@ export const tryMacApfsOverlayFastPath = Effect.fn(
           cause,
         }),
     });
+
+    const untrustedBundle =
+      (yield* Config.String("T3CODE_DESKTOP_UNTRUSTED_BUNDLE").pipe(Config.withDefault(""))) ===
+      "true";
+    const hostArch = yield* HostProcess.Architecture;
+    const canExecuteOverlayTarget =
+      input.arch === hostArch || (hostArch === "arm64" && input.arch === "x64");
+    const overlayExecutablePath = path.join(clonedAppPath, "Contents/MacOS", input.productName);
+    const hasCompileCacheHelper = yield* fs
+      .exists(path.join(input.distDirs.desktopDist, "serverCompileCache.cjs"))
+      .pipe(Effect.orElseSucceed(() => false));
+    const hasOverlayExecutable = yield* fs
+      .exists(overlayExecutablePath)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (
+      !untrustedBundle &&
+      canExecuteOverlayTarget &&
+      hasCompileCacheHelper &&
+      hasOverlayExecutable
+    ) {
+      const cacheRunnerDir = path.join(input.stageRoot, "compile-cache-runner");
+      const runnerPath = path.join(cacheRunnerDir, "prepare-server-compile-cache-runner.cjs");
+      const helperPath = path.join(
+        clonedResourcesDir,
+        "app.asar",
+        "apps/desktop/dist-electron/serverCompileCache.cjs",
+      );
+      const hostEnv = yield* HostProcess.Environment;
+      const cleanEnv: Record<string, string> = {};
+      for (const [key, value] of Object.entries(hostEnv)) {
+        if (value === undefined || key.startsWith("NODE_") || key.startsWith("T3CODE_")) continue;
+        cleanEnv[key] = value;
+      }
+      cleanEnv.ELECTRON_RUN_AS_NODE = "1";
+      cleanEnv.T3CODE_HOME = cacheRunnerDir;
+      yield* fs.makeDirectory(cacheRunnerDir, { recursive: true });
+      yield* fs.writeFileString(
+        runnerPath,
+        buildServerCompileCacheRunnerSource(helperPath, clonedResourcesDir),
+      );
+      yield* input
+        .runCommand(
+          ChildProcess.make(overlayExecutablePath, [runnerPath], {
+            env: cleanEnv,
+            extendEnv: false,
+          }),
+          { label: "prepare macOS overlay server compile cache", verbose: input.verbose },
+        )
+        .pipe(
+          Effect.ensuring(
+            fs.remove(cacheRunnerDir, { recursive: true, force: true }).pipe(Effect.ignore),
+          ),
+        );
+      yield* Effect.log(
+        "[desktop-artifact] Regenerated server-compile-cache in macOS overlay bundle.",
+      );
+    }
 
     const infoPlistPath = path.join(clonedAppPath, "Contents/Info.plist");
     yield* input.runCommand(
@@ -1156,6 +1310,7 @@ const ForkDesktopArtifact = {
   forkAppScheme,
   withCheckoutBuildLock,
   resolveDesktopBuildIconAssets: resolveForkDesktopBuildIconAssets,
+  tryStagePrebuiltMacIcons,
   resolveDesktopProductName,
   extractForFastSelfCheck,
   makeStageRoot,

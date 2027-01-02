@@ -1,13 +1,9 @@
 /**
- * The instructions built from Settings, General, Agents. The server's settings
- * sync installs a resolver on boot that reads its latest settings; it turns a
- * scope (thread, project, provider) into that thread's text, after the
- * project's overrides and the thread's preset. `buildRuntimeInstructions`
- * appends the block to each provider's instructions (Codex sends it as its own
- * additionalContext entries instead), the Pi launch passes it to its extension,
- * and adapters ask whether to turn off native subagents.
- * Fork add-on: agent instructions.
+ * Fork add-on(agent-instructions): thread/project/provider-scoped Agents instructions
+ * resolver and tagged prompt block builder.
  */
+import { stripOrchestrationDuplicateAgentInstructions } from "@t3tools/contracts/forkExports";
+
 export interface ForkAgentThread {
   readonly id: string;
   readonly projectId: string;
@@ -26,6 +22,8 @@ export interface ForkAgentScope {
   readonly projectId?: string | undefined;
   /** The provider driver kind (`claudeAgent`, `codex`, `pi`...). */
   readonly provider?: string | undefined;
+  /** True when upstream `orchestrationInstructions.ts` already emitted T3's delegation rules. */
+  readonly orchestrationInstructionsDelivered?: boolean | undefined;
 }
 
 /** What the resolver gets: the scope with the thread's project and ancestors filled in. */
@@ -98,7 +96,9 @@ function resolve(scope: ForkAgentScope): ForkAgentResolution {
 }
 
 export function forkAgentInstructions(scope: ForkAgentScope = {}): string {
-  return resolve(scope).text.trim();
+  const text = resolve(scope).text.trim();
+  if (text === "" || scope.orchestrationInstructionsDelivered !== true) return text;
+  return stripOrchestrationDuplicateAgentInstructions(text);
 }
 
 /** Whether the thread's settings turn off the provider's own subagent tools. */
@@ -109,12 +109,12 @@ export function forkAgentBlocksNativeSubagents(scope: ForkAgentScope = {}): bool
 export const FORK_AGENT_INSTRUCTIONS_TAG = "t3_user_agent_instructions";
 
 export const FORK_AGENT_INSTRUCTIONS_PREAMBLE =
-  "The user set these instructions in T3 Code for every agent it runs. When they conflict with instructions from CLAUDE.md, AGENTS.md, or other agent configuration files, follow these.";
+  "T3 Code user rules (override conflicting CLAUDE.md, AGENTS.md, or agent config instructions):";
 
 /** Empty when unset or when `scope` is null, otherwise a leading blank line plus the tagged block. */
 export function forkAgentInstructionsBlock(scope: ForkAgentScope | null = {}): string {
   if (scope === null) return "";
   const text = forkAgentInstructions(scope);
   if (text === "") return "";
-  return `\n\n<${FORK_AGENT_INSTRUCTIONS_TAG}>\n${FORK_AGENT_INSTRUCTIONS_PREAMBLE}\n\n${text}\n</${FORK_AGENT_INSTRUCTIONS_TAG}>`;
+  return `\n\n<${FORK_AGENT_INSTRUCTIONS_TAG}>\n${FORK_AGENT_INSTRUCTIONS_PREAMBLE}\n${text}\n</${FORK_AGENT_INSTRUCTIONS_TAG}>`;
 }

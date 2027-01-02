@@ -6,6 +6,7 @@
  */
 import { lazy, Suspense, useEffect, useState } from "react";
 
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { isMacPlatform } from "../lib/utils";
 
 export const OPEN_COMMAND_CENTER_EVENT = "t3:fork:open-command-center";
@@ -23,9 +24,10 @@ export function openCommandCenter(): void {
 }
 
 export function CommandCenterHost() {
+  const ownerWindow = useOwnerWindow();
   const [open, setOpen] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window custom event and Mod+Shift+A shortcut for the Command Center modal.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to ownerWindow custom event and Mod+Shift+A shortcut for the Command Center modal.
   useEffect(() => {
     const handleOpenEvent = () => {
       setOpen(true);
@@ -41,13 +43,19 @@ export function CommandCenterHost() {
       setOpen((current) => !current);
     };
 
-    window.addEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
-    window.addEventListener("keydown", handleKeyDown);
+    ownerWindow.addEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
+    ownerWindow.addEventListener("keydown", handleKeyDown);
+    if (ownerWindow !== window) {
+      window.addEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
+    }
     return () => {
-      window.removeEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
-      window.removeEventListener("keydown", handleKeyDown);
+      ownerWindow.removeEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
+      ownerWindow.removeEventListener("keydown", handleKeyDown);
+      if (ownerWindow !== window) {
+        window.removeEventListener(OPEN_COMMAND_CENTER_EVENT, handleOpenEvent);
+      }
     };
-  }, []);
+  }, [ownerWindow]);
 
   if (!open) return null;
 

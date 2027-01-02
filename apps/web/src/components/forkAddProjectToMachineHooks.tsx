@@ -8,7 +8,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import { part, plural, T, useGT, Var } from "gt-react";
 import { ArrowRightIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import {
@@ -30,7 +30,7 @@ import {
 import { Input } from "./ui/input";
 import { Label } from "./ui/label";
 
-/** Wraps existing-checkout state, submit branching, and folder hint rendering for the dialog. */
+/** Wraps existing-checkout state, target-switch reset, submit branching, and folder hint. */
 export function useForkAddProjectToMachine(input: {
   readonly project: ReturnType<typeof useProject>;
   readonly target: { readonly environmentId: EnvironmentId; readonly label: string } | null;
@@ -47,6 +47,12 @@ export function useForkAddProjectToMachine(input: {
     input.targetEnvironment,
     input.clonePath,
   );
+  const targetEnvId = input.target?.environmentId ?? null;
+  const [lastTargetEnvId, setLastTargetEnvId] = useState(targetEnvId);
+  if (lastTargetEnvId !== targetEnvId) {
+    setLastTargetEnvId(targetEnvId);
+    state.resetForTargetChange();
+  }
 
   return {
     active: state.active,
@@ -58,7 +64,6 @@ export function useForkAddProjectToMachine(input: {
     transferLabel: state.transferLabel,
     filesLabel: state.filesLabel,
     submitLabel: state.submitLabel,
-    resetForTargetChange: state.resetForTargetChange,
     setFolderPath: (nextPath: string) => state.setFolderPath(nextPath, input.setClonePath),
     runSubmit: async (args: {
       readonly requestedId: ProjectId;
@@ -87,74 +92,7 @@ type ForkExistingState = Omit<
   "folderPath" | "unavailable"
 >;
 
-/** Renders the AddProjectToMachine dialog frame with existing-checkout description and submit copy. */
-export function ForkAddProjectDialogFrame({
-  existing,
-  projectName,
-  targetLabel,
-  submitting,
-  unavailable,
-  onClose,
-  onSubmit,
-  children,
-}: {
-  readonly existing: Pick<ForkExistingState, "renderDescription" | "submitLabel">;
-  readonly projectName: string | undefined;
-  readonly targetLabel: string | null;
-  readonly submitting: boolean;
-  readonly unavailable: boolean;
-  readonly onClose: () => void;
-  readonly onSubmit: () => void;
-  readonly children: ReactNode;
-}) {
-  const gt = useGT();
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    >
-      <DialogPopup className="sm:max-w-xl">
-        <form
-          className="flex min-h-0 flex-col"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onSubmit();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>
-              <T>Add to another machine</T>
-            </DialogTitle>
-            <DialogDescription>
-              {existing.renderDescription(
-                <T>
-                  Clone <Var>{projectName}</Var> and bring the local files git does not track.
-                </T>,
-              )}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>{children}</DialogPanel>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              <T>Cancel</T>
-            </Button>
-            <Button type="submit" disabled={unavailable || submitting}>
-              {submitting
-                ? gt`Starting…`
-                : (existing.submitLabel ??
-                  (targetLabel ? gt`Clone to ${{ machine: targetLabel }}` : gt`Clone to machine`))}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogPopup>
-    </Dialog>
-  );
-}
-
-/** Renders the transfer arrow summary with existing-checkout wording overrides. */
-export function ForkTransferSummary({
+function ForkTransferSummary({
   existing,
   selectedFileCount,
 }: {
@@ -185,51 +123,131 @@ export function ForkTransferSummary({
   );
 }
 
-/** Renders clone-only protocol/ignored-file sections alongside the existing-checkout folder input. */
-export function ForkAddProjectModeSections({
+/** Renders the AddProjectToMachine dialog shell, transfer summary, and existing-checkout mode UI. */
+export function ForkAddProjectDialog({
   existing,
-  folderInputId,
+  projectName,
   targetLabel,
+  folderInputId,
   destinationPath,
+  selectedFileCount,
   submitting,
+  unavailable,
+  error,
+  onClose,
+  onSubmit,
   onClearError,
+  sourceMachine,
+  targetMachine,
   cloneProtocolSection,
   ignoredFilesSection,
 }: {
-  readonly existing: Pick<ForkExistingState, "whenCloning" | "setFolderPath" | "folderHint">;
-  readonly folderInputId: string;
+  readonly existing: Pick<
+    ForkExistingState,
+    | "renderDescription"
+    | "submitLabel"
+    | "transferLabel"
+    | "filesLabel"
+    | "whenCloning"
+    | "setFolderPath"
+    | "folderHint"
+  >;
+  readonly projectName: string | undefined;
   readonly targetLabel: string | null;
+  readonly folderInputId: string;
   readonly destinationPath: string;
+  readonly selectedFileCount: number;
   readonly submitting: boolean;
+  readonly unavailable: boolean;
+  readonly error: string | null;
+  readonly onClose: () => void;
+  readonly onSubmit: () => void;
   readonly onClearError: () => void;
+  readonly sourceMachine: ReactNode;
+  readonly targetMachine: ReactNode;
   readonly cloneProtocolSection: ReactNode;
   readonly ignoredFilesSection: ReactNode;
 }) {
   const gt = useGT();
   return (
-    <>
-      {existing.whenCloning(cloneProtocolSection)}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={folderInputId}>
-          {targetLabel
-            ? gt`Folder on ${{ machine: targetLabel }}`
-            : gt`Folder on the other machine`}
-        </Label>
-        <Input
-          id={folderInputId}
-          dir="ltr"
-          value={destinationPath}
-          readOnly={submitting}
-          onChange={(event) => {
-            existing.setFolderPath(resolvePastedPath(destinationPath, event.target.value));
-            onClearError();
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogPopup className="sm:max-w-xl">
+        <form
+          className="flex min-h-0 flex-col"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onSubmit();
           }}
-          spellCheck={false}
-          autoComplete="off"
-        />
-        {existing.folderHint}
-      </div>
-      {existing.whenCloning(ignoredFilesSection)}
-    </>
+        >
+          <DialogHeader>
+            <DialogTitle>
+              <T>Add to another machine</T>
+            </DialogTitle>
+            <DialogDescription>
+              {existing.renderDescription(
+                <T>
+                  Clone <Var>{projectName}</Var> and bring the local files git does not track.
+                </T>,
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+              {sourceMachine}
+              <ForkTransferSummary existing={existing} selectedFileCount={selectedFileCount} />
+              {targetMachine}
+            </div>
+            {existing.whenCloning(cloneProtocolSection)}
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={folderInputId}>
+                {targetLabel
+                  ? gt`Folder on ${{ machine: targetLabel }}`
+                  : gt`Folder on the other machine`}
+              </Label>
+              <Input
+                id={folderInputId}
+                dir="ltr"
+                value={destinationPath}
+                readOnly={submitting}
+                onChange={(event) => {
+                  existing.setFolderPath(resolvePastedPath(destinationPath, event.target.value));
+                  onClearError();
+                }}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              {existing.folderHint}
+            </div>
+            {existing.whenCloning(ignoredFilesSection)}
+            {error ? (
+              <p role="alert" className="text-destructive-foreground text-sm">
+                {error}
+              </p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={onClose}>
+              <T>Cancel</T>
+            </Button>
+            <Button type="submit" disabled={unavailable || submitting}>
+              {submitting
+                ? gt`Starting…`
+                : (existing.submitLabel ??
+                  (targetLabel ? gt`Clone to ${{ machine: targetLabel }}` : gt`Clone to machine`))}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogPopup>
+    </Dialog>
   );
 }
+
+export const forkAddProject = {
+  useDialog: useForkAddProjectToMachine,
+  Dialog: ForkAddProjectDialog,
+} as const;

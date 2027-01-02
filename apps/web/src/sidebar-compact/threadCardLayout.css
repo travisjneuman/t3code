@@ -8,8 +8,13 @@
  * cards sit 3px apart. Fork add-on: compact sidebar cards.
  */
 [data-fork-thread-card="compact"] {
-  padding-block: 1.5px;
+  padding-top: 1.5px;
   contain-intrinsic-size: auto 60px;
+}
+
+/* Preserve Tailwind's pb-3 bottom clearance for Captain stacked-deck cards. */
+[data-fork-thread-card="compact"]:not(.pb-3) {
+  padding-bottom: 1.5px;
 }
 
 [data-fork-thread-card="compact"] [data-sidebar-row] {
@@ -20,6 +25,17 @@
 [data-fork-thread-card="compact"] [data-sidebar-row] > div {
   height: 3.75rem;
   padding-block: 0.3125rem;
+}
+
+/* Allow Captain cards with a rendered captainLineNode to grow so ThreadCardMeta is never clipped. */
+[data-fork-thread-card="compact"]
+  [data-sidebar-row]
+  > div:has(> div:nth-child(2):not([data-fork-card-part]) + [data-fork-card-part="title"]),
+[data-fork-thread-card="compact"].pb-3
+  [data-sidebar-row]
+  > div:has(> div:nth-child(2):not([data-fork-card-part])) {
+  min-height: 3.75rem;
+  height: auto;
 }
 
 [data-fork-thread-card="compact"] [data-sidebar-row] > div > div:first-child {

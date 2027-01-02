@@ -34,6 +34,7 @@ import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import { forkReviewGovernor } from "../orchestration-v2/forkReviewGovernor.ts";
 import { lookupReadOnlyDelegation, storeReadOnlyDelegation } from "./DelegationCache.ts"; // Fork add-on(fleet-worker-routing)
 import * as DelegationPolicy from "./DelegationPolicy.ts";
+import { setFairCompletionColdArchiveDir } from "./fairCompletionNotice.ts";
 import type { FleetAutoDispatchTarget } from "./FleetWorkerRouting.ts"; // Fork add-on(fleet-worker-routing)
 import { foldLargeToolText } from "./SmartLogFolding.ts";
 import { usageHeadroom } from "./WorkerBalance.ts";
@@ -93,6 +94,10 @@ export const make = Effect.gen(function* () {
   const forkPolicy = yield* DelegationPolicy.make;
   const coldArchiveDir =
     Option.getOrNull(yield* Effect.serviceOption(ServerConfig.ServerConfig))?.stateDir ?? null;
+  setFairCompletionColdArchiveDir(coldArchiveDir);
+  const foldTaskResult = (
+    result: OrchestratorMcpDelegateTaskResult,
+  ): OrchestratorMcpDelegateTaskResult => foldDelegationResult(result, coldArchiveDir);
 
   const resolveLocalDelegation = Effect.fn("OrchestratorMcpForkHooks.resolveLocalDelegation")(
     function* <E1, E2, E3, E4, E5>(input: {
@@ -241,7 +246,7 @@ export const make = Effect.gen(function* () {
       cwd: input.cwd,
     });
     if (!context.eligible) return null;
-    return yield* lookupReadOnlyDelegation({
+    const cached = yield* lookupReadOnlyDelegation({
       cwd: context.cwd,
       role: input.request.role,
       task: input.request.task,
@@ -249,6 +254,7 @@ export const make = Effect.gen(function* () {
       isolation: input.request.isolation,
       agentReadOnlyReviewers: context.agentReadOnlyReviewers,
     });
+    return cached === null ? null : foldTaskResult(cached);
   });
 
   /**
@@ -361,6 +367,7 @@ export const make = Effect.gen(function* () {
     checkRemote,
     resolveLocalDelegation,
     finalizeDelegation,
+    foldTaskResult,
     lookupCachedReadOnlyResult,
     resolveAutoDispatchEnvironment,
     tryAutoDispatchRemote,

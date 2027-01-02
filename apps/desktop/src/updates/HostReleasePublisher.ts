@@ -7,6 +7,7 @@ import type { DesktopHostReleaseStatus } from "@t3tools/contracts/forkExports";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -41,6 +42,9 @@ const WATCH_BUILD_FILES: ReadonlySet<string> = new Set([EXIT_FILE, RECORD_FILE])
 const WATCH_SERVICES_FILES: ReadonlySet<string> = new Set([SERVICES_EXIT_FILE, RECORD_FILE]);
 // A recorded process this old without an exit code is a reused pid, not the build.
 const BUILD_MAX_MS = 6 * 60 * 60 * 1000;
+const RESULT_FRESHNESS_SKEW_MS = 5_000;
+// Avoid unlinking a receipt written recently by a concurrent CLI `build-local` run.
+const CONCURRENT_RESULT_PRESERVE_MS = 10 * 60 * 1000;
 // Exit codes go through renames so a half-written file never reads as a result.
 // Service updates run alongside the build and write their own exit file, so they never change
 // or block the build's status while still finishing in the same detached shell.
@@ -52,6 +56,9 @@ const BUILD_SCRIPT = `(
 svc_pid=$!
 node scripts/tjn-hosts.ts build-local --expect-sha "$1" --result-file "$2" > "$3" 2>&1
 code=$?
+if [ "$code" -eq 0 ] && [ -f "$2" ]; then
+  node -e 'const fs=require("node:fs");const [file,startedAt]=process.argv.slice(1);const data=JSON.parse(fs.readFileSync(file,"utf8"));if(data&&typeof data==="object"&&!Array.isArray(data)){const now=new Date().toISOString();if(!data.writtenAt)data.writtenAt=now;if(!data.startedAt&&startedAt)data.startedAt=startedAt;const tmp=file+"."+process.pid+".tmp";fs.writeFileSync(tmp,JSON.stringify(data)+"\\n",{mode:0o600});fs.renameSync(tmp,file);}' "$2" "$7" 2>/dev/null || true
+fi
 printf '%s\\n' "$code" > "$4.tmp" && mv "$4.tmp" "$4"
 wait "$svc_pid"`;
 
@@ -75,9 +82,28 @@ const decodeBuildRecord = Schema.decodeUnknownEffect(BuildRecord);
 const encodeBuildRecord = Schema.encodeSync(BuildRecord);
 
 const BuildResult = Schema.fromJsonString(
-  Schema.Struct({ commit: Schema.String, targetVersion: Schema.String }),
+  Schema.Struct({
+    commit: Schema.String,
+    targetVersion: Schema.String,
+    writtenAt: Schema.optionalKey(Schema.String),
+    startedAt: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number])),
+  }),
 );
+type BuildResult = typeof BuildResult.Type;
 const decodeBuildResult = Schema.decodeUnknownEffect(BuildResult);
+
+function parseBuildResultTimestampMs(result: BuildResult, mtimeMs: number): number {
+  const fromWrittenAt = result.writtenAt !== undefined ? Date.parse(result.writtenAt) : Number.NaN;
+  if (Number.isFinite(fromWrittenAt)) return fromWrittenAt;
+  const fromStartedAt =
+    typeof result.startedAt === "number"
+      ? result.startedAt
+      : result.startedAt !== undefined
+        ? Date.parse(result.startedAt)
+        : Number.NaN;
+  if (Number.isFinite(fromStartedAt)) return fromStartedAt;
+  return mtimeMs;
+}
 
 const ServicesResult = Schema.fromJsonString(
   Schema.Struct({
@@ -384,9 +410,22 @@ const make = Effect.gen(function* () {
     );
     if (Option.isSome(code)) {
       if (code.value === "0") {
-        const result = yield* fileSystem
+        const resultStat = yield* fileSystem.stat(resultPath).pipe(Effect.option);
+        const resultMtimeMs = Option.flatMap(resultStat, (info) => info.mtime).pipe(
+          Option.map((date) => date.getTime()),
+          Option.getOrElse(() => Number.NaN),
+        );
+        const rawResult = yield* fileSystem
           .readFileString(resultPath)
           .pipe(Effect.flatMap(decodeBuildResult), Effect.option);
+        const receiptTs = Option.isSome(rawResult)
+          ? parseBuildResultTimestampMs(rawResult.value, resultMtimeMs)
+          : Number.NaN;
+        const isStaleReceipt =
+          Option.isSome(rawResult) &&
+          Number.isFinite(receiptTs) &&
+          receiptTs < record.startedAt - RESULT_FRESHNESS_SKEW_MS;
+        const result = isStaleReceipt ? Option.none() : rawResult;
         if (
           Option.isSome(result) &&
           /^[0-9a-f]{40}$/u.test(result.value.commit) &&
@@ -423,7 +462,7 @@ const make = Effect.gen(function* () {
         }
         // CLI `build-local` without `--result-file` may leave resultPath absent while record matches the running app.
         if (
-          Option.isNone(result) &&
+          Option.isNone(rawResult) &&
           builtCommit !== undefined &&
           record.commit.startsWith(builtCommit) &&
           record.build.includes("@")
@@ -432,6 +471,9 @@ const make = Effect.gen(function* () {
           if (ver && shortSha) {
             return status("succeeded", null, `${ver}+${shortSha}`, record.commit);
           }
+        }
+        if (isStaleReceipt) {
+          return status("failed", "The staged build receipt was stale (from an earlier run).");
         }
         return status("failed", "The staged target did not match the requested commit.");
       }
@@ -641,9 +683,29 @@ const make = Effect.gen(function* () {
   const launch = Effect.fn("HostReleasePublisher.launch")(
     function* (commit: string) {
       if (!enabled || build === undefined || repo === undefined) return;
-      const startedAt = yield* Clock.currentTimeMillis;
+      const startedNow = yield* DateTime.now;
+      const startedAt = DateTime.toEpochMillis(startedNow);
+      const startedAtIso = DateTime.formatIso(startedNow);
       yield* Ref.set(servicesWarningRef, null);
-      yield* fileSystem.remove(resultPath, { force: true });
+      const existingResultStat = yield* fileSystem.stat(resultPath).pipe(Effect.option);
+      if (Option.isSome(existingResultStat)) {
+        const existingMtimeMs = Option.map(existingResultStat.value.mtime, (date) =>
+          date.getTime(),
+        ).pipe(Option.getOrElse(() => Number.NaN));
+        const existingResult = yield* fileSystem
+          .readFileString(resultPath)
+          .pipe(Effect.flatMap(decodeBuildResult), Effect.option);
+        const existingTs = Option.isSome(existingResult)
+          ? parseBuildResultTimestampMs(existingResult.value, existingMtimeMs)
+          : existingMtimeMs;
+        const preserveFreshResult =
+          Number.isFinite(existingTs) && startedAt - existingTs <= CONCURRENT_RESULT_PRESERVE_MS;
+        if (preserveFreshResult) {
+          yield* logInfo("preserving fresh host build receipt before launch", { resultPath });
+        } else {
+          yield* fileSystem.remove(resultPath, { force: true });
+        }
+      }
       yield* fileSystem.remove(exitPath, { force: true });
       yield* fileSystem.remove(servicesExitPath, { force: true });
       const pendingRecord: BuildRecord = {
@@ -671,6 +733,7 @@ const make = Effect.gen(function* () {
                 exitPath,
                 servicesLogPath,
                 servicesExitPath,
+                startedAtIso,
               ],
               {
                 cwd: repo,

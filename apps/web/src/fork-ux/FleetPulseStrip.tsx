@@ -19,7 +19,7 @@ import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
 import { type EnvironmentPresentation, useEnvironments } from "../state/environments";
 import { environmentThreadShells } from "../state/threads";
-import { hostAccentColor } from "./hostColors";
+import { hostAccentColor, normalizeHostShortTag } from "./hostColors";
 
 /** Active 1-click sidebar host filter (`null` = show all hosts). */
 export const fleetHostFilterAtom = Atom.make<EnvironmentId | null>(null).pipe(
@@ -78,17 +78,6 @@ const fleetHostActivityAtom = Atom.make((get) => {
   const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, HostActivityCounts>>());
   return previous !== null && sameHostActivityMap(previous, counts) ? previous : counts;
 }).pipe(Atom.withLabel("fork-ux:fleet-host-activity"));
-
-function formatCompactHostTag(label: string): string {
-  const upper = label.trim().toUpperCase();
-  if (upper.includes("MPM")) return "MPM";
-  if (upper.includes("DESK") || upper.includes("DSK")) return "DSK";
-  if (upper.includes("SERVE") || upper.includes("SRV")) return "SRV";
-  if (upper.includes("YOGA") || upper.includes("YOG")) return "YOG";
-  if (upper.includes("OMARCHY") || upper.includes("OMR")) return "OMR";
-  const compact = upper.replace(/[^A-Z0-9]/g, "");
-  return compact.slice(0, 3) || "HST";
-}
 
 function formatRouteSummary(
   environment: EnvironmentPresentation,
@@ -176,7 +165,7 @@ export function FleetPulseStrip() {
             environment.connection.phase === "error" ||
             environment.connection.phase === "unsupported";
           const accentColor = hostAccentColor(environment.label);
-          const tag = formatCompactHostTag(environment.label);
+          const tag = normalizeHostShortTag(environment.label);
           const counts = activityByEnvironment.get(environment.environmentId);
           const totalActive = (counts?.t3 ?? 0) + (counts?.external ?? 0);
           const isSelected = hasValidSelection && selectedHostId === environment.environmentId;

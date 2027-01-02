@@ -6,14 +6,16 @@
 import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
-import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  buildRemoteModuleStdin,
+  buildRemoteNodeArgs,
   powershellArgs,
   psQuote,
   record,
   requireState,
+  resolveHostsConfigPath,
   shellQuote,
   sshControlMasterArgs,
   type Host,
@@ -124,7 +126,7 @@ function normalizeCliTools(raw: unknown): CliToolName[] | undefined {
 }
 
 async function readConfiguredCliTools(): Promise<CliToolName[] | undefined> {
-  const configPath = NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
+  const configPath = resolveHostsConfigPath();
   let rawText: string;
   try {
     rawText = await NodeFSP.readFile(configPath, "utf8");
@@ -199,39 +201,6 @@ function argv(service: Service, hosts: Record<string, Host>): [string, string[]]
       host.ssh,
       remote,
     ],
-  ];
-}
-
-function remoteNodeArgs(host: Host, payloadValue: unknown): string[] {
-  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
-  const nodeArgv = [...host.node, "--input-type=module-typescript", "-", payload];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const script = `${env}\n& ${nodeArgv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...nodeArgv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
   ];
 }
 
@@ -1594,7 +1563,9 @@ function runCliUpdateOnTarget(
             Buffer.from(JSON.stringify(payload)).toString("base64"),
           ],
         ]
-      : ["ssh", remoteNodeArgs(host, payload)];
+      : ["ssh", buildRemoteNodeArgs(host)];
+  const stdinContent =
+    host === null ? CLI_UPDATE_PAYLOAD : buildRemoteModuleStdin(host, CLI_UPDATE_PAYLOAD, payload);
   return new Promise((resolve) => {
     const child = NodeChildProcess.spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";
@@ -1611,7 +1582,7 @@ function runCliUpdateOnTarget(
     child.stdin.on("error", () => {
       // Remote ssh may close stdin early on connection error.
     });
-    child.stdin.end(CLI_UPDATE_PAYLOAD);
+    child.stdin.end(stdinContent);
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill("SIGTERM");

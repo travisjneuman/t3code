@@ -1812,5 +1812,57 @@
     " mejores modelos (",
     ["hidden"],
     " ocultos)"
-  ]
+  ],
+  "cc3112af503e39f2": ["No se pudo agregar ", ["project"], " en ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se agregó ", ["count"], " copia local"],
+        "other": ["Se agregaron ", ["count"], " copias locales"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " búsqueda en tus equipos."],
+        "other": [["count"], " búsquedas en tus equipos."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Buscar proyectos en otros equipos",
+  "8f4ee41f0f5634ff": "Busca copias locales de tus proyectos de git en cada equipo conectado que aún no los tenga: en su carpeta para agregar proyectos y junto a sus otros proyectos. No se clona nada.",
+  "9ffce92d6ebf4fa6": "Cada equipo conectado ya tiene todos los proyectos de git o no se puede buscar en ninguno.",
+  "cd212c9950bba81d": "Encontrados",
+  "d95bb1cd5cdf67d8": "No encontrados",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(error en la búsqueda)"
+  ],
+  "4b1c985449e6b76f": "Agregar en…",
+  "ca8fec522820d357": "Nada que buscar.",
+  "d05f56d2129e990b": "Buscar",
+  "86cd8c9e52d82e4f": [
+    "Agregar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " seleccionados"
+  ],
+  "24ba035dd9adbfbd": "Agregar seleccionados",
+  "dc05559241220b81": "Complementos del fork"
 }

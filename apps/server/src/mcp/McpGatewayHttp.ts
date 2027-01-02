@@ -21,6 +21,10 @@ import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceReg
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { mayHoldQuotedKeys, unwrapQuotedArgumentKeys } from "./antigravityToolCall.ts";
+import {
+  canonicalizeToolsListHttpResponse,
+  isToolsListRequestBody,
+} from "./forkMcpPrefixStableProxy.ts"; // Fork add-on(agent-instructions)
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -183,6 +187,8 @@ const makeHandler = Effect.gen(function* () {
       }
     }
 
+    const toolsListRequest = method === "POST" && isToolsListRequestBody(body); // Fork add-on(agent-instructions)
+
     if ("handle" in route) {
       const current = yield* registry.resolve(bearer);
       if (
@@ -192,7 +198,8 @@ const makeHandler = Effect.gen(function* () {
         !(yield* stillAllowed(threadId, route))
       )
         return HttpServerResponse.empty({ status: 404 });
-      return yield* route.handle(method, sessionId, body);
+      const stdioResponse = yield* route.handle(method, sessionId, body);
+      return toolsListRequest ? canonicalizeToolsListHttpResponse(stdioResponse) : stdioResponse; // Fork add-on(agent-instructions)
     }
     const { upstream } = route;
     const forwarded: Record<string, string> = {};
@@ -310,7 +317,7 @@ const makeHandler = Effect.gen(function* () {
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
     }
-    return HttpServerResponse.stream(
+    const streamedResponse = HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.
       response.stream.pipe(Stream.interruptWhen(route.ended)),
       {
@@ -319,6 +326,9 @@ const makeHandler = Effect.gen(function* () {
         ...(headers["content-type"] ? { contentType: headers["content-type"] } : {}),
       },
     );
+    return toolsListRequest && response.status >= 200 && response.status < 300
+      ? canonicalizeToolsListHttpResponse(streamedResponse)
+      : streamedResponse; // Fork add-on(agent-instructions)
   }).pipe(
     Effect.catch((cause) =>
       Effect.logWarning("mcp-gateway.upstream-failed", {

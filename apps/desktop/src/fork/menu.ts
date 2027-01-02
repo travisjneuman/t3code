@@ -11,6 +11,7 @@ import * as Result from "effect/Result"; // Fork add-on(upstream-sync)
 import { msg } from "gt-i18n"; // Fork add-on(upstream-sync)
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts"; // Fork add-on(upstream-sync)
 import { makeComponentLogger } from "../app/DesktopObservability.ts"; // Fork add-on(upstream-sync)
+import * as DesktopState from "../app/DesktopState.ts"; // Fork add-on(upstream-sync)
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts"; // Fork add-on(upstream-sync)
 import * as ElectronApp from "../electron/ElectronApp.ts"; // Fork add-on(upstream-sync)
 import * as ElectronDialog from "../electron/ElectronDialog.ts"; // Fork add-on(upstream-sync)
@@ -41,6 +42,7 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
   electronDialog: ElectronDialog.ElectronDialog["Service"], // Fork add-on(upstream-sync)
   electronApp: ElectronApp.ElectronApp["Service"], // Fork add-on(upstream-sync)
   backendPool: Option.Option<DesktopBackendPool.DesktopBackendPool["Service"]>, // Fork add-on(upstream-sync)
+  desktopState: Option.Option<DesktopState.DesktopState["Service"]>, // Fork add-on(upstream-sync)
   environment: Option.Option<DesktopEnvironment.DesktopEnvironment["Service"]>, // Fork add-on(upstream-sync)
   fileSystem: Option.Option<FileSystem.FileSystem>, // Fork add-on(upstream-sync)
 ) {
@@ -142,6 +144,12 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
     } // Fork add-on(upstream-sync)
   } // Fork add-on(upstream-sync)
 
+  if (Option.isSome(desktopState) && (yield* Ref.get(desktopState.value.quitting))) return; // Fork add-on(upstream-sync)
+  if (Option.isSome(desktopState)) {
+    // Fork add-on(upstream-sync)
+    yield* Ref.set(desktopState.value.quitting, true); // Fork add-on(upstream-sync)
+  } // Fork add-on(upstream-sync)
+
   const updateRestartMarkerPath = // Fork add-on(upstream-sync)
     Option.isSome(environment) && Option.isSome(fileSystem) // Fork add-on(upstream-sync)
       ? environment.value.path.join(
@@ -151,6 +159,20 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
           DESKTOP_UPDATE_RESTART_MARKER_FILE, // Fork add-on(upstream-sync)
         ) // Fork add-on(upstream-sync)
       : null; // Fork add-on(upstream-sync)
+  const resetQuittingAndMarker = Effect.gen(function* () {
+    // Fork add-on(upstream-sync)
+    if (Option.isSome(desktopState)) {
+      // Fork add-on(upstream-sync)
+      yield* Ref.set(desktopState.value.quitting, false); // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+    if (updateRestartMarkerPath !== null && Option.isSome(fileSystem)) {
+      // Fork add-on(upstream-sync)
+      yield* fileSystem.value // Fork add-on(upstream-sync)
+        .remove(updateRestartMarkerPath, { force: true }) // Fork add-on(upstream-sync)
+        .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+    } // Fork add-on(upstream-sync)
+  }); // Fork add-on(upstream-sync)
+
   if (updateRestartMarkerPath !== null && Option.isSome(environment) && Option.isSome(fileSystem)) {
     // Fork add-on(upstream-sync)
     const markerDir = environment.value.path.join(environment.value.baseDir, "runtime"); // Fork add-on(upstream-sync)
@@ -176,14 +198,23 @@ const runMenuSyncAndBuild = Effect.fn("desktop.menu.syncAndBuild.run")(function*
       { concurrency: "unbounded" }, // Fork add-on(upstream-sync)
     ).pipe(Effect.ignoreCause); // Fork add-on(upstream-sync)
   } // Fork add-on(upstream-sync)
-  const installed = yield* localSourceUpdates.install.pipe(Effect.result); // Fork add-on(upstream-sync)
+  const installed = yield* localSourceUpdates // Fork add-on(upstream-sync)
+    .withRecoveryLock(localSourceUpdates.install) // Fork add-on(upstream-sync)
+    .pipe(
+      Effect.onInterrupt(() => resetQuittingAndMarker),
+      Effect.result,
+    ); // Fork add-on(upstream-sync)
   if (Result.isFailure(installed)) {
     // Fork add-on(upstream-sync)
-    if (updateRestartMarkerPath !== null && Option.isSome(fileSystem)) {
+    yield* resetQuittingAndMarker; // Fork add-on(upstream-sync)
+    if (Option.isSome(backendPool)) {
       // Fork add-on(upstream-sync)
-      yield* fileSystem.value // Fork add-on(upstream-sync)
-        .remove(updateRestartMarkerPath, { force: true }) // Fork add-on(upstream-sync)
-        .pipe(Effect.ignore); // Fork add-on(upstream-sync)
+      const instances = yield* backendPool.value.list; // Fork add-on(upstream-sync)
+      yield* Effect.forEach(instances, (instance) => instance.start, {
+        // Fork add-on(upstream-sync)
+        concurrency: "unbounded", // Fork add-on(upstream-sync)
+        discard: true, // Fork add-on(upstream-sync)
+      }).pipe(Effect.ignoreCause); // Fork add-on(upstream-sync)
     } // Fork add-on(upstream-sync)
     yield* showNoticeDialog(electronDialog, {
       // Fork add-on(upstream-sync)
@@ -204,6 +235,7 @@ const makeSyncAndBuildMenuItem = Effect.gen(function* () {
   const electronDialog = yield* ElectronDialog.ElectronDialog; // Fork add-on(upstream-sync)
   const localSourceUpdates = yield* Effect.serviceOption(LocalSourceUpdates.LocalSourceUpdates); // Fork add-on(upstream-sync)
   const backendPool = yield* Effect.serviceOption(DesktopBackendPool.DesktopBackendPool); // Fork add-on(upstream-sync)
+  const desktopState = yield* Effect.serviceOption(DesktopState.DesktopState); // Fork add-on(upstream-sync)
   const environment = yield* Effect.serviceOption(DesktopEnvironment.DesktopEnvironment); // Fork add-on(upstream-sync)
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem); // Fork add-on(upstream-sync)
   const runFork = Effect.runForkWith(yield* Effect.context<never>()); // Fork add-on(upstream-sync)
@@ -257,6 +289,7 @@ const makeSyncAndBuildMenuItem = Effect.gen(function* () {
         electronDialog, // Fork add-on(upstream-sync)
         electronApp, // Fork add-on(upstream-sync)
         backendPool, // Fork add-on(upstream-sync)
+        desktopState, // Fork add-on(upstream-sync)
         environment, // Fork add-on(upstream-sync)
         fileSystem, // Fork add-on(upstream-sync)
       ).pipe(

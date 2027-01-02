@@ -810,10 +810,7 @@ function isMarkdownBulletBlock(lines: ReadonlyArray<string>, baseIndent: string)
   return true;
 }
 
-function isMarkedForkAddition(
-  lines: ReadonlyArray<string>,
-  allowMarkdownBullets = true,
-): boolean {
+function isMarkedForkAddition(lines: ReadonlyArray<string>, allowMarkdownBullets = true): boolean {
   const nonEmpty = lines.filter((line) => line.trim().length > 0);
   if (nonEmpty.length === 0) return false;
   // Allow either per-line `Fork add-on(` / `Fork add-on:` markers or a multi-line
@@ -924,8 +921,9 @@ function extractNamedImportSpecifiers(lines: ReadonlyArray<string>): ReadonlySet
   for (const line of lines) {
     const stripped = stripInlineCommentsFromLine(line);
     if (stripped.length === 0) continue;
-    const match =
-      /^(?:type\s+)?([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?,?$/u.exec(stripped);
+    const match = /^(?:type\s+)?([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?,?$/u.exec(
+      stripped,
+    );
     if (!match?.[1]) return null;
     bindings.add(match[2] ?? match[1]);
   }
@@ -957,7 +955,9 @@ function isPureImportStatementsBlock(lines: ReadonlyArray<string>, baseIndent: s
 function extractPureImportBindings(lines: ReadonlyArray<string>): ReadonlySet<string> {
   const bindings = new Set<string>();
   const joined = lines.map(stripInlineCommentsFromLine).filter(Boolean).join("\n");
-  for (const match of joined.matchAll(/import\s+(?:type\s+)?([\s\S]*?)\s+from\s+["'][^"']+["']/gu)) {
+  for (const match of joined.matchAll(
+    /import\s+(?:type\s+)?([\s\S]*?)\s+from\s+["'][^"']+["']/gu,
+  )) {
     const clause = (match[1] ?? "").trim();
     const nsMatch = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/u.exec(clause);
     if (nsMatch?.[1]) {
@@ -1179,7 +1179,12 @@ function resolveNonEmptyBaseAdditiveHunk(
     isPureImportStatementsBlock(theirsLines, baseIndent) &&
     isPureImportStatementsBlock(remainingExtra, baseIndent)
   ) {
-    if (hasSetOverlap(extractPureImportBindings(theirsLines), extractPureImportBindings(remainingExtra))) {
+    if (
+      hasSetOverlap(
+        extractPureImportBindings(theirsLines),
+        extractPureImportBindings(remainingExtra),
+      )
+    ) {
       return null;
     }
     return position === "append"
@@ -1389,6 +1394,12 @@ export async function tryAutoResolveEmptyBaseAdditiveConflicts(
   return result.resolvedCount > 0 && result.remainingCount === 0;
 }
 
+interface AddOnUpstreamDeletion {
+  readonly file: string;
+  readonly line: string;
+  readonly why?: string;
+}
+
 interface AddOnManifestSummary {
   readonly id: string;
   readonly tier?: string;
@@ -1397,6 +1408,7 @@ interface AddOnManifestSummary {
   readonly files?: ReadonlyArray<string>;
   readonly hooks?: ReadonlyArray<string>;
   readonly unmarkedUpstreamEdits?: ReadonlyArray<string>;
+  readonly upstreamDeletions?: ReadonlyArray<AddOnUpstreamDeletion>;
   readonly upstream?: string;
 }
 
@@ -1442,6 +1454,22 @@ async function readAddOnManifest(repo: string): Promise<ParsedAddOnManifest | nu
             : isPlainObject(entry.unmarkedUpstreamEdits)
               ? { unmarkedUpstreamEdits: Object.keys(entry.unmarkedUpstreamEdits) }
               : {}),
+          ...(Array.isArray(entry.upstreamDeletions)
+            ? {
+                upstreamDeletions: entry.upstreamDeletions
+                  .filter(
+                    (item): item is Record<string, unknown> =>
+                      isPlainObject(item) &&
+                      typeof item.file === "string" &&
+                      typeof item.line === "string",
+                  )
+                  .map((item) => ({
+                    file: normalizePosixPath(item.file as string),
+                    line: item.line as string,
+                    ...(typeof item.why === "string" ? { why: item.why } : {}),
+                  })),
+              }
+            : {}),
           ...(typeof entry.upstream === "string" ? { upstream: entry.upstream } : {}),
         });
       }
@@ -1699,21 +1727,30 @@ export async function buildConflictContextPack(
       (addon) =>
         markerIds.has(addon.id) ||
         (addon.hooks?.some((hook) => pathSet.has(hook)) ?? false) ||
-        (addon.unmarkedUpstreamEdits?.some((edit) => pathSet.has(edit)) ?? false),
+        (addon.unmarkedUpstreamEdits?.some((edit) => pathSet.has(edit)) ?? false) ||
+        (addon.upstreamDeletions?.some((deletion) => pathSet.has(deletion.file)) ?? false),
     );
     if (matchingAddOns.length > 0) {
-      const compactAddOns = matchingAddOns.map((addon) => ({
-        id: addon.id,
-        tier: addon.tier,
-        title: addon.title,
-        summary: addon.summary,
-        ...(addon.hooks && addon.hooks.length > 0
-          ? { hooks: addon.hooks.filter((hook) => pathSet.has(hook)) }
-          : {}),
-        ...(addon.upstream ? { upstream: addon.upstream } : {}),
-      }));
+      const compactAddOns = matchingAddOns.map((addon) => {
+        const relevantDeletions = addon.upstreamDeletions?.filter((deletion) =>
+          pathSet.has(deletion.file),
+        );
+        return {
+          id: addon.id,
+          tier: addon.tier,
+          title: addon.title,
+          summary: addon.summary,
+          ...(addon.hooks && addon.hooks.length > 0
+            ? { hooks: addon.hooks.filter((hook) => pathSet.has(hook)) }
+            : {}),
+          ...(relevantDeletions && relevantDeletions.length > 0
+            ? { upstreamDeletions: relevantDeletions }
+            : {}),
+          ...(addon.upstream ? { upstream: addon.upstream } : {}),
+        };
+      });
       sections.push(
-        `### Matching fork/addons.json entries\n${JSON.stringify(compactAddOns, null, 2)}`,
+        `### Matching fork/addons.json entries (keep listed upstreamDeletions deleted; do not re-introduce them)\n${JSON.stringify(compactAddOns, null, 2)}`,
       );
     }
   }
@@ -1771,7 +1808,8 @@ export function extractIndexedConflictHunks(
       filePath: normalizedPath,
       hunkIndex: idx + 1,
       rawBlock: lines.slice(hunkStart, hunkEnd + 1).join(eol),
-      contextBefore: beforeStart <= beforeEnd ? lines.slice(beforeStart, beforeEnd + 1).join("\n") : "",
+      contextBefore:
+        beforeStart <= beforeEnd ? lines.slice(beforeStart, beforeEnd + 1).join("\n") : "",
       contextAfter: afterStart <= afterEnd ? lines.slice(afterStart, afterEnd + 1).join("\n") : "",
     };
   });
@@ -1916,7 +1954,9 @@ function extractHunkBranches(rawBlock: string): {
 
 function parseDispositionsField(
   raw: unknown,
-): { readonly ok: true; readonly dispositions: ReadonlyArray<SingleTurnPatchDisposition> } | { readonly ok: false; readonly reason: string } {
+):
+  | { readonly ok: true; readonly dispositions: ReadonlyArray<SingleTurnPatchDisposition> }
+  | { readonly ok: false; readonly reason: string } {
   if (raw === undefined) return { ok: true, dispositions: [] };
   if (!Array.isArray(raw)) {
     return { ok: false, reason: "dispositions field must be an array" };
@@ -2019,7 +2059,10 @@ export async function applySingleTurnPatchResponse(
       return { ok: false, reason: `duplicate resolution for ${filePath}#${hunkIndex}` };
     }
     if (containsAnyConflictMarker(replacement)) {
-      return { ok: false, reason: `replacement for ${filePath}#${hunkIndex} contains conflict markers` };
+      return {
+        ok: false,
+        reason: `replacement for ${filePath}#${hunkIndex} contains conflict markers`,
+      };
     }
     replacementsByKey.set(key, replacement);
   }
@@ -2073,7 +2116,10 @@ export async function applySingleTurnPatchResponse(
       if (normalizedReplacement.length === 0) {
         if (updated.startsWith(eol, replaceEnd)) {
           replaceEnd += eol.length;
-        } else if (replaceStart >= eol.length && updated.slice(replaceStart - eol.length, replaceStart) === eol) {
+        } else if (
+          replaceStart >= eol.length &&
+          updated.slice(replaceStart - eol.length, replaceStart) === eol
+        ) {
           replaceStart -= eol.length;
         }
       } else if (

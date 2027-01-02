@@ -11,12 +11,13 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { FORK_REMOTE_OPEN_TARGETS_CACHE_TTL } from "../forkExternalLauncherHooks.ts"; // Fork add-on(serve-efficiency)
 import { makeStaleWhileRevalidate } from "./staleWhileRevalidate.ts";
 
 const SSH_PORT = 22;
 // Host addresses carry no zone, so dialing one leaves through an arbitrary interface.
 const IPV6_LINK_LOCAL = /^fe[89ab][0-9a-f]:/i;
-const TARGETS_CACHE_TTL = "60 seconds";
+const TARGETS_CACHE_TTL = FORK_REMOTE_OPEN_TARGETS_CACHE_TTL; // Fork add-on(serve-efficiency)
 // sshd's default MaxStartups 10:30:100 drops connections past 10 unauthenticated
 // ones; Docker hosts list a gateway address per running bridge network.
 const SSH_PROBE_BATCH = 4;

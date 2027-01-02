@@ -1799,5 +1799,56 @@
     " neu starten?\n\nAlle laufenden Aufgaben werden unterbrochen. Die installierte App wird durch den lokalen Build ersetzt."
   ],
   "7dca6ebe151be7ea": "Sortierung auf „Empfohlen“ umstellen, um neu anzuordnen",
-  "f1eec559df6ce9fa": ["Top ", ["kept"], " Modelle kuratiert (", ["hidden"], " ausgeblendet)"]
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " Modelle kuratiert (", ["hidden"], " ausgeblendet)"],
+  "cc3112af503e39f2": ["Fehler beim Hinzufügen von ", ["project"], " auf ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Checkout hinzugefügt"],
+        "other": [["count"], " Checkouts hinzugefügt"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Suche auf Ihren Geräten."],
+        "other": [["count"], " Suchen auf Ihren Geräten."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Projekte auf anderen Geräten suchen",
+  "8f4ee41f0f5634ff": "Sucht nach Checkouts Ihrer Git-Projekte auf jedem verbundenen Gerät, das sie noch nicht hat: im Projektordner und neben den übrigen Projekten. Es wird nichts geklont.",
+  "9ffce92d6ebf4fa6": "Jedes verbundene Gerät hat bereits alle Git-Projekte oder keines kann durchsucht werden.",
+  "cd212c9950bba81d": "Gefunden",
+  "d95bb1cd5cdf67d8": "Nicht gefunden",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " auf ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(Suche fehlgeschlagen)"
+  ],
+  "4b1c985449e6b76f": "Hinzufügen auf…",
+  "ca8fec522820d357": "Nichts zu durchsuchen.",
+  "d05f56d2129e990b": "Suchen",
+  "86cd8c9e52d82e4f": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ausgewählte hinzufügen"
+  ],
+  "24ba035dd9adbfbd": "Ausgewählte hinzufügen",
+  "dc05559241220b81": "Fork-Add-ons"
 }

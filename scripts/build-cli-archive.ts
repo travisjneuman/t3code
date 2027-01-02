@@ -38,18 +38,8 @@ import { selectCliRuntimeExternalDependencies } from "./lib/cli-external-package
 import { signWithJsign } from "./lib/windows-jsign.ts";
 import { windowsSystemTar } from "./lib/windows-tar.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
-// Fork add-on(host-releases): fast staging, externals cache, and archive compression hooks.
-import {
-  CliArchiveStageError,
-  exportStagedRuntimeDir,
-  populateCliExternalsCache,
-  resolveFastCompression,
-  stageWebClientFast,
-  tryRestoreCliExternalsCache,
-  writeFastWindowsZipArchive,
-  writeForkBuildSidecar,
-} from "./lib/fork-cli-archive-hooks.ts";
-export { CliArchiveStageError };
+import * as ForkCliArchive from "./lib/fork-cli-archive.ts"; // Fork add-on(host-releases,tjn-fleet)
+export { CliArchiveStageError } from "./lib/fork-cli-archive.ts";
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
 const BuildArch = Schema.Literals(["arm64", "x64"]);
@@ -143,20 +133,6 @@ const runCommand = Effect.fn("runCommand")(function* (
   }
 });
 
-const tryCommand = Effect.fn("tryCommand")(function* (command: ChildProcess.Command) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const child = yield* spawner.spawn(
-    ChildProcess.isStandardCommand(command)
-      ? ChildProcess.make(command.command, command.args, {
-          ...command.options,
-          stdout: "inherit",
-          stderr: "inherit",
-        })
-      : command,
-  );
-  return Number(yield* child.exitCode) === 0;
-});
-
 const requireInput = Effect.fn("requireInput")(function* (inputPath: string, hint: string) {
   const fs = yield* FileSystem.FileSystem;
   if (!(yield* fs.exists(inputPath))) {
@@ -205,8 +181,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   );
 
   const stageNodeModules = path.join(input.stageDir, "node_modules");
-  // Fork add-on(host-releases): reuse cached pruned externals when inputs match.
-  const externalsCache = yield* tryRestoreCliExternalsCache({
+  const externalsCache = yield* ForkCliArchive.tryRestoreExternalsCache({
     repoRoot: input.repoRoot,
     stageNodeModules,
     platform: input.platform,
@@ -216,7 +191,7 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     allowBuilds: workspace.allowBuilds ?? {},
     patchedDependencies,
     overrides: resolvedOverrides,
-  });
+  }); // Fork add-on(host-releases)
   if (externalsCache.hit) return;
 
   yield* fs.writeFileString(
@@ -285,12 +260,11 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
   // Nested .bin shims are unused symlinks, which the npm registry rejects in tarballs.
   yield* removeNestedBinDirectories(fs, path, stageNodeModules);
 
-  // Fork add-on(host-releases): atomically populate the pruned externals cache for future builds.
-  yield* populateCliExternalsCache({
-    handle: externalsCache.handle,
+  yield* ForkCliArchive.populateExternalsCache(
+    externalsCache.handle,
     stageNodeModules,
-    platform: input.platform,
-  });
+    input.platform,
+  ); // Fork add-on(host-releases)
 });
 
 const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinDirectories")(
@@ -653,19 +627,6 @@ const changesEveryRelease = (name: string) =>
     (!HASHED_WEB_ASSET.test(name) || /\.(js|css|json)$/.test(name)));
 const changesOften = (name: string) => /^node_modules\/@cursor(\/|$)/.test(name);
 
-const MaxCompressionConfig = Config.String("T3CODE_MAX_COMPRESSION").pipe(Config.option);
-const isFastCompression = () => resolveFastCompression(MaxCompressionConfig); // Fork add-on(host-releases)
-
-const hasPigz = Effect.fn("hasPigz")(function* () {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  return yield* spawner
-    .exitCode(ChildProcess.make("pigz", ["--version"], { stdout: "ignore", stderr: "ignore" }))
-    .pipe(
-      Effect.map((code) => Number(code) === 0),
-      Effect.orElseSucceed(() => false),
-    );
-});
-
 /**
  * gzip repeats the previous release's bytes only up to the first difference, so files that change
  * often go last and Windows updates reuse everything before them.
@@ -719,22 +680,7 @@ export const writeLinuxCliArchive = Effect.fn("writeLinuxCliArchive")(function* 
     "--mtime=@946684800",
   );
   yield* append(members.filter(changesEveryRelease));
-  const fastCompression = yield* isFastCompression();
-  if (fastCompression && (yield* hasPigz())) {
-    yield* runCommand(
-      ChildProcess.make("pigz", ["-1", "-n", "archive.tar"], { cwd: input.stageRoot }),
-      "pigz",
-    );
-  } else {
-    yield* runCommand(
-      ChildProcess.make(
-        "gzip",
-        fastCompression ? ["-1", "-n", "archive.tar"] : ["-n", "archive.tar"],
-        { cwd: input.stageRoot },
-      ),
-      "gzip",
-    );
-  }
+  yield* ForkCliArchive.compressLinuxTar(input.stageRoot, runCommand); // Fork add-on(host-releases)
   yield* fs.copyFile(path.join(input.stageRoot, "archive.tar.gz"), input.archivePath);
 });
 
@@ -792,13 +738,12 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
 
   yield* Effect.log(`[cli-archive] Staging ${stem}...`);
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
-  yield* writeForkBuildSidecar(contentDir, undefined, input.version); // Fork add-on(host-releases)
-  // Fork add-on(host-releases): skip .map files and avoid hardlinking mutable web dist files when moving contentDir.
-  yield* stageWebClientFast(
+  yield* ForkCliArchive.stageForkAssets({
+    contentDir,
     webClient,
-    path.join(contentDir, "client"),
-    Option.isNone(input.stagedDirOut),
-  );
+    version: input.version,
+    stagedDirOut: input.stagedDirOut,
+  }); // Fork add-on(host-releases)
   yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
   yield* stageRuntimeExternals({
     repoRoot,
@@ -809,9 +754,8 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   });
 
   const executablePath = path.join(contentDir, executableName);
-  // Fork add-on(tjn-fleet): fleet hosts run the archive they build against their own libatomic; Arch lacks dpkg and patchelf.
-  const isForkBuild = Option.isSome(yield* Config.String("T3CODE_FORK_BUILD").pipe(Config.option));
-  if (input.platform === "linux" && !isForkBuild) {
+  if (yield* ForkCliArchive.shouldBundleLinuxLibatomic(input.platform)) {
+    // Fork add-on(tjn-fleet)
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
   if (input.platform === "linux" && input.arch === "arm64") {
@@ -841,61 +785,18 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     cliArchiveFileName(input.version, input.platform, input.arch),
   );
   yield* fs.remove(archivePath, { force: true });
-  const fastCompression = yield* isFastCompression();
-  if (input.platform === "win" && hostPlatform !== "win32") {
-    yield* runCommand(
-      ChildProcess.make(
-        "zip",
-        [...(fastCompression ? ["-1"] : []), "-q", "-r", "-X", path.resolve(archivePath), stem],
-        { cwd: stageRoot },
-      ),
-      "zip",
-    );
-  } else if (input.platform === "win") {
-    // Windows ships bsdtar, which writes zip natively. Name it by path: under
-    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
-    // writes zip nor accepts a drive-letter path.
-    // Fork add-on(host-releases): prefer store-mode zip for LAN host builds before falling back.
-    yield* writeFastWindowsZipArchive({
-      tarPath: windowsSystemTar(),
-      archivePath,
-      stageRoot,
-      stem,
-      fastCompression,
-      tryCommand,
-      runCommand,
-    });
-  } else if (input.platform === "linux") {
-    yield* writeLinuxCliArchive({ stageRoot, stem, archivePath });
-  } else if (fastCompression) {
-    // macOS bsdtar uses libz directly; try --options first, with GZIP=-1 for GNU tar.
-    const fastOk = yield* tryCommand(
-      ChildProcess.make(
-        "tar",
-        ["--options", "gzip:compression-level=1", "-czf", archivePath, "-C", stageRoot, stem],
-        { env: { GZIP: "-1" }, extendEnv: true },
-      ),
-    );
-    if (!fastOk) {
-      yield* fs.remove(archivePath, { force: true });
-      yield* runCommand(
-        ChildProcess.make("tar", ["-czf", archivePath, "-C", stageRoot, stem], {
-          env: { GZIP: "-1" },
-          extendEnv: true,
-        }),
-        "tar (gzip)",
-      );
-    }
-  } else {
-    yield* runCommand(
-      ChildProcess.make("tar", ["-czf", archivePath, "-C", stageRoot, stem]),
-      "tar (gzip)",
-    );
-  }
-  const stat = yield* fs.stat(archivePath);
-  yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
-  // Fork add-on(host-releases): export assembled runtime directory for direct local staging.
-  yield* exportStagedRuntimeDir({ stagedDirOut: input.stagedDirOut, stageRoot, contentDir });
+  yield* ForkCliArchive.packArchive({
+    platform: input.platform,
+    hostPlatform,
+    stageRoot,
+    contentDir,
+    stem,
+    archivePath,
+    stagedDirOut: input.stagedDirOut,
+    windowsTarPath: windowsSystemTar,
+    writeLinuxCliArchive,
+    runCommand,
+  }); // Fork add-on(host-releases)
   return archivePath;
 });
 
@@ -920,12 +821,7 @@ const command = Command.make(
       ),
       Flag.optional,
     ),
-    stagedDirOut: Flag.String("staged-dir-out").pipe(
-      Flag.withDescription(
-        "Move the assembled runtime directory here after packing the archive for direct local staging.",
-      ),
-      Flag.optional,
-    ),
+    stagedDirOut: ForkCliArchive.stagedDirOutFlag,
   },
   (input) => buildCliArchive(input).pipe(Effect.scoped),
 ).pipe(

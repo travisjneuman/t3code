@@ -72,11 +72,18 @@ const DEFAULT_PREFS: ForkModelIntelPrefs = {
   collapsedCategories: EMPTY_COLLAPSED,
 };
 
+const prefsCache = new Map<string, ForkModelIntelPrefs>();
+
 function readForkModelIntelPrefs(instanceId: ProviderInstanceId): ForkModelIntelPrefs {
+  const cached = prefsCache.get(instanceId);
+  if (cached !== undefined) return cached;
   if (typeof window === "undefined") return DEFAULT_PREFS;
   try {
     const raw = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}${instanceId}`);
-    if (!raw) return DEFAULT_PREFS;
+    if (!raw) {
+      prefsCache.set(instanceId, DEFAULT_PREFS);
+      return DEFAULT_PREFS;
+    }
     const parsed = JSON.parse(raw) as {
       filterPreset?: unknown;
       sortMode?: unknown;
@@ -96,8 +103,11 @@ function readForkModelIntelPrefs(instanceId: ProviderInstanceId): ForkModelIntel
           parsed.collapsedCategories.filter((item): item is string => typeof item === "string"),
         )
       : EMPTY_COLLAPSED;
-    return { filterPreset, sortMode, collapsedCategories };
+    const resolved: ForkModelIntelPrefs = { filterPreset, sortMode, collapsedCategories };
+    prefsCache.set(instanceId, resolved);
+    return resolved;
   } catch {
+    prefsCache.set(instanceId, DEFAULT_PREFS);
     return DEFAULT_PREFS;
   }
 }
@@ -106,6 +116,7 @@ function writeForkModelIntelPrefs(
   instanceId: ProviderInstanceId,
   prefs: ForkModelIntelPrefs,
 ): void {
+  prefsCache.set(instanceId, prefs);
   if (typeof window === "undefined") return;
   try {
     window.localStorage.setItem(
@@ -227,10 +238,7 @@ export function useForkProviderModels({
   }
   for (const slug of favoriteModels) {
     if (!intelBySlug.has(slug)) {
-      intelBySlug.set(
-        slug,
-        resolveModelIntel({ slug, name: slug, isCustom: false, capabilities: null }),
-      );
+      intelBySlug.set(slug, resolveModelIntel({ slug, name: slug, capabilities: null }));
     }
   }
 

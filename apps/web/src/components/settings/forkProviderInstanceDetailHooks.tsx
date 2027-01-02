@@ -10,10 +10,15 @@ import type {
 } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { CustomModelDefinition } from "@t3tools/shared/model";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 
-import { HermesInstanceSettings } from "../../hermes/HermesSettingsSection";
 import { ModelPreferencesScopeNote } from "./AllEnvironmentsProviders";
+
+const LazyHermesInstanceSettings = lazy(() =>
+  import("../../hermes/HermesSettingsSection").then((module) => ({
+    default: module.HermesInstanceSettings,
+  })),
+);
 
 export interface ForkProviderInstanceModelsProps {
   readonly environmentId: EnvironmentId;
@@ -51,17 +56,19 @@ export function ForkProviderInstanceModelsSlot({
   return (
     <>
       {instance.driver === "hermes" ? (
-        <HermesInstanceSettings
-          environmentId={environmentId}
-          instanceId={instanceId}
-          instance={instance}
-          models={providerModelsForDisplay(provider?.models, customModels)}
-          onUpdate={onUpdate}
-          hiddenModels={hiddenModels}
-          onHiddenModelsChange={onHiddenModelsChange}
-          readOnly={readOnly}
-          canWritePreferences={canWriteSettings}
-        />
+        <Suspense fallback={null}>
+          <LazyHermesInstanceSettings
+            environmentId={environmentId}
+            instanceId={instanceId}
+            instance={instance}
+            models={providerModelsForDisplay(provider?.models, customModels)}
+            onUpdate={onUpdate}
+            hiddenModels={hiddenModels}
+            onHiddenModelsChange={onHiddenModelsChange}
+            readOnly={readOnly}
+            canWritePreferences={canWriteSettings}
+          />
+        </Suspense>
       ) : (
         children
       )}

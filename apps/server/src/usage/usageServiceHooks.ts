@@ -586,12 +586,16 @@ export const makeScanCacheLoader = Effect.fnUntraced(function* <E, R>(
     loadSnapshotChanges: Effect.fnUntraced(function* (input) {
       const changesStat = yield* input.statFingerprint(input.changesPath);
       loadedChangesBytes = changesStat.size;
+      // scanCacheBase.changes() already measures all overlaid delta entries from the base snapshot,
+      // so pass 0 under the cap to avoid double-counting .changes; keep size only when pre-oversized.
+      const initialChangesBytes =
+        changesStat.size >= SCAN_CACHE_MAX_CHANGES_BYTES ? changesStat.size : 0;
       const loaded = scanCacheBase(
         input.snapshotId,
         input.decoded,
         [...input.paths],
         undefined,
-        changesStat.size,
+        initialChangesBytes,
       );
       const changes = yield* input.readDocument(input.changesPath);
       loadedChangesReadable = changes !== null && changes !== "unreadable";

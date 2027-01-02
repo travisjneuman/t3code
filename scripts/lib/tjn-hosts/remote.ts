@@ -266,6 +266,25 @@ export const sftpPath = (os: Host["os"], file: string) => {
 };
 const sftpQuote = (value: string) => `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 /**
+ * Resolves the fleet hosts.json path: `T3CODE_HOSTS_CONFIG` if set, else canonical
+ * `~/.config/t3code-fork/hosts.json`, falling back to `~/.config/t3code-hosts.json` if present.
+ */
+export function resolveHostsConfigPath(): string {
+  const fromEnv = process.env.T3CODE_HOSTS_CONFIG?.trim();
+  if (fromEnv && fromEnv.length > 0) {
+    return path.resolve(fromEnv);
+  }
+  const canonical = path.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
+  if (NodeFS.existsSync(canonical)) {
+    return canonical;
+  }
+  const fallback = path.join(NodeOS.homedir(), ".config", "t3code-hosts.json");
+  if (NodeFS.existsSync(fallback)) {
+    return fallback;
+  }
+  return canonical;
+}
+/**
  * Returns OpenSSH ControlMaster multiplexing flags on POSIX clients only.
  * Windows OpenSSH lacks Unix domain sockets, so returns [] on win32.
  */
@@ -275,6 +294,79 @@ export function sshControlMasterArgs(): string[] {
     return [];
   }
   return ["-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-%C", "-o", "ControlPersist=120"];
+}
+const REMOTE_NODE_BOOTSTRAP =
+  "const d=JSON.parse(require('fs').readFileSync(0,'utf8'));if(d.e)Object.assign(process.env,d.e);new Function('__STDIN__',d.c)(d.p);";
+const REMOTE_MODULE_RUNNER_SCRIPT =
+  "const inc=JSON.parse(__STDIN__);const b64=Buffer.from(JSON.stringify(inc.p)).toString('base64');const r=require('child_process').spawnSync(process.execPath,['--input-type=module-typescript','-'],{input:'process.argv[2]='+JSON.stringify(b64)+';\\n'+inc.s,stdio:['pipe','inherit','inherit']});if(r.error){console.error(r.error.message);process.exitCode=1;}else if(r.status!==0){process.exitCode=r.status??1;}";
+/**
+ * Builds SSH argv running a fixed <400-char Node `-e` bootstrap so Windows `cmd.exe`'s
+ * 8,191-char `-EncodedCommand` limit is never exceeded; script, payload, and `host.env` ride
+ * over stdin JSON as `{ c, p, e }`.
+ */
+export function buildRemoteNodeArgs(host: Host): string[] {
+  const nodeArgv = host.node.length > 0 ? host.node : ["node"];
+  const argv = [...nodeArgv, "-e", REMOTE_NODE_BOOTSTRAP];
+  let command: string;
+  if (host.os === "win32") {
+    const psScript = `& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
+    command = ["powershell.exe", ...powershellArgs(psScript)].join(" ");
+  } else {
+    command = argv.map(shellQuote).join(" ");
+    if (host.loginShell) {
+      command = `bash -lc ${shellQuote(command)}`;
+    }
+  }
+  return [
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
+    ...sshControlMasterArgs(),
+    host.ssh,
+    command,
+  ];
+}
+export function buildRemoteNodeStdin(
+  host: Host,
+  script: string,
+  stdinPayload: unknown = "",
+): string {
+  return JSON.stringify({ c: script, p: stdinPayload, e: host.env });
+}
+export async function sshNodeJson(
+  host: Host,
+  script: string,
+  stdinPayload: unknown = "",
+): Promise<string> {
+  return run("ssh", buildRemoteNodeArgs(host), {
+    input: buildRemoteNodeStdin(host, script, stdinPayload),
+  });
+}
+export function buildRemoteModuleStdin(
+  host: Host,
+  moduleSource: string,
+  payloadValue: unknown,
+): string {
+  return buildRemoteNodeStdin(
+    host,
+    REMOTE_MODULE_RUNNER_SCRIPT,
+    JSON.stringify({ s: moduleSource, p: payloadValue }),
+  );
+}
+export async function sshNodeModule(
+  host: Host,
+  moduleSource: string,
+  payloadValue: unknown,
+): Promise<string> {
+  return run("ssh", buildRemoteNodeArgs(host), {
+    input: buildRemoteModuleStdin(host, moduleSource, payloadValue),
+  });
 }
 /**
  * Runs one SFTP batch; SFTP preserves archive bytes, native stdout piped through PowerShell does not.
@@ -2514,15 +2606,14 @@ async function redeliverArchive(request: Request) {
     await unlock();
   }
 }
-// Read-only check on a requireArchive retry: confirms whether this host already staged or
-// activated the exact commit, and reports if deliver-<target> exists without blind cleanup.
+// Read-only check on any host: confirms whether this host already staged or activated the
+// exact commit, and for archiveFrom receivers reports if deliver-<target> exists without cleanup.
 async function checkStaged(request: Request) {
   const { host } = request;
   requireState(
     host.requireArchive === undefined || typeof host.requireArchive === "boolean",
     "Invalid requireArchive configuration.",
   );
-  requireState(host.archiveFrom !== undefined, "This host is not configured to receive archives.");
   const unlock = await lockHostBuild(host);
   try {
     const { target, sha } = stageTarget(request);
@@ -2533,7 +2624,10 @@ async function checkStaged(request: Request) {
     return {
       targetVersion: target,
       status: "not-staged",
-      deliveryCacheExists: await exists(path.join(host.cacheDir, deliveryDir(target))),
+      deliveryCacheExists:
+        host.archiveFrom !== undefined
+          ? await exists(path.join(host.cacheDir, deliveryDir(target)))
+          : false,
     };
   } finally {
     await unlock();

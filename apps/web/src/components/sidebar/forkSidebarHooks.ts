@@ -10,7 +10,6 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ContextMenuItem } from "@t3tools/contracts/ipc";
 
 import "../../sidebar-compact/threadCardLayout.css";
 import { fleetHostFilterAtom } from "../../fork-ux/FleetPulseStrip";
@@ -32,30 +31,6 @@ import {
 import { useSidebarSubagents } from "../../subagents/SidebarSubagentRows";
 import type { joinMenuGroups, ThreadActionMenuId } from "../threadActionMenu.logic";
 
-export { ForkSettledMoreButton, ForkSidebarSections, SessionSearchResults, filterNonHermesThreads };
-
-/** Shows the single-thread sidebar context menu with fork items and dispatches fork actions. */
-export async function showForkSidebarThreadMenu(input: {
-  readonly thread: Parameters<typeof forkSidebarThreadMenuBuilder>[0];
-  readonly threadRef: ScopedThreadRef;
-  readonly router: Parameters<typeof runForkThreadMenuItem>[2];
-  readonly options: Parameters<ReturnType<typeof forkSidebarThreadMenuBuilder>>[0];
-  readonly messages: Parameters<ReturnType<typeof forkSidebarThreadMenuBuilder>>[1];
-  readonly show: (
-    items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId | ForkThreadMenuId>>,
-  ) => Promise<ThreadActionMenuId | ForkThreadMenuId | null>;
-}) {
-  const buildItems = forkSidebarThreadMenuBuilder(input.thread);
-  const clicked = await settlePromise(() => input.show(buildItems(input.options, input.messages)));
-  if (clicked._tag === "Failure") return clicked;
-  if (clicked.value === null) return { _tag: "Success" as const, value: null };
-  if (isForkThreadMenuId(clicked.value)) {
-    await runForkThreadMenuItem(input.threadRef, clicked.value, input.router);
-    return { _tag: "Success" as const, value: null };
-  }
-  return { _tag: "Success" as const, value: clicked.value };
-}
-
 /** Applies the fleet-host pulse filter alongside upstream environment exclusion. */
 export function useForkFleetThreadFilter(
   allThreads: readonly EnvironmentThreadShell[],
@@ -76,33 +51,59 @@ export function useForkFleetThreadFilter(
   return { fleetHostFilter, threads };
 }
 
-/** Wires new-thread routing, multi-select bulk menu, and nested subagent rows in one sidebar hook. */
+/** Wires new-thread routing, bulk/single context menus, and nested subagent rows in one hook. */
 export function useForkSidebarHooks(input: {
   readonly newThread: Parameters<typeof useForkSidebarNewThread>[0];
   readonly joinMenuGroups: typeof joinMenuGroups;
+  readonly router: Parameters<typeof runForkThreadMenuItem>[2];
   readonly subagents: Parameters<typeof useSidebarSubagents>[0];
 }) {
   const handleNewThread = useForkSidebarNewThread(input.newThread);
   const rawBulkMenu = useForkBulkThreadMenu(input.joinMenuGroups);
   const subagents = useSidebarSubagents(input.subagents);
 
-  const showBulkContextMenu = async <T extends string>(
-    context: Parameters<typeof rawBulkMenu>[0],
-    groups: ReadonlyArray<ReadonlyArray<ContextMenuItem<T>>>,
-    show: (
-      items: ReadonlyArray<ContextMenuItem<T | `fork-bulk:${string}`>>,
-    ) => Promise<T | `fork-bulk:${string}` | null>,
-  ) => {
+  const bulkMenu = (context: Parameters<typeof rawBulkMenu>[0]) => {
     const bulk = rawBulkMenu(context);
-    const clicked = await settlePromise(() => show(bulk.joinMenuGroups(groups)));
-    if (clicked._tag === "Failure") return clicked;
-    if (clicked.value === null) return { _tag: "Success" as const, value: null };
-    if (isBulkThreadMenuId(clicked.value)) {
-      await bulk.run(clicked.value);
-      return { _tag: "Success" as const, value: null };
-    }
-    return { _tag: "Success" as const, value: clicked.value };
+    return {
+      joinMenuGroups: bulk.joinMenuGroups,
+      run: async <T extends string>(show: () => Promise<T | `fork-bulk:${string}` | null>) => {
+        const clicked = await settlePromise(show);
+        if (clicked._tag === "Failure") return clicked;
+        if (clicked.value === null) return { _tag: "Success" as const, value: null };
+        if (isBulkThreadMenuId(clicked.value)) {
+          await bulk.run(clicked.value);
+          return { _tag: "Success" as const, value: null };
+        }
+        return { _tag: "Success" as const, value: clicked.value };
+      },
+    };
   };
 
-  return { handleNewThread, showBulkContextMenu, subagents };
+  const threadMenu = (
+    thread: Parameters<typeof forkSidebarThreadMenuBuilder>[0],
+    threadRef: ScopedThreadRef,
+  ) => ({
+    buildItems: forkSidebarThreadMenuBuilder(thread),
+    run: async (show: () => Promise<ThreadActionMenuId | ForkThreadMenuId | null>) => {
+      const clicked = await settlePromise(show);
+      if (clicked._tag === "Failure") return clicked;
+      if (clicked.value === null) return { _tag: "Success" as const, value: null };
+      if (isForkThreadMenuId(clicked.value)) {
+        await runForkThreadMenuItem(threadRef, clicked.value, input.router);
+        return { _tag: "Success" as const, value: null };
+      }
+      return { _tag: "Success" as const, value: clicked.value };
+    },
+  });
+
+  return { handleNewThread, bulkMenu, threadMenu, subagents };
 }
+
+export const forkSidebar = {
+  SettledMoreButton: ForkSettledMoreButton,
+  Sections: ForkSidebarSections,
+  SessionSearchResults,
+  filterNonHermesThreads,
+  useFleetFilter: useForkFleetThreadFilter,
+  useHooks: useForkSidebarHooks,
+} as const;

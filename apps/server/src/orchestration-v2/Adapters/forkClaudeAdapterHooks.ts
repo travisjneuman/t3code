@@ -56,6 +56,19 @@ type MutableQueryOptions = {
   -readonly [K in keyof ClaudeAgentSdkQueryOptions]: ClaudeAgentSdkQueryOptions[K];
 };
 
+/** Whether Claude's system prompt already carries upstream `orchestrationInstructions.ts` guidance. */
+function hasOrchestrationInstructions(
+  systemPrompt: ClaudeAgentSdkQueryOptions["systemPrompt"],
+): boolean {
+  return (
+    typeof systemPrompt === "object" &&
+    systemPrompt !== null &&
+    "append" in systemPrompt &&
+    typeof systemPrompt.append === "string" &&
+    systemPrompt.append.includes("## T3 Code orchestration")
+  );
+}
+
 /**
  * Applies thread-scoped Agents instructions, PreToolUse native-subagent guard, and
  * `disallowedTools` onto a freshly constructed `ClaudeAgentSdkQueryOptions` object, and
@@ -67,7 +80,11 @@ export function applyAgentOptions(
   provider: ProviderDriverKind,
   backgroundMoveMarker: string,
 ): void {
-  const scope: ForkAgentScope = { thread, provider };
+  const scope: ForkAgentScope = {
+    thread,
+    provider,
+    orchestrationInstructionsDelivered: hasOrchestrationInstructions(options.systemPrompt),
+  };
   const mutable: MutableQueryOptions = options;
   const systemPrompt = options.systemPrompt;
   if (
@@ -117,7 +134,11 @@ export const keepsLaunch = <Live extends { readonly options: ClaudeAgentSdkQuery
   provider: ProviderDriverKind,
   liveProcessRunsBackgroundWork: (live: Live) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<boolean, E, R> => {
-  const key = forkAgentLaunchKey({ thread, provider });
+  const key = forkAgentLaunchKey({
+    thread,
+    provider,
+    orchestrationInstructionsDelivered: hasOrchestrationInstructions(live.options.systemPrompt),
+  });
   return launchKeyByOptions.get(live.options) === key
     ? Effect.succeed(true)
     : liveProcessRunsBackgroundWork(live);

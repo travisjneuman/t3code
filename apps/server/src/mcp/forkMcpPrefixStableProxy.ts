@@ -4,6 +4,8 @@
  */
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -266,19 +268,25 @@ export const defaultPrefixStableCatalogCache = createPrefixStableCatalogCache();
 
 const textDecoder = new TextDecoder();
 const textEncoder = new TextEncoder();
+const EMPTY_BYTES = new Uint8Array(0);
+const MAX_BUFFERED_JSON_STREAM_BYTES = 8 * 1024 * 1024;
 // UTF-8 bytes for `"tools"` so non-tools/list payloads skip TextDecoder and JSON.parse cleanly.
 const TOOLS_KEY_BYTES = new Uint8Array([0x22, 0x74, 0x6f, 0x6f, 0x6c, 0x73, 0x22]);
+// UTF-8 bytes for `"tools/list"` so non-tools/list gateway requests skip decoding cleanly.
+const TOOLS_LIST_METHOD_BYTES = new Uint8Array([
+  0x22, 0x74, 0x6f, 0x6f, 0x6c, 0x73, 0x2f, 0x6c, 0x69, 0x73, 0x74, 0x22,
+]);
 
-function bytesContainToolsKey(bytes: Uint8Array): boolean {
-  const needleLen = TOOLS_KEY_BYTES.length;
+function bytesContainSequence(bytes: Uint8Array, needle: Uint8Array): boolean {
+  const needleLen = needle.length;
   if (bytes.byteLength < needleLen) return false;
   const limit = bytes.byteLength - needleLen;
-  const first = TOOLS_KEY_BYTES[0]!;
+  const first = needle[0]!;
   for (let i = 0; i <= limit; i += 1) {
     if (bytes[i] !== first) continue;
     let matched = true;
     for (let j = 1; j < needleLen; j += 1) {
-      if (bytes[i + j] !== TOOLS_KEY_BYTES[j]) {
+      if (bytes[i + j] !== needle[j]) {
         matched = false;
         break;
       }
@@ -286,6 +294,28 @@ function bytesContainToolsKey(bytes: Uint8Array): boolean {
     if (matched) return true;
   }
   return false;
+}
+
+function bytesContainToolsKey(bytes: Uint8Array): boolean {
+  return bytesContainSequence(bytes, TOOLS_KEY_BYTES);
+}
+
+const isToolsListRequestMessage = (value: unknown): boolean =>
+  isPlainObject(value) && value.method === "tools/list";
+
+/** Whether a raw JSON-RPC POST request body invokes `tools/list` (single or batch). */
+export function isToolsListRequestBody(body: Uint8Array | undefined): boolean {
+  if (body === undefined || body.byteLength === 0) return false;
+  if (!bytesContainSequence(body, TOOLS_LIST_METHOD_BYTES)) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(textDecoder.decode(body));
+  } catch {
+    return false;
+  }
+  return Array.isArray(parsed)
+    ? parsed.some(isToolsListRequestMessage)
+    : isToolsListRequestMessage(parsed);
 }
 
 const isToolDescriptor = (value: unknown): value is PrefixStableToolDescriptor =>
@@ -344,10 +374,210 @@ export function canonicalizeToolsListResponse(
   };
 }
 
+function canonicalizeToolsListJsonBytes(
+  bytes: Uint8Array,
+  sessionId?: string,
+  mode?: McpToolExposureMode,
+  cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
+): { readonly bytes: Uint8Array; readonly changed: boolean } {
+  if (bytes.byteLength === 0 || !bytesContainToolsKey(bytes)) {
+    return { bytes, changed: false };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(textDecoder.decode(bytes));
+  } catch {
+    return { bytes, changed: false };
+  }
+  const hasToolsList = Array.isArray(parsed)
+    ? parsed.some(isToolsListEnvelope)
+    : isToolsListEnvelope(parsed);
+  if (!hasToolsList) return { bytes, changed: false };
+  const { json } = canonicalizeToolsListResponse(parsed, sessionId, mode, cache);
+  return { bytes: textEncoder.encode(json), changed: true };
+}
+
+function canonicalizeSseEventBlock(
+  block: string,
+  sessionId?: string,
+  mode?: McpToolExposureMode,
+  cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
+): { readonly text: string; readonly changed: boolean } {
+  if (!block.includes('"tools"') || !block.includes("data:")) {
+    return { text: block, changed: false };
+  }
+  const eol = block.includes("\r\n") ? "\r\n" : "\n";
+  const lines = block.split(/\r?\n/);
+  const dataLines: Array<string> = [];
+  const otherLines: Array<string> = [];
+  let firstDataIndex = -1;
+  for (const line of lines) {
+    if (line.startsWith("data:")) {
+      if (firstDataIndex === -1) firstDataIndex = otherLines.length;
+      const rawValue = line.slice(5);
+      dataLines.push(rawValue.startsWith(" ") ? rawValue.slice(1) : rawValue);
+    } else {
+      otherLines.push(line);
+    }
+  }
+  if (dataLines.length === 0) return { text: block, changed: false };
+  const payloadText = dataLines.join("\n");
+  if (!payloadText.includes('"tools"')) return { text: block, changed: false };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadText);
+  } catch {
+    return { text: block, changed: false };
+  }
+  const hasToolsList = Array.isArray(parsed)
+    ? parsed.some(isToolsListEnvelope)
+    : isToolsListEnvelope(parsed);
+  if (!hasToolsList) return { text: block, changed: false };
+  const { json } = canonicalizeToolsListResponse(parsed, sessionId, mode, cache);
+  const rebuilt = [
+    ...otherLines.slice(0, firstDataIndex),
+    `data: ${json}`,
+    ...otherLines.slice(firstDataIndex),
+  ].join(eol);
+  return { text: rebuilt, changed: rebuilt !== block };
+}
+
+/** Stabilizes SSE `data: {...}` `tools/list` events in a buffered event-stream string. */
+export function canonicalizeSseToolsListPayload(
+  payload: string,
+  sessionId?: string,
+  mode?: McpToolExposureMode,
+  cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
+): { readonly text: string; readonly changed: boolean } {
+  if (!payload.includes('"tools"') || !payload.includes("data:")) {
+    return { text: payload, changed: false };
+  }
+  let out = "";
+  let cursor = 0;
+  let changed = false;
+  while (cursor < payload.length) {
+    const crlfIndex = payload.indexOf("\r\n\r\n", cursor);
+    const lfIndex = payload.indexOf("\n\n", cursor);
+    let sepIndex = -1;
+    let sepLen = 0;
+    if (crlfIndex !== -1 && (lfIndex === -1 || crlfIndex < lfIndex)) {
+      sepIndex = crlfIndex;
+      sepLen = 4;
+    } else if (lfIndex !== -1) {
+      sepIndex = lfIndex;
+      sepLen = 2;
+    }
+    if (sepIndex === -1) {
+      const tail = canonicalizeSseEventBlock(payload.slice(cursor), sessionId, mode, cache);
+      out += tail.text;
+      if (tail.changed) changed = true;
+      break;
+    }
+    const block = canonicalizeSseEventBlock(
+      payload.slice(cursor, sepIndex),
+      sessionId,
+      mode,
+      cache,
+    );
+    out += block.text + payload.slice(sepIndex, sepIndex + sepLen);
+    if (block.changed) changed = true;
+    cursor = sepIndex + sepLen;
+  }
+  return { text: out, changed };
+}
+
+function canonicalizeSseStream<E, R>(
+  stream: Stream.Stream<Uint8Array, E, R>,
+  sessionId?: string,
+  mode?: McpToolExposureMode,
+  cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
+): Stream.Stream<Uint8Array, E, R> {
+  return Stream.suspend(() => {
+    const decoder = new TextDecoder();
+    let pending = "";
+    const flushCompleteBlocks = (
+      input: string,
+    ): { readonly out: string; readonly rest: string } => {
+      let out = "";
+      let cursor = 0;
+      while (cursor < input.length) {
+        const crlfIndex = input.indexOf("\r\n\r\n", cursor);
+        const lfIndex = input.indexOf("\n\n", cursor);
+        let sepIndex = -1;
+        let sepLen = 0;
+        if (crlfIndex !== -1 && (lfIndex === -1 || crlfIndex < lfIndex)) {
+          sepIndex = crlfIndex;
+          sepLen = 4;
+        } else if (lfIndex !== -1) {
+          sepIndex = lfIndex;
+          sepLen = 2;
+        }
+        if (sepIndex === -1) break;
+        const block = canonicalizeSseEventBlock(
+          input.slice(cursor, sepIndex),
+          sessionId,
+          mode,
+          cache,
+        );
+        out += block.text + input.slice(sepIndex, sepIndex + sepLen);
+        cursor = sepIndex + sepLen;
+      }
+      return { out, rest: input.slice(cursor) };
+    };
+    const transformed = stream.pipe(
+      Stream.map((chunk) => {
+        pending += decoder.decode(chunk, { stream: true });
+        const { out, rest } = flushCompleteBlocks(pending);
+        pending = rest;
+        return out.length > 0 ? textEncoder.encode(out) : EMPTY_BYTES;
+      }),
+      Stream.filter((bytes) => bytes.byteLength > 0),
+    );
+    const tail = Stream.fromEffect(
+      Effect.sync(() => {
+        pending += decoder.decode();
+        if (pending.length === 0) return EMPTY_BYTES;
+        const remaining = canonicalizeSseEventBlock(pending, sessionId, mode, cache).text;
+        pending = "";
+        return textEncoder.encode(remaining);
+      }),
+    ).pipe(Stream.filter((bytes) => bytes.byteLength > 0));
+    return Stream.concat(transformed, tail);
+  });
+}
+
+function canonicalizeJsonStream<E, R>(
+  stream: Stream.Stream<Uint8Array, E, R>,
+  sessionId?: string,
+  mode?: McpToolExposureMode,
+  cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
+): Stream.Stream<Uint8Array, E, R> {
+  return Stream.unwrap(
+    Stream.runCollect(stream).pipe(
+      Effect.map((chunks) => {
+        const list = Array.from(chunks);
+        let total = 0;
+        for (const chunk of list) total += chunk.byteLength;
+        if (total === 0) return Stream.empty;
+        if (total > MAX_BUFFERED_JSON_STREAM_BYTES) {
+          return Stream.fromIterable(list);
+        }
+        const combined = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of list) {
+          combined.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        const { bytes } = canonicalizeToolsListJsonBytes(combined, sessionId, mode, cache);
+        return Stream.succeed(bytes);
+      }),
+    ),
+  );
+}
+
 /**
- * Re-serializes a buffered JSON `tools/list` HTTP response using deep canonical
- * key sorting and per-session catalog freezing. Skips streams, non-JSON, and
- * non-`tools/list` responses before parsing or reserializing.
+ * Re-serializes JSON or SSE `tools/list` HTTP responses (buffered or streamed) using
+ * deep canonical key sorting and per-session catalog freezing.
  */
 export function canonicalizeToolsListHttpResponse(
   response: HttpServerResponse.HttpServerResponse,
@@ -355,26 +585,58 @@ export function canonicalizeToolsListHttpResponse(
   mode?: McpToolExposureMode,
   cache: PrefixStableCatalogCache = defaultPrefixStableCatalogCache,
 ): HttpServerResponse.HttpServerResponse {
-  if (response.body._tag !== "Uint8Array" || response.body.body.byteLength === 0) {
+  if (response.body._tag === "Uint8Array") {
+    if (response.body.body.byteLength === 0) return response;
+    const contentType = response.body.contentType.toLowerCase();
+    if (contentType.includes("application/json")) {
+      const { bytes, changed } = canonicalizeToolsListJsonBytes(
+        response.body.body,
+        sessionId,
+        mode,
+        cache,
+      );
+      if (!changed) return response;
+      return HttpServerResponse.setBody(
+        response,
+        HttpBody.uint8Array(bytes, response.body.contentType),
+      );
+    }
+    if (contentType.includes("text/event-stream")) {
+      if (!bytesContainToolsKey(response.body.body)) return response;
+      const { text, changed } = canonicalizeSseToolsListPayload(
+        textDecoder.decode(response.body.body),
+        sessionId,
+        mode,
+        cache,
+      );
+      if (!changed) return response;
+      return HttpServerResponse.setBody(
+        response,
+        HttpBody.uint8Array(textEncoder.encode(text), response.body.contentType),
+      );
+    }
     return response;
   }
-  const contentType = response.body.contentType.toLowerCase();
-  if (!contentType.includes("application/json")) return response;
-  if (!bytesContainToolsKey(response.body.body)) return response;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(textDecoder.decode(response.body.body));
-  } catch {
-    return response;
+  if (response.body._tag === "Stream") {
+    const contentType = response.body.contentType.toLowerCase();
+    if (contentType.includes("text/event-stream")) {
+      return HttpServerResponse.setBody(
+        response,
+        HttpBody.stream(
+          canonicalizeSseStream(response.body.stream, sessionId, mode, cache),
+          response.body.contentType,
+        ),
+      );
+    }
+    if (contentType.includes("application/json")) {
+      return HttpServerResponse.setBody(
+        response,
+        HttpBody.stream(
+          canonicalizeJsonStream(response.body.stream, sessionId, mode, cache),
+          response.body.contentType,
+        ),
+      );
+    }
   }
-  const hasToolsList = Array.isArray(parsed)
-    ? parsed.some(isToolsListEnvelope)
-    : isToolsListEnvelope(parsed);
-  if (!hasToolsList) return response;
-  const { json } = canonicalizeToolsListResponse(parsed, sessionId, mode, cache);
-  const bytes = textEncoder.encode(json);
-  return HttpServerResponse.setBody(
-    response,
-    HttpBody.uint8Array(bytes, response.body.contentType),
-  );
+  return response;
 }

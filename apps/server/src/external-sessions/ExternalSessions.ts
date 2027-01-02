@@ -45,6 +45,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as RcRef from "effect/RcRef";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -100,6 +101,8 @@ const FLUSH_DELAY = "600 millis";
 const LIVENESS_INTERVAL = "15 seconds";
 const HELD_OPEN_POLL_INTERVAL = "5 seconds";
 const WATCH_RESTART_DELAY = "30 seconds";
+// Fork add-on(serve-efficiency): back off missing optional provider folders to 5m instead of 30s.
+const WATCH_MISSING_ROOT_DELAY = 300_000;
 const OWNED_REFRESH_MS = 30 * 1000;
 const SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_MESSAGES = 200;
@@ -249,6 +252,8 @@ interface Registry {
   readonly resolve: (key: string) => Effect.Effect<Entry | undefined>;
   /** Fork add-on(serve-efficiency): resume parked liveness/held-open polling when a UI client subscribes. */
   readonly wakePolling: Effect.Effect<void>;
+  /** Fork add-on(serve-efficiency): track an actively viewed session for held-open stat polling. */
+  readonly trackViewed: (key: string) => Effect.Effect<void, never, Scope.Scope>;
 }
 
 const sessionKey = (source: ExternalSessionSource, id: string) => `${source.driver}:${id}`;
@@ -684,6 +689,19 @@ const make = Effect.gen(function* () {
       Effect.andThen(Queue.offer(heldOpenWake, undefined)),
       Effect.asVoid,
     );
+    const viewedKeys = new Map<string, number>();
+    const trackViewed = (key: string) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          viewedKeys.set(key, (viewedKeys.get(key) ?? 0) + 1);
+        }).pipe(Effect.andThen(wakePolling)),
+        () =>
+          Effect.sync(() => {
+            const remaining = (viewedKeys.get(key) ?? 1) - 1;
+            if (remaining <= 0) viewedKeys.delete(key);
+            else viewedKeys.set(key, remaining);
+          }),
+      );
     const hasRunningSession = (now: number) => {
       for (const entry of entries.values()) {
         if (liveness(entry.info, now) === "running") return true;
@@ -691,6 +709,7 @@ const make = Effect.gen(function* () {
       return false;
     };
     const shouldPollNow = (now: number) => subscriberCount > 0 || hasRunningSession(now);
+    const shouldPollHeldOpen = (now: number) => viewedKeys.size > 0 || hasRunningSession(now);
     // Long-lived root watcher loop; untraced to avoid perpetual open spans on idle watchers.
     const watchRoot = Effect.fnUntraced(
       function* (source: ExternalSessionSource, root: ExternalSessionSource["roots"][number]) {
@@ -716,8 +735,8 @@ const make = Effect.gen(function* () {
           );
         }
         // A watcher can also stop when the OS drops it. Start it again after a
-        // pause, then re-read the source only if the root existed or just appeared.
-        yield* Effect.sleep(WATCH_RESTART_DELAY);
+        // pause (5m backoff for missing roots), then re-read if it existed or appeared.
+        yield* Effect.sleep(existedBefore ? WATCH_RESTART_DELAY : WATCH_MISSING_ROOT_DELAY);
         const existsAfter = yield* fileSystem
           .exists(root.path)
           .pipe(Effect.orElseSucceed(() => false));
@@ -768,12 +787,17 @@ const make = Effect.gen(function* () {
     yield* Effect.forkScoped(Effect.forever(livenessLoop));
 
     // Fork add-on: writes to files a provider holds open raise no event on macOS
-    // until the file closes, so poll their mtimes and feed changes to the flush.
+    // until the file closes, so poll mtimes of active or viewed sessions only.
     const heldOpenMtimes = new Map<string, number>();
     const pollHeldOpen = Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
       const watched = new Map<string, ExternalSessionSource>();
-      for (const entry of entries.values()) {
-        if (entry.source.writesHeldOpen && entry.source.transcriptPath(entry.path) !== null) {
+      for (const [key, entry] of entries) {
+        if (
+          entry.source.writesHeldOpen &&
+          (viewedKeys.has(key) || liveness(entry.info, now) === "running") &&
+          entry.source.transcriptPath(entry.path) !== null
+        ) {
           watched.set(entry.path, entry.source);
         }
       }
@@ -793,18 +817,19 @@ const make = Effect.gen(function* () {
       if (touched) yield* Queue.offer(wake, undefined);
     });
     if (sources.some((source) => source.writesHeldOpen)) {
-      // Fork add-on(serve-efficiency): park held-open polling when idle and no UI clients subscribe.
+      // Fork add-on(serve-efficiency): park held-open polling when no sessions are active or viewed.
       const heldOpenLoop = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        if (!shouldPollNow(now)) {
+        if (!shouldPollHeldOpen(now)) {
+          heldOpenMtimes.clear();
           yield* Queue.take(heldOpenWake);
           const wokeNow = yield* Clock.currentTimeMillis;
-          if (shouldPollNow(wokeNow)) yield* pollHeldOpen;
+          if (shouldPollHeldOpen(wokeNow)) yield* pollHeldOpen;
           return;
         }
         yield* Effect.sleep(HELD_OPEN_POLL_INTERVAL);
         const afterSleep = yield* Clock.currentTimeMillis;
-        if (!shouldPollNow(afterSleep)) return;
+        if (!shouldPollHeldOpen(afterSleep)) return;
         yield* pollHeldOpen;
       });
       yield* Effect.forkScoped(Effect.forever(heldOpenLoop));
@@ -817,6 +842,7 @@ const make = Effect.gen(function* () {
       changed,
       publish,
       wakePolling, // Fork add-on(serve-efficiency)
+      trackViewed, // Fork add-on(serve-efficiency)
       summaryFor: (key) => {
         const entry = entries.get(key);
         // Details ride only on the session stream; the list stays lean.
@@ -963,6 +989,7 @@ const make = Effect.gen(function* () {
             message: "That session is no longer available.",
           });
         }
+        yield* registry.trackViewed(key); // Fork add-on(serve-efficiency)
         // Subscribe before the snapshot read so no append is missed in between.
         const changes = yield* PubSub.subscribe(registry.changed);
         const transcript = entry.source.transcriptPath(entry.path);
@@ -1085,7 +1112,7 @@ const make = Effect.gen(function* () {
     Effect.scoped(
       Effect.gen(function* () {
         const registry = yield* RcRef.get(registryRef);
-        const entry = registry.entries.get(key);
+        const entry = yield* registry.resolve(key);
         const summary = registry.summaryFor(key);
         if (entry === undefined || summary === null) {
           return yield* new ExternalSessionNotFoundError({ key });

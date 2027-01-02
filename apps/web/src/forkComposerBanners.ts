@@ -9,7 +9,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ComposerBannerStackItem } from "./components/chat/ComposerBannerStack";
 // fork-addons:begin
 import { useRunningElsewhereBanner } from "./external-sessions/RunningElsewhereBanner"; // Fork add-on(other-agents)
-import { useForkTeleportBanner } from "./fork-chat/ForkTeleportBanner"; // Fork add-on(agent-instructions)
+import { useForkTeleportBanner } from "./fork-chat/forkTeleportBannerState"; // Fork add-on(agent-instructions)
 // fork-addons:end
 
 export function useForkComposerBanners(

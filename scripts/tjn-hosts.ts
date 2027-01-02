@@ -11,17 +11,15 @@ import {
   deliveryDir,
   githubRepository,
   isUpdateTarget,
-  powershellArgs,
-  psQuote,
   record,
   Refusal,
   releaseVersion,
   requireState,
+  resolveHostsConfigPath,
   run,
   sftp,
   sftpPath,
-  shellQuote,
-  sshControlMasterArgs,
+  sshNodeModule,
   validateRepository,
   version,
   type Host,
@@ -55,7 +53,6 @@ import { runFullMontyCli, runPostMontyCheck } from "./lib/tjn-hosts/postMonty.ts
 import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
 const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
-const CONFIG = NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
 const FLEET_RESULT_FILE = NodePath.join(
   NodeOS.homedir(),
   "Library",
@@ -169,7 +166,7 @@ function text(value: unknown): value is string {
 type ResolvedHostConfig = HostConfig & { repository: string };
 
 async function config(): Promise<ResolvedHostConfig> {
-  const value: unknown = JSON.parse(await NodeFSP.readFile(CONFIG, "utf8"));
+  const value: unknown = JSON.parse(await NodeFSP.readFile(resolveHostsConfigPath(), "utf8"));
   requireState(
     record(value) && value.version === 1 && record(value.hosts),
     "Unsupported hosts.json shape; expected version 1 and hosts.",
@@ -340,43 +337,6 @@ function currentRelease(list: Release[]) {
   return published[0]!;
 }
 
-function remoteNodeCommand(host: Host, payloadValue: unknown) {
-  const payload = Buffer.from(JSON.stringify(payloadValue)).toString("base64");
-  const argv = [...host.node, "--input-type=module-typescript", "-", payload];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const script = `${env}\n& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(script)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
-  ];
-}
-
-function remoteCommand(host: Host, request: Request) {
-  return remoteNodeCommand(host, request);
-}
-
 async function remoteSource() {
   const source = await NodeFSP.readFile(
     new URL("./lib/tjn-hosts/remote.ts", import.meta.url),
@@ -416,9 +376,7 @@ async function remote(
   repository: string,
   request: Omit<Request, "host" | "repository">,
 ): Promise<unknown> {
-  const output = await run("ssh", remoteCommand(host, { ...request, host, repository }), {
-    input: await remoteSource(),
-  });
+  const output = await sshNodeModule(host, await remoteSource(), { ...request, host, repository });
   return JSON.parse(output);
 }
 
@@ -1194,8 +1152,41 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         : undefined,
     }));
 
+    // Pre-check staged state across all configured hosts in parallel before packing/shipping
+    // dist.tar.gz or entering receive(), so already-staged primary builders skip dist uploads
+    // and already-staged archiveFrom receivers skip waiting and serial fallback builds.
+    const preStagedByHost = new Map<string, Record<string, unknown>>();
+    await Promise.all(
+      hosts.map(async (name) => {
+        const host = cfg.hosts[name]!;
+        try {
+          const checked = await remote(host, cfg.repository, {
+            action: "check-staged",
+            version: plan.targetVersion,
+            sha: plan.sha,
+          });
+          if (
+            record(checked) &&
+            checked.targetVersion === plan.targetVersion &&
+            (checked.status === "already-staged" || checked.status === "already-active")
+          ) {
+            preStagedByHost.set(name, checked);
+          }
+        } catch {
+          // Best-effort fast-path check; authoritative build/receive handles any host error.
+        }
+      }),
+    );
+
     const primaryBuildHosts = hosts.filter((name) => cfg.hosts[name]!.archiveFrom === undefined);
-    const reuseDistByHost = await shipDistBundleToBuildHosts(cfg, primaryBuildHosts, plan.sha);
+    const unStagedPrimaryBuildHosts = primaryBuildHosts.filter(
+      (name) => !preStagedByHost.has(name),
+    );
+    const reuseDistByHost = await shipDistBundleToBuildHosts(
+      cfg,
+      unStagedPrimaryBuildHosts,
+      plan.sha,
+    );
 
     const build = async (name: string) => {
       const host = cfg.hosts[name]!;
@@ -1203,12 +1194,14 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         host.requireArchive !== true,
         `${name}: refusing local build because requireArchive is enabled.`,
       );
-      const deliverTo = receiversOf(name).map((receiver) => ({
-        name: receiver,
-        ssh: cfg.hosts[receiver]!.archiveFrom!.sshFromSource,
-        os: cfg.hosts[receiver]!.os,
-        cacheDir: cfg.hosts[receiver]!.cacheDir,
-      }));
+      const deliverTo = receiversOf(name)
+        .filter((receiver) => !preStagedByHost.has(receiver))
+        .map((receiver) => ({
+          name: receiver,
+          ssh: cfg.hosts[receiver]!.archiveFrom!.sshFromSource,
+          os: cfg.hosts[receiver]!.os,
+          cacheDir: cfg.hosts[receiver]!.cacheDir,
+        }));
       const reuseDistDir = reuseDistByHost.get(name);
       writeOut(`${name}: building and staging ${plan.targetVersion} from ${sha}.`);
       return journal.step(name, "build-and-stage", () =>
@@ -1224,7 +1217,12 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
       );
     };
     // Each host builds in its own checkout, so one slow host should not hold the others back.
-    const builds = new Map(primaryBuildHosts.map((name) => [name, build(name)] as const));
+    const builds = new Map(
+      primaryBuildHosts.map((name) => {
+        const preStaged = preStagedByHost.get(name);
+        return [name, preStaged !== undefined ? Promise.resolve(preStaged) : build(name)] as const;
+      }),
+    );
     const strictNeedsRecovery = new Set<string>();
     // Coalesce at most one locked redeliver-archive run per source across all of its
     // requireArchive receivers once each has reported its check-staged eligibility.
@@ -1403,6 +1401,13 @@ async function buildLocal(cfg: ResolvedHostConfig, sha: string, resultPath: stri
         deliveryDir(plan.targetVersion),
       );
       const strict = host.requireArchive === true;
+      const preStaged = preStagedByHost.get(name);
+      if (preStaged !== undefined) {
+        if (strict) {
+          reportRedelivery(from.host, name, false);
+        }
+        return preStaged;
+      }
       const strictPrefix = `archive required from ${from.host} (local fallback disabled): `;
       const strictError = (detail: string, guidance?: string) => {
         const summary = hostFailureReason(detail);
@@ -2694,16 +2699,12 @@ async function doctorProbe(
   configuredServices: string[],
   includeSessions: boolean,
 ): Promise<DoctorProbeResult> {
-  const output = await run(
-    "ssh",
-    remoteNodeCommand(host, {
-      t3Home: host.t3Home,
-      checkout: host.checkout,
-      configuredServices,
-      includeSessions,
-    }),
-    { input: DOCTOR_PROBE_SOURCE },
-  );
+  const output = await sshNodeModule(host, DOCTOR_PROBE_SOURCE, {
+    t3Home: host.t3Home,
+    checkout: host.checkout,
+    configuredServices,
+    includeSessions,
+  });
   const parsed: unknown = JSON.parse(output);
   requireState(
     record(parsed) && record(parsed.database) && Array.isArray(parsed.companions),
@@ -2953,11 +2954,31 @@ function replaceAutoBlock(
   return { text: updated, replaced: true };
 }
 
+async function resolveReceiptDir(): Promise<{
+  readonly dir: string | null;
+  readonly wikiPrefix: string | null;
+}> {
+  const configured = process.env.T3CODE_RECEIPT_DIR?.trim();
+  if (configured && configured.length > 0) {
+    return { dir: NodePath.resolve(configured), wikiPrefix: null };
+  }
+  const siblingVault = NodePath.resolve(ROOT, "..", "_meta.notes", "Projects", "T3Code");
+  try {
+    const stat = await NodeFSP.lstat(siblingVault);
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      return { dir: siblingVault, wikiPrefix: "_meta.notes/Projects/T3Code" };
+    }
+  } catch {
+    // Sibling vault absent in standalone/public checkouts.
+  }
+  return { dir: null, wikiPrefix: null };
+}
+
 async function generateReceipt(
   cfg: ResolvedHostConfig,
   options: { summary?: string; write: boolean },
 ) {
-  const vaultDir = NodePath.resolve(ROOT, "..", "_meta.notes", "Projects", "T3Code");
+  const { dir: vaultDir, wikiPrefix } = await resolveReceiptDir();
   // oxlint-disable-next-line effecttsgo/global-date -- deterministic CLI timestamp for receipt generation.
   const now = new Date();
   const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -2986,7 +3007,9 @@ async function generateReceipt(
     readJsonOptional(FLEET_RESULT_FILE),
     readJsonOptional(NodePath.join(ROOT, "fork", "addons.json")),
     readJsonOptional(SERVICES_RESULT_FILE),
-    NodeFSP.readdir(vaultDir).catch(() => [] as string[]),
+    vaultDir !== null
+      ? NodeFSP.readdir(vaultDir).catch(() => [] as string[])
+      : Promise.resolve([] as string[]),
     Promise.all(
       hostNames.map(async (name) => {
         const host = cfg.hosts[name]!;
@@ -3273,18 +3296,30 @@ async function generateReceipt(
   lines.push("");
 
   const markdown = lines.join("\n");
-  const receiptPath = NodePath.join(vaultDir, fileName);
 
   if (!options.write) {
     writeOut(markdown);
-    writeErr(`[receipt preview] Target: ${receiptPath} (pass --write to save).`);
+    if (vaultDir !== null) {
+      writeErr(
+        `[receipt preview] Target: ${NodePath.join(vaultDir, fileName)} (pass --write to save).`,
+      );
+    } else {
+      writeErr(
+        "[receipt preview] No receipt directory configured (set T3CODE_RECEIPT_DIR=<dir> and pass --write to save).",
+      );
+    }
     return;
   }
 
+  requireState(
+    vaultDir !== null,
+    "No receipt directory configured. Set T3CODE_RECEIPT_DIR=<path> to an existing directory before running with --write.",
+  );
+  const receiptPath = NodePath.join(vaultDir, fileName);
   const vaultStat = await NodeFSP.lstat(vaultDir);
   requireState(
     vaultStat.isDirectory() && !vaultStat.isSymbolicLink(),
-    `Vault directory is missing or not a real directory: ${vaultDir}`,
+    `Receipt directory is missing or not a real directory: ${vaultDir}`,
   );
   try {
     await NodeFSP.lstat(receiptPath);
@@ -3323,8 +3358,16 @@ async function generateReceipt(
       `${greenHosts} of ${totalHosts} hosts green \`OK\``,
       ...(summaryText !== null ? [summaryText] : []),
     ];
-    const currentStateBlock = `**Current state (${dateStr}):** ${stateSummaryParts.join("; ")}, [[_meta.notes/Projects/T3Code/${stem}|receipt ${numStr}]].`;
-    const latestReceiptBlock = `- [[_meta.notes/Projects/T3Code/${stem}|Latest receipt ${numStr} · ${dateStr} ${headingSuffix}]]`;
+    const receiptLink =
+      wikiPrefix !== null
+        ? `[[${wikiPrefix}/${stem}|receipt ${numStr}]]`
+        : `[receipt ${numStr}](./${fileName})`;
+    const latestReceiptLink =
+      wikiPrefix !== null
+        ? `[[${wikiPrefix}/${stem}|Latest receipt ${numStr} · ${dateStr} ${headingSuffix}]]`
+        : `[Latest receipt ${numStr} · ${dateStr} ${headingSuffix}](./${fileName})`;
+    const currentStateBlock = `**Current state (${dateStr}):** ${stateSummaryParts.join("; ")}, ${receiptLink}.`;
+    const latestReceiptBlock = `- ${latestReceiptLink}`;
 
     const stateRes = replaceAutoBlock(readme, "current-state", currentStateBlock);
     if (stateRes.replaced) {

@@ -54,12 +54,38 @@ interface StoredAntigravityEntry {
 
 interface CachedRootState {
   readonly fingerprint: string | null;
-  readonly paths: ReadonlyArray<string>;
   readonly entries: ReadonlyMap<
     string,
     { readonly fingerprint: string; readonly entry: StoredAntigravityEntry }
   >;
 }
+
+interface WinningAntigravityEntry {
+  readonly spec: AntigravityRootSpec;
+  readonly sessionPath: string;
+  readonly fingerprint: string;
+  readonly entry: StoredAntigravityEntry;
+}
+
+const isBackupSpec = (spec: AntigravityRootSpec): boolean => spec.origin === "Backup";
+
+const isPreferredCandidate = (
+  candidate: { readonly spec: AntigravityRootSpec; readonly entry: StoredAntigravityEntry },
+  existing: { readonly spec: AntigravityRootSpec; readonly entry: StoredAntigravityEntry },
+): boolean => {
+  const candidateBackup = isBackupSpec(candidate.spec);
+  const existingBackup = isBackupSpec(existing.spec);
+  if (candidateBackup !== existingBackup) return !candidateBackup;
+  return candidate.entry.info.updatedAtMs > existing.entry.info.updatedAtMs;
+};
+
+const statFileMtimeMs = (filePath: string): number | null => {
+  try {
+    return NodeFS.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+};
 
 const statFileStamp = (filePath: string): string | null => {
   try {
@@ -328,98 +354,144 @@ export const makeAntigravitySource = (
   options: AntigravitySourceOptions = {},
 ): ExternalSessionSource => {
   const geminiHome = NodePath.join(NodeOS.homedir(), ".gemini");
-  const builtInRoots: ReadonlyArray<readonly [string, string]> = [
+  const liveBuiltInRoots: ReadonlyArray<readonly [string, string]> = [
     [NodePath.join(geminiHome, "antigravity"), "App"],
     [NodePath.join(geminiHome, "antigravity-ide"), "IDE"],
     [NodePath.join(geminiHome, "antigravity-cli"), "CLI"],
-    [NodePath.join(geminiHome, "antigravity-backup"), "Backup"],
   ];
-  const customHomes = resolveHomeDirs([process.env.ANTIGRAVITY_HOME], builtInRoots[0]![0]);
+  const backupRoot: readonly [string, string] = [
+    NodePath.join(geminiHome, "antigravity-backup"),
+    "Backup",
+  ];
+  const customHomes = resolveHomeDirs([process.env.ANTIGRAVITY_HOME], liveBuiltInRoots[0]![0]);
   const rootByPath = new Map<string, AntigravityRootSpec>();
-  for (const [root, origin] of builtInRoots) {
-    rootByPath.set(root, {
-      root,
-      database: NodePath.join(root, DATABASE),
-      brainDir: NodePath.join(root, "brain"),
-      conversationsDir: NodePath.join(root, "conversations"),
-      origin,
-    });
-  }
-  for (const custom of customHomes) {
-    if (!rootByPath.has(custom)) {
-      rootByPath.set(custom, {
-        root: custom,
-        database: NodePath.join(custom, DATABASE),
-        brainDir: NodePath.join(custom, "brain"),
-        conversationsDir: NodePath.join(custom, "conversations"),
-        origin: "App",
+  const addRoot = (root: string, origin: string) => {
+    if (!rootByPath.has(root)) {
+      rootByPath.set(root, {
+        root,
+        database: NodePath.join(root, DATABASE),
+        brainDir: NodePath.join(root, "brain"),
+        conversationsDir: NodePath.join(root, "conversations"),
+        origin,
       });
     }
-  }
+  };
+  for (const [root, origin] of liveBuiltInRoots) addRoot(root, origin);
+  for (const custom of customHomes) addRoot(custom, "App");
+  addRoot(backupRoot[0], backupRoot[1]);
   const specs = [...rootByPath.values()];
   const usage = makeAntigravityUsage(specs.map((spec) => spec.conversationsDir));
   const entriesByPath = new Map<string, StoredAntigravityEntry>();
+  let winnerById = new Map<string, WinningAntigravityEntry>();
   const rootStates = new Map<string, CachedRootState>();
   const titleCache = new Map<string, string>();
 
-  const reloadRoot = (
-    spec: AntigravityRootSpec,
-    mode: "all" | "changed",
-  ): ReadonlyArray<string> => {
+  const refreshRootState = (spec: AntigravityRootSpec, force = false): boolean => {
     const dbFingerprint = statDatabaseFingerprint(spec.database);
     const previous = rootStates.get(spec.root);
     if (dbFingerprint === null) {
-      if (previous !== undefined && previous.paths.length > 0) {
-        for (const [oldPath, oldRecord] of previous.entries) {
-          if (entriesByPath.get(oldPath) === oldRecord.entry) entriesByPath.delete(oldPath);
-        }
-        rootStates.set(spec.root, { fingerprint: null, paths: [], entries: new Map() });
-        return mode === "changed" ? previous.paths : [];
+      const hadEntries = previous !== undefined && previous.entries.size > 0;
+      if (hadEntries || previous === undefined) {
+        rootStates.set(spec.root, { fingerprint: null, entries: new Map() });
       }
-      if (previous === undefined) {
-        rootStates.set(spec.root, { fingerprint: null, paths: [], entries: new Map() });
-      }
-      return [];
+      return hadEntries;
     }
-    if (previous !== undefined && previous.fingerprint === dbFingerprint) {
-      return mode === "all" ? previous.paths : [];
+    if (!force && previous !== undefined && previous.fingerprint === dbFingerprint) {
+      return false;
     }
     const items = readRootEntries(spec, titleCache);
-    if (items === null) {
-      return mode === "all" ? (previous?.paths ?? []) : [];
-    }
+    if (items === null) return false;
     const nextEntries = new Map<
       string,
       { readonly fingerprint: string; readonly entry: StoredAntigravityEntry }
     >();
-    const paths: Array<string> = [];
-    const addedOrUpdated: Array<string> = [];
     for (const { sessionPath, entry } of items) {
-      const fp = entryFingerprint(entry);
-      nextEntries.set(sessionPath, { fingerprint: fp, entry });
-      entriesByPath.set(sessionPath, entry);
-      paths.push(sessionPath);
-      if (previous?.entries.get(sessionPath)?.fingerprint !== fp) {
-        addedOrUpdated.push(sessionPath);
-      }
+      nextEntries.set(sessionPath, { fingerprint: entryFingerprint(entry), entry });
     }
-    const removed: Array<string> = [];
-    if (previous !== undefined) {
-      for (const [oldPath, oldRecord] of previous.entries) {
-        if (!nextEntries.has(oldPath)) {
-          if (entriesByPath.get(oldPath) === oldRecord.entry) entriesByPath.delete(oldPath);
-          removed.push(oldPath);
+    rootStates.set(spec.root, { fingerprint: dbFingerprint, entries: nextEntries });
+    return true;
+  };
+
+  // Cross-root deduplication by conversation ID, always preferring live roots over Backup.
+  const reconcileWinners = (): ReadonlyArray<string> => {
+    const nextWinnerById = new Map<string, WinningAntigravityEntry>();
+    for (const spec of specs) {
+      const state = rootStates.get(spec.root);
+      if (state === undefined) continue;
+      for (const [sessionPath, record] of state.entries) {
+        const id = record.entry.info.id;
+        const existing = nextWinnerById.get(id);
+        const candidate: WinningAntigravityEntry = {
+          spec,
+          sessionPath,
+          fingerprint: record.fingerprint,
+          entry: record.entry,
+        };
+        if (existing === undefined || isPreferredCandidate(candidate, existing)) {
+          nextWinnerById.set(id, candidate);
         }
       }
     }
-    rootStates.set(spec.root, { fingerprint: dbFingerprint, paths, entries: nextEntries });
+    const removed: Array<string> = [];
+    const addedOrUpdated: Array<string> = [];
+    for (const [id, prev] of winnerById) {
+      const next = nextWinnerById.get(id);
+      if (next === undefined || next.sessionPath !== prev.sessionPath) {
+        removed.push(prev.sessionPath);
+      }
+    }
+    for (const [id, next] of nextWinnerById) {
+      const prev = winnerById.get(id);
+      if (
+        prev === undefined ||
+        prev.sessionPath !== next.sessionPath ||
+        prev.fingerprint !== next.fingerprint
+      ) {
+        addedOrUpdated.push(next.sessionPath);
+      }
+    }
+    winnerById = nextWinnerById;
+    entriesByPath.clear();
+    for (const winner of nextWinnerById.values()) {
+      entriesByPath.set(winner.sessionPath, winner.entry);
+    }
     // Removed paths run before added/updated so path transitions (db#id -> transcript) keep the new entry.
-    return mode === "all" ? paths : [...removed, ...addedOrUpdated];
+    return [...removed, ...addedOrUpdated];
+  };
+
+  const reloadRoot = (spec: AntigravityRootSpec, force = false): ReadonlyArray<string> => {
+    if (!refreshRootState(spec, force)) return [];
+    return reconcileWinners();
+  };
+
+  const findTranscriptRoot = (
+    changed: string,
+  ): {
+    readonly spec: AntigravityRootSpec;
+    readonly id: string;
+  } | null => {
+    for (const spec of specs) {
+      const rel = NodePath.relative(spec.brainDir, changed);
+      if (rel === "" || rel.startsWith("..") || NodePath.isAbsolute(rel)) continue;
+      const parts = rel.split(NodePath.sep);
+      if (
+        parts.length === 4 &&
+        parts[1] === ".system_generated" &&
+        parts[2] === "logs" &&
+        parts[3] === TRANSCRIPT_FILE
+      ) {
+        return { spec, id: parts[0]! };
+      }
+    }
+    return null;
   };
 
   return {
     driver: ProviderDriverKind.make("antigravity"),
-    roots: specs.map((spec) => ({ path: spec.root, recursive: false })),
+    roots: specs.flatMap((spec) => [
+      { path: spec.root, recursive: false },
+      { path: spec.brainDir, recursive: true },
+    ]),
     writesHeldOpen: true,
     sessionPathsFor: (changed) =>
       Effect.sync(() => {
@@ -427,14 +499,45 @@ export const makeAntigravitySource = (
         const basename = NodePath.basename(changed);
         // SQLite readers can update the shared WAL index and trigger their own reloads.
         if (spec !== undefined && basename !== `${DATABASE}-shm` && basename.startsWith(DATABASE)) {
-          return reloadRoot(spec, "changed");
+          return reloadRoot(spec);
         }
-        if (basename === TRANSCRIPT_FILE && entriesByPath.has(changed)) {
-          return [changed];
+        if (basename === TRANSCRIPT_FILE) {
+          const current = entriesByPath.get(changed);
+          if (current !== undefined) {
+            const winner = winnerById.get(current.info.id);
+            if (winner !== undefined && !isBackupSpec(winner.spec)) {
+              const mtimeMs = statFileMtimeMs(changed);
+              if (mtimeMs !== null && mtimeMs > current.info.updatedAtMs) {
+                const updated: StoredAntigravityEntry = {
+                  ...current,
+                  info: { ...current.info, updatedAtMs: mtimeMs },
+                };
+                entriesByPath.set(changed, updated);
+                winnerById.set(current.info.id, {
+                  ...winner,
+                  entry: updated,
+                  fingerprint: entryFingerprint(updated),
+                });
+              }
+            }
+            return [changed];
+          }
+          const matched = findTranscriptRoot(changed);
+          if (
+            matched !== null &&
+            rootStates.get(matched.spec.root)?.entries.has(`${matched.spec.database}#${matched.id}`)
+          ) {
+            return reloadRoot(matched.spec, true);
+          }
         }
         return [];
       }),
-    discover: () => Effect.sync(() => specs.flatMap((spec) => reloadRoot(spec, "all"))),
+    discover: () =>
+      Effect.sync(() => {
+        for (const spec of specs) refreshRootState(spec);
+        reconcileWinners();
+        return [...entriesByPath.keys()];
+      }),
     // Hot per-session loop: keep outer batch span only to avoid flooding server.trace.ndjson.
     summarize: Effect.fnUntraced(function* (sessionPath: string) {
       const entry = entriesByPath.get(sessionPath);

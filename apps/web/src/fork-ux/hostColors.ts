@@ -1,8 +1,8 @@
 /**
- * Subtle, high-contrast per-host dot colors for fleet environments with a deterministic fallback
- * for any additional host. Fork add-on(compact-cards).
+ * Deterministic, high-contrast per-host accent colors and compact 3-letter tags
+ * derived from any host label. Fork add-on(compact-cards).
  */
-const FALLBACK_HOST_PALETTE = [
+const HOST_ACCENT_PALETTE = [
   "#3b82f6",
   "#a855f7",
   "#10b981",
@@ -15,6 +15,8 @@ const FALLBACK_HOST_PALETTE = [
   "#84cc16",
 ] as const;
 
+const LOCAL_HOST_ACCENT = "#06b6d4";
+
 function hashHostKey(value: string): number {
   let hash = 2166136261;
   for (let index = 0; index < value.length; index += 1) {
@@ -26,19 +28,30 @@ function hashHostKey(value: string): number {
 
 export function hostAccentColor(labelOrId: string): string {
   const normalized = labelOrId.trim().toLowerCase();
-  if (normalized.length === 0) return "#06b6d4";
-  if (normalized.includes("desk")) return "#3b82f6";
-  if (normalized.includes("omarchy")) return "#a855f7";
-  if (normalized.includes("yoga")) return "#10b981";
-  if (normalized.includes("serve")) return "#f59e0b";
   if (
-    normalized.includes("mpm") ||
-    normalized.includes("mac") ||
+    normalized.length === 0 ||
     normalized === "local" ||
-    normalized.includes("this computer") ||
-    normalized.includes("localhost")
+    normalized === "localhost" ||
+    normalized === "this computer"
   ) {
-    return "#06b6d4";
+    return LOCAL_HOST_ACCENT;
   }
-  return FALLBACK_HOST_PALETTE[hashHostKey(normalized) % FALLBACK_HOST_PALETTE.length]!;
+  return HOST_ACCENT_PALETTE[hashHostKey(normalized) % HOST_ACCENT_PALETTE.length]!;
+}
+
+/** Derives a compact uppercase tag (up to 3 alphanumeric characters) from any host label. */
+export function normalizeHostShortTag(label: string): string {
+  const tokens = label
+    .trim()
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter((token) => token.length > 0);
+  if (tokens.length === 0) return "HST";
+  if (tokens.length === 1) return tokens[0]!.slice(0, 3);
+  if (tokens.length === 2) {
+    const [first, second] = tokens as [string, string];
+    if (second.length === 1) return `${first.slice(0, 2)}${second}`;
+    return `${first[0]!}${second.slice(0, 2)}`;
+  }
+  return `${tokens[0]![0]!}${tokens[1]![0]!}${tokens.at(-1)![0]!}`;
 }

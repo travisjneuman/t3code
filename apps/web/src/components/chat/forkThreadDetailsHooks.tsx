@@ -10,11 +10,16 @@ import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSche
 import { useNavigate } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
 import { T, Var } from "gt-react";
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
-import { ForkSwarmTreePanel } from "../../fork-chat/ForkSwarmTreePanel";
 import { applyHermesWorkspaceVisibility } from "../../fork-chat/hermesChatPresentation";
+
+const LazyForkSwarmTreePanel = lazy(() =>
+  import("../../fork-chat/ForkSwarmTreePanel").then((module) => ({
+    default: module.ForkSwarmTreePanel,
+  })),
+);
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -99,16 +104,18 @@ function ForkThreadSwarmTreeSection({
 
   return (
     <div className="mt-2">
-      <ForkSwarmTreePanel
-        tree={tree}
-        onSelectThread={(ref) => {
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(scopeThreadRef(ref.environmentId, ref.threadId)),
-          });
-        }}
-        onStopThreads={handleStopThreads}
-      />
+      <Suspense fallback={null}>
+        <LazyForkSwarmTreePanel
+          tree={tree}
+          onSelectThread={(ref) => {
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(scopeThreadRef(ref.environmentId, ref.threadId)),
+            });
+          }}
+          onStopThreads={handleStopThreads}
+        />
+      </Suspense>
     </div>
   );
 }

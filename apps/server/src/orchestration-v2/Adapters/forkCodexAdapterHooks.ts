@@ -42,6 +42,8 @@ export const nativeSubagentConfig = (
     ? { "features.multi_agent": false, "features.multi_agent_v2": false }
     : {};
 
+const RUNTIME_EFFORT_SUFFIX_RE = / (Running with \S+ reasoning effort\.)(?=<\/runtime_info>)/;
+
 /** Replaces unscoped agent instructions entries in `turn/start` additionalContext with thread-scoped ones. */
 export const withTurnStartAgentContext =
   (hasT3Mcp: boolean, thread: ForkAgentThread, provider: ProviderDriverKind) =>
@@ -56,21 +58,37 @@ export const withTurnStartAgentContext =
   ): T => {
     if (!hasT3Mcp || params.additionalContext === undefined) return params;
     const prefix = `${FORK_AGENT_INSTRUCTIONS_TAG}_`;
+    const orchestrationInstructionsDelivered = Object.keys(params.additionalContext).some((key) =>
+      key.startsWith("t3_code_orchestration_"),
+    );
     const scoped = codexForkAgentContext(
-      { thread, provider },
+      { thread, provider, orchestrationInstructionsDelivered },
       CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
     );
     const next: Record<string, CodexSchema.V2AdditionalContextEntry> = {};
     let inserted = false;
+    let hoistedEffort: string | undefined;
     for (const [key, value] of Object.entries(params.additionalContext)) {
       if (key.startsWith(prefix)) continue;
       if (!inserted && (key === "t3_code_workspace" || value.kind === "untrusted")) {
         Object.assign(next, scoped);
         inserted = true;
       }
+      // Hoist volatile reasoning effort out of `t3_code_runtime` to the end so static prefix stays cache-hot.
+      if (key === "t3_code_runtime" && value.kind === "application") {
+        const match = RUNTIME_EFFORT_SUFFIX_RE.exec(value.value);
+        if (match !== null) {
+          hoistedEffort = match[1];
+          next[key] = { ...value, value: value.value.replace(RUNTIME_EFFORT_SUFFIX_RE, "") };
+          continue;
+        }
+      }
       next[key] = value;
     }
     if (!inserted) Object.assign(next, scoped);
+    if (hoistedEffort !== undefined) {
+      next["t3_z_runtime_effort"] = { kind: "application", value: hoistedEffort };
+    }
     return { ...params, additionalContext: next };
   };
 

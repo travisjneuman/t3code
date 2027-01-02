@@ -20,13 +20,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowRightIcon, PlusIcon, SquareIcon, type LucideIcon } from "lucide-react";
-import {
-  createContext,
-  useContext,
-  type ComponentType,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import type { ComponentType, CSSProperties, ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -47,20 +41,7 @@ import {
 } from "./threadDetailsPanelStyles";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 
-export { useSubagentDescendantShells };
-
-const ForkCompactLineageContext = createContext(false);
-
-export function ForkCompactLineageProvider(props: {
-  readonly compact?: boolean | undefined;
-  readonly children: ReactNode;
-}) {
-  return (
-    <ForkCompactLineageContext.Provider value={props.compact === true}>
-      {props.children}
-    </ForkCompactLineageContext.Provider>
-  );
-}
+const compactLineageRows = new WeakSet<ReadonlyArray<unknown>>();
 
 /** Combines upstream relationship shells, nested descendant subagent shells, and archived shells. */
 export function useForkLineageShells(
@@ -85,7 +66,6 @@ export interface ForkLineageGroupDef {
   readonly label: string | null;
   readonly rows: ReadonlyArray<ForkLineageRow>;
   readonly expanded: boolean;
-  readonly compact?: boolean | undefined;
 }
 
 /** Builds nested lineage groups and running subagent count for ThreadRelationshipsPanel. */
@@ -111,21 +91,21 @@ export function resolveForkLineageGroups(input: {
     input.active,
     input.previous,
   );
+  const activeRows: ReadonlyArray<ForkLineageRow> = [...lineage.active, ...input.remoteActive];
+  const previousRows: ReadonlyArray<ForkLineageRow> = [
+    ...lineage.previous,
+    ...input.remotePrevious,
+  ];
+  compactLineageRows.add(activeRows);
+  compactLineageRows.add(previousRows);
   const groups: ReadonlyArray<ForkLineageGroupDef> = [
     { id: "related", label: null, rows: input.related, expanded: true },
-    {
-      id: "active",
-      label: null,
-      rows: [...lineage.active, ...input.remoteActive],
-      expanded: true,
-      compact: true,
-    },
+    { id: "active", label: null, rows: activeRows, expanded: true },
     {
       id: "previous",
       label: input.previousLabel,
-      rows: [...lineage.previous, ...input.remotePrevious],
+      rows: previousRows,
       expanded: input.previousExpanded,
-      compact: true,
     },
   ];
   const runningCount =
@@ -140,8 +120,13 @@ export function resolveForkLineageGroups(input: {
   return { groups, runningCount };
 }
 
+/** Returns whether a lineage group's row list uses compact subagent styling. */
+export function isForkCompactLineageRows(rows: ReadonlyArray<unknown>): boolean {
+  return compactLineageRows.has(rows);
+}
+
 /** Returns indentation style and compact/default row classes for a lineage list item. */
-export function forkLineageRowItemProps(
+function forkLineageRowItemProps(
   depth: number,
   compact: boolean,
 ): {
@@ -159,8 +144,7 @@ export function ForkLineageShowMoreButton(props: {
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
-  const contextCompact = useContext(ForkCompactLineageContext);
-  const compact = props.compact ?? contextCompact;
+  const compact = props.compact === true;
   return (
     <button
       type="button"
@@ -180,7 +164,7 @@ export function ForkLineageShowMoreButton(props: {
   );
 }
 
-export function ForkRelationshipRowContent(props: {
+function ForkRelationshipRowContent(props: {
   readonly isSubagent: boolean;
   readonly isParent: boolean;
   readonly compact: boolean;
@@ -249,7 +233,7 @@ export function ForkRelationshipRowContent(props: {
   );
 }
 
-export function ForkStopSubagentButton(props: {
+function ForkStopSubagentButton(props: {
   readonly compact: boolean;
   readonly threadTitle: string;
   readonly stopping: boolean;
@@ -293,8 +277,8 @@ export function ForkStopSubagentButton(props: {
   );
 }
 
-/** Renders a lineage relationship row with subagent nesting indent, compact styling, and stop action. */
-export function ForkRelationshipRow(props: {
+/** Builds row props, content, tooltip link, and stop action so upstream workflow/merge JSX stays flat. */
+export function buildForkRelationshipRow(props: {
   readonly row: ThreadRelationshipWalkRow;
   readonly isSubagent: boolean;
   readonly isParent: boolean;
@@ -318,8 +302,6 @@ export function ForkRelationshipRow(props: {
     readonly children: ReactNode;
   }>;
   readonly relationshipTooltip: ReactNode;
-  readonly renderWorkflowRow?: (relationshipLink: ReactNode) => ReactNode;
-  readonly renderMergeRow?: (relationshipContent: ReactNode) => ReactNode;
   readonly stopAction?: {
     readonly stopping: boolean;
     readonly disabled: boolean;
@@ -367,21 +349,27 @@ export function ForkRelationshipRow(props: {
       <RelationshipPopup side="left">{props.relationshipTooltip}</RelationshipPopup>
     </Tooltip>
   );
-  if (props.renderWorkflowRow) {
-    return props.renderWorkflowRow(relationshipLink);
-  }
-  return (
-    <li {...forkLineageRowItemProps(props.row.depth, compact)}>
-      {props.renderMergeRow ? props.renderMergeRow(relationshipContent) : relationshipLink}
-      {props.stopAction ? (
-        <ForkStopSubagentButton
-          compact={compact}
-          threadTitle={props.threadTitle}
-          stopping={props.stopAction.stopping}
-          disabled={props.stopAction.disabled}
-          onStop={props.stopAction.onStop}
-        />
-      ) : null}
-    </li>
-  );
+  const stopButton = props.stopAction ? (
+    <ForkStopSubagentButton
+      compact={compact}
+      threadTitle={props.threadTitle}
+      stopping={props.stopAction.stopping}
+      disabled={props.stopAction.disabled}
+      onStop={props.stopAction.onStop}
+    />
+  ) : null;
+  return {
+    itemProps: forkLineageRowItemProps(props.row.depth, compact),
+    relationshipContent,
+    relationshipLink,
+    stopButton,
+  };
 }
+
+export const forkThreadRelationships = {
+  ShowMoreButton: ForkLineageShowMoreButton,
+  useShells: useForkLineageShells,
+  resolveGroups: resolveForkLineageGroups,
+  isCompactRows: isForkCompactLineageRows,
+  buildRow: buildForkRelationshipRow,
+} as const;

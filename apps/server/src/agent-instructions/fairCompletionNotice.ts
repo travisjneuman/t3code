@@ -4,12 +4,24 @@
  */
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 
+import { foldLargeToolText } from "./SmartLogFolding.ts";
+
 /**
  * Fork inline budget (32 KB) replacing upstream's 16 KB default inside fork hooks
  * so Orchestrator.ts stays at 0 upstream diff.
  */
 export const FORK_DELEGATED_RESULT_INLINE_BYTES = 32_000;
 const UPSTREAM_DELEGATED_RESULT_INLINE_BYTES = 16_000;
+const FAIR_COMPLETION_FOLD_MAX_CHARS = 8_000;
+const FAIR_COMPLETION_FOLD_HEAD_CHARS = 3_000;
+const FAIR_COMPLETION_FOLD_TAIL_CHARS = 3_000;
+
+let defaultColdArchiveBaseDir: string | null = null;
+
+/** Registers the stateDir used by `SmartLogFolding` to archive folded wake-notice outputs. */
+export function setFairCompletionColdArchiveDir(baseDir: string | null): void {
+  defaultColdArchiveBaseDir = baseDir;
+}
 
 export function resolveDelegatedResultInlineBytes(budgetBytes: number): number {
   return budgetBytes === UPSTREAM_DELEGATED_RESULT_INLINE_BYTES
@@ -38,6 +50,7 @@ function buildEntry(
   index: number,
   taskId: string,
   task: OrchestrationV2Subagent | undefined,
+  coldArchiveBaseDir: string | null,
 ): TaskNoticeEntry {
   // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
   const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
@@ -47,7 +60,15 @@ function buildEntry(
       ? `Delegated task ${taskId} reached a terminal state`
       : `Delegated task ${title ? `"${title}" ` : ""}[${task.status}]${thread} (…${taskId.slice(-4)})`;
   const omittedText = task === undefined ? label : `${label} (taskId ${taskId})`;
-  const inlineText = task?.result != null ? `${label}:\n${task.result}` : null;
+  const foldedResult =
+    task?.result != null
+      ? foldLargeToolText(coldArchiveBaseDir, task.result, {
+          maxChars: FAIR_COMPLETION_FOLD_MAX_CHARS,
+          headChars: FAIR_COMPLETION_FOLD_HEAD_CHARS,
+          tailChars: FAIR_COMPLETION_FOLD_TAIL_CHARS,
+        }).text
+      : null;
+  const inlineText = foldedResult !== null ? `${label}:\n${foldedResult}` : null;
   return {
     index,
     taskId,
@@ -63,12 +84,15 @@ export function formatFairDelegatedCompletionNotice(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
   budgetBytes: number = FORK_DELEGATED_RESULT_INLINE_BYTES,
+  coldArchiveBaseDir: string | null = defaultColdArchiveBaseDir,
 ): string {
   if (taskIds.length === 0) return "";
   const effectiveBudgetBytes = resolveDelegatedResultInlineBytes(budgetBytes);
 
   const taskById = new Map<string, OrchestrationV2Subagent>(tasks.map((task) => [task.id, task]));
-  const entries = taskIds.map((taskId, index) => buildEntry(index, taskId, taskById.get(taskId)));
+  const entries = taskIds.map((taskId, index) =>
+    buildEntry(index, taskId, taskById.get(taskId), coldArchiveBaseDir),
+  );
 
   // Preserve exact upstream single-task wording and behavior.
   if (entries.length === 1) {

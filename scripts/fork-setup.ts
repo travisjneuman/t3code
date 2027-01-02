@@ -21,7 +21,7 @@ const USAGE = `Usage: node scripts/fork-setup.ts <command> [options]
 Commands:
   status                 Inspect Node, vp, git remotes, Playwright flag, optional fleet config, and macOS launchd
   guard-upstream         Set 'upstream' push URL to 'no_push' when an 'upstream' remote exists
-  init-hosts [--force]   Copy scripts/tjn-hosts.example.json to ~/.config/t3code-hosts.json
+  init-hosts [--force]   Copy scripts/tjn-hosts.example.json to ~/.config/t3code-fork/hosts.json
 `;
 
 const FALLBACK_HOSTS_TEMPLATE = `${JSON.stringify(
@@ -147,11 +147,15 @@ function readRequiredNodeEngine(): string | null {
 }
 
 function resolveFleetConfigPath(): string {
-  return NodePath.join(NodeOS.homedir(), ".config", "t3code-hosts.json");
+  const fromEnv = process.env.T3CODE_HOSTS_CONFIG?.trim();
+  if (fromEnv && fromEnv.length > 0) {
+    return NodePath.resolve(fromEnv);
+  }
+  return NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
 }
 
 function resolveLegacyFleetConfigPath(): string {
-  return NodePath.join(NodeOS.homedir(), ".config", "t3code-fork", "hosts.json");
+  return NodePath.join(NodeOS.homedir(), ".config", "t3code-hosts.json");
 }
 
 function gitRemoteUrl(remote: string, push = false): string | null {
@@ -247,10 +251,15 @@ function runStatus(): void {
   const upstreamGuarded = upstreamPush === "no_push";
 
   const skipPlaywright = process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD === "1";
+  const utilityCascade = process.env.T3_UTILITY_CASCADE?.trim() || null;
+  const blockedProviders = process.env.T3_PI_BLOCKED_PROVIDERS?.trim() || null;
   const fleetPath = resolveFleetConfigPath();
   const legacyFleetPath = resolveLegacyFleetConfigPath();
   const fleet = inspectFleetConfig(fleetPath);
-  const legacyFleet = !fleet.exists ? inspectFleetConfig(legacyFleetPath) : { exists: false };
+  const legacyFleet =
+    !fleet.exists && legacyFleetPath !== fleetPath
+      ? inspectFleetConfig(legacyFleetPath)
+      : { exists: false };
 
   console.log(`T3 Code Fork Setup Readiness (${process.platform}/${process.arch})`);
   console.log("");
@@ -302,6 +311,22 @@ function runStatus(): void {
     );
   }
 
+  if (utilityCascade !== null) {
+    console.log(`[OK]   T3_UTILITY_CASCADE: ${utilityCascade}`);
+  } else {
+    console.log(
+      "[INFO] T3_UTILITY_CASCADE: default (optional comma-separated utility model fallback cascade)",
+    );
+  }
+
+  if (blockedProviders !== null) {
+    console.log(`[OK]   T3_PI_BLOCKED_PROVIDERS: ${blockedProviders}`);
+  } else {
+    console.log(
+      "[INFO] T3_PI_BLOCKED_PROVIDERS: unset (optional comma-separated Pi provider blocklist for auth-sync)",
+    );
+  }
+
   if (fleet.exists) {
     if (fleet.error !== undefined) {
       console.log(`[WARN] Fleet config: ${fleetPath} is unreadable (${fleet.error})`);
@@ -312,7 +337,7 @@ function runStatus(): void {
     }
   } else if (legacyFleet.exists && legacyFleet.error === undefined) {
     console.log(
-      `[OK]   Fleet config: ${legacyFleetPath} (${String(legacyFleet.hostCount ?? 0)} host(s) configured)`,
+      `[OK]   Fleet config: ${legacyFleetPath} (${String(legacyFleet.hostCount ?? 0)} host(s) configured; fallback path)`,
     );
   } else {
     console.log(
@@ -347,21 +372,28 @@ function runStatus(): void {
   }
   if (isWindows) {
     console.log('  $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD="1"; vp i');
+    console.log('  # Optional overrides: $env:T3_UTILITY_CASCADE="provider/model,..."');
+    console.log('  #                     $env:T3_PI_BLOCKED_PROVIDERS="provider1,provider2"');
   } else {
     console.log("  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 vp i");
+    console.log('  # Optional overrides: export T3_UTILITY_CASCADE="provider/model,..."');
+    console.log('  #                     export T3_PI_BLOCKED_PROVIDERS="provider1,provider2"');
   }
   console.log("  vp run dev");
   if (isMac) {
     console.log("  # Optional detached macOS server (keeps sessions alive across UI restarts):");
     console.log("  node scripts/tjn-mac-server-launchd.ts install");
+    console.log("  node scripts/tjn-mac-server-launchd.ts upgrade-if-idle");
   }
 
   console.log("");
   console.log("Next steps — optional multi-host fleet setup:");
-  if (!fleet.exists) {
+  if (!fleet.exists && !legacyFleet.exists) {
     console.log("  node scripts/fork-setup.ts init-hosts");
   }
-  console.log(`  # Edit ${fleetPath} with your own SSH host aliases and absolute paths`);
+  console.log(
+    `  # Edit ${fleetPath} with your own SSH host aliases and absolute paths (or set T3CODE_HOSTS_CONFIG)`,
+  );
   if (isWindows) {
     console.log('  $env:T3CODE_FORK_REPOSITORY="your-owner/your-repo"');
     console.log('  $env:T3CODE_PUSH_SAFE_OWNERS="your-owner"');
@@ -375,6 +407,9 @@ function runStatus(): void {
     }
   }
   console.log("  node scripts/tjn-hosts.ts status");
+  console.log("  node scripts/tjn-hosts.ts auth-sync --dry-run");
+  console.log("  node scripts/tjn-hosts.ts activate-idle --dry-run");
+  console.log("  node scripts/tjn-hosts.ts full-monty --dry-run");
 }
 
 function runGuardUpstream(): void {

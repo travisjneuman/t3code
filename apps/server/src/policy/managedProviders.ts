@@ -23,6 +23,7 @@ import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { copilotClient } from "@t3tools/provider-copilot/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
 import { fxClient } from "@t3tools/provider-fx/client";
+import { hermesClient } from "@t3tools/provider-hermes/client"; // Fork add-on(hermes)
 import { kiroClient } from "@t3tools/provider-kiro/client";
 import { museClient } from "@t3tools/provider-muse/client";
 import { openCodeClient } from "@t3tools/provider-opencode/client";
@@ -50,6 +51,7 @@ const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   copilotClient,
   cursorClient,
   fxClient,
+  hermesClient, // Fork add-on(hermes)
   kiroClient,
   museClient,
   openCodeClient,

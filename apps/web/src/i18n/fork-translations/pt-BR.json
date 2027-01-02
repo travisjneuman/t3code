@@ -1800,5 +1800,57 @@
     "?\n\nTodas as tarefas em execução serão interrompidas. O aplicativo instalado será substituído pelo build local."
   ],
   "7dca6ebe151be7ea": "Mude a ordenação para Recomendado para reordenar",
-  "f1eec559df6ce9fa": ["Top ", ["kept"], " modelos selecionados (", ["hidden"], " ocultos)"]
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " modelos selecionados (", ["hidden"], " ocultos)"],
+  "cc3112af503e39f2": ["Falha ao adicionar ", ["project"], " em ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " checkout adicionado"],
+        "other": [["count"], " checkouts adicionados"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " busca nas suas máquinas."],
+        "other": [["count"], " buscas nas suas máquinas."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Encontrar projetos em outras máquinas",
+  "8f4ee41f0f5634ff": "Procura checkouts dos seus projetos git em cada máquina conectada que ainda não os possui: na pasta de adicionar projetos e ao lado dos outros projetos. Nada é clonado.",
+  "9ffce92d6ebf4fa6": "Todas as máquinas conectadas já têm todos os projetos git, ou nenhuma pode ser pesquisada.",
+  "cd212c9950bba81d": "Encontrados",
+  "d95bb1cd5cdf67d8": "Não encontrados",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " em ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(falha na busca)"
+  ],
+  "4b1c985449e6b76f": "Adicionar em…",
+  "ca8fec522820d357": "Nada para buscar.",
+  "d05f56d2129e990b": "Buscar",
+  "86cd8c9e52d82e4f": [
+    "Adicionar ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " selecionados"
+  ],
+  "24ba035dd9adbfbd": "Adicionar selecionados",
+  "dc05559241220b81": "Complementos do fork"
 }

@@ -52,7 +52,7 @@ import {
   legacyOwnerStartedBeforeRecord,
   legacyOwnerStartTimeCommand,
 } from "./legacyServerOwner.ts";
-import * as ForkLauncherHooks from "./serviceLauncherHooks.ts"; // Fork add-on(host-releases)
+import * as ForkLauncherHooks from "./forkServiceLauncherHooks.ts"; // Fork add-on(host-releases)
 
 const HANDOFF_DELAY_MS = 2_000;
 // The client stops listening after 30s. Leave time to persist the selection and send acceptance.
@@ -1628,8 +1628,9 @@ export class Launcher {
       baseDir,
       environment: this.#environment,
       serviceUnit: options.serviceUnit,
+      backupSpaceProbe: this.#backupSpaceProbe,
       log: (line) => this.#log(line),
-      runtimeEntryPath: (version) => runtimePaths(baseDir, version).entryPath,
+      runtimeEntryPath: (v) => runtimePaths(baseDir, v).entryPath,
       getState: () => this.#state,
       setState: (next) => {
         this.#state = next;
@@ -1637,10 +1638,13 @@ export class Launcher {
       readState: () => readServiceState(this.#statePath),
       stateDirOwned: () => stateDirOwned(this.#baseDir),
       onStateDirOwned: () => this.#idleWhileStateDirOwned(),
-      onResumeAfterUpdate: (nextState) =>
-        nextState.update?.status === "pending"
-          ? this.#startTrial(nextState.update)
-          : this.#startChild(nextState.activeVersion, "active", nextState.update),
+      onResumeAfterUpdate: (s) =>
+        s.update?.status === "pending"
+          ? this.#startTrial(s.update)
+          : this.#startChild(s.activeVersion, "active", s.update),
+      backupDatabaseOnce,
+      databaseBackupBlocker,
+      startOnlineDatabaseBackup,
     }); // Fork add-on(host-releases)
   }
 
@@ -1655,7 +1659,7 @@ export class Launcher {
       try {
         // The launcher that held the lock may have moved the state since main read it.
         if (lock !== undefined) this.#state = await readServiceState(this.#statePath);
-        await ForkLauncherHooks.forLauncher(this).waitBeforeRunStart(this.#stopSignal.signal); // Fork add-on(host-releases)
+        await ForkLauncherHooks.of(this).waitBeforeRunStart(this.#stopSignal.signal); // Fork add-on(host-releases)
         // A stop that arrived before this point leaves nothing to start or recover.
         if (!this.#stopRequested) this.#enqueue(() => this.#recover());
         await this.#completion.promise;
@@ -1704,7 +1708,7 @@ export class Launcher {
 
   #discardDatabaseBackup(updateId: string): Promise<void> {
     return discardDatabaseBackup(this.#baseDir, updateId, this.#removeBackupStaging).catch(
-      ForkLauncherHooks.logAndRethrowRecoveryCleanupFailure,
+      ForkLauncherHooks.onRecoveryCleanupError,
     ); // Fork add-on(host-releases)
   }
 
@@ -1923,11 +1927,7 @@ export class Launcher {
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
     try {
-      await ForkLauncherHooks.forLauncher(this).backupDatabaseIfNeeded(
-        pending,
-        this.#stopSignal.signal,
-        () => backupDatabaseOnce(this.#baseDir, pending, this.#stopSignal.signal),
-      ); // Fork add-on(host-releases)
+      await ForkLauncherHooks.of(this).backupDatabase(pending, this.#stopSignal.signal); // Fork add-on(host-releases)
     } catch (error) {
       // A stop aborts the copy and leaves the update pending for the next start.
       if (this.#stopRequested) return;
@@ -1969,11 +1969,13 @@ export class Launcher {
     const spawnArguments = runtimeSpawnArguments(paths);
     const appendStdout = this.#output === undefined && isRegularFile(1);
     const appendStderr = this.#output === undefined && isRegularFile(2);
-    const child = await ForkLauncherHooks.forLauncher(this).spawnChild(
+    const child = await ForkLauncherHooks.of(this).spawnChild(
       version,
       spawnArguments,
       context,
-      { output: this.#output, appendStdout, appendStderr },
+      this.#output,
+      appendStdout,
+      appendStderr,
     ); // Fork add-on(host-releases)
     this.#onChildSpawn?.(child);
     if (child.stdout !== null) appendOutput(child.stdout, 1);
@@ -2086,19 +2088,10 @@ export class Launcher {
       return;
     }
     // Failed checks must refuse updates rather than stop the server with unknown backup capacity.
-    const backupBlocker = await ForkLauncherHooks.forLauncher(this).checkBackupBlocker(
-      message.targetVersion,
-      message.dbPath,
-      UPDATE_SELECTION_BUDGET_MS - (performance.now() - receivedAt),
-      () =>
-        databaseBackupBlocker(
-          this.#baseDir,
-          message.dbPath,
-          this.#backupSpaceProbe,
-          AbortSignal.timeout(
-            Math.max(0, Math.ceil(UPDATE_SELECTION_BUDGET_MS - (performance.now() - receivedAt))),
-          ),
-        ),
+    const backupBlocker = await ForkLauncherHooks.of(this).checkBackupBlocker(
+      message,
+      receivedAt,
+      UPDATE_SELECTION_BUDGET_MS,
     ); // Fork add-on(host-releases)
     if (!child.process.connected) return;
     if (backupBlocker !== undefined) {
@@ -2133,16 +2126,9 @@ export class Launcher {
     }
     this.#timer = undefined;
     // Anything thrown outside its own fallback still leaves the offline backup to run.
-    const finishOnlineBackup = await ForkLauncherHooks.forLauncher(this).startOnlineBackupIfNeeded(
+    const finishOnlineBackup = await ForkLauncherHooks.of(this).startOnlineBackup(
       pending,
-      () =>
-        startOnlineDatabaseBackup(
-          this.#baseDir,
-          pending,
-          this.#stopSignal.signal,
-          (line) => this.#log(line),
-          this.#backupSpaceProbe,
-        ).catch(() => undefined),
+      this.#stopSignal.signal,
     ); // Fork add-on(host-releases)
     this.#child = null;
     await this.#terminate(child.process);
@@ -2279,7 +2265,7 @@ export class Launcher {
     )
       return;
     if (
-      await ForkLauncherHooks.forLauncher(this).handleActiveExit(
+      await ForkLauncherHooks.of(this).handleActiveExit(
         child.version,
         code,
         signal,
@@ -2433,13 +2419,13 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     const statePath = NodePath.join(baseDir, "runtime", SERVICE_STATE_FILE);
     const serviceUnit = await serviceUnitFromEnvironment(managerEnvironment);
     if (
-      await ForkLauncherHooks.waitBeforeMainRecovery({
+      await ForkLauncherHooks.waitBeforeMainRecovery(
         baseDir,
         statePath,
         output,
-        logFile: options.logFile,
+        options.logFile,
         readStateContents,
-      })
+      )
     )
       return; // Fork add-on(host-releases)
     const contents =

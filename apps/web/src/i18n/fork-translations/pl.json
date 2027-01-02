@@ -1798,5 +1798,57 @@
     "?\n\nWszystkie trwające zadania zostaną przerwane. Zainstalowana aplikacja zostanie zastąpiona lokalnym buildem."
   ],
   "7dca6ebe151be7ea": "Przełącz sortowanie na Zalecane, aby zmienić kolejność",
-  "f1eec559df6ce9fa": ["Wybrano top ", ["kept"], " modeli (ukryto: ", ["hidden"], ")"]
+  "f1eec559df6ce9fa": ["Wybrano top ", ["kept"], " modeli (ukryto: ", ["hidden"], ")"],
+  "cc3112af503e39f2": ["Nie udało się dodać ", ["project"], " na ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Dodano ", ["count"], " checkout"],
+        "other": ["Dodano checkouty: ", ["count"]]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " wyszukiwanie na Twoich maszynach."],
+        "other": ["Wyszukiwania na Twoich maszynach: ", ["count"], "."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Znajdź projekty na innych maszynach",
+  "8f4ee41f0f5634ff": "Szuka lokalnych kopii Twoich projektów git na każdej połączonej maszynie, która jeszcze ich nie ma: w jej folderze dodawania projektów i obok innych projektów. Nic nie jest klonowane.",
+  "9ffce92d6ebf4fa6": "Każda połączona maszyna ma już wszystkie projekty git lub żadnej nie można przeszukać.",
+  "cd212c9950bba81d": "Znaleziono",
+  "d95bb1cd5cdf67d8": "Nie znaleziono",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " na ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(wyszukiwanie nie powiodło się)"
+  ],
+  "4b1c985449e6b76f": "Dodaj na…",
+  "ca8fec522820d357": "Brak elementów do wyszukania.",
+  "d05f56d2129e990b": "Szukaj",
+  "86cd8c9e52d82e4f": [
+    "Dodaj wybrane (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "24ba035dd9adbfbd": "Dodaj wybrane",
+  "dc05559241220b81": "Dodatki forka"
 }

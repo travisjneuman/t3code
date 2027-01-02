@@ -260,6 +260,10 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
 
   const isProtocolError = Schema.is(ProviderAdapter.ProviderAdapterProtocolError);
   const isHermesApiError = Schema.is(HermesApi.HermesApiError);
+  const isTurnStartError = Schema.is(ProviderAdapter.ProviderAdapterTurnStartError);
+  const isTurnNotSentError = Schema.is(HermesTurnNotSentError);
+  const isRefusedBeforePrompt = (cause: unknown): boolean =>
+    isProtocolError(cause) && isTurnNotSentError(cause.cause);
   const protocolError = (detail: string, payload?: unknown, cause?: HermesTurnNotSentError) =>
     new ProviderAdapter.ProviderAdapterProtocolError({
       driver: HERMES_PROVIDER,
@@ -1095,13 +1099,16 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
 
       const start = Effect.fnUntraced(function* (
         turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+        markPromptOffered: () => void,
       ) {
         if (!validateThread(turnInput.providerThread) || closed || !nativeSessionId)
           return yield* protocolError("Hermes thread is not attached to this session");
         if (active)
-          return yield* protocolError(
-            "Hermes already has an active turn; queue through the orchestrator",
-          );
+          return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+            driver: HERMES_PROVIDER,
+            detail: "Hermes already has an active turn; queue through the orchestrator",
+            reason: "previous_turn_active",
+          });
         const selection = turnInput.modelSelection;
         if (selection.instanceId !== options.instanceId)
           return yield* protocolError("Model selection belongs to another Hermes instance");
@@ -1114,6 +1121,19 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
         const reasoningEffort = getModelSelectionStringOptionValue(selection, "reasoningEffort");
         const fast = getModelSelectionBooleanOptionValue(selection, "fastMode");
         const nativeId = String(turnInput.attemptId);
+        const images = hasImages ? yield* imageParts(turnInput.message, nativeId) : [];
+        const instructions = [
+          buildRuntimeInstructions({
+            harness: "Hermes Agent",
+            model,
+            reasoningEffort,
+            agentScope: { thread: turnInput.appThread, provider: HERMES_PROVIDER }, // Fork add-on: agent instructions.
+          }),
+          ...(turnInput.runtimePolicy.interactionMode === "plan" ? [PLAN_MODE_INSTRUCTIONS] : []),
+          ...(options.settings.t3Tools ? [T3_TOOLS_INSTRUCTIONS] : []), // Fork add-on: Hermes T3 tools.
+        ].join("\n\n");
+        yield* turnInput.onPromptOffer ?? Effect.void;
+        markPromptOffered();
         const startedAt = yield* DateTime.now;
         const providerTurn: OrchestrationV2ProviderTurn = {
           id: idAllocator.derive.providerTurn({
@@ -1162,18 +1182,7 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
           });
           yield* updateSession("running");
         }).pipe(eventPermit.withPermits(1));
-        const instructions = [
-          buildRuntimeInstructions({
-            harness: "Hermes Agent",
-            model,
-            reasoningEffort,
-            agentScope: { thread: turnInput.appThread, provider: HERMES_PROVIDER }, // Fork add-on: agent instructions.
-          }),
-          ...(turnInput.runtimePolicy.interactionMode === "plan" ? [PLAN_MODE_INSTRUCTIONS] : []),
-          ...(options.settings.t3Tools ? [T3_TOOLS_INSTRUCTIONS] : []), // Fork add-on: Hermes T3 tools.
-        ].join("\n\n");
         yield* Effect.gen(function* () {
-          const images = hasImages ? yield* imageParts(turnInput.message, nativeId) : [];
           const runId = yield* api(
             HermesApi.startRun(connection, {
               input: images.length
@@ -1306,19 +1315,28 @@ export const makeHermesAdapterV2 = Effect.fn("makeHermesAdapterV2")(function* (
             ),
           ),
         startTurn: (args) =>
-          start(args).pipe(
-            commands.withPermits(1),
-            Effect.mapError(
-              (cause) =>
-                new ProviderAdapter.ProviderAdapterTurnStartError({
-                  driver: HERMES_PROVIDER,
-                  threadId: args.threadId,
-                  providerThreadId: args.providerThread.id,
-                  runId: args.runId,
-                  cause,
-                }),
-            ),
-          ),
+          Effect.suspend(() => {
+            let promptOffered = false;
+            return start(args, () => {
+              promptOffered = true;
+            }).pipe(
+              commands.withPermits(1),
+              Effect.mapError((cause) =>
+                isTurnStartError(cause)
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterTurnStartError({
+                      driver: HERMES_PROVIDER,
+                      threadId: args.threadId,
+                      providerThreadId: args.providerThread.id,
+                      runId: args.runId,
+                      cause,
+                      ...(!promptOffered || isRefusedBeforePrompt(cause)
+                        ? { refusedBeforePrompt: true }
+                        : {}),
+                    }),
+              ),
+            );
+          }),
         steerTurn: Effect.fn("HermesAdapterV2.steerTurn")(
           function* (args) {
             const target = activeRun(args.providerTurnId, args.providerThread);

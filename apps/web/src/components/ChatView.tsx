@@ -459,7 +459,7 @@ import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullReq
 import { useProactivePanels } from "../hooks/useProactivePanels";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
-import type { ComposerBannerStackItem } from "./chat/ComposerBannerStack";
+import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
 import { ComposerSurface } from "./chat/ComposerSurface";
 import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
@@ -499,10 +499,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
-import {
-  resolveForkChatPresentation,
-  useForkChatBanners,
-} from "../fork-chat/ForkChatViewExtensions"; // Fork add-on(core)
+import { useForkChatView } from "../fork-chat/ForkChatViewExtensions"; // Fork add-on(core)
 import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
@@ -1733,13 +1730,15 @@ export default function ChatView(props: ChatViewProps) {
       composerModelSelectionApplies ? composerSelectedModelSelection : null,
       activeThread?.modelSelection,
     ].find((selection) => selection?.instanceId === activeProviderInstanceId)?.model ?? null;
-  const forkChat = resolveForkChatPresentation(
+  const forkChat = useForkChatView({
+    environmentId,
+    threadId,
     selectedProvider,
-    activeProviderInstanceId,
-    multipleModelSelections !== null,
+    instanceId: activeProviderInstanceId,
+    multipleModelsSelected: multipleModelSelections !== null,
     settings,
-    logicalProjectEnvironments,
-  ); // Fork add-on(hermes)
+    environments: logicalProjectEnvironments,
+  }); // Fork add-on(core)
   const conversationProviderStatus =
     providerStatuses.find((status) => status.instanceId === activeRuntime?.providerInstanceId) ??
     activeProviderStatus;
@@ -3489,13 +3488,7 @@ export default function ChatView(props: ChatViewProps) {
       ),
     ];
   })() as ComposerBannerStackItem[];
-  const forkBanners = useForkChatBanners(
-    composerBannerItems,
-    environmentId,
-    threadId,
-    isDraftHeroState,
-    EMPTY_COMPOSER_BANNER_ITEMS,
-  ); // Fork add-on(other-agents)
+  if (forkChat.extraBanners.length > 0) composerBannerItems.push(...forkChat.extraBanners); // Fork add-on(other-agents)
 
   if (
     terminalUiLaunchContext !== null &&
@@ -4833,7 +4826,11 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom}
-                                bannerItems={forkBanners.inlineItems} // Fork add-on(other-agents)
+                                bannerItems={
+                                  isDraftHeroState || composerBannerItems.length === 0
+                                    ? EMPTY_COMPOSER_BANNER_ITEMS
+                                    : composerBannerItems
+                                }
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
@@ -5019,7 +5016,11 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {forkBanners.detachedBanner} {/* Fork add-on(other-agents) */}
+                      {isDraftHeroState && composerBannerItems.length > 0 ? (
+                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
+                          <ComposerBannerStack items={composerBannerItems} detached />
+                        </div>
+                      ) : null}
                     </div>
                     <div
                       aria-hidden

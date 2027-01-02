@@ -1788,5 +1788,57 @@
     "?\n\nAlla pågående uppgifter avbryts. Den installerade appen ersätts med det lokala bygget."
   ],
   "7dca6ebe151be7ea": "Byt sortering till Rekommenderad för att ändra ordning",
-  "f1eec559df6ce9fa": ["Valde ut de ", ["kept"], " bästa modellerna (", ["hidden"], " dolda)"]
+  "f1eec559df6ce9fa": ["Valde ut de ", ["kept"], " bästa modellerna (", ["hidden"], " dolda)"],
+  "cc3112af503e39f2": ["Kunde inte lägga till ", ["project"], " på ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Lade till ", ["count"], " utcheckning"],
+        "other": ["Lade till ", ["count"], " utcheckningar"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " sökning på dina datorer."],
+        "other": [["count"], " sökningar på dina datorer."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Hitta projekt på andra datorer",
+  "8f4ee41f0f5634ff": "Söker efter utcheckningar av dina git-projekt på varje ansluten dator som ännu inte har dem: i mappen för nya projekt och bredvid övriga projekt. Ingenting klonas.",
+  "9ffce92d6ebf4fa6": "Varje ansluten dator har redan alla git-projekt, eller så kan ingen sökas igenom.",
+  "cd212c9950bba81d": "Hittade",
+  "d95bb1cd5cdf67d8": "Hittades inte",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " på ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(sökning misslyckades)"
+  ],
+  "4b1c985449e6b76f": "Lägg till på…",
+  "ca8fec522820d357": "Inget att söka efter.",
+  "d05f56d2129e990b": "Sök",
+  "86cd8c9e52d82e4f": [
+    "Lägg till ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " valda"
+  ],
+  "24ba035dd9adbfbd": "Lägg till valda",
+  "dc05559241220b81": "Fork-tillägg"
 }

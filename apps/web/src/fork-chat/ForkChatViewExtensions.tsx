@@ -8,31 +8,38 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 
-import {
-  ComposerBannerStack,
-  type ComposerBannerStackItem,
-} from "../components/chat/ComposerBannerStack";
+import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { useForkComposerBanners } from "../forkComposerBanners";
 import { forkThreadDetailsProps } from "./ForkChatViewHooks";
 import { resolveHermesChatPresentation } from "./hermesChatPresentation";
 
-/** Computes Hermes presentation overrides and combined BranchToolbar / ThreadDetails props for ChatView. */
-export function resolveForkChatPresentation(
-  selectedProvider: ProviderDriverKind,
-  instanceId: ProviderInstanceId | null,
-  multipleModelsSelected: boolean,
-  settings: Pick<ServerSettings, "providerInstances">,
-  environments: Parameters<typeof resolveHermesChatPresentation>[4],
-) {
+const EMPTY_FORK_BANNERS: ReadonlyArray<ComposerBannerStackItem> = [];
+
+/** Resolves Hermes presentation, fork composer banners, and ThreadDetails / BranchToolbar props. */
+export function useForkChatView(input: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly selectedProvider: ProviderDriverKind;
+  readonly instanceId: ProviderInstanceId | null;
+  readonly multipleModelsSelected: boolean;
+  readonly settings: Pick<ServerSettings, "providerInstances">;
+  readonly environments: Parameters<typeof resolveHermesChatPresentation>[4];
+}) {
+  const extraBanners = useForkComposerBanners(
+    EMPTY_FORK_BANNERS,
+    input.environmentId,
+    input.threadId,
+  );
   const { hermesAgent, hermesFixedRunLocation } = resolveHermesChatPresentation(
-    selectedProvider,
-    instanceId,
-    multipleModelsSelected,
-    settings,
-    environments,
+    input.selectedProvider,
+    input.instanceId,
+    input.multipleModelsSelected,
+    input.settings,
+    input.environments,
   );
   const isHermes = hermesAgent !== null;
   return {
+    extraBanners,
     hermesAgent,
     isHermes,
     headerProject: <T,>(activeProject: T | null | undefined): T | null =>
@@ -42,29 +49,9 @@ export function resolveForkChatPresentation(
       showBranchControls: isGitRepo && !isHermes,
       fixedRunLocation: hermesFixedRunLocation,
     }),
-    threadDetailsProps: (input: Parameters<typeof forkThreadDetailsProps>[0]) => ({
-      ...forkThreadDetailsProps(input),
+    threadDetailsProps: (details: Parameters<typeof forkThreadDetailsProps>[0]) => ({
+      ...forkThreadDetailsProps(details),
       ...(hermesAgent ? { hermesMachine: hermesAgent.machine } : {}),
     }),
-  };
-}
-
-/** Merges fork composer banners and resolves inline vs detached hero banner rendering. */
-export function useForkChatBanners(
-  composerBannerItems: ReadonlyArray<ComposerBannerStackItem>,
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  isDraftHeroState: boolean,
-  emptyBannerItems: ReadonlyArray<ComposerBannerStackItem>,
-) {
-  const bannerStack = useForkComposerBanners(composerBannerItems, environmentId, threadId);
-  return {
-    inlineItems: isDraftHeroState || bannerStack.length === 0 ? emptyBannerItems : bannerStack,
-    detachedBanner:
-      isDraftHeroState && bannerStack.length > 0 ? (
-        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-          <ComposerBannerStack items={bannerStack} detached />
-        </div>
-      ) : null,
   };
 }

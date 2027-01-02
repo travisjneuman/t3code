@@ -19,6 +19,21 @@ import {
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 
 const COLD_ARCHIVE_DIR_NAME = "cold-archive";
+const COLD_ARCHIVE_STATS_CACHE_TTL_MS = 60_000;
+const COLD_ARCHIVE_SHARD_CONCURRENCY = 4;
+const COLD_ARCHIVE_STAT_CONCURRENCY = 16;
+
+interface CachedColdArchiveStats {
+  readonly value: ColdArchiveStats;
+  readonly expiresAtMs: number;
+}
+
+const coldArchiveStatsCache = new Map<string, CachedColdArchiveStats>();
+const coldArchiveStatsInFlight = new Map<string, Promise<ColdArchiveStats>>();
+
+function invalidateColdArchiveStatsCache(baseDir: string): void {
+  coldArchiveStatsCache.delete(baseDir);
+}
 
 const zstdCompressAsync =
   typeof (NodeZlib as { readonly zstdCompress?: unknown }).zstdCompress === "function"
@@ -79,6 +94,7 @@ export function archiveOutput(
     try {
       NodeFS.writeFileSync(tempPath, compressed, { mode: 0o600 });
       NodeFS.renameSync(tempPath, targetPath);
+      invalidateColdArchiveStatsCache(baseDir);
     } catch (error) {
       try {
         NodeFS.rmSync(tempPath, { force: true });
@@ -127,6 +143,7 @@ export async function writeColdArchiveEntryAsync(
     try {
       await NodeFS.promises.writeFile(tempPath, compressed, { mode: 0o600 });
       await NodeFS.promises.rename(tempPath, targetPath);
+      invalidateColdArchiveStatsCache(baseDir);
     } catch (error) {
       await NodeFS.promises.rm(tempPath, { force: true }).catch(() => undefined);
       try {
@@ -203,36 +220,92 @@ export interface ColdArchiveStats {
   readonly compressedBytes: number;
 }
 
-export function coldArchiveStats(baseDir: string): ColdArchiveStats {
+async function computeColdArchiveStats(baseDir: string): Promise<ColdArchiveStats> {
   const root = NodePath.join(baseDir, COLD_ARCHIVE_DIR_NAME);
-  let files = 0;
-  let compressedBytes = 0;
   let shards: ReadonlyArray<NodeFS.Dirent>;
   try {
-    shards = NodeFS.readdirSync(root, { withFileTypes: true });
+    shards = await NodeFS.promises.readdir(root, { withFileTypes: true });
   } catch {
     return { files: 0, compressedBytes: 0 };
   }
-  for (const shard of shards) {
-    if (!shard.isDirectory()) continue;
-    let entries: ReadonlyArray<NodeFS.Dirent>;
-    try {
-      entries = NodeFS.readdirSync(NodePath.join(root, shard.name), { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || (!entry.name.endsWith(".zst") && !entry.name.endsWith(".gz"))) {
-        continue;
-      }
-      try {
-        const stat = NodeFS.statSync(NodePath.join(root, shard.name, entry.name));
-        files += 1;
-        compressedBytes += stat.size;
-      } catch {
-        // Ignore entries removed concurrently.
-      }
+  const shardDirs = shards.filter((shard) => shard.isDirectory()).map((shard) => shard.name);
+  let files = 0;
+  let compressedBytes = 0;
+
+  for (let i = 0; i < shardDirs.length; i += COLD_ARCHIVE_SHARD_CONCURRENCY) {
+    const batch = shardDirs.slice(i, i + COLD_ARCHIVE_SHARD_CONCURRENCY);
+    const shardTotals = await Promise.all(
+      batch.map(async (shardName) => {
+        const shardPath = NodePath.join(root, shardName);
+        let entries: ReadonlyArray<NodeFS.Dirent>;
+        try {
+          entries = await NodeFS.promises.readdir(shardPath, { withFileTypes: true });
+        } catch {
+          return { files: 0, compressedBytes: 0 };
+        }
+        const archiveFiles = entries
+          .filter(
+            (entry) =>
+              entry.isFile() && (entry.name.endsWith(".zst") || entry.name.endsWith(".gz")),
+          )
+          .map((entry) => NodePath.join(shardPath, entry.name));
+        let shardFiles = 0;
+        let shardBytes = 0;
+        for (let j = 0; j < archiveFiles.length; j += COLD_ARCHIVE_STAT_CONCURRENCY) {
+          const statBatch = archiveFiles.slice(j, j + COLD_ARCHIVE_STAT_CONCURRENCY);
+          const sizes = await Promise.all(
+            statBatch.map(async (filePath) => {
+              try {
+                const stat = await NodeFS.promises.stat(filePath);
+                return stat.size;
+              } catch {
+                // Ignore entries removed concurrently.
+                return null;
+              }
+            }),
+          );
+          for (const size of sizes) {
+            if (size !== null) {
+              shardFiles += 1;
+              shardBytes += size;
+            }
+          }
+        }
+        return { files: shardFiles, compressedBytes: shardBytes };
+      }),
+    );
+    for (const total of shardTotals) {
+      files += total.files;
+      compressedBytes += total.compressedBytes;
     }
   }
   return { files, compressedBytes };
+}
+
+/** Reads cold archive size asynchronously with a 60s cache to avoid blocking the event loop. */
+export async function coldArchiveStats(baseDir: string, nowMs?: number): Promise<ColdArchiveStats> {
+  if (nowMs !== undefined) {
+    const cached = coldArchiveStatsCache.get(baseDir);
+    if (cached !== undefined && nowMs < cached.expiresAtMs) {
+      return cached.value;
+    }
+  }
+  const pending = coldArchiveStatsInFlight.get(baseDir);
+  if (pending !== undefined) return pending;
+
+  const probe = computeColdArchiveStats(baseDir)
+    .then((value) => {
+      if (nowMs !== undefined) {
+        coldArchiveStatsCache.set(baseDir, {
+          value,
+          expiresAtMs: nowMs + COLD_ARCHIVE_STATS_CACHE_TTL_MS,
+        });
+      }
+      return value;
+    })
+    .finally(() => {
+      coldArchiveStatsInFlight.delete(baseDir);
+    });
+  coldArchiveStatsInFlight.set(baseDir, probe);
+  return probe;
 }

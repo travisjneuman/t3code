@@ -1799,5 +1799,57 @@
     " ?\n\nToutes les tâches en cours seront interrompues. L’application installée sera remplacée par le build local."
   ],
   "7dca6ebe151be7ea": "Passez le tri sur Recommandé pour réordonner",
-  "f1eec559df6ce9fa": ["Top ", ["kept"], " modèles sélectionnés (", ["hidden"], " masqués)"]
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " modèles sélectionnés (", ["hidden"], " masqués)"],
+  "cc3112af503e39f2": ["Impossible d’ajouter ", ["project"], " sur ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " copie locale ajoutée"],
+        "other": [["count"], " copies locales ajoutées"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " recherche sur vos machines."],
+        "other": [["count"], " recherches sur vos machines."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Rechercher des projets sur d’autres machines",
+  "8f4ee41f0f5634ff": "Recherche les copies locales de vos projets git sur chaque machine connectée qui ne les a pas encore : dans son dossier d’ajout de projets et à côté de ses autres projets. Rien n’est cloné.",
+  "9ffce92d6ebf4fa6": "Chaque machine connectée dispose déjà de tous les projets git, ou aucune ne peut être parcourue.",
+  "cd212c9950bba81d": "Trouvés",
+  "d95bb1cd5cdf67d8": "Introuvables",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(échec de la recherche)"
+  ],
+  "4b1c985449e6b76f": "Ajouter sur…",
+  "ca8fec522820d357": "Rien à rechercher.",
+  "d05f56d2129e990b": "Rechercher",
+  "86cd8c9e52d82e4f": [
+    "Ajouter ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sélectionnés"
+  ],
+  "24ba035dd9adbfbd": "Ajouter la sélection",
+  "dc05559241220b81": "Modules du fork"
 }

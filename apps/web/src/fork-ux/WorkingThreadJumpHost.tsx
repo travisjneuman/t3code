@@ -22,6 +22,7 @@ import { toastManager } from "../components/ui/toast";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import type { MessageResolver } from "../i18n/messages";
+import { useOwnerWindow } from "../lib/ownerWindow";
 import { isMacPlatform } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readVisibleThreadShells } from "../state/entities";
@@ -233,6 +234,7 @@ export function buildForkUxPaletteActions(
 }
 
 export function WorkingThreadJumpHost() {
+  const ownerWindow = useOwnerWindow();
   const m = useMessages();
   const navigate = useNavigate();
   const routeTarget = useThreadRouteTarget();
@@ -243,7 +245,7 @@ export function WorkingThreadJumpHost() {
     jumpToNextActiveOrFinishedThread({ navigate, currentThreadKey, resolve: m });
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers global Mod+Shift+J keyboard chord on window to cycle active and unread finished threads.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Registers global Mod+Shift+J keyboard chord on ownerWindow to cycle active and unread finished threads.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.repeat || event.isComposing) return;
@@ -256,11 +258,11 @@ export function WorkingThreadJumpHost() {
       event.stopPropagation();
       handleJump();
     };
-    window.addEventListener("keydown", onKeyDown, true);
+    ownerWindow.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      ownerWindow.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [handleJump]);
+  }, [handleJump, ownerWindow]);
 
   return null;
 }

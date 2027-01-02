@@ -17,7 +17,7 @@ import {
   type LaunchEditorInput,
 } from "@t3tools/contracts/editor";
 import { stripAppImageRuntimeEnv } from "@t3tools/shared/appImageRuntimeEnv";
-import { resolveEditorCommand } from "@t3tools/shared/editor";
+import { EditorResolutionHooks, resolveEditorCommand } from "@t3tools/shared/editor"; // Fork add-on(serve-efficiency)
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { gitBashPathToWindows } from "@t3tools/shared/path";
 import { isCommandAvailable, resolveSpawnCommand, withPathScanIndex } from "@t3tools/shared/shell";
@@ -41,6 +41,8 @@ import * as WindowsShellOpen from "./windowsShellOpen.ts";
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import { WindowsVerbatimSpawn } from "./windowsVerbatimSpawn.ts";
+import { makeForkEditorResolutionHooks } from "../forkEditorResolutionHooks.ts"; // Fork add-on(serve-efficiency)
+import { FORK_EDITOR_DISCOVERY_CACHE_TTL } from "../forkExternalLauncherHooks.ts"; // Fork add-on(serve-efficiency)
 export {
   ExternalLauncherError,
   ExternalLauncherBrowserSpawnError,
@@ -534,7 +536,7 @@ const resolveFileManagerRevealKind = Effect.fn("externalLauncher.resolveFileMana
   },
 );
 
-const EDITOR_DISCOVERY_CACHE_TTL = "60 seconds";
+const EDITOR_DISCOVERY_CACHE_TTL = FORK_EDITOR_DISCOVERY_CACHE_TTL; // Fork add-on(serve-efficiency)
 
 export class ExternalLauncher extends Context.Service<
   ExternalLauncher,
@@ -1389,12 +1391,14 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
+  const editorResolutionHooks = makeForkEditorResolutionHooks(); // Fork add-on(serve-efficiency)
   const provideCommandResolutionServices = <A, E, R>(
     effect: Effect.Effect<A, E, R | FileSystem.FileSystem | Path.Path>,
   ) =>
     effect.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(EditorResolutionHooks, editorResolutionHooks), // Fork add-on(serve-efficiency)
     );
 
   const cachedAvailableEditors = yield* makeStaleWhileRevalidate(

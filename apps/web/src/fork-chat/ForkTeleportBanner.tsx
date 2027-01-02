@@ -2,10 +2,8 @@
  * Fork add-on(serve-efficiency): 1-click Harness Teleport selector and
  * `dispatched_unconfirmed` reconciliation banner with zero continuous animations.
  */
-import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import * as Atom from "effect/reactivity/Atom";
 import { type Msg, mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowRightLeftIcon,
@@ -19,7 +17,6 @@ import {
 import { useState } from "react";
 
 import { ComposerBanner } from "../components/chat/ComposerBanner";
-import type { ComposerBannerStackItem } from "../components/chat/ComposerBannerStack";
 import { Badge } from "../components/ui/badge";
 import { Button } from "../components/ui/button";
 import {
@@ -34,14 +31,29 @@ import {
 } from "../components/ui/dialog";
 import { toastManager } from "../components/ui/toast";
 import type { MessageResolver } from "../i18n/messages";
-import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
 import { cn } from "~/lib/utils";
 import { buildForkRolloverHandoffPayload } from "./forkHandoffCommand";
+import {
+  closeTeleportForThread,
+  openTeleportForThread,
+  TELEPORT_HARNESS_IDS,
+  updateTeleportEntry,
+  useForkTeleportBanner,
+  type ForkTeleportSessionState,
+  type TeleportHarnessId,
+  type TeleportReconciliationState,
+} from "./forkTeleportBannerState";
 
-export const TELEPORT_HARNESS_IDS = ["codex", "claude", "agy", "pi", "hermes", "opencode"] as const;
-
-export type TeleportHarnessId = (typeof TELEPORT_HARNESS_IDS)[number];
+export {
+  closeTeleportForThread,
+  openTeleportForThread,
+  TELEPORT_HARNESS_IDS,
+  useForkTeleportBanner,
+  type ForkTeleportSessionState,
+  type TeleportHarnessId,
+  type TeleportReconciliationState,
+};
 
 export interface TeleportHarnessOption {
   readonly id: TeleportHarnessId;
@@ -56,26 +68,6 @@ export const TELEPORT_HARNESS_OPTIONS: ReadonlyArray<TeleportHarnessOption> = [
   { id: "hermes", label: msg("Hermes") },
   { id: "opencode", label: "OpenCode" },
 ];
-
-export type TeleportReconciliationState =
-  | "idle"
-  | "copied"
-  | "pending"
-  | "dispatched_unconfirmed"
-  | "dispatched"
-  | "resumed"
-  | "failed"
-  | "cancelled";
-
-export interface ForkTeleportSessionState {
-  readonly id: string;
-  readonly threadId: ThreadId;
-  readonly targetHarness: TeleportHarnessId | string;
-  readonly status: TeleportReconciliationState;
-  readonly packetJson: string;
-  readonly createdAt: string;
-  readonly detail?: string | null | undefined;
-}
 
 export interface ForkTeleportBannerProps {
   /** Active harness currently hosting the thread (highlighted and excluded from duplicate teleport). */
@@ -437,62 +429,6 @@ export function ForkTeleportBanner({
   );
 }
 
-interface ForkTeleportBannerEntry {
-  readonly visible: boolean;
-  readonly teleport: ForkTeleportSessionState | null;
-}
-
-const teleportBannerStateAtom = Atom.make<ReadonlyMap<string, ForkTeleportBannerEntry>>(
-  new Map(),
-).pipe(Atom.keepAlive, Atom.withLabel("fork-chat:teleport-banner"));
-
-// Narrow per-thread derived selector so opening/updating a teleport banner in one thread
-// never re-renders unaffected threads or streaming composers.
-const teleportBannerEntryAtomFamily = Atom.family((key: string) =>
-  Atom.map(teleportBannerStateAtom, (entries) => entries.get(key) ?? null).pipe(
-    Atom.setIdleTTL(0),
-    Atom.withLabel(`fork-chat:teleport-banner-entry:${key}`),
-  ),
-);
-
-function teleportKey(environmentId: EnvironmentId, threadId: ThreadId): string {
-  return `${environmentId}\u0000${threadId}`;
-}
-
-function updateTeleportEntry(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  updater: (current: ForkTeleportBannerEntry | undefined) => ForkTeleportBannerEntry | undefined,
-): void {
-  const key = teleportKey(environmentId, threadId);
-  const current = appAtomRegistry.get(teleportBannerStateAtom);
-  const nextValue = updater(current.get(key));
-  const next = new Map(current);
-  if (nextValue === undefined) {
-    next.delete(key);
-  } else {
-    next.set(key, nextValue);
-  }
-  appAtomRegistry.set(teleportBannerStateAtom, next);
-}
-
-/** Opens the Harness Teleport composer banner for a thread (and optionally stages a target harness). */
-export function openTeleportForThread(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  initialPacket?: ForkTeleportSessionState | null,
-): void {
-  updateTeleportEntry(environmentId, threadId, (current) => ({
-    visible: true,
-    teleport: initialPacket ?? current?.teleport ?? null,
-  }));
-}
-
-/** Dismisses the Harness Teleport composer banner for a thread. */
-export function closeTeleportForThread(environmentId: EnvironmentId, threadId: ThreadId): void {
-  updateTeleportEntry(environmentId, threadId, () => undefined);
-}
-
 function resolveCurrentHarness(
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -505,22 +441,18 @@ function resolveCurrentHarness(
   return null;
 }
 
-/**
- * Appends the Harness Teleport & reconciliation banner only when opened or unconfirmed for this
- * thread; returns `items` unchanged otherwise so idle composers have zero extra chrome.
- */
-export function useForkTeleportBanner(
-  items: ReadonlyArray<ComposerBannerStackItem>,
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-): ReadonlyArray<ComposerBannerStackItem> {
+/** Lazy-loaded inner slot rendered by `useForkTeleportBanner` only when armed or unconfirmed. */
+export function ForkTeleportBannerSlot({
+  environmentId,
+  threadId,
+  teleport,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly teleport: ForkTeleportSessionState | null;
+}) {
   const gt = useGT();
   const m = useMessages();
-  const entry = useAtomValue(teleportBannerEntryAtomFamily(teleportKey(environmentId, threadId)));
-  if (entry === null || (!entry.visible && entry.teleport === null)) {
-    return items;
-  }
-
   const currentHarness = resolveCurrentHarness(environmentId, threadId);
 
   const handleTeleport = async (targetHarness: TeleportHarnessId) => {
@@ -555,10 +487,9 @@ export function useForkTeleportBanner(
   };
 
   const handleCopyAgain = async () => {
-    const current = entry.teleport;
-    if (current === null) return;
+    if (teleport === null) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(current.packetJson).catch(() => undefined);
+      await navigator.clipboard.writeText(teleport.packetJson).catch(() => undefined);
     }
     toastManager.add({
       type: "info",
@@ -571,25 +502,13 @@ export function useForkTeleportBanner(
     closeTeleportForThread(environmentId, threadId);
   };
 
-  return [
-    ...items,
-    {
-      id: `fork-teleport-banner:${threadId}`,
-      variant: "default",
-      icon: <ArrowRightLeftIcon />,
-      title: gt`Harness Handoff`,
-      dismissLabel: gt`Dismiss harness handoff`,
-      closesOnEscape: true,
-      onDismiss: handleDismiss,
-      children: (
-        <ForkTeleportBanner
-          currentHarness={currentHarness}
-          teleport={entry.teleport}
-          onTeleport={handleTeleport}
-          onRetry={handleCopyAgain}
-          onRecall={handleDismiss}
-        />
-      ),
-    },
-  ];
+  return (
+    <ForkTeleportBanner
+      currentHarness={currentHarness}
+      teleport={teleport}
+      onTeleport={handleTeleport}
+      onRetry={handleCopyAgain}
+      onRecall={handleDismiss}
+    />
+  );
 }

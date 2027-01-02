@@ -563,8 +563,40 @@ const make = Effect.gen(function* () {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const writer = yield* sql.reserve;
-          yield* writer.executeUnprepared("PRAGMA auto_vacuum = INCREMENTAL", [], undefined);
-          yield* writer.executeUnprepared("VACUUM", [], undefined);
+          const prevCacheRows = yield* writer
+            .execute("PRAGMA cache_size", [], undefined)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Record<string, unknown>>));
+          const prevCacheSize = Number(prevCacheRows[0]?.cache_size);
+          yield* Effect.gen(function* () {
+            // Spill VACUUM temp copy to disk instead of RAM (Sqlite.ts sets temp_store = MEMORY).
+            yield* writer.executeUnprepared("PRAGMA temp_store = FILE", [], undefined);
+            yield* writer.executeUnprepared("PRAGMA cache_size = -262144", [], undefined);
+            yield* writer.executeUnprepared("PRAGMA auto_vacuum = INCREMENTAL", [], undefined);
+            yield* writer.executeUnprepared("VACUUM", [], undefined);
+          }).pipe(
+            Effect.ensuring(
+              Effect.gen(function* () {
+                yield* writer.executeUnprepared("PRAGMA temp_store = MEMORY", [], undefined).pipe(
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to restore PRAGMA temp_store after VACUUM", {
+                      cause,
+                    }),
+                  ),
+                );
+                if (Number.isSafeInteger(prevCacheSize) && prevCacheSize !== -262144) {
+                  yield* writer
+                    .executeUnprepared(`PRAGMA cache_size = ${prevCacheSize}`, [], undefined)
+                    .pipe(
+                      Effect.catch((cause) =>
+                        Effect.logWarning("Failed to restore PRAGMA cache_size after VACUUM", {
+                          cause,
+                        }),
+                      ),
+                    );
+                }
+              }),
+            ),
+          );
         }),
       );
 
@@ -665,7 +697,7 @@ const make = Effect.gen(function* () {
       [
         readDatabaseVacuumMetrics,
         readActiveWorkers,
-        Effect.sync(() => coldArchiveStats(config.stateDir)),
+        Effect.promise(() => coldArchiveStats(config.stateDir, nowMs)),
         detectDetachedLaunchd(platform, nowMs),
       ],
       { concurrency: "unbounded" },

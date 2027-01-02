@@ -4,16 +4,7 @@
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-console -- tjn-hosts runs as plain Node without an Effect runtime.
 import * as NodeCrypto from "node:crypto";
 
-import {
-  powershellArgs,
-  psQuote,
-  record,
-  run,
-  shellQuote,
-  sshControlMasterArgs,
-  type Host,
-  type HostConfig,
-} from "./remote.ts";
+import { record, sshNodeJson, type Host, type HostConfig } from "./remote.ts";
 
 export interface HostActivationResult {
   readonly host: string;
@@ -38,48 +29,10 @@ export interface ActivateIdleOptions {
   readonly writeOut?: ((line: string) => void) | undefined;
 }
 
-function buildRemoteNodeArgs(host: Host, script: string): string[] {
-  const b64 = Buffer.from(script, "utf8").toString("base64");
-  const nodeArgv = host.node.length > 0 ? host.node : ["node"];
-  const argv = [...nodeArgv, "-e", `eval(Buffer.from('${b64}','base64').toString('utf8'))`];
-  let command: string;
-  if (host.os === "win32") {
-    const env = Object.entries(host.env)
-      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
-      .join("\n");
-    const psScript = `${env ? `${env}\n` : ""}& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
-    command = ["powershell.exe", ...powershellArgs(psScript)].join(" ");
-  } else {
-    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
-    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
-    if (host.loginShell) {
-      command = `bash -lc ${shellQuote(command)}`;
-    }
-  }
-  return [
-    "-T",
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    "ConnectTimeout=10",
-    "-o",
-    "ServerAliveInterval=15",
-    "-o",
-    "ServerAliveCountMax=3",
-    ...sshControlMasterArgs(),
-    host.ssh,
-    command,
-  ];
-}
-
-async function sshNode(host: Host, script: string, stdinPayload = ""): Promise<string> {
-  return run("ssh", buildRemoteNodeArgs(host, script), { input: stdinPayload });
-}
-
 function buildProbeAndStageScript(): string {
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto'),cp=require('child_process');",
-    "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const inc=JSON.parse(__STDIN__);",
     "const home=os.homedir();",
     "const t3Home=typeof inc.t3Home==='string'&&inc.t3Home.length>0?inc.t3Home:path.join(home,'.t3');",
     "const runtimeDir=path.join(t3Home,'runtime');",
@@ -136,7 +89,7 @@ function buildProbeAndStageScript(): string {
 function buildVerifyCommittedScript(): string {
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),http=require('http');",
-    "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const inc=JSON.parse(__STDIN__);",
     "const home=os.homedir();",
     "const t3Home=typeof inc.t3Home==='string'&&inc.t3Home.length>0?inc.t3Home:path.join(home,'.t3');",
     "const statePath=path.join(t3Home,'runtime','service-state.json');",
@@ -144,13 +97,13 @@ function buildVerifyCommittedScript(): string {
     "function readPort(){try{const rt=JSON.parse(fs.readFileSync(runtimeStatePath,'utf8').replace(/^\\uFEFF/,''));if(typeof rt?.port==='number'&&Number.isSafeInteger(rt.port)&&rt.port>0)return rt.port;}catch{}return 3773;}",
     "function checkHttp(port){return new Promise(r=>{const req=http.request({host:'127.0.0.1',port,path:'/health',method:'GET',timeout:2500},res=>{res.resume();r(res.statusCode||0);});req.on('error',()=>r(0));req.on('timeout',()=>{req.destroy();r(0);});req.end();});}",
     "(async()=>{",
-    "  for(let i=0;i<18;i++){",
+    "  for(let i=0;i<45;i++){",
     "    let st={};try{st=JSON.parse(fs.readFileSync(statePath,'utf8').replace(/^\\uFEFF/,''));}catch{}",
     "    const port=readPort();",
     "    const code=await checkHttp(port);",
     "    if(inc.updateId&&st.update?.id===inc.updateId&&(st.update.status==='failed'||st.update.status==='rolled-back')){process.stdout.write(JSON.stringify({ok:false,http:code,port,activeVersion:st.activeVersion||null,updateStatus:st.update.status}));return;}",
     "    if(code>=200&&code<500&&st.update?.status==='committed'&&(!inc.targetVersion||st.activeVersion===inc.targetVersion)){process.stdout.write(JSON.stringify({ok:true,http:code,port,activeVersion:st.activeVersion}));return;}",
-    "    await new Promise(r=>setTimeout(r,1500));",
+    "    await new Promise(r=>setTimeout(r,2000));",
     "  }",
     "  let st={};try{st=JSON.parse(fs.readFileSync(statePath,'utf8').replace(/^\\uFEFF/,''));}catch{}",
     "  const port=readPort();",
@@ -168,7 +121,7 @@ async function activateOneHost(
 ): Promise<HostActivationResult> {
   try {
     const updateId = NodeCrypto.randomUUID();
-    const raw = await sshNode(
+    const raw = await sshNodeJson(
       host,
       buildProbeAndStageScript(),
       JSON.stringify({
@@ -194,7 +147,7 @@ async function activateOneHost(
     };
     if (base.status !== "activated") return base;
 
-    const verifyRaw = await sshNode(
+    const verifyRaw = await sshNodeJson(
       host,
       buildVerifyCommittedScript(),
       JSON.stringify({

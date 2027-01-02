@@ -92,6 +92,17 @@ export interface PristineChildThreadSpawnSpec {
   readonly initialPrompt: string;
 }
 
+function computeAmpHandoffPacketDigest(
+  packet: Omit<AmpHandoffPacket, "createdAt" | "packetDigest"> & {
+    readonly createdAt?: unknown;
+    readonly packetDigest?: unknown;
+  },
+): string {
+  // Exclude volatile wall-clock `createdAt` so identical handoff state yields a deterministic digest.
+  const { createdAt: _volatileCreatedAt, packetDigest: _existingDigest, ...stable } = packet;
+  return canonicalJsonDigest(stable);
+}
+
 function compactLine(text: string, maxChars = AMP_HANDOFF_MAX_ITEM_CHARS): string {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (normalized.length <= maxChars) return normalized;
@@ -259,7 +270,7 @@ export function extractAmpHandoffPacket(input: ExtractAmpHandoffInput): AmpHando
 
   return {
     ...basePacket,
-    packetDigest: canonicalJsonDigest(basePacket),
+    packetDigest: computeAmpHandoffPacketDigest(basePacket),
   };
 }
 
@@ -409,7 +420,7 @@ export function parseAmpHandoffMarkdown(
 
   return {
     ...base,
-    packetDigest: canonicalJsonDigest(base),
+    packetDigest: computeAmpHandoffPacketDigest(base),
   };
 }
 
@@ -423,7 +434,7 @@ export function buildPristineChildThreadSpawnSpec(input: {
   readonly title?: string | undefined;
 }): PristineChildThreadSpawnSpec {
   const { parentShell, packet } = input;
-  const packetDigest = packet.packetDigest ?? canonicalJsonDigest(packet);
+  const packetDigest = packet.packetDigest ?? computeAmpHandoffPacketDigest(packet);
   const title =
     compactLine(input.title ?? `Handoff: ${packet.goal}`, 120) || "Handoff child thread";
   const initialPrompt = [
@@ -491,22 +502,26 @@ export const prepareAmpHandoffFromProjection = Effect.fn(
 
 export const AMP_HANDOFF_PREPARE_TOOL_NAME = "t3_amp_handoff_prepare";
 
+export const AmpHandoffOutputFormat = Schema.Literals(["markdown", "packet", "both"]);
+export type AmpHandoffOutputFormat = typeof AmpHandoffOutputFormat.Type;
+
 export const AmpHandoffPrepareToolInput = Schema.Struct({
   threadId: Schema.optional(ThreadId),
   focusPrompt: Schema.optional(TrimmedNonEmptyString),
   title: Schema.optional(TrimmedNonEmptyString),
+  format: Schema.optional(AmpHandoffOutputFormat),
 });
 
 export const AmpHandoffPrepareToolResult = Schema.Struct({
-  packet: AmpHandoffPacket,
-  markdown: Schema.String,
+  markdown: Schema.optional(Schema.String),
+  packet: Schema.optional(AmpHandoffPacket),
   nextTitle: Schema.String,
   packetDigest: Schema.String,
 });
 
 export const AmpHandoffPrepareTool = Tool.make(AMP_HANDOFF_PREPARE_TOOL_NAME, {
   description:
-    "Extract a compact, deterministic Amp-style /handoff packet and pristine child-thread prompt from the current (or specified) thread without replaying raw transcript history.",
+    "Extract a compact, deterministic Amp-style /handoff packet and pristine child-thread prompt from the current (or specified) thread without replaying raw transcript history. Defaults to format='markdown' to avoid duplicate payload tokens; pass format='packet' or 'both' if structured JSON is needed.",
   parameters: AmpHandoffPrepareToolInput,
   success: AmpHandoffPrepareToolResult,
   failure: OrchestratorMcpFailure,
@@ -604,9 +619,10 @@ export const ampHandoffPrepareLayer = McpToolAccess.toLayer(AmpHandoffPrepareToo
           message: `Thread ${targetThreadId} was not found or has been deleted.`,
         });
       }
+      const format = params.format ?? "markdown";
       return {
-        packet: prepared.spawnSpec.packet,
-        markdown: prepared.markdown,
+        ...(format === "packet" ? {} : { markdown: prepared.markdown }),
+        ...(format === "markdown" ? {} : { packet: prepared.spawnSpec.packet }),
         nextTitle: prepared.spawnSpec.title,
         packetDigest: prepared.spawnSpec.packetDigest,
       };

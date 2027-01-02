@@ -12,11 +12,13 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import { foldLargeToolText } from "../agent-instructions/SmartLogFolding.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { prepareAmpHandoffFromProjection } from "../orchestration-v2/forkAmpHandoff.ts";
@@ -42,6 +44,15 @@ export const MCP_EXEC_MAX_OUTPUT_BYTES = 64 * 1024;
 export const MCP_EXEC_MAX_HEAP_MB = 64;
 export const MCP_EXEC_MAX_CODE_BYTES = 64 * 1024;
 export const MCP_EXEC_SIGKILL_GRACE_MS = 1_500;
+const MCP_EXEC_FOLD_RESULT_MAX_CHARS = 12_000;
+const MCP_EXEC_FOLD_RESULT_HEAD_CHARS = 4_000;
+const MCP_EXEC_FOLD_RESULT_TAIL_CHARS = 4_000;
+const MCP_EXEC_FOLD_LOGS_MAX_CHARS = 8_000;
+const MCP_EXEC_FOLD_LOGS_HEAD_CHARS = 3_000;
+const MCP_EXEC_FOLD_LOGS_TAIL_CHARS = 3_000;
+const MCP_EXEC_FOLD_LEAF_MAX_CHARS = 4_000;
+const MCP_EXEC_FOLD_LEAF_HEAD_CHARS = 1_500;
+const MCP_EXEC_FOLD_LEAF_TAIL_CHARS = 1_500;
 
 const SAFE_IDENTIFIER = /^[A-Za-z0-9_.:~-]{1,128}$/;
 const FORBIDDEN_RECURSIVE_TOOLS: ReadonlySet<string> = new Set([
@@ -655,6 +666,75 @@ function measureEncodedJsonBytes(value: unknown): number {
   return Buffer.byteLength(encoded, "utf8");
 }
 
+function foldOversizedStringLeaves(baseDir: string | null, value: unknown): unknown {
+  if (typeof value === "string") {
+    return foldLargeToolText(baseDir, value, {
+      maxChars: MCP_EXEC_FOLD_LEAF_MAX_CHARS,
+      headChars: MCP_EXEC_FOLD_LEAF_HEAD_CHARS,
+      tailChars: MCP_EXEC_FOLD_LEAF_TAIL_CHARS,
+    }).text;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => foldOversizedStringLeaves(baseDir, item));
+  }
+  if (isPlainRecord(value)) {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      out[key] = foldOversizedStringLeaves(baseDir, entry);
+    }
+    return out;
+  }
+  return value;
+}
+
+function foldCodeModeResult(baseDir: string | null, value: unknown): unknown {
+  if (typeof value === "string") {
+    return foldLargeToolText(baseDir, value, {
+      maxChars: MCP_EXEC_FOLD_RESULT_MAX_CHARS,
+      headChars: MCP_EXEC_FOLD_RESULT_HEAD_CHARS,
+      tailChars: MCP_EXEC_FOLD_RESULT_TAIL_CHARS,
+    }).text;
+  }
+  const serialized = JSON.stringify(value ?? null) ?? "null";
+  if (serialized.length <= MCP_EXEC_FOLD_RESULT_MAX_CHARS) {
+    return value;
+  }
+  const leafFolded = foldOversizedStringLeaves(baseDir, value);
+  const leafSerialized = JSON.stringify(leafFolded ?? null) ?? "null";
+  if (leafSerialized.length <= MCP_EXEC_FOLD_RESULT_MAX_CHARS) {
+    return leafFolded;
+  }
+  const folded = foldLargeToolText(baseDir, serialized, {
+    maxChars: MCP_EXEC_FOLD_RESULT_MAX_CHARS,
+    headChars: MCP_EXEC_FOLD_RESULT_HEAD_CHARS,
+    tailChars: MCP_EXEC_FOLD_RESULT_TAIL_CHARS,
+  });
+  return {
+    folded: true,
+    preview: folded.text,
+    ...(folded.marker === undefined ? {} : { archiveMarker: folded.marker }),
+    ...(folded.omittedChars === undefined ? {} : { omittedChars: folded.omittedChars }),
+    ...(folded.omittedLines === undefined ? {} : { omittedLines: folded.omittedLines }),
+  };
+}
+
+function foldCodeModeLogs(
+  baseDir: string | null,
+  entries: ReadonlyArray<string>,
+): { readonly logs: ReadonlyArray<string>; readonly folded: boolean } {
+  if (entries.length === 0) return { logs: entries, folded: false };
+  const joined = entries.join("\n");
+  if (joined.length <= MCP_EXEC_FOLD_LOGS_MAX_CHARS) {
+    return { logs: entries, folded: false };
+  }
+  const folded = foldLargeToolText(baseDir, joined, {
+    maxChars: MCP_EXEC_FOLD_LOGS_MAX_CHARS,
+    headChars: MCP_EXEC_FOLD_LOGS_HEAD_CHARS,
+    tailChars: MCP_EXEC_FOLD_LOGS_TAIL_CHARS,
+  });
+  return folded.folded ? { logs: [folded.text], folded: true } : { logs: entries, folded: false };
+}
+
 /**
  * Executes a snippet inside an isolated child Node process (`--permission`,
  * `--max-old-space-size=64`, zero inherited env) with strict parent-side MCP
@@ -698,6 +778,8 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
       Math.max(256, Math.floor(input.maxOutputBytes ?? MCP_EXEC_MAX_OUTPUT_BYTES)),
     );
 
+    const coldArchiveDir =
+      Option.getOrNull(yield* Effect.serviceOption(ServerConfig.ServerConfig))?.stateDir ?? null;
     const services = yield* Effect.context<
       | McpGateway.McpGateway
       | ServerSettings.ServerSettingsService
@@ -1000,8 +1082,17 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
     );
 
     const finishedAt = yield* Clock.currentTimeMillis;
+    const foldedResult = foldCodeModeResult(coldArchiveDir, outcome.result);
+    const foldedLogs = foldCodeModeLogs(coldArchiveDir, outcome.logs);
+    const foldedOutputBytes =
+      measureEncodedJsonBytes(foldedResult) +
+      foldedLogs.logs.reduce((sum, entry) => sum + Buffer.byteLength(entry, "utf8"), 0);
     return {
       ...outcome,
+      result: foldedResult,
+      logs: foldedLogs.logs,
+      outputBytes: Math.min(outcome.outputBytes, foldedOutputBytes),
+      truncatedLogs: outcome.truncatedLogs || foldedLogs.folded,
       durationMs: Math.max(0, finishedAt - startedAt),
     };
   },
@@ -1097,10 +1188,22 @@ export const mcpCodeModeLayer = McpToolAccess.toLayer(McpCodeModeToolkit, {
           if (tool === "t3_amp_handoff_prepare") {
             const focusPrompt = typeof args.focusPrompt === "string" ? args.focusPrompt : undefined;
             const title = typeof args.title === "string" ? args.title : undefined;
+            const format =
+              args.format === "packet" || args.format === "both" ? args.format : "markdown";
             return prepareAmpHandoffFromProjection(scope.thread.threadId, {
               focusPrompt,
               title,
             }).pipe(
+              Effect.map((prepared) =>
+                prepared === undefined
+                  ? undefined
+                  : {
+                      nextTitle: prepared.spawnSpec.title,
+                      packetDigest: prepared.spawnSpec.packetDigest,
+                      ...(format === "packet" ? {} : { markdown: prepared.markdown }),
+                      ...(format === "markdown" ? {} : { packet: prepared.spawnSpec.packet }),
+                    },
+              ),
               Effect.provideService(ProjectionStore.ProjectionStoreV2, projections),
               Effect.mapError(
                 (error) =>

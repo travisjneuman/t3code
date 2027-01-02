@@ -12,6 +12,7 @@ import {
   UPSTREAM_SYNC_PROMPT_PREFIX,
 } from "@t3tools/contracts/forkExports";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
@@ -60,6 +61,7 @@ import {
 const SESSION_FILE = /^[0-9a-f-]{36}\.jsonl$/i;
 const HEAD_BYTES = 64 * 1024;
 const TAIL_BYTES = 256 * 1024;
+const REGISTRY_CACHE_TTL_MS = 1_000;
 
 const ORIGINS: Record<string, string> = {
   "claude-desktop": "Desktop",
@@ -181,8 +183,18 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
     SESSION_FILE.test(NodePath.basename(path)) &&
     projectRoots.has(NodePath.dirname(NodePath.dirname(path)));
 
+  let registryCache: {
+    readonly atMs: number;
+    readonly entries: ReadonlyMap<string, RegistryEntry>;
+  } | null = null;
+
   // Only `<pid>.json` files: the registry also holds key files that are never read.
+  // Cached for 1s so batch discovery/flushes read the registry once instead of per session.
   const readRegistry = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (registryCache !== null && now - registryCache.atMs < REGISTRY_CACHE_TTL_MS) {
+      return registryCache.entries;
+    }
     const entries = new Map<string, RegistryEntry>();
     for (const { registry } of stores) {
       for (const name of yield* listDirectory(registry)) {
@@ -205,6 +217,7 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
         }
       }
     }
+    registryCache = { atMs: now, entries };
     return entries;
   });
 
@@ -239,6 +252,7 @@ export const makeClaudeSource = (desktopArchive?: ClaudeDesktopArchive): Externa
       if (isSessionPath(changed)) return [changed];
       const projects = registryToProjects.get(NodePath.dirname(changed));
       if (projects === undefined || !changed.endsWith(".json")) return [];
+      registryCache = null;
       // A status flip only touches the registry; map it back to the transcript.
       const record = parseJsonObject((yield* readText(changed)) ?? "");
       const sessionId = asString(record?.sessionId);

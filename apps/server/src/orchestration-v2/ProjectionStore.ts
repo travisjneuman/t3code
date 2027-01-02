@@ -137,8 +137,7 @@ import {
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
-import * as ServerConfig from "../config.ts"; // Fork add-on(thread-retention)
-import { resolveColdArchivedOutput } from "../thread-retention/ColdArchive.ts"; // Fork add-on(thread-retention)
+import * as ForkProjectionStoreHooks from "./forkProjectionStoreHooks.ts"; // Fork add-on(serve-efficiency,thread-retention)
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -3382,9 +3381,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const digests = yield* Digest.Digest;
-    const coldArchiveDir = Option.getOrUndefined(
-      yield* Effect.serviceOption(ServerConfig.ServerConfig),
-    )?.stateDir; // Fork add-on(thread-retention)
+    const forkHooks = yield* ForkProjectionStoreHooks.make; // Fork add-on(serve-efficiency,thread-retention)
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -11211,11 +11208,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             ? Effect.succeed(null)
             : decodeTurnItemPayload(rows[0].payload_json),
         ),
-        Effect.map((item) =>
-          item !== null && coldArchiveDir !== undefined
-            ? resolveColdArchivedOutput(coldArchiveDir, item)
-            : item,
-        ), // Fork add-on(thread-retention)
+        Effect.map(forkHooks.resolveTurnItem), // Fork add-on(thread-retention)
         Effect.flatMap((item) => {
           if (item?.type !== "notification" || item.detail?.trim() || item.runId === null) {
             return Effect.succeed(item);
@@ -14613,83 +14606,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }
     `;
 
-    // Fork add-on(serve-efficiency)
-    const shellForkCounts = Effect.fnUntraced(function* (
-      forks: ReadonlyArray<ShellForkRow>,
-      runs: ReadonlyArray<ShellForkRunRow>,
-    ) {
-      const bySource = Map.groupBy(runs, (run) => run.thread_id);
-      for (const source of bySource.values()) {
-        source.sort((a, b) => a.ordinal - b.ordinal);
-      }
-      const counts = new Map<string, { readonly sourceId: string; readonly count: number }>();
-      for (const fork of forks) {
-        // A fork still has a marker if its source exists but the chosen run is empty or missing.
-        let count = 1;
-        if (fork.source_ordinal !== null) {
-          count += fork.runless_item_count;
-          const createdAt = DateTime.makeUnsafe(fork.created_at);
-          const membership =
-            fork.fork_run_ids_json === null
-              ? null
-              : new Set<string>(yield* decodeForkRunIds(fork.fork_run_ids_json));
-          for (const run of bySource.get(fork.source_thread_id) ?? []) {
-            if (run.ordinal > fork.source_ordinal) break;
-            const inherited =
-              membership?.has(run.run_id) ??
-              (run.rolled_back_at === null ||
-                !isRolledBackBeforeFork(DateTime.makeUnsafe(run.rolled_back_at), createdAt));
-            if (inherited) count += run.item_count;
-          }
-        }
-        counts.set(fork.thread_id, { sourceId: fork.source_thread_id, count });
-      }
-      return counts;
-    });
-
-    // Fork add-on(serve-efficiency)
-    const pendingBackgroundDataByThreadId = Effect.fnUntraced(function* (input: {
-      readonly providerThreadRows: ReadonlyArray<PayloadRow & { readonly thread_id: string }>;
-      readonly pendingTurnItemRows: ReadonlyArray<ShellPendingTurnItemRow>;
-    }) {
-      const providerThreadsByThreadId = new Map<
-        ThreadId,
-        Array<OrchestrationV2ThreadProjection["providerThreads"][number]>
-      >();
-      for (const row of input.providerThreadRows) {
-        const providerThread = yield* decodeProviderThreadPayload(row.payload_json);
-        const threadId =
-          row.thread_id.length > 0 ? ThreadId.make(row.thread_id) : providerThread.appThreadId;
-        if (threadId === null) {
-          continue;
-        }
-        const existing = providerThreadsByThreadId.get(threadId) ?? [];
-        existing.push(providerThread);
-        providerThreadsByThreadId.set(threadId, existing);
-      }
-
-      const pendingTurnItemsByThreadId = new Map<ThreadId, Array<ShellPendingTurnItem>>();
-      for (const row of input.pendingTurnItemRows) {
-        const turnItem: ShellPendingTurnItem = {
-          ...(yield* decodeTurnItemPayload(row.payload_json)),
-          ...(row.owning_provider_instance_id === null
-            ? {}
-            : {
-                owningProviderInstanceId: ProviderInstanceId.make(row.owning_provider_instance_id),
-              }),
-          ...(row.owed_delivery === 1 ? { owedDelivery: true } : {}),
-          ...(row.live_workflow_agents === null
-            ? {}
-            : { liveWorkflowAgents: Math.max(1, row.live_workflow_agents) }),
-        };
-        const threadId = ThreadId.make(row.thread_id);
-        const existing = pendingTurnItemsByThreadId.get(threadId) ?? [];
-        existing.push(turnItem);
-        pendingTurnItemsByThreadId.set(threadId, existing);
-      }
-
-      return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
-    });
+    const { shellForkCounts, pendingBackgroundDataByThreadId } = forkHooks.makeShellIndexHelpers({
+      decodeForkRunIds,
+      isRolledBackBeforeFork,
+      decodeProviderThreadPayload,
+      decodeTurnItemPayload,
+    }); // Fork add-on(serve-efficiency)
 
     const unusedSweepPaths = sql.literal(unusedThreadPaths(SweepThread.fields));
     // Matches the client's hasUnseenPermissionDenial.
@@ -15340,64 +15262,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(shellSnapshotReadError),
       );
 
-    // Fork add-on(serve-efficiency)
-    const readShellRows = Effect.fnUntraced(function* (threadRows: ReadonlyArray<ShellThreadRow>) {
-      if (threadRows.length === 0) return null;
-      const threadIds: Array<ThreadId> = [];
-      const forkIds: Array<ThreadId> = [];
-      const activeRunIds: Array<string> = [];
-      for (const row of threadRows) {
-        const id = ThreadId.make(row.thread_id);
-        threadIds.push(id);
-        if (row.inherits_history === 1) forkIds.push(id);
-        if (row.active_run_id !== null && row.active_run_status === "running") {
-          activeRunIds.push(row.active_run_id);
-        }
-      }
-      const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
-      return {
-        threadRows,
-        forkRows,
-        runRows: forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows),
-        shellItemCountRows: yield* selectShellItemCounts(threadIds),
-        providerThreadRows: yield* selectShellProviderThreadRows(threadIds),
-        pendingTurnItemRows: yield* selectShellPendingTurnItemRows(threadIds, activeRunIds),
-      };
-    });
-
-    // Fork add-on(serve-efficiency)
-    const decodeShells = Effect.fnUntraced(function* (
-      rows: Effect.Success<ReturnType<typeof readShellRows>>,
-    ) {
-      if (rows === null) return [];
-      const forkCounts = yield* shellForkCounts(rows.forkRows, rows.runRows);
-      const itemCounts = new Map(
-        rows.shellItemCountRows.map((row) => [row.thread_id, row.item_count]),
-      );
-      const background = yield* pendingBackgroundDataByThreadId(rows);
-      const shells: Array<OrchestrationV2ThreadShell> = [];
-      for (const row of rows.threadRows) {
-        const state = yield* shellThreadStateFromRow({
-          row,
-          itemCount: itemCounts.get(row.thread_id) ?? 0,
-          ...background,
-        });
-        let visibleItemCount = state.itemCount;
-        if (row.inherits_history === 1) {
-          const seen = new Set<string>();
-          let id = row.thread_id;
-          while (!seen.has(id)) {
-            const fork = forkCounts.get(id);
-            if (fork === undefined) break;
-            seen.add(id);
-            visibleItemCount += fork.count;
-            id = fork.sourceId;
-          }
-        }
-        shells.push(shellFromState({ state, visibleItemCount }));
-      }
-      return shells;
-    });
+    const { readShellRows, decodeShells } = forkHooks.makeShellPipeline({
+      selectShellForkRows,
+      selectShellForkRuns,
+      selectShellItemCounts,
+      selectShellProviderThreadRows,
+      selectShellPendingTurnItemRows,
+      shellForkCounts,
+      pendingBackgroundDataByThreadId,
+      shellThreadStateFromRow,
+      shellFromState,
+    }); // Fork add-on(serve-efficiency)
 
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
       options: ShellSnapshotOptions | undefined,

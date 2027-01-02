@@ -1310,7 +1310,7 @@ export const withPathScanIndex = Effect.fnUntraced(function* <A, E, R>(
       Effect.provideService(CommandResolutionCache, new Map()),
     );
   }
-  if (platform !== "linux" || isWsl) return yield* scan;
+  if ((platform !== "linux" && platform !== "darwin") || isWsl) return yield* scan; // Fork add-on(serve-efficiency)
   return yield* Effect.provideService(scan, PathScanIndex, yield* makePathScanIndex);
 });
 

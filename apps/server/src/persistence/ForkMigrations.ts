@@ -5,12 +5,39 @@
  */
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import ForkMigration0001 from "./ForkMigrations/001_SessionInsightsReports.ts";
 import ForkMigration0002 from "./ForkMigrations/002_SessionInsightsOutputs.ts";
 import ForkMigration0003 from "./ForkMigrations/003_ProjectLinks.ts";
 import ForkMigration0004 from "./ForkMigrations/003_TurnCacheStats.ts";
 import { migrationManifest } from "./Migrations.ts";
+
+/** Fork add-on(serve-efficiency): indexes for multi-GB receipt pruning and active thread scans. */
+const ForkMigration0005 = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const receiptsTable = yield* sql`
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = 'orchestration_command_receipts'
+  `;
+  if (receiptsTable.length > 0) {
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS idx_fork_command_receipts_accepted_at
+      ON orchestration_command_receipts(accepted_at)
+    `;
+  }
+  const threadsTable = yield* sql`
+    SELECT 1 FROM sqlite_schema
+    WHERE type = 'table' AND name = 'orchestration_v2_projection_threads'
+  `;
+  if (threadsTable.length > 0) {
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS idx_fork_threads_active_updated_at
+      ON orchestration_v2_projection_threads(updated_at)
+      WHERE deleted_at IS NULL
+    `;
+  }
+});
 
 export const FORK_MIGRATIONS_TABLE = "fork_sql_migrations";
 
@@ -23,6 +50,7 @@ const forkMigrationEntries = [
   [2, "SessionInsightsOutputs", ForkMigration0002], // Fork add-on(session-details)
   [3, "ProjectLinks", ForkMigration0003], // Fork add-on(project-links)
   [4, "TurnCacheStats", ForkMigration0004], // Fork add-on(serve-efficiency)
+  [5, "ServeEfficiencyIndexes", ForkMigration0005], // Fork add-on(serve-efficiency)
 ] as const;
 
 const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

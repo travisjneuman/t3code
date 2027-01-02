@@ -24,12 +24,7 @@ import { useMessages, T, useGT, plural, part } from "gt-react";
 import { create } from "zustand";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
-import {
-  ForkAddProjectDialogFrame,
-  ForkAddProjectModeSections,
-  ForkTransferSummary,
-  useForkAddProjectToMachine,
-} from "./forkAddProjectToMachineHooks"; // Fork add-on(existing-checkout)
+import { forkAddProject } from "./forkAddProjectToMachineHooks"; // Fork add-on(existing-checkout)
 import { useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
@@ -158,7 +153,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
     folderPath: destinationPath,
     unavailable,
     ...existing
-  } = useForkAddProjectToMachine({
+  } = forkAddProject.useDialog({
     // Fork add-on(existing-checkout)
     project,
     target,
@@ -304,16 +299,20 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
   };
 
   return (
-    <ForkAddProjectDialogFrame // Fork add-on(existing-checkout)
+    <forkAddProject.Dialog // Fork add-on(existing-checkout)
       existing={existing}
       projectName={project?.repositoryIdentity?.displayName ?? project?.title}
       targetLabel={target?.label ?? null}
+      folderInputId={`${id}-path`}
+      destinationPath={destinationPath}
+      selectedFileCount={selectedFiles.size}
       submitting={submitting}
       unavailable={unavailable}
+      error={error}
       onClose={close}
       onSubmit={() => void submit()}
-    >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+      onClearError={() => setError(null)}
+      sourceMachine={
         <div className="flex min-w-0 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-1.5 font-medium text-sm">
             <EnvironmentMachineIcon
@@ -328,8 +327,8 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             <MiddleTruncate value={project?.workspaceRoot ?? ""} />
           </span>
         </div>
-        <ForkTransferSummary existing={existing} selectedFileCount={selectedFiles.size} />{" "}
-        {/* Fork add-on(existing-checkout) */}
+      }
+      targetMachine={
         <div className="flex min-w-0 flex-col gap-1">
           {targets.length > 1 ? (
             <Select
@@ -339,7 +338,6 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
                 if (!value) return;
                 setTargetId(value);
                 setError(null);
-                existing.resetForTargetChange(); // Fork add-on(existing-checkout)
               }}
               items={targets.map((t) => ({ value: t.environmentId, label: t.label }))}
             >
@@ -374,158 +372,143 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
             <MiddleTruncate value={destinationPath} />
           </span>
         </div>
-      </div>
-
-      <ForkAddProjectModeSections // Fork add-on(existing-checkout)
-        existing={existing}
-        folderInputId={`${id}-path`}
-        targetLabel={target?.label ?? null}
-        destinationPath={destinationPath}
-        submitting={submitting}
-        onClearError={() => setError(null)}
-        cloneProtocolSection={
+      }
+      cloneProtocolSection={
+        <div className="flex flex-col gap-1.5">
+          <Label>
+            <T>Clone over</T>
+          </Label>
+          {sshUrl && httpsUrl ? (
+            <ToggleGroup
+              disabled={submitting}
+              aria-label={gt`Clone protocol`}
+              value={protocol ? [protocol] : []}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value !== "ssh" && value !== "https") return;
+                setProtocol(value);
+                setError(null);
+              }}
+            >
+              <Toggle value="ssh">SSH</Toggle>
+              <Toggle value="https">HTTPS</Toggle>
+            </ToggleGroup>
+          ) : null}
+          <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
+        </div>
+      }
+      ignoredFilesSection={
+        canListFiles ? (
           <div className="flex flex-col gap-1.5">
-            <Label>
-              <T>Clone over</T>
-            </Label>
-            {sshUrl && httpsUrl ? (
-              <ToggleGroup
-                disabled={submitting}
-                aria-label={gt`Clone protocol`}
-                value={protocol ? [protocol] : []}
-                onValueChange={(next) => {
-                  const value = next[0];
-                  if (value !== "ssh" && value !== "https") return;
-                  setProtocol(value);
-                  setError(null);
-                }}
-              >
-                <Toggle value="ssh">SSH</Toggle>
-                <Toggle value="https">HTTPS</Toggle>
-              </ToggleGroup>
-            ) : null}
-            <span className="truncate font-mono text-muted-foreground text-xs">{remoteUrl}</span>
-          </div>
-        }
-        ignoredFilesSection={
-          canListFiles ? (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2">
-                <Label className="flex-1">
-                  <T>Copy ignored files</T>
-                </Label>
-                {copyable.length > 0 ? (
-                  <>
-                    <span className="text-muted-foreground text-xs">
-                      {gt`${{ selected: selectedFiles.size }} of ${{ total: allIgnoredFiles.data?.files.length ?? 0 }}`}
-                      {selectedBytes > 0 ? ` · ${formatBytes(selectedBytes)}` : ""}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      disabled={submitting}
-                      onClick={toggleShownFiles}
-                    >
-                      {allCopyableSelected
-                        ? gt({ context: "select no files" })`None`
-                        : gt({ context: "select all files" })`All`}
-                    </Button>
-                  </>
-                ) : null}
-              </div>
-              {canSearchFiles && (allIgnoredFiles.data?.truncated || fileQuery.length > 0) ? (
-                // Native search inputs clear on Escape even during IME composition.
-                <Input
-                  dir="ltr"
-                  size="sm"
-                  type="text"
-                  role="searchbox"
-                  enterKeyHint="search"
-                  aria-label={gt`Search ignored files`}
-                  placeholder={gt`Search ignored files`}
-                  value={fileQuery}
-                  maxLength={256}
-                  onChange={(event) => setFileQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    // Enter would otherwise submit the clone.
-                    if (event.key === "Enter") event.preventDefault();
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    if (event.key === "Escape" && (fileQuery || event.repeat)) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      setFileQuery("");
-                    }
-                  }}
-                  spellCheck={false}
-                  autoComplete="off"
-                />
+            <div className="flex items-center gap-2">
+              <Label className="flex-1">
+                <T>Copy ignored files</T>
+              </Label>
+              {copyable.length > 0 ? (
+                <>
+                  <span className="text-muted-foreground text-xs">
+                    {gt`${{ selected: selectedFiles.size }} of ${{ total: allIgnoredFiles.data?.files.length ?? 0 }}`}
+                    {selectedBytes > 0 ? ` · ${formatBytes(selectedBytes)}` : ""}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={submitting}
+                    onClick={toggleShownFiles}
+                  >
+                    {allCopyableSelected
+                      ? gt({ context: "select no files" })`None`
+                      : gt({ context: "select all files" })`All`}
+                  </Button>
+                </>
               ) : null}
-              {ignoredFiles.error ? (
-                <p
-                  key="ignored-files-error"
-                  role="alert"
-                  className="text-destructive-foreground text-xs"
-                >
-                  {ignoredFiles.error}
-                </p>
-              ) : files.length === 0 ? (
-                <p className="text-muted-foreground text-xs">
-                  {!ignoredFiles.isSuccess
-                    ? gt`Finding ignored files…`
-                    : searching
-                      ? gt`No ignored files match.`
-                      : gt`No ignored files to copy.`}
-                </p>
-              ) : (
-                <div className="max-h-52 overflow-y-auto rounded-md border">
-                  {files.map((file) => (
-                    <IgnoredFileRow
-                      key={file.path}
-                      file={file}
-                      checked={selectedFiles.has(file.path)}
-                      disabled={submitting || (atSelectionLimit && !selectedFiles.has(file.path))}
-                      onCheckedChange={(checked) => toggleFile(file, checked)}
-                    />
-                  ))}
-                </div>
-              )}
-              {ignoredFiles.data?.truncated ? (
-                <p className="text-muted-foreground text-xs">
-                  {canSearchFiles
-                    ? gt`${plural(
-                        { count: files.length },
-                        {
-                          one: part`Showing the first ${{ count: files.length }} files. Search to find the rest.`,
-                          other: part`Showing the first ${{ count: files.length }} files. Search to find the rest.`,
-                        },
-                      )}`
-                    : gt`${plural(
-                        { count: files.length },
-                        {
-                          one: part`Showing the first ${{ count: files.length }} files.`,
-                          other: part`Showing the first ${{ count: files.length }} files.`,
-                        },
-                      )}`}
-                </p>
-              ) : null}
-              <p className="text-muted-foreground text-xs">
-                <T>
-                  Files are copied after the clone finishes. Folders git ignores whole, like
-                  node_modules, are left out.
-                </T>
-              </p>
             </div>
-          ) : null
-        }
-      />
-
-      {error ? (
-        <p role="alert" className="text-destructive-foreground text-sm">
-          {error}
-        </p>
-      ) : null}
-    </ForkAddProjectDialogFrame>
+            {canSearchFiles && (allIgnoredFiles.data?.truncated || fileQuery.length > 0) ? (
+              // Native search inputs clear on Escape even during IME composition.
+              <Input
+                dir="ltr"
+                size="sm"
+                type="text"
+                role="searchbox"
+                enterKeyHint="search"
+                aria-label={gt`Search ignored files`}
+                placeholder={gt`Search ignored files`}
+                value={fileQuery}
+                maxLength={256}
+                onChange={(event) => setFileQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  // Enter would otherwise submit the clone.
+                  if (event.key === "Enter") event.preventDefault();
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Escape" && (fileQuery || event.repeat)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setFileQuery("");
+                  }
+                }}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            ) : null}
+            {ignoredFiles.error ? (
+              <p
+                key="ignored-files-error"
+                role="alert"
+                className="text-destructive-foreground text-xs"
+              >
+                {ignoredFiles.error}
+              </p>
+            ) : files.length === 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {!ignoredFiles.isSuccess
+                  ? gt`Finding ignored files…`
+                  : searching
+                    ? gt`No ignored files match.`
+                    : gt`No ignored files to copy.`}
+              </p>
+            ) : (
+              <div className="max-h-52 overflow-y-auto rounded-md border">
+                {files.map((file) => (
+                  <IgnoredFileRow
+                    key={file.path}
+                    file={file}
+                    checked={selectedFiles.has(file.path)}
+                    disabled={submitting || (atSelectionLimit && !selectedFiles.has(file.path))}
+                    onCheckedChange={(checked) => toggleFile(file, checked)}
+                  />
+                ))}
+              </div>
+            )}
+            {ignoredFiles.data?.truncated ? (
+              <p className="text-muted-foreground text-xs">
+                {canSearchFiles
+                  ? gt`${plural(
+                      { count: files.length },
+                      {
+                        one: part`Showing the first ${{ count: files.length }} files. Search to find the rest.`,
+                        other: part`Showing the first ${{ count: files.length }} files. Search to find the rest.`,
+                      },
+                    )}`
+                  : gt`${plural(
+                      { count: files.length },
+                      {
+                        one: part`Showing the first ${{ count: files.length }} files.`,
+                        other: part`Showing the first ${{ count: files.length }} files.`,
+                      },
+                    )}`}
+              </p>
+            ) : null}
+            <p className="text-muted-foreground text-xs">
+              <T>
+                Files are copied after the clone finishes. Folders git ignores whole, like
+                node_modules, are left out.
+              </T>
+            </p>
+          </div>
+        ) : null
+      }
+    />
   );
 }
 

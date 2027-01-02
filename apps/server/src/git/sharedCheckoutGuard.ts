@@ -145,10 +145,9 @@ export const assertCheckoutIdle = Effect.fn("sharedCheckoutGuard.assertCheckoutI
   const candidateProjects =
     activeLocalProjectIds.size === 0
       ? []
-      : (yield* projectService.snapshot.pipe(
-          Effect.map((snapshot) => snapshot.projects),
-          Effect.orElseSucceed(() => []),
-        )).filter((project) => activeLocalProjectIds.has(project.id));
+      : yield* projectService
+          .listShells({ projectIds: [...activeLocalProjectIds] })
+          .pipe(Effect.orElseSucceed(() => [])); // Fork add-on(serve-efficiency)
   const matchedProjectIds = yield* Effect.forEach(
     candidateProjects,
     // Untraced: runs once per candidate project inside assertCheckoutIdle's span.

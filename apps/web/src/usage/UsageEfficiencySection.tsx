@@ -38,8 +38,8 @@ import { environmentPresentations } from "../state/presentation";
 
 const USAGE_WINDOW_LABEL_PREFIX = "web-usage:window:";
 const MIN_MODEL_INPUT_FOR_EXTREMES = 50_000;
-const LIGHT_HOST_PATTERN = /\b(?:serve|server|laptop|mac|macbook|local|light)\b/i;
-const WORKER_HOST_PATTERN = /\b(?:desk|desktop|workstation|worker|gpu|yoga|omarchy|linux)\b/i;
+const LIGHT_HOST_PATTERN = /\b(?:server|laptop|mac|macbook|local|light)\b/i;
+const WORKER_HOST_PATTERN = /\b(?:desktop|workstation|worker|gpu|linux)\b/i;
 
 type Metric = "cost" | "tokens";
 

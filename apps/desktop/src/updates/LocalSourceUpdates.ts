@@ -283,6 +283,8 @@ export class LocalSourceUpdates extends Context.Service<
     readonly inspect: Effect.Effect<LocalSourceUpdateInspection, LocalSourceUpdateError>;
     readonly syncAndBuild: Effect.Effect<LocalSourceUpdateBuild, LocalSourceUpdateError>;
     readonly install: Effect.Effect<void, LocalSourceUpdateError>;
+    /** Serializes install preparation against startup recovery and previous-bundle cleanup. */
+    readonly withRecoveryLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
     /** Merges upstream/main with the merge agent and pushes, without building. */
     readonly syncSource: Effect.Effect<LocalSourceSyncResult, LocalSourceUpdateError>;
     /**
@@ -318,6 +320,11 @@ interface CommandResult {
 const { logInfo: logSourceInfo, logWarning: logSourceWarning } =
   DesktopObservability.makeComponentLogger("desktop-updater");
 
+const DEFAULT_MAC_LAUNCHD_LABEL = "dev.neuman.t3code.server";
+const MAC_LAUNCHD_LABEL_ENV = "T3CODE_LAUNCHD_LABEL";
+// Bound wait for the exiting Electron parent so a stalled quit never leaves the helper hanging forever.
+const LOCAL_UPDATE_PARENT_WAIT_MAX_ATTEMPTS = 240;
+
 const LOCAL_UPDATE_HELPER = `#!/bin/sh
 set -eu
 
@@ -326,10 +333,17 @@ target_app="$2"
 parent_pid="$3"
 builds_dir="$4"
 state_dir="$5"
+repo_path="\${6:-}"
+launchd_label="\${7:-${DEFAULT_MAC_LAUNCHD_LABEL}}"
 backup_app="\${target_app}.previous-\${parent_pid}"
 preserved_app="\${state_dir}/${PREVIOUS_APP_BUNDLE_DIR}"
 
+wait_attempts=0
 while kill -0 "$parent_pid" 2>/dev/null; do
+  wait_attempts=$((wait_attempts + 1))
+  if [ "$wait_attempts" -ge ${LOCAL_UPDATE_PARENT_WAIT_MAX_ATTEMPTS} ]; then
+    exit 1
+  fi
   sleep 0.25
 done
 
@@ -349,6 +363,22 @@ if mv "$source_app" "$target_app"; then
     mv "$backup_app" "$preserved_app" || true
   fi
   rm -rf "$builds_dir"
+  launchd_plist="\${HOME:-}/Library/LaunchAgents/\${launchd_label}.plist"
+  if [ -n "$repo_path" ] && [ -n "\${HOME:-}" ] && [ -f "$launchd_plist" ] && [ -f "$repo_path/scripts/tjn-mac-server-launchd.ts" ]; then
+    launchd_node=""
+    for candidate in "$(command -v node 2>/dev/null || true)" /opt/homebrew/bin/node /usr/local/bin/node "\${HOME}/.vite-plus/bin/node"; do
+      if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+        launchd_node="$candidate"
+        break
+      fi
+    done
+    if [ -n "$launchd_node" ]; then
+      (
+        cd "$repo_path" &&
+        T3CODE_LAUNCHD_LABEL="$launchd_label" T3CODE_APP_BUNDLE_PATH="$target_app" "$launchd_node" scripts/tjn-mac-server-launchd.ts upgrade-if-idle
+      ) > "$state_dir/mac-launchd-upgrade.log" 2>&1 || true
+    fi
+  fi
   /usr/bin/open "$target_app"
   exit 0
 fi
@@ -4046,6 +4076,8 @@ const make = Effect.gen(function* () {
       );
       yield* logSourceInfo("checked the database before the update", { recovery });
     }
+    const launchdLabel =
+      (yield* readHostEnvironment(MAC_LAUNCHD_LABEL_ENV))?.trim() || DEFAULT_MAC_LAUNCHD_LABEL;
     yield* Effect.scoped(
       spawner
         .spawn(
@@ -4058,6 +4090,8 @@ const make = Effect.gen(function* () {
               String(process.pid),
               environment.path.join(environment.stateDir, SOURCE_UPDATE_BUILDS_DIR),
               environment.stateDir,
+              repositoryPath ?? "",
+              launchdLabel,
             ],
             {
               cwd: environment.stateDir,
@@ -4079,6 +4113,8 @@ const make = Effect.gen(function* () {
     );
   }).pipe(Effect.withSpan("desktop.localSourceUpdates.install"));
 
+  const recoveryLock = yield* Semaphore.make(1);
+
   return LocalSourceUpdates.of({
     enabled: Effect.succeed(enabled),
     repositoryPath: Option.fromNullishOr(repositoryPath),
@@ -4086,6 +4122,7 @@ const make = Effect.gen(function* () {
     inspect: inspect.pipe(repositoryLock.withPermits(1)),
     syncAndBuild,
     install,
+    withRecoveryLock: recoveryLock.withPermits(1),
     syncSource: syncUpstream(true).pipe(Effect.withSpan("desktop.localSourceUpdates.syncSource")),
     autoSyncSource: syncUpstream(false).pipe(
       Effect.withSpan("desktop.localSourceUpdates.autoSyncSource"),

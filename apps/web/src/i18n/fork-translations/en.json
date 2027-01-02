@@ -1772,5 +1772,57 @@
     "?\n\nAny running tasks will be interrupted. The installed app will be replaced from the local build."
   ],
   "7dca6ebe151be7ea": "Switch sort to Recommended to reorder",
-  "f1eec559df6ce9fa": ["Curated top ", ["kept"], " models (", ["hidden"], " hidden)"]
+  "f1eec559df6ce9fa": ["Curated top ", ["kept"], " models (", ["hidden"], " hidden)"],
+  "cc3112af503e39f2": ["Failed to add ", ["project"], " on ", ["machine"]],
+  "535cfdcc50955734": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Added ", ["count"], " checkout"],
+        "other": ["Added ", ["count"], " checkouts"]
+      }
+    ]
+  ],
+  "f29621d495758e69": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " search across your machines."],
+        "other": [["count"], " searches across your machines."]
+      }
+    ]
+  ],
+  "3f0268b674b51f79": "Find projects on other machines",
+  "8f4ee41f0f5634ff": "Looks for checkouts of your git projects on each connected machine that doesn't have them yet: in its add-project folder and next to its other projects. Nothing is cloned.",
+  "9ffce92d6ebf4fa6": "Every connected machine already has every git project, or none can be searched.",
+  "cd212c9950bba81d": "Found",
+  "d95bb1cd5cdf67d8": "Not found",
+  "2dbfdff0c19390ff": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " on ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " ",
+    "(search failed)"
+  ],
+  "4b1c985449e6b76f": "Add on…",
+  "ca8fec522820d357": "Nothing to search.",
+  "d05f56d2129e990b": "Search",
+  "86cd8c9e52d82e4f": [
+    "Add ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " selected"
+  ],
+  "24ba035dd9adbfbd": "Add selected",
+  "dc05559241220b81": "Fork add-ons"
 }
