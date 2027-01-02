@@ -43549,6 +43549,46 @@
   ],
   "40bd74cc95beb06e": "Could not remove the thread from the captain",
   "5aabe752b834d77e": "Could not move the thread to the captain",
+  "57f922e2d9888513": "Unpin thread?",
+  "3560278265d72352": "Archive thread?",
+  "09f903630758b13d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Archive ",
+          [
+            "count"
+          ],
+          " thread?"
+        ],
+        "other": [
+          "Archive ",
+          [
+            "count"
+          ],
+          " threads?"
+        ]
+      }
+    ]
+  ],
+  "8f9738d294fca573": [
+    "“",
+    [
+      "title"
+    ],
+    "” will move to Settings → Archive."
+  ],
+  "af806590f5752d2e": "These threads will move to Settings → Archive.",
+  "806b472e3a8c9649": "Archive",
+  "024836ca0705c167": [
+    "“",
+    [
+      "title"
+    ],
+    "” will move out of your pinned section."
+  ],
   "010331cbfa3d7d7d": [
     "In order: ",
     [
