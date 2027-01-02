@@ -1485,5 +1485,319 @@
   "67a62b8cdd21baa6": "Google Gemini API",
   "e213e8edd7fb4880": "OpenAI API",
   "bd78479ba42e8376": [["pattern"], " API"],
-  "1ab682fc4932e90c": "correspondance personnalisée"
+  "1ab682fc4932e90c": "correspondance personnalisée",
+  "a400c4040bb2a105": "Approbation",
+  "84f46bbfb6d142e3": "Entrée",
+  "f1e1dc74eb233c16": "Plan",
+  "80eea8bf570080ab": "Revue",
+  "0ed9fb14d2fafc9b": "Abonnements (inclus)",
+  "f5506a6c5db4cdf3": "Gratuit ultra-rapide ($0 · Groq / Cerebras)",
+  "716d60eb678476bf": "Gratuit Frontier ($0 · NIM / Zen / OpenRouter)",
+  "a2a97c041a6df984": "Crédit API à l’usage (OpenAI / Gemini API)",
+  "62d0876a7e5c41da": "Autres et personnalisés",
+  "cab5d69f0237ade5": "Aucun environnement connecté ne prend en charge les fournisseurs de secrets.",
+  "b3ae6acb3e79ad12": "Mettez à jour T3 Code sur un environnement connecté pour gérer les fournisseurs de secrets.",
+  "0698c856685be9af": "Archivé dans le stockage à froid.",
+  "288b7245c6a21f35": "Sortie purgée par la politique de rétention.",
+  "0816532306e47895": "Les fichiers ignorés uniquement depuis ce moment peuvent être supprimés.",
+  "734630d208828987": [
+    "Démarrer un basculement vers un contexte neuf à ",
+    ["threshold"],
+    " tokens tout en conservant l’objectif actif."
+  ],
+  "6b43b90d1e9e21bf": ["Utilisation du contexte : ", ["summary"]],
+  "a8c58e11ba85833a": "HUD de contexte",
+  "85a74eaab76a7d94": "Basculement prêt",
+  "3460ac2ad9be96b5": "Nominal",
+  "03306d4eb7de80a7": "Contexte actif",
+  "2d001aa4ef60ca27": "Taux de succès du cache",
+  "7139f6ac21210470": "Vélocité par tour",
+  "53dcd9819bf66964": "Seuil de basculement",
+  "c843cb3125de8dbb": "Basculement en cours…",
+  "5da36382bc1f9ddd": [
+    "Basculer le contexte (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7077b29a1e6e6432": [
+    "Basculer ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a06944b3cd8eb05": "Bloqué",
+  "13de75e54231d1f7": "En direct",
+  "e8c891a4b24dc2ab": "Arrêter le worker",
+  "ab8fa397431bae0e": ["Arrêter le sous-arbre (", ["count"], ")"],
+  "f86a2d890880e6ce": "Inspecteur d’arbre d’essaim",
+  "6c078bcfba94478e": "Déplier l’arbre parent",
+  "43e207c655a648ba": "Replier l’arbre parent",
+  "28a21d7dd16f5be9": "Déplier les workers principaux",
+  "a621139fde17b541": "Replier les workers principaux",
+  "aba7e8025f1ab49b": "Arrêt en cours…",
+  "ac412f882fb14e29": "Copier le JSON",
+  "79af0353990b66a8": "Pendant votre absence",
+  "3837d16d40d153ae": "Fenêtre depuis",
+  "385273b4f0f6e0ff": "Vous attend",
+  "bc6603ed3c93178a": "Impossible de copier le résumé dans le presse-papiers.",
+  "0d5a50ccaae77ff7": "Rien n’attend votre approbation, réponse ou revue de plan.",
+  "27da1a3097123a06": "Aucun worker bloqué détecté.",
+  "cfac16b2f744dc6e": "Aucun fil terminé dans cette fenêtre.",
+  "b0f0eb1ac68d5dc8": "API du presse-papiers indisponible.",
+  "87f8ae6c04617739": "Ouvrir le résumé de reprise (Pendant votre absence)",
+  "bc1dd705c9dd43be": "Contexte de relais prêt pour une nouvelle session",
+  "74b67c92bd542614": "Démarrer un relais vers un contexte neuf",
+  "904e4a0ee0dcdc44": "Poursuivre la tâche en cours dans une fenêtre de contexte neuve",
+  "3d127cb6dd70b0d2": "Relais vers un contexte neuf prêt pour votre prochain message",
+  "adc2e950a85bf584": "Téléporter le fil vers un autre harnais",
+  "053631f070d44444": "Raccourci : Mod+Shift+W",
+  "177635f08ca69c4c": "Pendant votre absence",
+  "b4f4f5b23d067cb6": [
+    "Résumé instantané sans LLM de toute votre flotte : ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " vous attendent, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " bloqués, ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " terminés."
+  ],
+  "ece1e093afe1e18c": "Vous attend",
+  "c0aa533143611b58": "Bloqué",
+  "496f4b9a48eba645": "Terminé",
+  "c392f9b4941c2186": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " encore en cours"
+  ],
+  "eba7d56276b69ee6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens observés"
+  ],
+  "f4c8337dad390bd1": "Résumé copié dans le presse-papiers.",
+  "4af36b73405ea776": "Copie du résumé…",
+  "6418421d6db6ad24": "Copier le résumé en Markdown",
+  "a9aa39b2a0122ac2": "Démarrer un nouveau fil centré sur le prochain objectif avec le contexte extrait",
+  "3da4c2ef2efd38b0": "Poursuivre la tâche active dans une fenêtre de contexte neuve",
+  "339c4a6dea2a100e": "Basculement vers un contexte neuf prêt pour votre prochain message",
+  "b9adfa8c4b1f8697": "Vérifier/Confirmer",
+  "0ce5d499894b533f": "Copier à nouveau",
+  "5aa79d9ec8c4e7a2": "Rappel en cours…",
+  "2be7f4db7e63d5c7": "Rappeler",
+  "27cf83b376240b85": "Voir le paquet",
+  "b074889e5b3ecd2f": [
+    "Paquet de téléportation · ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "b14b8cbadeeb477b": [
+    "ID du paquet de relais tolérant aux pannes ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (statut : ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "7727e990756b261c": [
+    "Impossible de modifier ",
+    ["environments"],
+    ". Sélectionnez cet environnement ci-dessus pour le modifier là-bas."
+  ],
+  "cc61c0e08d01bcfe": "Tous",
+  "7b6fb7299011caff": "Gratuit ($0)",
+  "7b09352f3267f212": "Abonnements",
+  "feeb8c6611af90ce": "API",
+  "bbdf601d463cd195": "Mieux notés",
+  "3793533cdd35b9bc": "Contexte 1M+",
+  "dc86f17813f56a72": "Ultra-rapide",
+  "b2bcf5b15130c9dc": "Arrêter le sous-arbre",
+  "e1cb5c8c6bcbf2ac": "Arbre d’essaim",
+  "67acafe07f4680ac": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " bloqués"
+  ],
+  "c82049e3346235b8": "Arrêt des bloqués…",
+  "71f3b181db8fe406": "Arrêter les bloqués",
+  "babf2f5815d29ab8": "Aucun arbre d’essaim actif dans cet espace de travail.",
+  "e6c97ae5c7cc7928": "Hermes",
+  "708cef0305b15a98": "Copier le paquet de relais pour un autre harnais",
+  "f80f20648ef24bf2": ["Harnais actuel : ", ["harness"]],
+  "0646a3660c1b2430": ["Copier le paquet de relais pour ", ["harness"]],
+  "2cc17a5c7815110c": "Copier le JSON du paquet de téléportation",
+  "03cfb19b731a213b": "Poursuivre le fil dans le harnais cible",
+  "bf268191f14ee8b4": ["Paquet de relais copié pour ", ["harness"]],
+  "374aa7d20c7e4de1": "Paquet de relais copié à nouveau",
+  "2d23d6089b35e4a6": "Relais de harnais",
+  "75f0de62e5c414ce": "Fermer le relais de harnais",
+  "b74b36c463a3c27e": "Paquet de relais",
+  "ce910d32a4131d4c": "Copie en cours…",
+  "cd9619647ef28a87": "Paquet prêt",
+  "a1feae71c32a66af": "Non confirmé",
+  "5e25a347da0bd8f1": [
+    "Paquet de relais pour ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " copié dans le presse-papiers. Collez-le dans le harnais cible pour reprendre."
+  ],
+  "c99fef78cd65fd1e": [
+    "Téléportation envoyée vers ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " ; en attente de confirmation du harnais cible."
+  ],
+  "402968a402e77839": [
+    "Rien ne lit depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur les environnements connectés. Les secrets eux-mêmes ne sont pas modifiés."
+  ],
+  "290f23edf593cd4d": [
+    "Ceux-ci lisent depuis ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " et seront réinitialisés sur les environnements connectés. Les secrets eux-mêmes ne sont pas modifiés."
+  ],
+  "f60a6f625d30354c": "Certains environnements n’ont pas pu être mis à jour.",
+  "c0139c47f5df49bb": [
+    "Seul ",
+    ["leadLabel"],
+    " possède ce fournisseur ; les modifications ici s’y appliquent donc."
+  ],
+  "7c6d73b9772be46b": [
+    "Lancer la connexion sur ",
+    ["labels"],
+    " ? Chacun affiche un lien et un champ de code sur cette page. Les fils en cours continuent et la connexion actuelle reste active jusqu’à la fin de la nouvelle."
+  ],
+  "5d2cdc4a082e9d76": "La connexion n’a pas démarré partout",
+  "61d36b1966653d3b": [
+    "Impossible de lancer la connexion sur ",
+    ["environments"],
+    ". Utilisez le bouton Se connecter de cet environnement ci-dessous."
+  ],
+  "7079bba79d122dfc": [
+    "Les modifications ici s’appliquent à chaque environnement listé. Les chemins, arguments de lancement, clés et connexions restent propres à chaque machine. Les valeurs affichées proviennent de ",
+    ["leadLabel"],
+    "."
+  ],
+  "76dd64645a2d88e6": "Se reconnecter partout",
+  "17428f356f734640": "Se reconnecter là où c’est nécessaire",
+  "8fd74c89c5f581f2": "Masquer, afficher, réordonner et mettre des modèles en favoris s’applique sur chaque environnement connecté disposant de ce fournisseur.",
+  "0024d61402bca4e5": "Les préférences de modèles et les modèles personnalisés sont enregistrés sur l’environnement sélectionné. Choisissez Tous les environnements ci-dessus pour les modifier partout.",
+  "d624483eedfe6abd": [
+    "Aligner sur ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " partout"
+  ],
+  "bdf8086ffc47970a": "Mettre à jour partout",
+  "79ce587ad9e7cf16": "Gratuits d’abord",
+  "78241f94bf56f633": "Plus grand contexte",
+  "6eb1c2f028b8a588": "Fournisseur A-Z",
+  "0fef38b67489117b": ["Tri : ", ["mode"]],
+  "bbb58223d7f0eb44": "Activer les ~15 à 20 modèles les mieux classés parmi Abonnements, Gratuit rapide, Gratuit Frontier et API, puis masquer les autres",
+  "18470d65a2e55083": "GRATUIT",
+  "0339aa47ca232909": "ABO",
+  "ede5982ba5006ebd": ["API ", ["pricing"]],
+  "77fe909448f5032b": ["Niveau : ", ["tier"], " · Fournisseur : ", ["vendor"]],
+  "5b8e5e6b1d560ef8": ["Rang : ", ["grade"], " (", ["score"], "/100)"],
+  "817d822e0d67fe5a": ["Taille : ", ["size"]],
+  "20c6d1a683d6de04": ["Contexte : ", ["context"]],
+  "3d66fca07be6541b": ["Sortie : ", ["released"]],
+  "a2552f3842dff511": "Vitesse : Ultra-rapide (500-1500 tok/s)",
+  "cc4cdcc4fe0dba2b": "Trier les modèles",
+  "858f915fa944e6dd": "Sélectionner les meilleurs",
+  "e05d4455f0266767": "Rapide",
+  "6bf2bfe5ed19d909": "Réinitialiser les agents de réparation par défaut",
+  "5aca19351ac342d1": "Synchroniser et compiler",
+  "f787fcf9ea9926e1": "Redémarrer et installer",
+  "c67ce0769bad2e35": "Compile localement les commits plus récents de ce fork dans l’application.",
+  "b7314af74ec02714": "Fusionne la dernière nightly amont dans ce fork et compile l’application localement.",
+  "115a7ce2c61730f2": "Ce fork contient des commits absents de l’application installée. Cliquez pour les compiler localement.",
+  "ca04020da1525201": [
+    "Nightly amont ",
+    ["version"],
+    " disponible. Cliquez pour fusionner la nightly amont dans ce fork et compiler localement."
+  ],
+  "b7ec09d536b36e3a": "Nightly amont disponible. Cliquez pour fusionner la nightly amont dans ce fork et compiler localement.",
+  "c37be118d945c56d": ["Compilation de la mise à jour locale (", ["percent"], " %)"],
+  "98f7207ee6224e17": "Compilation de la mise à jour locale",
+  "5cf353336539ff08": [
+    "Build local ",
+    ["version"],
+    ". Cliquez pour redémarrer et remplacer l’application installée."
+  ],
+  "00ddd2a59d14f099": "Build local prêt. Cliquez pour redémarrer et remplacer l’application installée.",
+  "52b127dae1ef9242": [
+    "Échec de la fusion ou de la compilation de ",
+    ["version"],
+    ". Cliquez pour réessayer."
+  ],
+  "22de91e76d50b66d": [
+    "Échec de l’installation locale pour ",
+    ["version"],
+    ". Cliquez pour réessayer."
+  ],
+  "d834002c7dd89f97": [
+    "Installer la mise à jour source compilée localement ",
+    ["version"],
+    " et redémarrer ",
+    ["productName"],
+    " ?\n\nToutes les tâches en cours seront interrompues. L’application installée sera remplacée par le build local."
+  ],
+  "a5c797e43f76f7eb": [
+    "Installer la mise à jour source compilée localement et redémarrer ",
+    ["productName"],
+    " ?\n\nToutes les tâches en cours seront interrompues. L’application installée sera remplacée par le build local."
+  ],
+  "7dca6ebe151be7ea": "Passez le tri sur Recommandé pour réordonner",
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " modèles sélectionnés (", ["hidden"], " masqués)"]
 }

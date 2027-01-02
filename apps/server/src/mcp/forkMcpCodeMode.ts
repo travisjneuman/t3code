@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- isolated child worker sandbox for mcp_exec requires node:child_process.
 /**
- * Fork add-on(serve-efficiency): hard-sandboxed Node `mcp_exec` Code Mode (`--permission`,
+ * Fork add-on(agent-instructions): hard-sandboxed Node `mcp_exec` Code Mode (`--permission`,
  * zero inherited env, 64 MiB heap, 30s timeout, 25 tool calls, 64 KiB output cap).
  */
 import * as NodeChildProcess from "node:child_process";
@@ -11,6 +11,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import type * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
@@ -35,6 +36,7 @@ import type { StdioServer } from "./StdioMcp.ts";
 
 export const MCP_EXEC_TOOL_NAME = "mcp_exec";
 export const MCP_EXEC_MAX_WALL_TIMEOUT_MS = 30_000;
+export const MCP_EXEC_MAX_SYNC_TIMEOUT_MS = 10_000;
 export const MCP_EXEC_MAX_TOOL_CALLS = 25;
 export const MCP_EXEC_MAX_OUTPUT_BYTES = 64 * 1024;
 export const MCP_EXEC_MAX_HEAP_MB = 64;
@@ -116,7 +118,7 @@ export interface McpCodeModeDispatcher<T3Error = Error, UpstreamError = Error> {
 
 /**
  * Isolated worker bootstrap evaluated via `node --permission --max-old-space-size=64 -e`.
- * Runs user snippets inside a locked-down `node:vm` context with zero ambient globals
+ * Runs user snippets inside a locked-down `node:vm` context with zero ambient host globals
  * (`process`, `require`, `fetch`, `WebSocket`, `eval`, `Function`, `WebAssembly` all absent)
  * and communicates exclusively through newline-delimited JSON frames over stdin/stdout.
  */
@@ -134,8 +136,11 @@ for (const key of ["fetch", "WebSocket", "EventSource", "XMLHttpRequest", "Reque
 }
 
 let nextCallId = 1;
-const pending = new Map();
 let finished = false;
+let activeContext = null;
+let activeDrainScript = null;
+let activeSettleCall = null;
+let activeSyncTimeoutMs = 10000;
 
 function writeFrame(frame) {
   if (finished) return;
@@ -146,97 +151,267 @@ function writeFrame(frame) {
   }
 }
 
-function formatLogArg(value) {
-  if (typeof value === "string") return value;
-  if (value === undefined) return "undefined";
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
-}
-
-function emitLog(level, args) {
-  const text = args.map(formatLogArg).join(" ");
-  writeFrame({ type: "log", level, text });
-}
-
-function invokeTool(server, tool, args) {
-  if (typeof server !== "string" || typeof tool !== "string") {
-    return Promise.reject(new TypeError("MCP server and tool names must be strings."));
-  }
-  const normalizedArgs = args === undefined ? {} : args;
-  if (normalizedArgs === null || typeof normalizedArgs !== "object" || Array.isArray(normalizedArgs)) {
-    return Promise.reject(new TypeError("MCP tool arguments must be a plain JSON object."));
-  }
-  let clonedArgs;
-  try {
-    clonedArgs = JSON.parse(JSON.stringify(normalizedArgs));
-  } catch {
-    return Promise.reject(new TypeError("MCP tool arguments must be JSON-serializable."));
-  }
-  const id = nextCallId++;
-  return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    writeFrame({ type: "tool_call", id, server, tool, args: clonedArgs });
+function failAndExit(messageText) {
+  if (finished) return;
+  writeFrame({
+    type: "error",
+    message: typeof messageText === "string" ? messageText : String(messageText),
   });
+  finished = true;
+  exitProcess(1);
 }
 
-const serverProxyCache = new Map();
-const mcpProxy = Object.freeze(
-  new Proxy(Object.create(null), {
-    get(_target, serverProp) {
-      if (typeof serverProp !== "string" || serverProp === "then") return undefined;
-      let serverProxy = serverProxyCache.get(serverProp);
-      if (serverProxy === undefined) {
-        serverProxy = Object.freeze(
-          new Proxy(Object.create(null), {
-            get(_serverTarget, toolProp) {
-              if (typeof toolProp !== "string" || toolProp === "then") return undefined;
-              return (args) => invokeTool(serverProp, toolProp, args);
-            },
-          }),
-        );
-        serverProxyCache.set(serverProp, serverProxy);
-      }
-      return serverProxy;
-    },
-  }),
-);
+// Built inside the VM realm so no host-realm Function, Proxy, Error, or constructor is reachable.
+const VM_REALM_BOOTSTRAP = [
+  '"use strict";',
+  "(function(hostLog, hostInvokeTool, registerSettler, hostDone, hostError) {",
+  "  const _Promise = Promise;",
+  "  const _Map = Map;",
+  "  const _Proxy = Proxy;",
+  "  const _ObjectCreate = Object.create;",
+  "  const _ObjectFreeze = Object.freeze;",
+  "  const _ObjectDefineProperty = Object.defineProperty;",
+  "  const _JSONParse = JSON.parse;",
+  "  const _JSONStringify = JSON.stringify;",
+  "  const _ArrayIsArray = Array.isArray;",
+  "  const _TypeError = TypeError;",
+  "  const _Error = Error;",
+  "  const _String = String;",
+  "  const _pending = new _Map();",
+  "",
+  "  function formatLogArg(value) {",
+  '    if (typeof value === "string") return value;',
+  '    if (value === undefined) return "undefined";',
+  "    try {",
+  "      const json = _JSONStringify(value);",
+  '      return typeof json === "string" ? json : _String(value);',
+  "    } catch {",
+  "      try {",
+  "        return _String(value);",
+  "      } catch {",
+  '        return "[unprintable]";',
+  "      }",
+  "    }",
+  "  }",
+  "",
+  "  function emitLog(level, args) {",
+  "    const parts = [];",
+  "    for (let i = 0; i < args.length; i += 1) {",
+  "      parts.push(formatLogArg(args[i]));",
+  "    }",
+  '    hostLog(level, parts.join(" "));',
+  "  }",
+  "",
+  "  function invokeTool(server, tool, args) {",
+  '    if (typeof server !== "string" || typeof tool !== "string") {',
+  '      return _Promise.reject(new _TypeError("MCP server and tool names must be strings."));',
+  "    }",
+  "    const normalizedArgs = args === undefined ? {} : args;",
+  '    if (normalizedArgs === null || typeof normalizedArgs !== "object" || _ArrayIsArray(normalizedArgs)) {',
+  '      return _Promise.reject(new _TypeError("MCP tool arguments must be a plain JSON object."));',
+  "    }",
+  "    let argsJson;",
+  "    try {",
+  "      argsJson = _JSONStringify(normalizedArgs);",
+  "    } catch {",
+  '      return _Promise.reject(new _TypeError("MCP tool arguments must be JSON-serializable."));',
+  "    }",
+  '    if (typeof argsJson !== "string") {',
+  '      return _Promise.reject(new _TypeError("MCP tool arguments must be JSON-serializable."));',
+  "    }",
+  "    return new _Promise((resolve, reject) => {",
+  "      const callId = hostInvokeTool(server, tool, argsJson);",
+  '      if (typeof callId !== "number" || callId <= 0) {',
+  '        reject(new _Error("Failed to dispatch MCP tool call."));',
+  "        return;",
+  "      }",
+  "      _pending.set(callId, { resolve, reject });",
+  "    });",
+  "  }",
+  "",
+  "  registerSettler((callId, ok, payloadJsonOrError) => {",
+  "    const entry = _pending.get(callId);",
+  "    if (entry === undefined) return;",
+  "    _pending.delete(callId);",
+  "    if (ok === true) {",
+  "      try {",
+  "        entry.resolve(_JSONParse(payloadJsonOrError));",
+  "      } catch {",
+  "        entry.resolve(null);",
+  "      }",
+  "    } else {",
+  '      entry.reject(new _Error(typeof payloadJsonOrError === "string" ? payloadJsonOrError : "MCP tool call failed."));',
+  "    }",
+  "  });",
+  "",
+  "  const blockedProps = new _Map([",
+  '    ["then", true],',
+  '    ["constructor", true],',
+  '    ["__proto__", true],',
+  '    ["prototype", true],',
+  '    ["toString", true],',
+  '    ["valueOf", true],',
+  "  ]);",
+  "",
+  "  const callFn = _ObjectFreeze(function call(server, tool, args) {",
+  "    return invokeTool(server, tool, args);",
+  "  });",
+  "",
+  "  const serverProxyCache = new _Map();",
+  "  const mcpProxy = _ObjectFreeze(",
+  "    new _Proxy(_ObjectCreate(null), {",
+  "      get(_target, serverProp) {",
+  '        if (serverProp === "call") return callFn;',
+  '        if (typeof serverProp !== "string" || blockedProps.has(serverProp)) return undefined;',
+  "        let serverProxy = serverProxyCache.get(serverProp);",
+  "        if (serverProxy === undefined) {",
+  "          serverProxy = _ObjectFreeze(",
+  "            new _Proxy(_ObjectCreate(null), {",
+  "              get(_serverTarget, toolProp) {",
+  '                if (typeof toolProp !== "string" || blockedProps.has(toolProp)) return undefined;',
+  "                return (args) => invokeTool(serverProp, toolProp, args);",
+  "              },",
+  "            }),",
+  "          );",
+  "          serverProxyCache.set(serverProp, serverProxy);",
+  "        }",
+  "        return serverProxy;",
+  "      },",
+  "    }),",
+  "  );",
+  "",
+  "  const safeConsole = _ObjectFreeze({",
+  '    log: (...args) => emitLog("log", args),',
+  '    info: (...args) => emitLog("log", args),',
+  '    warn: (...args) => emitLog("warn", args),',
+  '    error: (...args) => emitLog("error", args),',
+  "  });",
+  "",
+  '  _ObjectDefineProperty(globalThis, "mcp", {',
+  "    value: mcpProxy,",
+  "    writable: false,",
+  "    enumerable: true,",
+  "    configurable: false,",
+  "  });",
+  '  _ObjectDefineProperty(globalThis, "console", {',
+  "    value: safeConsole,",
+  "    writable: false,",
+  "    enumerable: true,",
+  "    configurable: false,",
+  "  });",
+  "",
+  "  return function attachOutcome(promise) {",
+  "    _Promise.resolve(promise).then(",
+  "      (value) => {",
+  "        let serialized;",
+  "        try {",
+  '          serialized = value === undefined ? "null" : _JSONStringify(value);',
+  '          if (typeof serialized !== "string") serialized = _JSONStringify(_String(value));',
+  "        } catch {",
+  "          try {",
+  "            serialized = _JSONStringify(_String(value));",
+  "          } catch {",
+  '            serialized = \'"[unserializable]"\';',
+  "          }",
+  "        }",
+  "        hostDone(serialized);",
+  "      },",
+  "      (error) => {",
+  "        let msg;",
+  "        try {",
+  '          msg = error && typeof error.message === "string" ? error.message : _String(error);',
+  "        } catch {",
+  '          msg = "Snippet execution failed.";',
+  "        }",
+  "        hostError(msg);",
+  "      },",
+  "    );",
+  "  };",
+  "})",
+].join("\n");
 
-async function runSnippet(code) {
+function runSnippet(code, timeoutMs) {
+  activeSyncTimeoutMs =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
+      ? Math.min(Math.max(100, Math.floor(timeoutMs)), 10000)
+      : 10000;
+
   const sandbox = Object.create(null);
-  sandbox.mcp = mcpProxy;
-  sandbox.console = Object.freeze({
-    log: (...args) => emitLog("log", args),
-    info: (...args) => emitLog("log", args),
-    warn: (...args) => emitLog("warn", args),
-    error: (...args) => emitLog("error", args),
-  });
-  sandbox.URL = URL;
-  sandbox.URLSearchParams = URLSearchParams;
-  sandbox.TextEncoder = TextEncoder;
-  sandbox.TextDecoder = TextDecoder;
-  sandbox.structuredClone = structuredClone;
-
   const context = vm.createContext(sandbox, {
     name: "t3-mcp-exec-sandbox",
     codeGeneration: { strings: false, wasm: false },
-  });
-  const wrapped = "(async () => {\n" + code + "\n})()";
-  const script = new vm.Script(wrapped, { filename: "mcp_exec_snippet.js" });
-  const value = await script.runInContext(context, {
     microtaskMode: "afterEvaluate",
   });
-  let serialized;
-  try {
-    serialized = value === undefined ? null : JSON.parse(JSON.stringify(value));
-  } catch {
-    serialized = String(value);
-  }
-  writeFrame({ type: "done", value: serialized });
-  finished = true;
-  exitProcess(0);
+  activeContext = context;
+  activeDrainScript = new vm.Script("undefined", { filename: "mcp_exec_drain.js" });
+
+  const hostLog = (level, text) => {
+    try {
+      if (typeof level === "string" && typeof text === "string") {
+        writeFrame({ type: "log", level, text });
+      }
+    } catch {}
+  };
+
+  const hostInvokeTool = (server, tool, argsJson) => {
+    try {
+      if (
+        finished ||
+        typeof server !== "string" ||
+        typeof tool !== "string" ||
+        typeof argsJson !== "string"
+      ) {
+        return -1;
+      }
+      const parsedArgs = JSON.parse(argsJson);
+      if (parsedArgs === null || typeof parsedArgs !== "object" || Array.isArray(parsedArgs)) {
+        return -1;
+      }
+      const id = nextCallId++;
+      writeFrame({ type: "tool_call", id, server, tool, args: parsedArgs });
+      return id;
+    } catch {
+      return -1;
+    }
+  };
+
+  const registerSettler = (fn) => {
+    activeSettleCall = fn;
+  };
+
+  const hostDone = (jsonStr) => {
+    if (finished) return;
+    let value = null;
+    try {
+      value = typeof jsonStr === "string" ? JSON.parse(jsonStr) : null;
+    } catch {
+      value = typeof jsonStr === "string" ? jsonStr : null;
+    }
+    writeFrame({ type: "done", value });
+    finished = true;
+    exitProcess(0);
+  };
+
+  const hostError = (msg) => {
+    failAndExit(msg);
+  };
+
+  const bootstrapFactory = new vm.Script(VM_REALM_BOOTSTRAP, {
+    filename: "mcp_exec_bootstrap.js",
+  }).runInContext(context, { timeout: 2000 });
+  const attachOutcome = bootstrapFactory(
+    hostLog,
+    hostInvokeTool,
+    registerSettler,
+    hostDone,
+    hostError,
+  );
+
+  const wrapped = "(async () => {\n" + code + "\n})()";
+  const script = new vm.Script(wrapped, { filename: "mcp_exec_snippet.js" });
+  const resultPromise = script.runInContext(context, { timeout: activeSyncTimeoutMs });
+  attachOutcome(resultPromise);
+  activeDrainScript.runInContext(context, { timeout: activeSyncTimeoutMs });
 }
 
 let buffer = "";
@@ -255,21 +430,26 @@ stdin.on("data", (chunk) => {
       continue;
     }
     if (message.type === "run" && typeof message.code === "string") {
-      runSnippet(message.code).catch((error) => {
-        const messageText = error instanceof Error ? error.message : String(error);
-        writeFrame({ type: "error", message: messageText });
-        finished = true;
-        exitProcess(1);
-      });
+      try {
+        runSnippet(message.code, message.timeoutMs);
+      } catch (error) {
+        failAndExit(error instanceof Error ? error.message : String(error));
+      }
     } else if (message.type === "tool_result" && typeof message.id === "number") {
-      const entry = pending.get(message.id);
-      if (entry !== undefined) {
-        pending.delete(message.id);
-        if (message.ok === true) {
-          entry.resolve(message.value);
-        } else {
-          entry.reject(new Error(typeof message.error === "string" ? message.error : "MCP tool call failed."));
-        }
+      if (finished || activeSettleCall === null || activeContext === null || activeDrainScript === null) {
+        continue;
+      }
+      const payload =
+        message.ok === true
+          ? JSON.stringify(message.value === undefined ? null : message.value)
+          : typeof message.error === "string"
+            ? message.error
+            : "MCP tool call failed.";
+      try {
+        activeSettleCall(message.id, message.ok === true, payload);
+        activeDrainScript.runInContext(activeContext, { timeout: activeSyncTimeoutMs });
+      } catch (error) {
+        failAndExit(error instanceof Error ? error.message : String(error));
       }
     }
   }
@@ -431,6 +611,50 @@ export const authorizeUpstreamProxyCall = Effect.fn("forkMcpCodeMode.authorizeUp
   },
 );
 
+type ToolCallOutcome =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
+function runAbortableForkedCall<R>(
+  runFork: (
+    effect: Effect.Effect<ToolCallOutcome, never, R>,
+  ) => Fiber.Fiber<ToolCallOutcome, never>,
+  effect: Effect.Effect<ToolCallOutcome, never, R>,
+  signal: AbortSignal,
+): Promise<ToolCallOutcome> {
+  if (signal.aborted) {
+    return Promise.reject(new Error("mcp_exec worker terminated before tool call started."));
+  }
+  const fiber = runFork(effect);
+  return new Promise<ToolCallOutcome>((resolve, reject) => {
+    let removeObserver: (() => void) | undefined;
+    const onAbort = () => {
+      removeObserver?.();
+      fiber.interruptUnsafe();
+      reject(new Error("mcp_exec worker terminated before tool call completed."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    removeObserver = fiber.addObserver((exit) => {
+      signal.removeEventListener("abort", onAbort);
+      if (signal.aborted) return;
+      if (exit._tag === "Success") {
+        resolve(exit.value);
+      } else {
+        resolve({ ok: false, error: "MCP tool call was cancelled." });
+      }
+    });
+  });
+}
+
+function encodeJsonLine(value: unknown): string {
+  return `${JSON.stringify(value)}\n`;
+}
+
+function measureEncodedJsonBytes(value: unknown): number {
+  const encoded = JSON.stringify(value ?? null) ?? "null";
+  return Buffer.byteLength(encoded, "utf8");
+}
+
 /**
  * Executes a snippet inside an isolated child Node process (`--permission`,
  * `--max-old-space-size=64`, zero inherited env) with strict parent-side MCP
@@ -464,6 +688,7 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
       MCP_EXEC_MAX_WALL_TIMEOUT_MS,
       Math.max(100, Math.floor(input.timeoutMs ?? MCP_EXEC_MAX_WALL_TIMEOUT_MS)),
     );
+    const syncTimeoutMs = Math.min(timeoutMs, MCP_EXEC_MAX_SYNC_TIMEOUT_MS);
     const maxToolCalls = Math.min(
       MCP_EXEC_MAX_TOOL_CALLS,
       Math.max(1, Math.floor(input.maxToolCalls ?? MCP_EXEC_MAX_TOOL_CALLS)),
@@ -478,16 +703,17 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
       | ServerSettings.ServerSettingsService
       | ProjectionStore.ProjectionStoreV2
     >();
-    const runPromise = Effect.runPromiseWith(services);
+    const runFork = Effect.runForkWith(services);
 
     const runAuthorizedCall = (
       server: string,
       tool: string,
       args: Readonly<Record<string, unknown>>,
-    ): Promise<
-      | { readonly ok: true; readonly value: unknown }
-      | { readonly ok: false; readonly error: string }
-    > => {
+      signal: AbortSignal,
+    ): Promise<ToolCallOutcome> => {
+      if (signal.aborted) {
+        return Promise.reject(new Error("mcp_exec worker terminated before tool call started."));
+      }
       if (!SAFE_IDENTIFIER.test(server) || !SAFE_IDENTIFIER.test(tool)) {
         return Promise.resolve({
           ok: false,
@@ -516,13 +742,14 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
               ),
             );
 
-      return runPromise(
+      return runAbortableForkedCall(
+        runFork,
         effect.pipe(
-          Effect.map((value) => ({ ok: true as const, value })),
+          Effect.map((value): ToolCallOutcome => ({ ok: true, value })),
           Effect.catchCause((cause) => {
             const squashed = Cause.squash(cause);
-            return Effect.succeed({
-              ok: false as const,
+            return Effect.succeed<ToolCallOutcome>({
+              ok: false,
               error:
                 squashed instanceof Error
                   ? squashed.message
@@ -532,6 +759,7 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
             });
           }),
         ),
+        signal,
       );
     };
 
@@ -553,7 +781,8 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
           {
             stdio: ["pipe", "pipe", "pipe"],
             // CRITICAL SECURITY: ZERO inherited environment variables.
-            env: { NODE_OPTIONS: "" },
+            // ELECTRON_RUN_AS_NODE=1 ensures Electron desktop runs Node instead of launching a second app.
+            env: { NODE_OPTIONS: "", ELECTRON_RUN_AS_NODE: "1" },
             windowsHide: true,
           },
         ),
@@ -564,38 +793,25 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
           let truncatedLogs = false;
           let settled = false;
           let stderrText = "";
-
-          const finishSuccess = (result: Omit<McpCodeModeExecResult, "durationMs">) => {
-            if (settled) return;
-            settled = true;
-            resume(Effect.succeed(result));
-          };
-
-          const finishFailure = (error: McpCodeModeError) => {
-            if (settled) return;
-            settled = true;
-            resume(Effect.fail(error));
-          };
+          let stdoutBuffer = "";
+          const activeAbortControllers = new Set<AbortController>();
 
           const writeToWorker = (frame: unknown) => {
             if (settled || child.stdin.destroyed || !child.stdin.writable) return;
             try {
-              child.stdin.write(`${JSON.stringify(frame)}\n`);
+              child.stdin.write(encodeJsonLine(frame));
             } catch {
               // Worker already closed.
             }
           };
 
-          child.stderr.setEncoding("utf8");
-          child.stderr.on("data", (chunk: string) => {
+          const onStderrData = (chunk: string) => {
             if (stderrText.length < 4_096) {
               stderrText += chunk.slice(0, 4_096 - stderrText.length);
             }
-          });
+          };
 
-          let stdoutBuffer = "";
-          child.stdout.setEncoding("utf8");
-          child.stdout.on("data", (chunk: string) => {
+          const onStdoutData = (chunk: string) => {
             if (settled) return;
             stdoutBuffer += chunk;
             if (Buffer.byteLength(stdoutBuffer, "utf8") > maxOutputBytes * 2) {
@@ -645,16 +861,29 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
                   return;
                 }
                 toolCallsMade += 1;
-                void runAuthorizedCall(frame.server, frame.tool, frame.args).then((callOutcome) => {
-                  writeToWorker({
-                    type: "tool_result",
-                    id: frame.id,
-                    ...callOutcome,
-                  });
-                });
+                const callController = new AbortController();
+                activeAbortControllers.add(callController);
+                void runAuthorizedCall(
+                  frame.server,
+                  frame.tool,
+                  frame.args,
+                  callController.signal,
+                ).then(
+                  (callOutcome) => {
+                    activeAbortControllers.delete(callController);
+                    if (settled || callController.signal.aborted) return;
+                    writeToWorker({
+                      type: "tool_result",
+                      id: frame.id,
+                      ...callOutcome,
+                    });
+                  },
+                  () => {
+                    activeAbortControllers.delete(callController);
+                  },
+                );
               } else if (frame.type === "done") {
-                const encoded = JSON.stringify(frame.value ?? null) ?? "null";
-                const resultBytes = Buffer.byteLength(encoded, "utf8");
+                const resultBytes = measureEncodedJsonBytes(frame.value ?? null);
                 if (outputBytes + resultBytes > maxOutputBytes) {
                   finishFailure(
                     new McpCodeModeError({
@@ -686,9 +915,9 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
                 return;
               }
             }
-          });
+          };
 
-          child.on("error", (error) => {
+          const onChildError = (error: Error) => {
             finishFailure(
               new McpCodeModeError({
                 code: "worker_failed",
@@ -697,9 +926,9 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
                 toolCallsMade,
               }),
             );
-          });
+          };
 
-          child.on("close", (exitCode, signal) => {
+          const onChildClose = (exitCode: number | null, signal: NodeJS.Signals | null) => {
             if (settled) return;
             finishFailure(
               new McpCodeModeError({
@@ -712,12 +941,46 @@ export const executeSandboxedMcpCode = Effect.fn("forkMcpCodeMode.executeSandbox
                 toolCallsMade,
               }),
             );
-          });
+          };
 
-          writeToWorker({ type: "run", code });
+          const cleanup = () => {
+            child.stdout.off("data", onStdoutData);
+            child.stderr.off("data", onStderrData);
+            child.off("error", onChildError);
+            child.off("close", onChildClose);
+            stdoutBuffer = "";
+            for (const controller of activeAbortControllers) {
+              controller.abort();
+            }
+            activeAbortControllers.clear();
+          };
+
+          const finishSuccess = (result: Omit<McpCodeModeExecResult, "durationMs">) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resume(Effect.succeed(result));
+          };
+
+          const finishFailure = (error: McpCodeModeError) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resume(Effect.fail(error));
+          };
+
+          child.stderr.setEncoding("utf8");
+          child.stderr.on("data", onStderrData);
+          child.stdout.setEncoding("utf8");
+          child.stdout.on("data", onStdoutData);
+          child.on("error", onChildError);
+          child.on("close", onChildClose);
+
+          writeToWorker({ type: "run", code, timeoutMs: syncTimeoutMs });
 
           return Effect.sync(() => {
             settled = true;
+            cleanup();
           });
         }).pipe(
           Effect.timeoutOrElse({

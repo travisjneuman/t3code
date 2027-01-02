@@ -5,14 +5,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { selectSwarmTree } from "@t3tools/client-runtime/fork-fleet-selectors";
+import { sameData } from "@t3tools/client-runtime/state/same-data";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useNavigate } from "@tanstack/react-router";
+import * as Atom from "effect/reactivity/Atom";
 import { T, Var } from "gt-react";
 import type { ReactNode } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
 import { ForkSwarmTreePanel } from "../../fork-chat/ForkSwarmTreePanel";
 import { applyHermesWorkspaceVisibility } from "../../fork-chat/hermesChatPresentation";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -51,6 +54,20 @@ export function renderForkHermesWorkspaceBlock(hermesMachine: string | undefined
   );
 }
 
+// Derived per-thread swarm tree selector held by structural equality so streaming or updates
+// in unrelated threads never re-render the Thread Details panel.
+const threadSwarmTreeAtomFamily = Atom.family((rootThreadId: ThreadId) =>
+  Atom.make((get) => {
+    const shells = get(environmentThreadShells.quietThreadShellsAtom);
+    const tree = selectSwarmTree(shells, { rootThreadId });
+    return tree.roots.some((root) => root.leads.length > 0) ? tree : null;
+  }).pipe(
+    Atom.withEquality(sameData),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`fork-thread-details:swarm-tree:${rootThreadId}`),
+  ),
+);
+
 function ForkThreadSwarmTreeSection({
   environmentId,
   threadId,
@@ -59,15 +76,14 @@ function ForkThreadSwarmTreeSection({
   readonly threadId: ThreadId;
 }) {
   const navigate = useNavigate();
-  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const tree = useAtomValue(threadSwarmTreeAtomFamily(threadId));
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
 
-  const tree = selectSwarmTree(shells, { rootThreadId: threadId });
-  if (!tree.roots.some((root) => root.leads.length > 0)) return null;
-
-  const shellById = new Map(shells.map((shell) => [shell.id, shell]));
+  if (tree === null) return null;
 
   const handleStopThreads = async (threadIds: ReadonlyArray<ThreadId>) => {
+    const shells = appAtomRegistry.get(environmentThreadShells.quietThreadShellsAtom);
+    const shellById = new Map(shells.map((shell) => [shell.id, shell]));
     await Promise.all(
       threadIds.map(async (targetThreadId) => {
         const shell = shellById.get(targetThreadId);

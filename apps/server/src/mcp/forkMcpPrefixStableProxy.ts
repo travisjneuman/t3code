@@ -1,5 +1,5 @@
 /**
- * Fork add-on(serve-efficiency): canonical key-sorted MCP proxy helpers that keep
+ * Fork add-on(agent-instructions): canonical key-sorted MCP proxy helpers that keep
  * byte-0 `tools/list` schemas identical across calls and freeze deferred-proxy catalogs.
  */
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
@@ -264,8 +264,38 @@ export function createPrefixStableCatalogCache(
 
 export const defaultPrefixStableCatalogCache = createPrefixStableCatalogCache();
 
+const textDecoder = new TextDecoder();
+const textEncoder = new TextEncoder();
+// UTF-8 bytes for `"tools"` so non-tools/list payloads skip TextDecoder and JSON.parse cleanly.
+const TOOLS_KEY_BYTES = new Uint8Array([0x22, 0x74, 0x6f, 0x6f, 0x6c, 0x73, 0x22]);
+
+function bytesContainToolsKey(bytes: Uint8Array): boolean {
+  const needleLen = TOOLS_KEY_BYTES.length;
+  if (bytes.byteLength < needleLen) return false;
+  const limit = bytes.byteLength - needleLen;
+  const first = TOOLS_KEY_BYTES[0]!;
+  for (let i = 0; i <= limit; i += 1) {
+    if (bytes[i] !== first) continue;
+    let matched = true;
+    for (let j = 1; j < needleLen; j += 1) {
+      if (bytes[i + j] !== TOOLS_KEY_BYTES[j]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return true;
+  }
+  return false;
+}
+
 const isToolDescriptor = (value: unknown): value is PrefixStableToolDescriptor =>
   isPlainObject(value) && typeof value.name === "string";
+
+const isToolsListEnvelope = (value: unknown): boolean =>
+  isPlainObject(value) &&
+  isPlainObject(value.result) &&
+  Array.isArray(value.result.tools) &&
+  value.result.tools.every(isToolDescriptor);
 
 function canonicalizeToolsListEnvelope(
   envelope: unknown,
@@ -316,8 +346,8 @@ export function canonicalizeToolsListResponse(
 
 /**
  * Re-serializes a buffered JSON `tools/list` HTTP response using deep canonical
- * key sorting and per-session catalog freezing. Leaves streams and non-JSON
- * responses untouched.
+ * key sorting and per-session catalog freezing. Skips streams, non-JSON, and
+ * non-`tools/list` responses before parsing or reserializing.
  */
 export function canonicalizeToolsListHttpResponse(
   response: HttpServerResponse.HttpServerResponse,
@@ -330,14 +360,19 @@ export function canonicalizeToolsListHttpResponse(
   }
   const contentType = response.body.contentType.toLowerCase();
   if (!contentType.includes("application/json")) return response;
+  if (!bytesContainToolsKey(response.body.body)) return response;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder().decode(response.body.body));
+    parsed = JSON.parse(textDecoder.decode(response.body.body));
   } catch {
     return response;
   }
+  const hasToolsList = Array.isArray(parsed)
+    ? parsed.some(isToolsListEnvelope)
+    : isToolsListEnvelope(parsed);
+  if (!hasToolsList) return response;
   const { json } = canonicalizeToolsListResponse(parsed, sessionId, mode, cache);
-  const bytes = new TextEncoder().encode(json);
+  const bytes = textEncoder.encode(json);
   return HttpServerResponse.setBody(
     response,
     HttpBody.uint8Array(bytes, response.body.contentType),

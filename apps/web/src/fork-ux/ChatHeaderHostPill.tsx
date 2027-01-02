@@ -16,13 +16,15 @@ import {
   threadRuntimeCanArchive,
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
+  type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
+import { sameData } from "@t3tools/client-runtime/state/same-data";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
-import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { ArrowRightLeftIcon, ChevronDownIcon, SendIcon } from "lucide-react";
 import { useState } from "react";
@@ -35,14 +37,14 @@ import { buildForkRolloverHandoffPayload } from "../fork-chat/forkHandoffCommand
 import { sendThreadToBestHost } from "../fork-environments/sendToBestHost";
 import type { MessageResolver } from "../i18n/messages";
 import { cn } from "../lib/utils";
-import { readThreadShell } from "../state/entities";
+import { readThreadShell, useThreadStructureValue } from "../state/entities";
 import {
   type EnvironmentPresentation,
   useConnectedEnvironmentIds,
   useEnvironment,
 } from "../state/environments";
 import { canMoveThreadsAtom, openThreadHandoffDialog } from "../state/threadHandoff";
-import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
+import { environmentThreadShells } from "../state/threads";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { hostAccentColor } from "./hostColors";
 
@@ -96,6 +98,85 @@ function formatRelativeCompact(timestampMs: number, nowMs: number, m: MessageRes
   return label.endsWith(" ago") ? label.slice(0, -4) : label;
 }
 
+interface SameHostThreadSummary {
+  readonly id: EnvironmentThreadShell["id"];
+  readonly environmentId: EnvironmentId;
+  readonly title: string;
+  readonly working: boolean;
+  readonly sortMs: number;
+}
+
+const sameHostThreadsAtomFamily = Atom.family((key: string) => {
+  const separator = key.indexOf("\u0000");
+  const environmentId = key.slice(0, separator) as EnvironmentId;
+  const excludeThreadId = key.slice(separator + 1);
+  return Atom.make((get): ReadonlyArray<SameHostThreadSummary> => {
+    const shells = get(environmentThreadShells.quietThreadShellsAtom);
+    return shells
+      .filter(
+        (thread) =>
+          thread.environmentId === environmentId &&
+          thread.archivedAt === null &&
+          thread.deletedAt === null &&
+          thread.handoff?.state !== "departed" &&
+          thread.lineage.relationshipToParent !== "subagent" &&
+          (excludeThreadId === "" || thread.id !== excludeThreadId),
+      )
+      .map((thread) => ({
+        id: thread.id,
+        environmentId: thread.environmentId,
+        title: thread.title,
+        working: isThreadWorking(thread) || threadRuntimeIsActive(thread.runtime),
+        sortMs: threadSortMs(thread),
+      }))
+      .toSorted(
+        (left, right) =>
+          Number(right.working) - Number(left.working) ||
+          right.sortMs - left.sortMs ||
+          left.id.localeCompare(right.id),
+      )
+      .slice(0, SAME_HOST_THREAD_LIMIT);
+  }).pipe(
+    Atom.withEquality(sameData),
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`fork-ux:same-host-threads:${key}`),
+  );
+});
+
+interface ContextHudSnapshot {
+  readonly threadTitle: string;
+  readonly usedTokens: number;
+  readonly inputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly maxTokens: number | null;
+  readonly recentTurnTotals: ReadonlyArray<number>;
+}
+
+function selectContextHudSnapshot(structure: ThreadStructure | null): ContextHudSnapshot | null {
+  if (structure === null) return null;
+  const activeProviderThread = structure.providerThreads.find(
+    (providerThread) => providerThread.id === structure.thread.activeProviderThreadId,
+  );
+  const turns = keptProviderTurns(structure);
+  const liveUsage = latestProviderTurnTokenUsage(turns, structure, activeProviderThread);
+  if (liveUsage === null) return null;
+
+  const recentTurnTotals = turns
+    .map((turn) => turn.tokenUsage?.usedTokens)
+    .filter((value): value is number => typeof value === "number" && value > 0);
+
+  return {
+    threadTitle: structure.thread.title,
+    usedTokens: liveUsage.usedTokens,
+    inputTokens: liveUsage.inputTokens ?? null,
+    cachedInputTokens: liveUsage.cachedInputTokens ?? null,
+    outputTokens: liveUsage.outputTokens ?? null,
+    maxTokens: liveUsage.maxTokens ?? null,
+    recentTurnTotals,
+  };
+}
+
 function HostPopoverContent({
   environment,
   environmentId,
@@ -114,7 +195,9 @@ function HostPopoverContent({
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
-  const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
+  const sameHostThreads = useAtomValue(
+    sameHostThreadsAtomFamily(`${environmentId}\u0000${threadRef?.threadId ?? ""}`),
+  );
   const canMove = useAtomValue(canMoveThreadsAtom(environmentId));
   const [sendingToBestHost, setSendingToBestHost] = useState(false);
 
@@ -129,28 +212,6 @@ function HostPopoverContent({
   const routeText = environment !== null ? formatRouteSummary(environment, m) : null;
 
   const [openedAtMs] = useState(() => Date.now());
-  const sameHostThreads = shells
-    .filter(
-      (thread) =>
-        thread.environmentId === environmentId &&
-        thread.archivedAt === null &&
-        thread.deletedAt === null &&
-        thread.handoff?.state !== "departed" &&
-        thread.lineage.relationshipToParent !== "subagent" &&
-        (threadRef === null || thread.id !== threadRef.threadId),
-    )
-    .map((thread) => ({
-      thread,
-      working: isThreadWorking(thread) || threadRuntimeIsActive(thread.runtime),
-      sortMs: threadSortMs(thread),
-    }))
-    .toSorted(
-      (left, right) =>
-        Number(right.working) - Number(left.working) ||
-        right.sortMs - left.sortMs ||
-        left.thread.id.localeCompare(right.thread.id),
-    )
-    .slice(0, SAME_HOST_THREAD_LIMIT);
 
   const activeShell = threadRef === null ? null : readThreadShell(threadRef);
   const canHandoff =
@@ -161,7 +222,7 @@ function HostPopoverContent({
     canMove;
   const isRunning = activeShell !== null && !threadRuntimeCanArchive(activeShell.runtime);
 
-  const handleSelectThread = (thread: EnvironmentThreadShell) => {
+  const handleSelectThread = (thread: Pick<SameHostThreadSummary, "environmentId" | "id">) => {
     onClose();
     void navigate({
       to: "/$environmentId/$threadId",
@@ -211,7 +272,7 @@ function HostPopoverContent({
         </div>
         {sameHostThreads.length > 0 ? (
           <div className="space-y-0.5">
-            {sameHostThreads.map(({ thread, working, sortMs }) => (
+            {sameHostThreads.map((thread) => (
               <button
                 key={thread.id}
                 type="button"
@@ -222,14 +283,18 @@ function HostPopoverContent({
                   aria-hidden
                   className={cn(
                     "size-1.5 shrink-0 rounded-full",
-                    working ? "bg-info-foreground" : "bg-muted-foreground/40",
+                    thread.working ? "bg-info-foreground" : "bg-muted-foreground/40",
                   )}
                 />
                 <span className="min-w-0 flex-1 truncate">
                   {thread.title || gt`Untitled thread`}
                 </span>
                 <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                  {working ? <T>Active</T> : formatRelativeCompact(sortMs, openedAtMs, m)}
+                  {thread.working ? (
+                    <T>Active</T>
+                  ) : (
+                    formatRelativeCompact(thread.sortMs, openedAtMs, m)
+                  )}
                 </span>
               </button>
             ))}
@@ -334,25 +399,13 @@ function ChatHeaderHostPillInner({ environmentId, threadRef }: ChatHeaderHostPil
 
 function ChatHeaderContextHudPillInner({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const gt = useGT();
-  const detailState = useAtomValue(environmentThreadDetails.stateAtom(threadRef));
-  const projection = Option.getOrNull(detailState.data);
-  if (projection === null) return null;
-
-  const activeProviderThread = projection.providerThreads.find(
-    (providerThread) => providerThread.id === projection.thread.activeProviderThreadId,
-  );
-  const turns = keptProviderTurns(projection);
-  const liveUsage = latestProviderTurnTokenUsage(turns, projection, activeProviderThread);
-  if (liveUsage === null) return null;
-
-  const recentTurnTotals = turns
-    .map((turn) => turn.tokenUsage?.usedTokens)
-    .filter((value): value is number => typeof value === "number" && value > 0);
+  const snapshot = useThreadStructureValue(threadRef, selectContextHudSnapshot);
+  if (snapshot === null) return null;
 
   const handleRollover = async () => {
     const payload = buildForkRolloverHandoffPayload({
       sourceThreadId: threadRef.threadId,
-      nextGoal: projection.thread.title || gt`Continue active task in fresh context window`,
+      nextGoal: snapshot.threadTitle || gt`Continue active task in fresh context window`,
       targetEnvironmentId: threadRef.environmentId,
     });
     armFreshSession(scopedThreadKey(threadRef));
@@ -369,12 +422,12 @@ function ChatHeaderContextHudPillInner({ threadRef }: { readonly threadRef: Scop
   return (
     <ForkContextHudPill
       usage={{
-        usedTokens: liveUsage.usedTokens,
-        inputTokens: liveUsage.inputTokens,
-        cachedInputTokens: liveUsage.cachedInputTokens,
-        outputTokens: liveUsage.outputTokens,
-        maxTokens: liveUsage.maxTokens ?? null,
-        recentTurnTotals,
+        usedTokens: snapshot.usedTokens,
+        inputTokens: snapshot.inputTokens,
+        cachedInputTokens: snapshot.cachedInputTokens,
+        outputTokens: snapshot.outputTokens,
+        maxTokens: snapshot.maxTokens,
+        recentTurnTotals: snapshot.recentTurnTotals,
       }}
       onRollover={handleRollover}
     />

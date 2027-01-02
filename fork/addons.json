@@ -8,7 +8,7 @@
     "distribution": "How the fork is built, named, signed, installed and updated.",
     "personal": "The owner's own tooling and instructions; skip when adopting add-ons."
   },
-  "mobile": "No add-on changes the mobile app's code. Fork wire additions are optional fields that upstream clients ignore.",
+  "mobile": "Only model-sorting hooks mobile settings screens for live toggle regrouping; all other fork wire additions are optional fields that upstream mobile clients ignore.",
   "extensionPoints": [
     {
       "name": "contracts exports",
@@ -304,8 +304,10 @@
       "surfaces": ["build", "ci", "contracts", "desktop", "server", "shared", "web"],
       "files": [
         ".cursor/rules/fork-standards.mdc",
+        ".editorconfig",
         ".github/README.md",
         ".github/copilot-instructions.md",
+        ".ignore",
         "apps/desktop/gt.fork.config.json",
         "apps/desktop/src/fork/channels.ts",
         "apps/desktop/src/fork/confirm.ts",
@@ -767,6 +769,7 @@
         "packages/shared/src/serverSettings.ts"
       ],
       "unmarkedUpstreamEdits": {
+        "packages/client-runtime/package.json": "export ./fork-fleet-selectors",
         "packages/provider-core/package.json": "exports ./server/forkAgentInstructions, ./server/sessionInsights"
       },
       "upstreamDeletions": [
@@ -913,6 +916,7 @@
         "packages/provider-pi/src/server/adapter.ts"
       ],
       "unmarkedUpstreamEdits": {
+        "packages/client-runtime/package.json": "export ./fork-fleet-selectors",
         "packages/provider-core/package.json": "exports ./server/forkAgentInstructions, ./server/sessionInsights"
       },
       "data": {
@@ -1818,7 +1822,6 @@
         "apps/server/src/forkAutoPullHooks.ts",
         "apps/server/src/mcp/forkMcpToolExposureHooks.ts",
         "apps/server/src/observability/forkEventLoopMonitorHooks.ts",
-        "apps/server/src/orchestration-v2/CheckpointServiceHooks.ts",
         "apps/server/src/orchestration-v2/forkProjectionMaintenanceHooks.ts",
         "apps/server/src/orchestration-v2/forkPullRequestSyncHooks.ts",
         "apps/server/src/orchestration-v2/forkPullRequestWatchHooks.ts",
@@ -1861,7 +1864,6 @@
         "apps/server/src/mcp/McpToolExposure.ts",
         "apps/server/src/mcp/OrchestratorMcpService.ts",
         "apps/server/src/observability/EventLoopMonitor.ts",
-        "apps/server/src/orchestration-v2/CheckpointService.ts",
         "apps/server/src/orchestration-v2/ProjectStore.ts",
         "apps/server/src/orchestration-v2/ProjectionMaintenance.ts",
         "apps/server/src/orchestration-v2/ProjectionStore.ts",
@@ -1878,6 +1880,9 @@
         "apps/server/src/project/ProjectFaviconResolver.ts",
         "apps/server/src/provider/AntigravityInstallation.ts",
         "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+        "apps/server/src/provider/Drivers/antigravityUsageReader.ts",
+        "apps/server/src/provider/ModelManifest.ts",
+        "apps/server/src/provider/ModelReferenceRepair.ts",
         "apps/server/src/provider/ProviderRegistry.ts",
         "apps/server/src/provider/acp/AntigravityChildWork.ts",
         "apps/server/src/provider/providerStatusCache.ts",
@@ -1906,10 +1911,12 @@
         "packages/client-runtime/src/state/vcsStatusRevalidation.ts",
         "packages/contracts/src/server.ts",
         "packages/provider-acp/src/server/adapter.ts",
+        "packages/provider-core/src/server/managedProvider.ts",
         "packages/provider-opencode/src/server/adapter.ts",
         "packages/provider-opencode/src/server/v2/adapter.ts",
         "packages/provider-pi/src/server/driver.ts",
         "packages/shared/src/nodeSqliteClient.ts",
+        "packages/shared/src/shell.ts",
         "packages/source-control-github/src/server/GitHubSourceControlProvider.ts",
         "packages/ssh/src/tunnel.ts",
         "packages/tailscale/src/tailscale.ts"
@@ -2387,16 +2394,21 @@
         "packages/client-runtime/src/forkModelOrdering.ts",
         "packages/client-runtime/src/forkModelIntel.ts",
         "apps/web/src/components/settings/ForkModelIntelControls.tsx",
+        "apps/web/src/components/settings/forkProviderModelsSectionHooks.tsx",
         "scripts/refresh-model-intel.ts"
       ],
       "hooks": [
         "packages/contracts/src/server.ts",
         "packages/provider-pi/src/server/status.ts",
+        "packages/client-runtime/package.json",
         "packages/client-runtime/src/modelOrdering.ts",
         "apps/web/src/components/settings/ProviderModelsSection.tsx",
         "apps/mobile/src/features/settings/SettingsProviderModelsRouteScreen.tsx",
         "apps/mobile-nitro/src/features/settings/ProviderModelsScreen.tsx"
-      ]
+      ],
+      "unmarkedUpstreamEdits": {
+        "packages/client-runtime/package.json": "export ./fork-model-intel"
+      }
     },
     {
       "id": "utility-cascade",

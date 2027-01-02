@@ -1,12 +1,25 @@
 /**
- * Fork add-on(model-brand-names,model-intel): branded Pi model/provider labels, raw-provider
+ * Fork add-on(model-brand-names,model-sorting): branded Pi model/provider labels, raw-provider
  * slug matching, server-side noise filtering for paid aggregator catalogs (OpenRouter/OpenCode),
- * and live model metadata extraction (`contextWindow`, `maxTokens`, `cost`, `reasoning`, `vision`).
+ * configurable provider blocklisting, and live model metadata extraction (`contextWindow`,
+ * `maxTokens`, `cost`, `reasoning`, `vision`).
  */
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Synchronous settings fallback for Pi model discovery filtering.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import type { ForkServerModelMeta, ServerProviderModel } from "@t3tools/contracts/server";
 import { brandPiModelName, brandProviderName } from "@t3tools/shared/modelBrandNames";
 
-const BLOCKED_RULE8_PI_PROVIDERS = new Set(["cloudflare-workers-ai", "cloudflare-ai-gateway"]);
+const CLOUDFLARE_PI_PROVIDERS = ["cloudflare-workers-ai", "cloudflare-ai-gateway"] as const;
+const SETTINGS_BLOCKLIST_CACHE_TTL_MS = 5_000;
+
+let cachedSettingsBlocklist: {
+  readonly settingsPath: string;
+  readonly expiresAt: number;
+  readonly providers: ReadonlySet<string>;
+} | null = null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27,10 +40,74 @@ function isZeroCostRawModel(rawModel: unknown): boolean {
   return input === 0 && output === 0;
 }
 
+function resolvePiSettingsPath(env: NodeJS.ProcessEnv): string {
+  const customDir = env.PI_CODING_AGENT_DIR?.trim();
+  if (customDir) {
+    return NodePath.join(customDir, "settings.json");
+  }
+  const home = env.HOME?.trim() || NodeOS.homedir();
+  return NodePath.join(home, ".pi", "agent", "settings.json");
+}
+
+function readSettingsBlockedProviders(env: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const settingsPath = resolvePiSettingsPath(env);
+  const now = Date.now();
+  if (
+    cachedSettingsBlocklist !== null &&
+    cachedSettingsBlocklist.settingsPath === settingsPath &&
+    now < cachedSettingsBlocklist.expiresAt
+  ) {
+    return cachedSettingsBlocklist.providers;
+  }
+
+  const providers = new Set<string>();
+  try {
+    const raw = NodeFS.readFileSync(settingsPath, "utf8").replace(/^\uFEFF/u, "");
+    const parsed: unknown = JSON.parse(raw);
+    if (isRecord(parsed) && Array.isArray(parsed.blockedProviders)) {
+      for (const item of parsed.blockedProviders) {
+        if (typeof item === "string") {
+          const trimmed = item.trim();
+          if (trimmed.length > 0) providers.add(trimmed);
+        }
+      }
+    }
+  } catch {
+    // Missing or unreadable settings.json leaves the default empty blocklist.
+  }
+
+  cachedSettingsBlocklist = {
+    settingsPath,
+    expiresAt: now + SETTINGS_BLOCKLIST_CACHE_TTL_MS,
+    providers,
+  };
+  return providers;
+}
+
+function resolveBlockedPiProviders(env: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const envRaw = env.T3_PI_BLOCKED_PROVIDERS;
+  const blocked =
+    envRaw !== undefined
+      ? new Set(
+          envRaw
+            .split(",")
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0),
+        )
+      : new Set(readSettingsBlockedProviders(env));
+
+  if (env.T3_PI_ALLOW_CLOUDFLARE === "1") {
+    for (const provider of CLOUDFLARE_PI_PROVIDERS) {
+      blocked.delete(provider);
+    }
+  }
+  return blocked;
+}
+
 /**
- * Cuts ~480 paid OpenRouter/OpenCode clutter models at the server boundary (~88% smaller WS
- * payload) while keeping all $0 free tiers and all user subscription / direct API providers.
- * Override with `T3_PI_SHOW_PAID_OPENROUTER=1` or `T3_PI_SHOW_PAID_OPENCODE=1` if ever needed.
+ * Filters paid aggregator clutter at the server boundary while keeping free tiers and user providers.
+ * Configure overrides via `T3_PI_SHOW_PAID_OPENROUTER`, `T3_PI_SHOW_PAID_OPENCODE`,
+ * `T3_PI_BLOCKED_PROVIDERS`, `T3_PI_ALLOW_CLOUDFLARE`, or `~/.pi/agent/settings.json` `blockedProviders`.
  */
 export function shouldIncludeDiscoveredPiModel(
   provider: string,
@@ -38,7 +115,7 @@ export function shouldIncludeDiscoveredPiModel(
   rawModel: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (BLOCKED_RULE8_PI_PROVIDERS.has(provider)) {
+  if (resolveBlockedPiProviders(env).has(provider)) {
     return false;
   }
   if (provider === "openrouter" && env.T3_PI_SHOW_PAID_OPENROUTER !== "1") {

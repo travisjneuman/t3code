@@ -399,7 +399,8 @@ const metadataScan = (table: "gen_metadata" | "steps", column: "data" | "metadat
     END AS data
   FROM ${table} ORDER BY rowid`;
 
-const readDatabase = Effect.fn("readDatabase")(function* (
+// Fork add-on(serve-efficiency): untrace per-DB SQLite decode inside readAntigravityUsage to avoid trace storms.
+const readDatabase = Effect.fnUntraced(function* (
   path: string,
   sessionId: string,
   fallbackTimestamp: number,

@@ -3,18 +3,25 @@
  * databases via the Usage page's cached reader. Fork add-on: session details.
  * @module external-sessions/antigravityInsights
  */
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous basename extraction on decoded file paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- synchronous basename/relative extraction on decoded file paths.
 import * as NodePath from "node:path";
 
 import * as PlatformPath from "@effect/platform-node/NodePath";
 import { EMPTY_TOTALS, type UsageRecord } from "@t3tools/provider-core/server/usage";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as FileSystem from "effect/FileSystem";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
+import { ServerConfig } from "../config.ts";
 import {
+  ANTIGRAVITY_CACHE_FILE_NAME,
+  decodeAntigravityUsageCache,
   makeAntigravityUsageCache,
   readAntigravityUsage,
+  type AntigravityUsageCache,
 } from "../provider/Drivers/antigravityUsageReader.ts";
 import {
   addModelUsage,
@@ -28,8 +35,21 @@ import type { ExternalSessionModelUsage, ReadSessionInsights } from "./ExternalS
 
 // The reader's name for usage whose model it could not decode.
 const UNKNOWN_MODEL = "antigravity-unknown";
-// Cooldown to avoid re-walking conversations/ dirs during rapid summarize bursts.
-const REFRESH_COOLDOWN_MS = 10_000;
+// Fork add-on(serve-efficiency): 60s cooldown + shared process-level cache to avoid repeated full DB scans.
+const REFRESH_COOLDOWN_MS = 60_000;
+
+const decodeCacheJson = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Unknown as unknown as Schema.Codec<unknown>),
+);
+
+// Fork add-on(serve-efficiency): share decoded DB caches across callers instead of recreating ephemeral maps.
+const sharedDirCaches = new Map<string, AntigravityUsageCache>();
+const hydratedDirs = new Set<string>();
+
+function isPathWithin(root: string, target: string): boolean {
+  const rel = NodePath.relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !NodePath.isAbsolute(rel));
+}
 
 export interface AntigravityUsage {
   /** Decodes the conversation databases that changed since the last read. */
@@ -85,47 +105,77 @@ const pricedUsage = (records: ReadonlyArray<UsageRecord>) => {
 export const makeAntigravityUsage = (
   conversationsDirs: ReadonlyArray<string>,
 ): AntigravityUsage => {
-  const caches = new Map<string, ReturnType<typeof makeAntigravityUsageCache>>();
   const lastSignatures = new Map<string, string>();
   const byDir = new Map<string, Map<string, Array<UsageRecord>>>();
   let byId = new Map<string, Array<UsageRecord>>();
   const attempted = new Set<string>();
+  const refreshLock = Semaphore.makeUnsafe(1);
   let lastRefreshedAtMs = 0;
+
+  // Fork add-on(serve-efficiency): seed cold shared dir caches from the persisted Usage cache on disk once.
+  const hydrateDirCache = Effect.fnUntraced(function* (
+    conversationsDir: string,
+    dirCache: AntigravityUsageCache,
+  ) {
+    if (hydratedDirs.has(conversationsDir)) return;
+    hydratedDirs.add(conversationsDir);
+    if (dirCache.databases.size > 0) return;
+    const configOption = yield* Effect.serviceOption(ServerConfig);
+    if (Option.isNone(configOption)) return;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const cachePath = NodePath.join(configOption.value.stateDir, ANTIGRAVITY_CACHE_FILE_NAME);
+    const document = yield* fileSystem.readFileString(cachePath).pipe(
+      Effect.flatMap((raw) => decodeCacheJson(raw)),
+      Effect.catchCause(() => Effect.succeed(null)),
+    );
+    if (document === null) return;
+    const canonicalDir = yield* fileSystem
+      .realPath(conversationsDir)
+      .pipe(Effect.orElseSucceed(() => conversationsDir));
+    for (const [canonical, entry] of decodeAntigravityUsageCache(document)) {
+      if (isPathWithin(canonicalDir, canonical) || isPathWithin(conversationsDir, canonical)) {
+        dirCache.databases.set(canonical, entry);
+      }
+    }
+  });
 
   const runRefresh = Effect.gen(function* () {
     let changed = false;
-    yield* Effect.forEach(conversationsDirs, (conversationsDir) => {
-      let cache = caches.get(conversationsDir);
-      if (cache === undefined) {
-        cache = makeAntigravityUsageCache();
-        caches.set(conversationsDir, cache);
-      }
-      const dirCache = cache;
-      return readAntigravityUsage(conversationsDir, 0, dirCache).pipe(
-        Effect.provide(PlatformPath.layer),
-        Effect.map(({ files, errors }) => {
-          const signature = dirCache.resolved?.signature;
-          if (signature !== undefined && lastSignatures.get(conversationsDir) === signature) {
-            return;
-          }
-          changed = true;
-          if (signature !== undefined) lastSignatures.set(conversationsDir, signature);
-          const nextDir = new Map<string, Array<UsageRecord>>();
-          for (const file of files) {
-            attempted.add(NodePath.basename(file.path, ".db"));
-            for (const record of file.records) {
-              const list = nextDir.get(record.sessionId);
-              if (list === undefined) nextDir.set(record.sessionId, [record]);
-              else list.push(record);
+    yield* Effect.forEach(conversationsDirs, (conversationsDir) =>
+      Effect.gen(function* () {
+        let dirCache = sharedDirCaches.get(conversationsDir);
+        if (dirCache === undefined) {
+          dirCache = makeAntigravityUsageCache();
+          sharedDirCaches.set(conversationsDir, dirCache);
+        }
+        yield* hydrateDirCache(conversationsDir, dirCache);
+        yield* readAntigravityUsage(conversationsDir, 0, dirCache).pipe(
+          Effect.withTracerEnabled(false),
+          Effect.provide(PlatformPath.layer),
+          Effect.map(({ files, errors }) => {
+            const signature = dirCache.resolved?.signature;
+            if (signature !== undefined && lastSignatures.get(conversationsDir) === signature) {
+              return;
             }
-          }
-          // An undecodable database is read again only when it changes, by the card.
-          for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
-          byDir.set(conversationsDir, nextDir);
-        }),
-        Effect.ignoreCause,
-      );
-    });
+            changed = true;
+            if (signature !== undefined) lastSignatures.set(conversationsDir, signature);
+            const nextDir = new Map<string, Array<UsageRecord>>();
+            for (const file of files) {
+              attempted.add(NodePath.basename(file.path, ".db"));
+              for (const record of file.records) {
+                const list = nextDir.get(record.sessionId);
+                if (list === undefined) nextDir.set(record.sessionId, [record]);
+                else list.push(record);
+              }
+            }
+            // An undecodable database is read again only when it changes, by the card.
+            for (const path of errors) attempted.add(NodePath.basename(path, ".db"));
+            byDir.set(conversationsDir, nextDir);
+          }),
+          Effect.ignoreCause,
+        );
+      }),
+    );
     if (!changed) return;
     const merged = new Map<string, Array<UsageRecord>>();
     for (const dirMap of byDir.values()) {
@@ -138,12 +188,15 @@ export const makeAntigravityUsage = (
     byId = merged;
   });
 
-  const refresh = Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    if (lastRefreshedAtMs > 0 && now - lastRefreshedAtMs < REFRESH_COOLDOWN_MS) return;
-    yield* runRefresh;
-    lastRefreshedAtMs = yield* Clock.currentTimeMillis;
-  });
+  // Serialize concurrent summarize bursts and re-check the 60s cooldown inside the lock.
+  const refresh = refreshLock.withPermits(1)(
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if (lastRefreshedAtMs > 0 && now - lastRefreshedAtMs < REFRESH_COOLDOWN_MS) return;
+      yield* runRefresh;
+      lastRefreshedAtMs = yield* Clock.currentTimeMillis;
+    }),
+  );
 
   return {
     refresh,

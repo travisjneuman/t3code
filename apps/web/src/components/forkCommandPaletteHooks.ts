@@ -2,6 +2,8 @@
  * Fork helpers for CommandPalette.tsx (session-search group & fork UX palette actions).
  * Fork add-on: core (bridges session-search, other-agents, and agent-instructions).
  */
+import { useMessages } from "gt-react";
+
 import { buildForkChatPaletteActions } from "../fork-chat/ForkWakeupDigestModal";
 import {
   buildForkUxPaletteActions,
@@ -20,18 +22,25 @@ export function useForkCommandPalette(input: {
   readonly actionItems: ReadonlyArray<CommandPaletteActionItem>;
   readonly appendGroups: (groups: CommandPaletteView["groups"]) => CommandPaletteView["groups"];
 } {
+  const m = useMessages();
   const routeTarget = useThreadRouteTarget();
   const activeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
   const otherAgentsGroup = useSessionSearchPaletteGroup(input.threadSearchQuery);
   const actionItems = [
-    ...buildForkUxPaletteActions({
-      navigate: input.navigate,
-      currentThreadKey: input.currentThreadKey,
-    }),
-    ...buildForkChatPaletteActions({
-      threadSearchQuery: input.threadSearchQuery,
-      activeThreadRef,
-    }),
+    ...buildForkUxPaletteActions(
+      {
+        navigate: input.navigate,
+        currentThreadKey: input.currentThreadKey,
+      },
+      m,
+    ),
+    ...buildForkChatPaletteActions(
+      {
+        threadSearchQuery: input.threadSearchQuery,
+        activeThreadRef,
+      },
+      m,
+    ),
   ];
   return {
     actionItems,

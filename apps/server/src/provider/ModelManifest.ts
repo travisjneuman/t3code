@@ -235,10 +235,8 @@ export const make = Effect.gen(function* () {
     }),
   );
 
-  const refresh = Effect.fn("ModelManifest.refresh")(function* (
-    force = false,
-    ttlMs = MANIFEST_TTL_MS,
-  ) {
+  // Fork add-on(serve-efficiency): untrace 0ms TTL/backoff/disabled fast paths; trace only remote fetches.
+  const refresh = Effect.fnUntraced(function* (force = false, ttlMs = MANIFEST_TTL_MS) {
     yield* ensureDiskCacheLoaded;
     const now = yield* Clock.currentTimeMillis;
     // Expire future timestamps after clock rollback; disk caches cross restarts, ruling out monotonic time.
@@ -252,28 +250,30 @@ export const make = Effect.gen(function* () {
     );
     if (settings !== null && !settings.enableProviderUpdateChecks) return manifest;
 
-    lastAttemptMs = now;
-    const fetched = yield* httpClient.get(MODEL_MANIFEST_URL).pipe(
-      Effect.flatMap(HttpClientResponse.filterStatusOk),
-      Effect.flatMap((response) => response.json),
-      Effect.flatMap((json) => decodeManifest(json)),
-      Effect.timeout(FETCH_TIMEOUT_MS),
-      Effect.catchCause(() => Effect.succeed(null)),
-    );
-    // Reject stale CDN edits just like stale disk caches to preserve bundled version gates.
-    if (fetched === null || manifestUpdatedAtMs(fetched) < manifestUpdatedAtMs(manifest)) {
-      return manifest;
-    }
+    return yield* Effect.gen(function* () {
+      lastAttemptMs = now;
+      const fetched = yield* httpClient.get(MODEL_MANIFEST_URL).pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap((response) => response.json),
+        Effect.flatMap((json) => decodeManifest(json)),
+        Effect.timeout(FETCH_TIMEOUT_MS),
+        Effect.catchCause(() => Effect.succeed(null)),
+      );
+      // Reject stale CDN edits just like stale disk caches to preserve bundled version gates.
+      if (fetched === null || manifestUpdatedAtMs(fetched) < manifestUpdatedAtMs(manifest)) {
+        return manifest;
+      }
 
-    manifest = fetched;
-    fetchedAtMs = now;
-    yield* encodeManifestCache({ fetchedAtMs: now, manifest: fetched }).pipe(
-      Effect.flatMap((contents) => writeFileStringAtomically({ filePath: cachePath, contents })),
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-      Effect.ignoreCause,
-    );
-    return manifest;
+      manifest = fetched;
+      fetchedAtMs = now;
+      yield* encodeManifestCache({ fetchedAtMs: now, manifest: fetched }).pipe(
+        Effect.flatMap((contents) => writeFileStringAtomically({ filePath: cachePath, contents })),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.ignoreCause,
+      );
+      return manifest;
+    }).pipe(Effect.withSpan("ModelManifest.refresh")); // Fork add-on(serve-efficiency)
   });
 
   const guardedRefresh = refreshSemaphore.withPermits(1)(refresh());

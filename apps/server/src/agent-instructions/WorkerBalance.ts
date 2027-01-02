@@ -227,9 +227,25 @@ export function resetBurstRefreshState(): void {
   burstRefreshInFlight = null;
 }
 
+function isFreeUnmeteredModelSlug(normalized: string): boolean {
+  if (isNvidiaModelSlug(normalized)) return true;
+  if (normalized === "openrouter/free") return true;
+  if (normalized.startsWith("openrouter/") && normalized.endsWith(":free")) return true;
+  if (normalized.startsWith("cerebras/")) return true;
+  if (normalized.startsWith("groq/")) return true;
+  if (
+    normalized.startsWith("opencode/") &&
+    (normalized.endsWith(":free") || normalized.endsWith("-free") || normalized.endsWith("/free"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Classifies a provider/model into its billing tier so free unmetered targets (`nvidia/*` on `pi`)
- * stay strictly separated from paid metered API keys (`google/*` and other non-free `pi` models).
+ * Classifies a provider/model into its billing tier so free unmetered targets
+ * (`nvidia/*`, `openrouter/*:free`, `cerebras/*`, `groq/*`, `opencode/*` free tiers,
+ * and zero-cost catalog models) stay separated from paid metered API models.
  */
 export function classifyBillingTier(
   provider: ServerProvider,
@@ -237,8 +253,18 @@ export function classifyBillingTier(
   hasMeteredQuota: boolean,
 ): QuotaBillingTier {
   if (hasMeteredQuota) return "subscription_metered";
+  const normalized = model.trim().toLowerCase();
+  if (isFreeUnmeteredModelSlug(normalized)) return "free_unmetered";
+  const matched = provider.models.find(
+    (entry) =>
+      entry.slug.trim().toLowerCase() === normalized ||
+      entry.aliases?.some((alias) => alias.trim().toLowerCase() === normalized),
+  );
+  if (matched?.modelMeta?.inputCostPerM === 0 && matched?.modelMeta?.outputCostPerM === 0) {
+    return "free_unmetered";
+  }
   if (provider.driver === "pi") {
-    return isNvidiaModelSlug(model.trim().toLowerCase()) ? "free_unmetered" : "paid_metered_api";
+    return "paid_metered_api";
   }
   return "subscription_metered";
 }
@@ -281,7 +307,7 @@ interface Standing {
   readonly paceBasis: PaceBasis | null;
   /** True when the provider reports live subscription quota windows for this model. */
   readonly hasMeteredQuota: boolean;
-  /** Billing classification enforcing Rule 8 (never auto-failover onto paid metered APIs by default). */
+  /** Billing classification enforcing free-tier / cost-guard policy (never auto-failover onto paid metered APIs by default). */
   readonly billingTier: QuotaBillingTier;
   /** Effective 5h session usage percent (including in-flight burst reservations), when metered. */
   readonly effectiveSessionUsedPercent: number | null;
@@ -541,7 +567,7 @@ export interface Context {
   readonly parentProvider?: ServerProvider;
   /** Server-configured fallback model (e.g. Pi) for quota failover when no subscription has room. */
   readonly fallbackModelSelection?: ModelSelection | null;
-  /** Hard Rule 8 override: false by default; auto-failover never uses paid metered APIs unless true. */
+  /** Free-tier / cost-guard override: false by default; auto-failover never uses paid metered APIs unless true. */
   readonly allowPaidApiFailover?: boolean;
   /** Scope key (typically root or parent thread id) for 5-minute prompt-cache affinity bonuses. */
   readonly affinityScopeId?: string;
@@ -876,7 +902,7 @@ export interface Balanced {
 /**
  * Automatic quota-window failover for fixed or non-balanced worker targets.
  * Returns `null` when the target has not hit a hard quota ceiling or no failover pool is configured.
- * Enforces Rule 8: never auto-failover onto `paid_metered_api` unless `allowPaidApiFailover === true`.
+ * Enforces free-tier / cost-guard policy: never auto-failover onto `paid_metered_api` unless `allowPaidApiFailover === true`.
  */
 export function failoverWorker(
   context: Context,

@@ -8,9 +8,11 @@ own guides, listed in the [user guides](README.md) as _fork add-on_.
 ## What is different about the fork
 
 - **It installs beside T3 Code.** The desktop app is named ndev.t3code and has its own app
-  identity, profile and `t3code-tjn://` links, and its own app and web icons, so it can sit next to
-  the official app. Its server keeps its data in `~/.t3`, like the official app, so threads,
-  settings and providers carry over. Run one of the two at a time.
+  identity, profile and `t3code-tjn://` links, and its own app and web icons (on macOS, builds omit
+  upstream's `Assets.car` unless a custom fork asset catalog is provided so the custom `ndev` Dock
+  icon renders cleanly), so it can sit next to the official app. Its server keeps its data in
+  `~/.t3`, like the official app, so threads, settings and providers carry over. Run one of the two
+  at a time.
 - **Updates come from source.** The desktop app builds itself from its source checkout and merges
   each new upstream nightly into it. It doesn't use upstream's download feed. See
   [Build and update ndev.t3code](fork-updating.md).
@@ -349,6 +351,98 @@ historical usage statistics and sessions on disk. To bring it back, choose it un
 Choose **All environments** at the top of **Settings → Secrets** to add, update, or remove secret
 providers across every connected machine at once, with per-host results shown inline.
 
+## Utility Cascade for titles, branches, and commit messages
+
+Lightweight utility turns — thread titles, branch names, commit messages, PR descriptions, and
+transcription post-processing — use a fast 3.5-second fail-fast cascade (`ForkUtilityCascade`)
+through Pi before falling back to your normal text-generation provider:
+
+- **Automatic rung failover:** tries fast rungs in order (default:
+  `cerebras/inkling-2-small` → `groq/openai/gpt-oss-120b` → `google-ai-ultra/gemini-helium`),
+  skipping any rung that isn't discovered in your Pi catalog or is currently cooling down. If Pi is
+  disabled, signed out, or every rung fails, T3 falls back seamlessly to your configured text
+  generator.
+- **Per-rung circuit breaker:** if a rung times out (3.5s default) or returns an error, it cools
+  down for 5 minutes so subsequent utility turns skip straight to the next healthy rung instead of
+  stalling.
+- **Environment configuration:**
+  - `T3_UTILITY_CASCADE=0` — disable the utility cascade and route directly to your configured
+    provider.
+  - `T3_UTILITY_CASCADE_RUNGS` — comma-separated list of `provider/model` slugs overriding the
+    default rung sequence.
+  - `T3_UTILITY_CASCADE_TIMEOUT_MS` — per-rung fail-fast timeout in milliseconds (default `3500`).
+  - `T3_UTILITY_CASCADE_COOLDOWN_MS` — per-rung circuit-breaker cooldown in milliseconds (default
+    `300000`).
+
+## Model Intelligence, dynamic sorting, and Curate Best
+
+Multi-vendor providers (such as Pi, OpenCode, and Hermes) get live model organization and curation
+in **Settings → Providers → Models** and model pickers:
+
+- **Dynamic vendor & version-aware sorting:** unordered namespaced models sort by tier category
+  (`Subscriptions` → `Free Ultra-Fast` → `Free Frontier` → `Metered API`), benchmark rank, and
+  newest major version first within each vendor family. In Settings, collapsible category headers
+  group models cleanly and a sort selector switches between `Recommended`, `Newest`, `Free First`,
+  `Largest Context`, and `Vendor A-Z`.
+- **Inline Model Intelligence badges & hover details:** each row shows billing tier (`Free`, `Sub`,
+  `API`), benchmark grade (`S+`, `S`, `A+`, `A`, `B`), context window, model size, `Fast` speed
+  tag, and release date, with full notes on hover. Run `node scripts/refresh-model-intel.ts` to
+  refresh public catalog release dates, context windows, and pricing at zero cost.
+- **Search & preset filter chips:** combine text search with one-click filter chips (`All`,
+  `Curated`, `Sub`, `Free`, `API`, plus capability presets like `Top Rated`, `1M+ Context`, and
+  `Ultra-Fast`).
+- **One-click Curate Best:** **Curate best** enables the highest-ranked ~15–20 models balanced
+  across Subscriptions, Free Fast, Free Frontier, and API fallbacks while hiding catalog clutter
+  and preserving your starred favorites.
+- **Server-side Pi catalog filtering:** paid OpenRouter and OpenCode aggregator models are filtered
+  out at the server boundary by default to keep WebSocket payloads lean (override with
+  `T3_PI_SHOW_PAID_OPENROUTER=1` or `T3_PI_SHOW_PAID_OPENCODE=1`). To exclude specific Pi
+  sub-providers on a server, set `T3_PI_BLOCKED_PROVIDERS` to a comma-separated list of provider
+  IDs.
+
+## Agent superpowers, handoffs, and MCP extensions
+
+- **Sandboxed `mcp_exec` Code Mode:** agents can invoke `mcp_exec` to run a short JavaScript
+  snippet inside a hard-sandboxed Node `--permission` child worker (zero inherited environment,
+  64 MiB V8 heap limit, 30-second timeout, max 25 tool calls, 64 KiB output cap, and locked-down
+  `node:vm` without `process`, `require`, `fetch`, or `WebSocket`). Snippets compose read-only T3
+  and authorized upstream MCP tools using either `mcp.call(server, tool, args)` or
+  `mcp[server][tool](args)`. Prefix-stable key-sorted MCP proxy catalogs
+  (`forkMcpPrefixStableProxy`) keep byte-0 `tools/list` schemas identical across calls, and MCP
+  `2026-07-28` async `tasks/*` helpers support long-running tool handles.
+- **Deep Cold Archive reading (`t3_cold_archive_read`):** read-only MCP tool that decompresses
+  validated `[cold-archive:<zstd|gzip>:<sha256>:<bytes>]` markers on demand via bounded `slice`
+  (up to 16k chars per call) or safe regex `grep` (rejecting nested-quantifier patterns, up to 100
+  matches) so agents inspect archived logs without inflating prompt history.
+- **Amp-style `/handoff`, `t3_amp_handoff_prepare`, Context HUD Pill, and Harness Teleport:**
+  - The composer **Context HUD Pill** shows live token usage, cache hit rate, and token velocity per
+    turn, with a 1-click **150K rollover** trigger when context grows large.
+  - Typing `/handoff <next goal>` (supporting optional `--harness=<id>`, `--files=a,b`, `--no-diff`,
+    and inline `@path/to/file` hints) or calling the `t3_amp_handoff_prepare` MCP tool extracts a
+    compact deterministic handoff packet (`goal`, `activeConstraints`, `modifiedFiles`,
+    `verifiedDecisions`, `openItems`, `nextStep`) and spawns a pristine byte-0 KV-cache child thread
+    without replaying raw parent transcript history.
+  - **1-click Harness Teleport** transfers active thread state across `Codex`, `Claude`, `AGY`,
+    `Pi`, `Hermes`, and `OpenCode`, with a `dispatched_unconfirmed` reconciliation banner to confirm,
+    retry, inspect, or recall packets.
+- **`Needs Eyes`, Wakeup Digest (`Mod+Shift+W`), and Swarm Tree Inspector:**
+  - The read-only **Needs Eyes** projection classifies active threads into `needs_approval`,
+    `running`, and `completed_unread` using opaque IDs, sanitized single-line titles, counts, and
+    deep links (zero transcripts or tokens).
+  - Press `Mod+Shift+W` for the zero-LLM **Wakeup Digest** modal summarizing away-time completions
+    and attention items, with 1-click **File Brief to Notes**.
+  - The live **Swarm Tree Inspector** (`20 / d2`) renders nested worker trees with 1-click **Stop
+    Stalled** and **Stop Subtree** controls.
+- **Quota-paced Worker Balance & Review Governor:**
+  - Worker balancing paces untargeted workers across subscriptions and APIs with a 70–75% 5-hour
+    session soft pre-spillover knee, a 15–20% main-agent interactive reserve, a 5-minute
+    prompt-cache affinity bonus, in-flight burst reservations, and passive NVIDIA NIM cooldown
+    failover.
+  - The server-enforced **Review Governor** caps review delegations at 2 rounds per scope (even
+    under `"until-clean"`), short-circuits `< 15`-line doc/copy-only diffs, coalesces identical
+    in-flight review requests via singleflight, and deduplicates recent briefs with `>= 0.88`
+    Jaccard similarity.
+
 ## Tool-loop guard and push-safe Git actions
 
 - **Tool-loop guard:** watches T3-managed delegated workers for verbatim period 1–8 repeating
@@ -643,3 +737,13 @@ records the answer.
     held, moved Antigravity session discovery to O(1) DB diffing, bounded the Claude Desktop archive
     cache to 4,000 files, added a zero-churn cache guard for retired OpenBot archives, and capped
     `usage-scan-cache` `.changes` deltas at 4 MiB before compacting back into the base snapshot.
+- **Waves 38–39 Utility Cascade, Model Intelligence, Agent Superpowers & Fleet Hardening.**
+  Added the 3.5s fail-fast `ForkUtilityCascade` (with per-rung circuit breaker and env overrides),
+  Model Intelligence badges / dynamic vendor-and-version sorting / preset filter chips / 1-click
+  **Curate Best** (preserving favorites) / `T3_PI_BLOCKED_PROVIDERS` / zero-cost
+  `scripts/refresh-model-intel.ts`, sandboxed `mcp_exec` Code Mode (`mcp.call(server, tool, args)`
+  and `mcp[server][tool](args)`), `t3_cold_archive_read`, `t3_amp_handoff_prepare` + `/handoff` +
+  Context HUD Pill + Harness Teleport, `Needs Eyes` + `Mod+Shift+W` Wakeup Digest + Swarm Tree
+  Inspector, quota-paced Worker Balance + Review Governor, macOS `ndev` Dock icon preservation
+  (omitting upstream `Assets.car`), Mac dist prebuild, 3-tier `auth-sync`, fail-closed
+  `activate-idle`, and `compact --all --if-bloated`.

@@ -198,7 +198,13 @@ export function ForkContextHudPill({
                 }}
               >
                 <RefreshCwIcon aria-hidden="true" />
-                {isBusy ? <T>Rolling over…</T> : <T>Rollover 150K</T>}
+                {isBusy ? (
+                  <T>Rolling over…</T>
+                ) : (
+                  <T>
+                    Rollover <Var>{thresholdLabel}</Var>
+                  </T>
+                )}
               </Button>
             }
           />

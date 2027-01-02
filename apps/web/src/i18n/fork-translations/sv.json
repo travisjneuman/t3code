@@ -1474,5 +1474,319 @@
   "67a62b8cdd21baa6": "Google Gemini API",
   "e213e8edd7fb4880": "OpenAI API",
   "bd78479ba42e8376": [["pattern"], " API"],
-  "1ab682fc4932e90c": "anpassad matchning"
+  "1ab682fc4932e90c": "anpassad matchning",
+  "a400c4040bb2a105": "Godkännande",
+  "84f46bbfb6d142e3": "Inmatning",
+  "f1e1dc74eb233c16": "Plan",
+  "80eea8bf570080ab": "Granskning",
+  "0ed9fb14d2fafc9b": "Prenumerationer (ingår)",
+  "f5506a6c5db4cdf3": "Gratis ultrasnabba ($0 · Groq / Cerebras)",
+  "716d60eb678476bf": "Gratis spetsmodeller ($0 · NIM / Zen / OpenRouter)",
+  "a2a97c041a6df984": "Förbrukningsbaserad API-kredit (OpenAI / Gemini API)",
+  "62d0876a7e5c41da": "Övriga och anpassade",
+  "cab5d69f0237ade5": "Inga anslutna miljöer stöder hemlighetsleverantörer.",
+  "b3ae6acb3e79ad12": "Uppdatera T3 Code i en ansluten miljö för att hantera hemlighetsleverantörer.",
+  "0698c856685be9af": "Arkiverad i kallagring.",
+  "288b7245c6a21f35": "Utdata rensad enligt lagringspolicyn.",
+  "0816532306e47895": "Filer som har ignorerats först sedan dess kan tas bort.",
+  "734630d208828987": [
+    "Starta en ny kontextöverrullning vid ",
+    ["threshold"],
+    " token samtidigt som det aktiva målet förs vidare."
+  ],
+  "6b43b90d1e9e21bf": ["Kontextanvändning: ", ["summary"]],
+  "a8c58e11ba85833a": "Kontext-HUD",
+  "85a74eaab76a7d94": "Redo för överrullning",
+  "3460ac2ad9be96b5": "Normal",
+  "03306d4eb7de80a7": "Aktiv kontext",
+  "2d001aa4ef60ca27": "Cacheträffgrad",
+  "7139f6ac21210470": "Turhastighet",
+  "53dcd9819bf66964": "Överrullningsgräns",
+  "c843cb3125de8dbb": "Rullar över…",
+  "5da36382bc1f9ddd": [
+    "Rulla över kontext (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7077b29a1e6e6432": [
+    "Rulla över ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a06944b3cd8eb05": "Avstannad",
+  "13de75e54231d1f7": "Aktiv",
+  "e8c891a4b24dc2ab": "Stoppa arbetare",
+  "ab8fa397431bae0e": ["Stoppa delträd (", ["count"], ")"],
+  "f86a2d890880e6ce": "Svärmträdsinspektör",
+  "6c078bcfba94478e": "Expandera överordnat träd",
+  "43e207c655a648ba": "Fäll ihop överordnat träd",
+  "28a21d7dd16f5be9": "Expandera ledararbetare",
+  "a621139fde17b541": "Fäll ihop ledararbetare",
+  "aba7e8025f1ab49b": "Stoppar…",
+  "ac412f882fb14e29": "Kopiera JSON",
+  "79af0353990b66a8": "Medan du var borta",
+  "3837d16d40d153ae": "Tidsfönster sedan",
+  "385273b4f0f6e0ff": "Behöver dig",
+  "bc6603ed3c93178a": "Kunde inte kopiera sammanfattningen till urklipp.",
+  "0d5a50ccaae77ff7": "Inget väntar på ditt godkännande, din inmatning eller plangranskning.",
+  "27da1a3097123a06": "Inga avstannade arbetare upptäcktes.",
+  "cfac16b2f744dc6e": "Inga slutförda trådar under det här tidsfönstret.",
+  "b0f0eb1ac68d5dc8": "Clipboard API är inte tillgängligt.",
+  "87f8ae6c04617739": "Öppna sammanfattning (Medan du var borta)",
+  "bc1dd705c9dd43be": "Överlämningskontext förberedd för ny session",
+  "74b67c92bd542614": "Starta ny kontextöverlämning",
+  "904e4a0ee0dcdc44": "Fortsätt aktuell uppgift i ett nytt kontextfönster",
+  "3d127cb6dd70b0d2": "Ny kontextöverlämning förberedd för ditt nästa meddelande",
+  "adc2e950a85bf584": "Teleportera tråd till ett annat ramverk",
+  "053631f070d44444": "Genväg: Mod+Shift+W",
+  "177635f08ca69c4c": "Medan du var borta",
+  "b4f4f5b23d067cb6": [
+    "Omedelbar sammanfattning utan LLM för hela flottan: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " behöver dig, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " avstannade, ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " slutförda."
+  ],
+  "ece1e093afe1e18c": "Behöver dig",
+  "c0aa533143611b58": "Avstannade",
+  "496f4b9a48eba645": "Slutförd",
+  "c392f9b4941c2186": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " kör fortfarande"
+  ],
+  "eba7d56276b69ee6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " token observerade"
+  ],
+  "f4c8337dad390bd1": "Sammanfattning kopierad till urklipp.",
+  "4af36b73405ea776": "Kopierar sammanfattning…",
+  "6418421d6db6ad24": "Kopiera sammanfattning som Markdown",
+  "a9aa39b2a0122ac2": "Starta en ny tråd fokuserad på nästa mål med extraherad kontext",
+  "3da4c2ef2efd38b0": "Fortsätt aktiv uppgift i ett nytt kontextfönster",
+  "339c4a6dea2a100e": "Ny kontextöverrullning förberedd för ditt nästa meddelande",
+  "b9adfa8c4b1f8697": "Kontrollera/bekräfta",
+  "0ce5d499894b533f": "Kopiera igen",
+  "5aa79d9ec8c4e7a2": "Återkallar…",
+  "2be7f4db7e63d5c7": "Återkalla",
+  "27cf83b376240b85": "Visa paket",
+  "b074889e5b3ecd2f": [
+    "Teleporteringspaket · ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "b14b8cbadeeb477b": [
+    "Kraschsäkert överlämningspaket ID ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (status: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "7727e990756b261c": [
+    "Kunde inte ändra ",
+    ["environments"],
+    ". Välj den miljön ovan för att ändra den där."
+  ],
+  "cc61c0e08d01bcfe": "Alla",
+  "7b6fb7299011caff": "Gratis ($0)",
+  "7b09352f3267f212": "Prenumerationer",
+  "feeb8c6611af90ce": "API",
+  "bbdf601d463cd195": "Högst rankade",
+  "3793533cdd35b9bc": "1M+ kontext",
+  "dc86f17813f56a72": "Ultrasnabba",
+  "b2bcf5b15130c9dc": "Stoppa delträd",
+  "e1cb5c8c6bcbf2ac": "Svärmträd",
+  "67acafe07f4680ac": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " avstannade"
+  ],
+  "c82049e3346235b8": "Stoppar avstannade…",
+  "71f3b181db8fe406": "Stoppa avstannade",
+  "babf2f5815d29ab8": "Inga aktiva svärmträd i den här arbetsytan.",
+  "e6c97ae5c7cc7928": "Hermes",
+  "708cef0305b15a98": "Kopiera överlämningspaket för ett annat ramverk",
+  "f80f20648ef24bf2": ["Aktuellt ramverk: ", ["harness"]],
+  "0646a3660c1b2430": ["Kopiera överlämningspaket för ", ["harness"]],
+  "2cc17a5c7815110c": "Kopiera teleporteringspaket som JSON",
+  "03cfb19b731a213b": "Fortsätt tråd i målramverket",
+  "bf268191f14ee8b4": ["Överlämningspaket kopierat för ", ["harness"]],
+  "374aa7d20c7e4de1": "Överlämningspaket kopierat igen",
+  "2d23d6089b35e4a6": "Ramverksöverlämning",
+  "75f0de62e5c414ce": "Stäng ramverksöverlämning",
+  "b74b36c463a3c27e": "Överlämningspaket",
+  "ce910d32a4131d4c": "Kopierar…",
+  "cd9619647ef28a87": "Paket redo",
+  "a1feae71c32a66af": "Obekräftad",
+  "5e25a347da0bd8f1": [
+    "Överlämningspaket för ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " kopierat till urklipp. Klistra in det i målramverket för att återuppta."
+  ],
+  "c99fef78cd65fd1e": [
+    "Teleportering skickad till ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "; väntar på bekräftelse från målramverket."
+  ],
+  "402968a402e77839": [
+    "Inget läser från ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i anslutna miljöer. Själva hemligheterna lämnas orörda."
+  ],
+  "290f23edf593cd4d": [
+    "Dessa läser från ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " och kommer att tas bort i alla anslutna miljöer. Själva hemligheterna lämnas orörda."
+  ],
+  "f60a6f625d30354c": "Vissa miljöer kunde inte uppdateras.",
+  "c0139c47f5df49bb": [
+    "Endast ",
+    ["leadLabel"],
+    " har den här leverantören, så ändringar här tillämpas där."
+  ],
+  "7c6d73b9772be46b": [
+    "Starta inloggning på ",
+    ["labels"],
+    "? Var och en visar en länk och ett kodfält på den här sidan. Pågående trådar fortsätter köra, och den nuvarande inloggningen ligger kvar tills den nya är klar."
+  ],
+  "5d2cdc4a082e9d76": "Inloggningen startade inte överallt",
+  "61d36b1966653d3b": [
+    "Kunde inte starta inloggning på ",
+    ["environments"],
+    ". Använd den miljöns knapp Logga in nedan."
+  ],
+  "7079bba79d122dfc": [
+    "Ändringar här gäller varje listad miljö. Sökvägar, startargument, nycklar och inloggning förblir per dator. Värden som visas kommer från ",
+    ["leadLabel"],
+    "."
+  ],
+  "76dd64645a2d88e6": "Logga in igen överallt",
+  "17428f356f734640": "Logga in igen där det behövs",
+  "8fd74c89c5f581f2": "Att dölja, visa, ändra ordning på och favoritmarkera modeller gäller i varje ansluten miljö med den här leverantören.",
+  "0024d61402bca4e5": "Modellinställningar och anpassade modeller sparas i den valda miljön. Välj Alla miljöer ovan för att ändra dem överallt.",
+  "d624483eedfe6abd": [
+    "Matcha ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " överallt"
+  ],
+  "bdf8086ffc47970a": "Uppdatera överallt",
+  "79ce587ad9e7cf16": "Gratis först",
+  "78241f94bf56f633": "Störst kontext",
+  "6eb1c2f028b8a588": "Leverantör A–Ö",
+  "0fef38b67489117b": ["Sortera: ", ["mode"]],
+  "bbb58223d7f0eb44": "Aktivera de ~15–20 högst rankade modellerna inom Prenumerationer, Gratis snabba, Gratis spetsmodeller och API samt dölj resten",
+  "18470d65a2e55083": "GRATIS",
+  "0339aa47ca232909": "PREN.",
+  "ede5982ba5006ebd": ["API ", ["pricing"]],
+  "77fe909448f5032b": ["Nivå: ", ["tier"], " · Leverantör: ", ["vendor"]],
+  "5b8e5e6b1d560ef8": ["Ranking: ", ["grade"], " (", ["score"], "/100)"],
+  "817d822e0d67fe5a": ["Storlek: ", ["size"]],
+  "20c6d1a683d6de04": ["Kontext: ", ["context"]],
+  "3d66fca07be6541b": ["Släppt: ", ["released"]],
+  "a2552f3842dff511": "Hastighet: Ultrasnabb (500-1500 tok/s)",
+  "cc4cdcc4fe0dba2b": "Sortera modeller",
+  "858f915fa944e6dd": "Välj ut bästa",
+  "e05d4455f0266767": "Snabb",
+  "6bf2bfe5ed19d909": "Återställ reparationsagenter till standard",
+  "5aca19351ac342d1": "Synka och bygg",
+  "f787fcf9ea9926e1": "Starta om och installera",
+  "c67ce0769bad2e35": "Bygger den här forkens nyare commits i appen lokalt.",
+  "b7314af74ec02714": "Slår ihop den senaste upstream-nightly i den här forken och bygger appen lokalt.",
+  "115a7ce2c61730f2": "Den här forken har commits som den installerade appen inte byggdes från. Klicka för att bygga dem lokalt.",
+  "ca04020da1525201": [
+    "Upstream-nightly ",
+    ["version"],
+    " är tillgänglig. Klicka för att slå ihop den i den här forken och bygga lokalt."
+  ],
+  "b7ec09d536b36e3a": "Upstream-nightly är tillgänglig. Klicka för att slå ihop den i den här forken och bygga lokalt.",
+  "c37be118d945c56d": ["Bygger lokal uppdatering (", ["percent"], "%)"],
+  "98f7207ee6224e17": "Bygger lokal uppdatering",
+  "5cf353336539ff08": [
+    "Lokalt bygge ",
+    ["version"],
+    ". Klicka för att starta om och ersätta den installerade appen."
+  ],
+  "00ddd2a59d14f099": "Lokalt bygge är klart. Klicka för att starta om och ersätta den installerade appen.",
+  "52b127dae1ef9242": [
+    "Sammanslagning eller bygge av ",
+    ["version"],
+    " misslyckades. Klicka för att försöka igen."
+  ],
+  "22de91e76d50b66d": [
+    "Lokal installation misslyckades för ",
+    ["version"],
+    ". Klicka för att försöka igen."
+  ],
+  "d834002c7dd89f97": [
+    "Installera den lokalt byggda källkodsuppdateringen ",
+    ["version"],
+    " och starta om ",
+    ["productName"],
+    "?\n\nAlla pågående uppgifter avbryts. Den installerade appen ersätts med det lokala bygget."
+  ],
+  "a5c797e43f76f7eb": [
+    "Installera den lokalt byggda källkodsuppdateringen och starta om ",
+    ["productName"],
+    "?\n\nAlla pågående uppgifter avbryts. Den installerade appen ersätts med det lokala bygget."
+  ],
+  "7dca6ebe151be7ea": "Byt sortering till Rekommenderad för att ändra ordning",
+  "f1eec559df6ce9fa": ["Valde ut de ", ["kept"], " bästa modellerna (", ["hidden"], " dolda)"]
 }

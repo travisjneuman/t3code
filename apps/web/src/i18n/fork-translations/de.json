@@ -1486,5 +1486,318 @@
   "67a62b8cdd21baa6": "Google Gemini API",
   "e213e8edd7fb4880": "OpenAI API",
   "bd78479ba42e8376": [["pattern"], " API"],
-  "1ab682fc4932e90c": "benutzerdefinierte Zuordnung"
+  "1ab682fc4932e90c": "benutzerdefinierte Zuordnung",
+  "a400c4040bb2a105": "Freigabe",
+  "84f46bbfb6d142e3": "Eingabe",
+  "f1e1dc74eb233c16": "Plan",
+  "80eea8bf570080ab": "Prüfung",
+  "0ed9fb14d2fafc9b": "Abos (enthalten)",
+  "f5506a6c5db4cdf3": "Kostenlos Ultraschnell ($0 · Groq / Cerebras)",
+  "716d60eb678476bf": "Kostenlos Frontier ($0 · NIM / Zen / OpenRouter)",
+  "a2a97c041a6df984": "Verbrauchsabhängiges API-Guthaben (OpenAI / Gemini API)",
+  "62d0876a7e5c41da": "Sonstige & Benutzerdefiniert",
+  "cab5d69f0237ade5": "Keine verbundenen Umgebungen unterstützen Secret-Anbieter.",
+  "b3ae6acb3e79ad12": "Aktualisiere T3 Code auf einer verbundenen Umgebung, um Secret-Anbieter zu verwalten.",
+  "0698c856685be9af": "Im Kaltarchiv abgelegt.",
+  "288b7245c6a21f35": "Ausgabe durch Aufbewahrungsrichtlinie bereinigt.",
+  "0816532306e47895": "Dateien, die erst seitdem ignoriert werden, könnten gelöscht werden.",
+  "734630d208828987": [
+    "Einen frischen Kontextwechsel bei ",
+    ["threshold"],
+    " Tokens starten und dabei das aktive Ziel mitnehmen."
+  ],
+  "6b43b90d1e9e21bf": ["Kontextnutzung: ", ["summary"]],
+  "a8c58e11ba85833a": "Kontext-HUD",
+  "85a74eaab76a7d94": "Wechsel bereit",
+  "3460ac2ad9be96b5": "Normal",
+  "03306d4eb7de80a7": "Aktiver Kontext",
+  "2d001aa4ef60ca27": "Cache-Trefferquote",
+  "7139f6ac21210470": "Runden-Tempo",
+  "53dcd9819bf66964": "Wechselschwelle",
+  "c843cb3125de8dbb": "Kontext wird gewechselt…",
+  "5da36382bc1f9ddd": [
+    "Kontext wechseln (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7077b29a1e6e6432": [
+    "Wechsel ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a06944b3cd8eb05": "Stockend",
+  "13de75e54231d1f7": "Live",
+  "e8c891a4b24dc2ab": "Worker stoppen",
+  "ab8fa397431bae0e": ["Teilbaum stoppen (", ["count"], ")"],
+  "f86a2d890880e6ce": "Swarm-Baum-Inspektor",
+  "6c078bcfba94478e": "Übergeordneten Baum aufklappen",
+  "43e207c655a648ba": "Übergeordneten Baum einklappen",
+  "28a21d7dd16f5be9": "Lead-Worker aufklappen",
+  "a621139fde17b541": "Lead-Worker einklappen",
+  "aba7e8025f1ab49b": "Wird gestoppt…",
+  "ac412f882fb14e29": "JSON kopieren",
+  "79af0353990b66a8": "Während du weg warst",
+  "3837d16d40d153ae": "Zeitraum seit",
+  "385273b4f0f6e0ff": "Braucht dich",
+  "bc6603ed3c93178a": "Zusammenfassung konnte nicht in die Zwischenablage kopiert werden.",
+  "0d5a50ccaae77ff7": "Nichts wartet auf deine Freigabe, Eingabe oder Planprüfung.",
+  "27da1a3097123a06": "Keine stockenden Worker erkannt.",
+  "cfac16b2f744dc6e": "Keine abgeschlossenen Threads in diesem Zeitraum.",
+  "b0f0eb1ac68d5dc8": "Zwischenablage-API nicht verfügbar.",
+  "87f8ae6c04617739": "Rückkehr-Überblick öffnen (Während du weg warst)",
+  "bc1dd705c9dd43be": "Übergabekontext für neue Sitzung vorgemerkt",
+  "74b67c92bd542614": "Frische Kontextübergabe starten",
+  "904e4a0ee0dcdc44": "Aktuelle Aufgabe in neuem Kontextfenster fortsetzen",
+  "3d127cb6dd70b0d2": "Frische Kontextübergabe für deine nächste Nachricht vorgemerkt",
+  "adc2e950a85bf584": "Thread in einen anderen Harness teleportieren",
+  "053631f070d44444": "Tastenkürzel: Mod+Shift+W",
+  "177635f08ca69c4c": "Während du weg warst",
+  "b4f4f5b23d067cb6": [
+    "Sofortige Übersicht ohne LLM über deine gesamte Flotte: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " brauchen dich, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " stockend, ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " abgeschlossen."
+  ],
+  "ece1e093afe1e18c": "Braucht dich",
+  "c0aa533143611b58": "Stockend",
+  "496f4b9a48eba645": "Abgeschlossen",
+  "c392f9b4941c2186": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " laufen noch"
+  ],
+  "eba7d56276b69ee6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " Tokens erfasst"
+  ],
+  "f4c8337dad390bd1": "Zusammenfassung in die Zwischenablage kopiert.",
+  "4af36b73405ea776": "Zusammenfassung wird kopiert…",
+  "6418421d6db6ad24": "Zusammenfassung als Markdown kopieren",
+  "a9aa39b2a0122ac2": "Einen neuen Thread mit Fokus auf das nächste Ziel und extrahiertem Kontext starten",
+  "3da4c2ef2efd38b0": "Aktive Aufgabe in neuem Kontextfenster fortsetzen",
+  "339c4a6dea2a100e": "Frischer Kontextwechsel für deine nächste Nachricht vorgemerkt",
+  "b9adfa8c4b1f8697": "Prüfen/Bestätigen",
+  "0ce5d499894b533f": "Erneut kopieren",
+  "5aa79d9ec8c4e7a2": "Wird zurückgeholt…",
+  "2be7f4db7e63d5c7": "Zurückholen",
+  "27cf83b376240b85": "Paket ansehen",
+  "b074889e5b3ecd2f": [
+    "Teleport-Paket · ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "b14b8cbadeeb477b": [
+    "Absturzsicheres Übergabepaket ID ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (Status: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "7727e990756b261c": [
+    ["environments"],
+    " konnte nicht geändert werden. Wähle diese Umgebung oben aus, um sie dort zu ändern."
+  ],
+  "cc61c0e08d01bcfe": "Alle",
+  "7b6fb7299011caff": "Kostenlos ($0)",
+  "7b09352f3267f212": "Abos",
+  "feeb8c6611af90ce": "API",
+  "bbdf601d463cd195": "Bestbewertet",
+  "3793533cdd35b9bc": "1M+ Kontext",
+  "dc86f17813f56a72": "Ultraschnell",
+  "b2bcf5b15130c9dc": "Teilbaum stoppen",
+  "e1cb5c8c6bcbf2ac": "Swarm-Baum",
+  "67acafe07f4680ac": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " stockend"
+  ],
+  "c82049e3346235b8": "Stockende werden gestoppt…",
+  "71f3b181db8fe406": "Stockende stoppen",
+  "babf2f5815d29ab8": "Keine aktiven Swarm-Bäume in diesem Arbeitsbereich.",
+  "e6c97ae5c7cc7928": "Hermes",
+  "708cef0305b15a98": "Übergabepaket für anderen Harness kopieren",
+  "f80f20648ef24bf2": ["Aktueller Harness: ", ["harness"]],
+  "0646a3660c1b2430": ["Übergabepaket kopieren für ", ["harness"]],
+  "2cc17a5c7815110c": "Teleport-Paket-JSON kopieren",
+  "03cfb19b731a213b": "Thread im Ziel-Harness fortsetzen",
+  "bf268191f14ee8b4": ["Übergabepaket kopiert für ", ["harness"]],
+  "374aa7d20c7e4de1": "Übergabepaket erneut kopiert",
+  "2d23d6089b35e4a6": "Harness-Übergabe",
+  "75f0de62e5c414ce": "Harness-Übergabe schließen",
+  "b74b36c463a3c27e": "Übergabepaket",
+  "ce910d32a4131d4c": "Wird kopiert…",
+  "cd9619647ef28a87": "Paket bereit",
+  "a1feae71c32a66af": "Unbestätigt",
+  "5e25a347da0bd8f1": [
+    "Übergabepaket für ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " in die Zwischenablage kopiert. Füge es im Ziel-Harness ein, um fortzufahren."
+  ],
+  "c99fef78cd65fd1e": [
+    "Teleport gesendet an ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "; warte auf Bestätigung vom Ziel-Harness."
+  ],
+  "402968a402e77839": [
+    "Nichts liest aus ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " in verbundenen Umgebungen. Die Secrets selbst bleiben unverändert."
+  ],
+  "290f23edf593cd4d": [
+    "Diese lesen aus ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " und werden in verbundenen Umgebungen zurückgesetzt. Die Secrets selbst bleiben unverändert."
+  ],
+  "f60a6f625d30354c": "Einige Umgebungen konnten nicht aktualisiert werden.",
+  "c0139c47f5df49bb": [
+    "Nur ",
+    ["leadLabel"],
+    " hat diesen Anbieter, daher gelten Änderungen hier dort."
+  ],
+  "7c6d73b9772be46b": [
+    "Anmeldung starten auf ",
+    ["labels"],
+    "? Jede Umgebung zeigt einen Link und ein Codefeld auf dieser Seite. Laufende Threads laufen weiter, und die aktuelle Anmeldung bleibt aktiv, bis die neue abgeschlossen ist."
+  ],
+  "5d2cdc4a082e9d76": "Anmeldung wurde nicht überall gestartet",
+  "61d36b1966653d3b": [
+    "Anmeldung konnte nicht gestartet werden auf ",
+    ["environments"],
+    ". Nutze unten die Schaltfläche „Anmelden“ dieser Umgebung."
+  ],
+  "7079bba79d122dfc": [
+    "Änderungen hier gelten für jede aufgeführte Umgebung. Pfade, Startargumente, Schlüssel und Anmeldung bleiben pro Gerät. Angezeigte Werte stammen von ",
+    ["leadLabel"],
+    "."
+  ],
+  "76dd64645a2d88e6": "Überall erneut anmelden",
+  "17428f356f734640": "Wo nötig erneut anmelden",
+  "8fd74c89c5f581f2": "Ausblenden, Anzeigen, Umsortieren und Favorisieren von Modellen gelten auf jeder verbundenen Umgebung mit diesem Anbieter.",
+  "0024d61402bca4e5": "Modellpräferenzen und benutzerdefinierte Modelle werden auf der ausgewählten Umgebung gespeichert. Wähle oben „Alle Umgebungen“, um sie überall zu ändern.",
+  "d624483eedfe6abd": [
+    "Überall an ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " angleichen"
+  ],
+  "bdf8086ffc47970a": "Überall aktualisieren",
+  "79ce587ad9e7cf16": "Kostenlos zuerst",
+  "78241f94bf56f633": "Größter Kontext",
+  "6eb1c2f028b8a588": "Anbieter A–Z",
+  "0fef38b67489117b": ["Sortierung: ", ["mode"]],
+  "bbb58223d7f0eb44": "Die ~15–20 bestbewerteten Modelle aus Abos, Kostenlos Schnell, Kostenlos Frontier & API aktivieren und den Rest ausblenden",
+  "18470d65a2e55083": "GRATIS",
+  "0339aa47ca232909": "ABO",
+  "ede5982ba5006ebd": ["API ", ["pricing"]],
+  "77fe909448f5032b": ["Stufe: ", ["tier"], " · Anbieter: ", ["vendor"]],
+  "5b8e5e6b1d560ef8": ["Rang: ", ["grade"], " (", ["score"], "/100)"],
+  "817d822e0d67fe5a": ["Größe: ", ["size"]],
+  "20c6d1a683d6de04": ["Kontext: ", ["context"]],
+  "3d66fca07be6541b": ["Veröffentlicht: ", ["released"]],
+  "a2552f3842dff511": "Tempo: Ultraschnell (500–1500 tok/s)",
+  "cc4cdcc4fe0dba2b": "Modelle sortieren",
+  "858f915fa944e6dd": "Beste kuratieren",
+  "e05d4455f0266767": "Schnell",
+  "6bf2bfe5ed19d909": "Reparatur-Agenten auf Standard zurücksetzen",
+  "5aca19351ac342d1": "Sync & Build",
+  "f787fcf9ea9926e1": "Neu starten & installieren",
+  "c67ce0769bad2e35": "Baut die neueren Commits dieses Forks lokal in die App.",
+  "b7314af74ec02714": "Führt das neueste Upstream-Nightly in diesen Fork zusammen und baut die App lokal.",
+  "115a7ce2c61730f2": "Dieser Fork enthält Commits, aus denen die installierte App nicht gebaut wurde. Klicken, um sie lokal zu bauen.",
+  "ca04020da1525201": [
+    "Upstream-Nightly ",
+    ["version"],
+    " verfügbar. Klicken, um das Upstream-Nightly in diesen Fork zu mergen und lokal zu bauen."
+  ],
+  "b7ec09d536b36e3a": "Upstream-Nightly verfügbar. Klicken, um das Upstream-Nightly in diesen Fork zu mergen und lokal zu bauen.",
+  "c37be118d945c56d": ["Lokales Update wird gebaut (", ["percent"], " %)"],
+  "98f7207ee6224e17": "Lokales Update wird gebaut",
+  "5cf353336539ff08": [
+    "Lokaler Build ",
+    ["version"],
+    ". Klicken, um neu zu starten und die installierte App zu ersetzen."
+  ],
+  "00ddd2a59d14f099": "Lokaler Build bereit. Klicken, um neu zu starten und die installierte App zu ersetzen.",
+  "52b127dae1ef9242": [
+    "Mergen oder Bauen von ",
+    ["version"],
+    " fehlgeschlagen. Klicken, um es erneut zu versuchen."
+  ],
+  "22de91e76d50b66d": [
+    "Lokale Installation für ",
+    ["version"],
+    " fehlgeschlagen. Klicken, um es erneut zu versuchen."
+  ],
+  "d834002c7dd89f97": [
+    "Das lokal gebaute Quellcode-Update ",
+    ["version"],
+    " installieren und ",
+    ["productName"],
+    " neu starten?\n\nAlle laufenden Aufgaben werden unterbrochen. Die installierte App wird durch den lokalen Build ersetzt."
+  ],
+  "a5c797e43f76f7eb": [
+    "Das lokal gebaute Quellcode-Update installieren und ",
+    ["productName"],
+    " neu starten?\n\nAlle laufenden Aufgaben werden unterbrochen. Die installierte App wird durch den lokalen Build ersetzt."
+  ],
+  "7dca6ebe151be7ea": "Sortierung auf „Empfohlen“ umstellen, um neu anzuordnen",
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " Modelle kuratiert (", ["hidden"], " ausgeblendet)"]
 }

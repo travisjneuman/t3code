@@ -3838,20 +3838,20 @@ async function main() {
   if (command === "compact") {
     const BLOAT_DB_BYTES = 2 * 1024 * 1024 * 1024;
     const BLOAT_EXTENTS = 200_000;
+    const isBloated = (preflight: { totalDbBytes: number; extents: number | null }) =>
+      preflight.totalDbBytes >= BLOAT_DB_BYTES ||
+      (preflight.extents !== null && preflight.extents >= BLOAT_EXTENTS);
     for (const name of selected) {
       const host = cfg.hosts[name]!;
-      const before = await snapshot(host, cfg.repository);
-      const preflight = await compactPreflight(host, before);
-      const bloated =
-        preflight.totalDbBytes >= BLOAT_DB_BYTES ||
-        (preflight.extents !== null && preflight.extents >= BLOAT_EXTENTS);
-      if (ifBloated && !bloated) {
-        writeOut(
-          `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
-        );
-        continue;
-      }
       if (dryRun) {
+        const before = await snapshot(host, cfg.repository);
+        const preflight = await compactPreflight(host, before);
+        if (ifBloated && !isBloated(preflight)) {
+          writeOut(
+            `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+          );
+          continue;
+        }
         await printDryRun(
           [
             `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
@@ -3863,6 +3863,17 @@ async function main() {
         continue;
       }
       await changing("compact", [name], "per-host", async (journal) => {
+        const { before, preflight } = await journal.step(null, "preflight", async () => {
+          const snap = await snapshot(host, cfg.repository);
+          const pf = await compactPreflight(host, snap);
+          return { before: snap, preflight: pf };
+        });
+        if (ifBloated && !isBloated(preflight)) {
+          writeOut(
+            `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+          );
+          return;
+        }
         journal.plan(compactSteps(name, host, before, preflight));
         const result = await journal.step(name, "compact", () => compactHost(host, before));
         writeOut(formatCompactReport(name, result));

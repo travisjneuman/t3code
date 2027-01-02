@@ -1,5 +1,5 @@
 /**
- * Fork add-on(serve-efficiency): Amp `/handoff` compact packet builder and
+ * Fork add-on(agent-instructions): Amp `/handoff` compact packet builder and
  * pristine KV-cache child thread spawn planner (zero raw parent transcript replay).
  */
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
@@ -26,6 +26,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import { assertSameLink } from "../mcp/linkOrigin.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -526,7 +527,65 @@ export const ampHandoffPrepareLayer = McpToolAccess.toLayer(AmpHandoffPrepareToo
         invocation,
         AMP_HANDOFF_PREPARE_TOOL_NAME,
       );
+      if (!scope.capabilities.has("orchestration")) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "This MCP credential does not grant orchestration capabilities.",
+        });
+      }
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const callerShell = yield* projections.getThreadShell(scope.thread.threadId).pipe(
+        Effect.mapError(
+          (error) =>
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: error instanceof Error ? error.message : String(error),
+            }),
+        ),
+      );
+      if (callerShell === null || callerShell.deletedAt !== null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "thread_not_found",
+          message: "The calling thread was not found.",
+        });
+      }
+      if (callerShell.providerInstanceId !== scope.thread.providerInstanceId) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "The calling provider credential does not match this thread's session.",
+        });
+      }
       const targetThreadId = params.threadId ?? scope.thread.threadId;
+      if (targetThreadId !== callerShell.id) {
+        const targetShell = yield* projections.getThreadShell(targetThreadId).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: error instanceof Error ? error.message : String(error),
+              }),
+          ),
+        );
+        if (targetShell === null || targetShell.deletedAt !== null) {
+          return yield* new OrchestratorMcpFailure({
+            code: "thread_not_found",
+            message: `Thread ${targetThreadId} was not found or has been deleted.`,
+          });
+        }
+        if (targetShell.projectId !== callerShell.projectId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Cannot prepare a handoff packet for a thread in another project.",
+          });
+        }
+        if (targetShell.lineage.rootThreadId !== callerShell.lineage.rootThreadId) {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Cannot prepare a handoff packet for a thread outside this thread lineage.",
+          });
+        }
+        yield* assertSameLink({ scope, caller: callerShell }, targetShell);
+      }
       const prepared = yield* prepareAmpHandoffFromProjection(targetThreadId, {
         focusPrompt: params.focusPrompt,
         title: params.title,
@@ -541,7 +600,7 @@ export const ampHandoffPrepareLayer = McpToolAccess.toLayer(AmpHandoffPrepareToo
       );
       if (prepared === undefined) {
         return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
+          code: "thread_not_found",
           message: `Thread ${targetThreadId} was not found or has been deleted.`,
         });
       }

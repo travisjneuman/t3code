@@ -1,11 +1,10 @@
 // Fork-owned: Model Intelligence UI controls (filter chips, sort mode selector,
 // 1-click "Curate best" preset button, inline billing/benchmark/spec pills, and
 // collapsible category headers) for Settings -> Providers -> Models.
-// oxlint-disable t3code/no-untranslated-copy -- Fork-owned Model Intelligence controls & badges.
 import { ChevronDownIcon, ChevronRightIcon, SlidersHorizontalIcon } from "lucide-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import {
-  formatBillingBadge,
   formatContextShort,
   formatReleasedShort,
   MODEL_CATEGORY_META,
@@ -20,22 +19,26 @@ import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 const FILTER_PRESETS: ReadonlyArray<{ readonly id: ModelFilterPreset; readonly label: string }> = [
-  { id: "all", label: "All" },
-  { id: "free", label: "Free ($0)" },
-  { id: "sub", label: "Subscriptions" },
-  { id: "api", label: "API" },
-  { id: "top-rated", label: "Top Rated" },
-  { id: "1m-ctx", label: "1M+ Context" },
-  { id: "ultra-fast", label: "Ultra-Fast" },
+  { id: "all", label: msg("All") },
+  { id: "free", label: msg("Free ($0)") },
+  { id: "sub", label: msg("Subscriptions") },
+  { id: "api", label: msg("API") },
+  { id: "top-rated", label: msg("Top Rated") },
+  { id: "1m-ctx", label: msg("1M+ Context") },
+  { id: "ultra-fast", label: msg("Ultra-Fast") },
 ];
 
 const SORT_MODES: ReadonlyArray<{ readonly id: ModelSortMode; readonly label: string }> = [
-  { id: "recommended", label: "Recommended" },
-  { id: "newest", label: "Newest" },
-  { id: "free-first", label: "Free First" },
-  { id: "context", label: "Largest Context" },
-  { id: "vendor", label: "Vendor A-Z" },
+  { id: "recommended", label: msg("Recommended") },
+  { id: "newest", label: msg("Newest") },
+  { id: "free-first", label: msg("Free First") },
+  { id: "context", label: msg("Largest Context") },
+  { id: "vendor", label: msg("Vendor A-Z") },
 ];
+
+function formatPriceAmount(value: number): string {
+  return value < 1 ? value.toFixed(2) : value % 1 === 0 ? String(value) : value.toFixed(1);
+}
 
 export function ForkModelIntelToolbar({
   filterPreset,
@@ -54,31 +57,41 @@ export function ForkModelIntelToolbar({
   readonly isCurating: boolean;
   readonly onCurateBest: () => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
+
   return (
     <div className="flex flex-wrap items-center gap-1.5 pb-1">
-      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter models">
+      <div
+        className="flex flex-wrap items-center gap-1"
+        role="group"
+        aria-label={gt`Filter models`}
+      >
         {FILTER_PRESETS.map((preset) => {
           const active = filterPreset === preset.id;
           return (
             <button
               key={preset.id}
               type="button"
+              aria-pressed={active}
               onClick={() => onFilterPresetChange(preset.id)}
               className={cn(
-                "rounded-full border px-2 py-0.5 text-2xs font-medium transition-colors",
+                "rounded-full border px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 active
                   ? "border-primary/40 bg-primary/15 text-foreground"
                   : "border-border/70 bg-transparent text-muted-foreground hover:bg-muted/40 hover:text-foreground",
               )}
             >
-              {preset.label}
+              {m(preset.label)}
             </button>
           );
         })}
       </div>
       <div className="ms-auto flex items-center gap-1.5">
         <label className="flex items-center gap-1 text-2xs text-muted-foreground">
-          <span className="sr-only">Sort models</span>
+          <span className="sr-only">
+            <T>Sort models</T>
+          </span>
           <select
             value={sortMode}
             onChange={(event) => onSortModeChange(event.target.value as ModelSortMode)}
@@ -86,7 +99,7 @@ export function ForkModelIntelToolbar({
           >
             {SORT_MODES.map((mode) => (
               <option key={mode.id} value={mode.id}>
-                Sort: {mode.label}
+                {gt`Sort: ${{ mode: m(mode.label) }}`}
               </option>
             ))}
           </select>
@@ -102,10 +115,10 @@ export function ForkModelIntelToolbar({
                 onClick={onCurateBest}
               />
             }
-            label="Enable the top ~15-20 ranked models across Subscriptions, Free Fast, Free Frontier & API and hide the rest"
+            label={gt`Enable the top ~15-20 ranked models across Subscriptions, Free Fast, Free Frontier & API and hide the rest`}
           >
             <SlidersHorizontalIcon className="size-3" />
-            Curate best
+            <T>Curate best</T>
           </SharedTooltipTrigger>
         ) : null}
       </div>
@@ -124,20 +137,21 @@ export function ForkModelCategoryHeader({
   readonly collapsed: boolean;
   readonly onToggle: () => void;
 }) {
+  const m = useMessages();
   const meta = MODEL_CATEGORY_META[category];
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={!collapsed}
-      className="mt-2 mb-0.5 flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/30 hover:text-foreground"
+      className="mt-2 mb-0.5 flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-2xs font-medium text-muted-foreground transition-colors hover:bg-muted/30 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {collapsed ? (
         <ChevronRightIcon className="size-3.5 shrink-0" />
       ) : (
         <ChevronDownIcon className="size-3.5 shrink-0" />
       )}
-      <span>{meta.label}</span>
+      <span>{m(meta.label)}</span>
       <span className="text-3xs opacity-70">({count})</span>
     </button>
   );
@@ -150,9 +164,18 @@ export function ForkModelIntelBadges({
   readonly model: ServerProviderModel;
   readonly intel: ModelIntel;
 }) {
+  const gt = useGT();
   const ctxLabel = formatContextShort(intel.contextWindow);
   const relLabel = formatReleasedShort(intel.released);
-  const billingLabel = formatBillingBadge(intel);
+  const billingLabel =
+    intel.billingTier === "free"
+      ? gt`FREE`
+      : intel.billingTier === "sub"
+        ? gt`SUB`
+        : intel.inputCostPerM !== null && intel.outputCostPerM !== null && intel.inputCostPerM > 0
+          ? gt`API ${{ pricing: `$${formatPriceAmount(intel.inputCostPerM)}/$${formatPriceAmount(intel.outputCostPerM)}` }}`
+          : gt`API`;
+  const vendorLabel = intel.vendorLabel ?? gt`Built-in`;
 
   const billingStyle =
     intel.billingTier === "free"
@@ -170,13 +193,13 @@ export function ForkModelIntelBadges({
 
   const tooltipLines = [
     `${model.name} (${model.slug})`,
-    `Tier: ${billingLabel} · Vendor: ${intel.vendorLabel}`,
+    gt`Tier: ${{ tier: billingLabel }} · Vendor: ${{ vendor: vendorLabel }}`,
     [
-      intel.grade ? `Rank: ${intel.grade} (${intel.score}/100)` : null,
-      intel.size ? `Size: ${intel.size}` : null,
-      ctxLabel ? `Context: ${ctxLabel}` : null,
-      relLabel ? `Released: ${relLabel}` : null,
-      intel.speed === "ultra-fast" ? "Speed: Ultra-Fast (500-1500 tok/s)" : null,
+      intel.grade ? gt`Rank: ${{ grade: intel.grade }} (${{ score: intel.score }}/100)` : null,
+      intel.size ? gt`Size: ${{ size: intel.size }}` : null,
+      ctxLabel ? gt`Context: ${{ context: ctxLabel }}` : null,
+      relLabel ? gt`Released: ${{ released: relLabel }}` : null,
+      intel.speed === "ultra-fast" ? gt`Speed: Ultra-Fast (500-1500 tok/s)` : null,
     ]
       .filter(Boolean)
       .join(" · "),
@@ -186,7 +209,10 @@ export function ForkModelIntelBadges({
   return (
     <SharedTooltipTrigger
       render={
-        <span className="hidden shrink-0 items-center gap-1 @min-[34rem]/models:inline-flex" />
+        <span
+          tabIndex={0}
+          className="hidden shrink-0 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[34rem]/models:inline-flex"
+        />
       }
       label={<span className="whitespace-pre-line text-xs">{tooltipLines.join("\n")}</span>}
       align="end"
@@ -215,7 +241,7 @@ export function ForkModelIntelBadges({
       ) : null}
       {intel.speed === "ultra-fast" ? (
         <span className="rounded border border-info/35 bg-info/10 px-1 py-0 text-3xs font-medium leading-4 text-info-foreground">
-          Fast
+          <T>Fast</T>
         </span>
       ) : null}
       {relLabel ? (

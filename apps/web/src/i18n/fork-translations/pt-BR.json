@@ -1486,5 +1486,319 @@
   "67a62b8cdd21baa6": "Google Gemini API",
   "e213e8edd7fb4880": "OpenAI API",
   "bd78479ba42e8376": [["pattern"], " API"],
-  "1ab682fc4932e90c": "correspondência personalizada"
+  "1ab682fc4932e90c": "correspondência personalizada",
+  "a400c4040bb2a105": "Aprovação",
+  "84f46bbfb6d142e3": "Entrada",
+  "f1e1dc74eb233c16": "Plano",
+  "80eea8bf570080ab": "Revisão",
+  "0ed9fb14d2fafc9b": "Assinaturas (incluídas)",
+  "f5506a6c5db4cdf3": "Grátis ultrarrápido ($0 · Groq / Cerebras)",
+  "716d60eb678476bf": "Grátis Frontier ($0 · NIM / Zen / OpenRouter)",
+  "a2a97c041a6df984": "Crédito de API sob demanda (OpenAI / Gemini API)",
+  "62d0876a7e5c41da": "Outros e personalizados",
+  "cab5d69f0237ade5": "Nenhum ambiente conectado oferece suporte a provedores de segredos.",
+  "b3ae6acb3e79ad12": "Atualize o T3 Code em um ambiente conectado para gerenciar provedores de segredos.",
+  "0698c856685be9af": "Arquivado em armazenamento frio.",
+  "288b7245c6a21f35": "Saída removida pela política de retenção.",
+  "0816532306e47895": "Arquivos ignorados somente desde então podem ser excluídos.",
+  "734630d208828987": [
+    "Iniciar uma nova virada de contexto em ",
+    ["threshold"],
+    " tokens levando adiante o objetivo ativo."
+  ],
+  "6b43b90d1e9e21bf": ["Uso de contexto: ", ["summary"]],
+  "a8c58e11ba85833a": "HUD de contexto",
+  "85a74eaab76a7d94": "Pronto para virar",
+  "3460ac2ad9be96b5": "Nominal",
+  "03306d4eb7de80a7": "Contexto ativo",
+  "2d001aa4ef60ca27": "Taxa de acerto do cache",
+  "7139f6ac21210470": "Velocidade de turnos",
+  "53dcd9819bf66964": "Limite de virada",
+  "c843cb3125de8dbb": "Virando contexto…",
+  "5da36382bc1f9ddd": [
+    "Virar contexto (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7077b29a1e6e6432": [
+    "Virar ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a06944b3cd8eb05": "Travado",
+  "13de75e54231d1f7": "Ao vivo",
+  "e8c891a4b24dc2ab": "Parar worker",
+  "ab8fa397431bae0e": ["Parar subárvore (", ["count"], ")"],
+  "f86a2d890880e6ce": "Inspetor de árvore de enxame",
+  "6c078bcfba94478e": "Expandir árvore pai",
+  "43e207c655a648ba": "Recolher árvore pai",
+  "28a21d7dd16f5be9": "Expandir workers líderes",
+  "a621139fde17b541": "Recolher workers líderes",
+  "aba7e8025f1ab49b": "Parando…",
+  "ac412f882fb14e29": "Copiar JSON",
+  "79af0353990b66a8": "Enquanto você esteve fora",
+  "3837d16d40d153ae": "Janela desde",
+  "385273b4f0f6e0ff": "Precisa de você",
+  "bc6603ed3c93178a": "Não foi possível copiar o resumo para a área de transferência.",
+  "0d5a50ccaae77ff7": "Nada aguardando sua aprovação, resposta ou revisão de plano.",
+  "27da1a3097123a06": "Nenhum worker travado detectado.",
+  "cfac16b2f744dc6e": "Nenhuma thread concluída nesta janela.",
+  "b0f0eb1ac68d5dc8": "API da área de transferência indisponível.",
+  "87f8ae6c04617739": "Abrir resumo de retorno (Enquanto você esteve fora)",
+  "bc1dd705c9dd43be": "Contexto de repasse preparado para uma nova sessão",
+  "74b67c92bd542614": "Iniciar repasse para contexto limpo",
+  "904e4a0ee0dcdc44": "Continuar a tarefa atual em uma nova janela de contexto",
+  "3d127cb6dd70b0d2": "Repasse para contexto limpo preparado para sua próxima mensagem",
+  "adc2e950a85bf584": "Teleportar thread para outro harness",
+  "053631f070d44444": "Atalho: Mod+Shift+W",
+  "177635f08ca69c4c": "Enquanto você esteve fora",
+  "b4f4f5b23d067cb6": [
+    "Resumo instantâneo sem LLM de toda a sua frota: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " precisando de você, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " travados, ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " concluídos."
+  ],
+  "ece1e093afe1e18c": "Precisa de você",
+  "c0aa533143611b58": "Travado",
+  "496f4b9a48eba645": "Concluído",
+  "c392f9b4941c2186": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ainda em execução"
+  ],
+  "eba7d56276b69ee6": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " tokens observados"
+  ],
+  "f4c8337dad390bd1": "Resumo copiado para a área de transferência.",
+  "4af36b73405ea776": "Copiando resumo…",
+  "6418421d6db6ad24": "Copiar resumo como Markdown",
+  "a9aa39b2a0122ac2": "Iniciar uma nova thread focada no próximo objetivo com contexto extraído",
+  "3da4c2ef2efd38b0": "Continuar a tarefa ativa em uma nova janela de contexto",
+  "339c4a6dea2a100e": "Virada para contexto limpo preparada para sua próxima mensagem",
+  "b9adfa8c4b1f8697": "Verificar/Confirmar",
+  "0ce5d499894b533f": "Copiar novamente",
+  "5aa79d9ec8c4e7a2": "Recolhendo…",
+  "2be7f4db7e63d5c7": "Recolher",
+  "27cf83b376240b85": "Ver pacote",
+  "b074889e5b3ecd2f": [
+    "Pacote de teleporte · ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "b14b8cbadeeb477b": [
+    "ID do pacote de repasse resistente a falhas ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (status: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "7727e990756b261c": [
+    "Não foi possível alterar ",
+    ["environments"],
+    ". Selecione esse ambiente acima para alterá-lo lá."
+  ],
+  "cc61c0e08d01bcfe": "Todos",
+  "7b6fb7299011caff": "Grátis ($0)",
+  "7b09352f3267f212": "Assinaturas",
+  "feeb8c6611af90ce": "API",
+  "bbdf601d463cd195": "Mais bem avaliados",
+  "3793533cdd35b9bc": "Contexto 1M+",
+  "dc86f17813f56a72": "Ultrarrápido",
+  "b2bcf5b15130c9dc": "Parar subárvore",
+  "e1cb5c8c6bcbf2ac": "Árvore de enxame",
+  "67acafe07f4680ac": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " travados"
+  ],
+  "c82049e3346235b8": "Parando travados…",
+  "71f3b181db8fe406": "Parar travados",
+  "babf2f5815d29ab8": "Nenhuma árvore de enxame ativa neste workspace.",
+  "e6c97ae5c7cc7928": "Hermes",
+  "708cef0305b15a98": "Copiar pacote de repasse para outro harness",
+  "f80f20648ef24bf2": ["Harness atual: ", ["harness"]],
+  "0646a3660c1b2430": ["Copiar pacote de repasse para ", ["harness"]],
+  "2cc17a5c7815110c": "Copiar JSON do pacote de teleporte",
+  "03cfb19b731a213b": "Continuar thread no harness de destino",
+  "bf268191f14ee8b4": ["Pacote de repasse copiado para ", ["harness"]],
+  "374aa7d20c7e4de1": "Pacote de repasse copiado novamente",
+  "2d23d6089b35e4a6": "Repasse de harness",
+  "75f0de62e5c414ce": "Dispensar repasse de harness",
+  "b74b36c463a3c27e": "Pacote de repasse",
+  "ce910d32a4131d4c": "Copiando…",
+  "cd9619647ef28a87": "Pacote pronto",
+  "a1feae71c32a66af": "Não confirmado",
+  "5e25a347da0bd8f1": [
+    "Pacote de repasse para ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " copiado para a área de transferência. Cole-o no harness de destino para retomar."
+  ],
+  "c99fef78cd65fd1e": [
+    "Teleporte enviado para ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "; aguardando confirmação do harness de destino."
+  ],
+  "402968a402e77839": [
+    "Nada lê de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " nos ambientes conectados. Os segredos em si permanecem intactos."
+  ],
+  "290f23edf593cd4d": [
+    "Estes leem de ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " e serão removidos nos ambientes conectados. Os segredos em si permanecem intactos."
+  ],
+  "f60a6f625d30354c": "Alguns ambientes não puderam ser atualizados.",
+  "c0139c47f5df49bb": [
+    "Somente ",
+    ["leadLabel"],
+    " tem este provedor, então as alterações daqui se aplicam lá."
+  ],
+  "7c6d73b9772be46b": [
+    "Iniciar login em ",
+    ["labels"],
+    "? Cada um mostra um link e uma caixa de código nesta página. As threads em execução continuam rodando, e o login atual permanece até o novo terminar."
+  ],
+  "5d2cdc4a082e9d76": "O login não foi iniciado em todos os lugares",
+  "61d36b1966653d3b": [
+    "Não foi possível iniciar o login em ",
+    ["environments"],
+    ". Use o botão Entrar desse ambiente abaixo."
+  ],
+  "7079bba79d122dfc": [
+    "As alterações aqui se aplicam a todos os ambientes listados. Caminhos, argumentos de inicialização, chaves e login continuam por máquina. Os valores exibidos são de ",
+    ["leadLabel"],
+    "."
+  ],
+  "76dd64645a2d88e6": "Entrar novamente em todos os lugares",
+  "17428f356f734640": "Entrar novamente onde necessário",
+  "8fd74c89c5f581f2": "Ocultar, exibir, reordenar e favoritar modelos se aplica a todos os ambientes conectados com este provedor.",
+  "0024d61402bca4e5": "Preferências de modelos e modelos personalizados são salvos no ambiente selecionado. Escolha Todos os ambientes acima para alterá-los em todos os lugares.",
+  "d624483eedfe6abd": [
+    "Igualar a ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " em todos os lugares"
+  ],
+  "bdf8086ffc47970a": "Atualizar em todos os lugares",
+  "79ce587ad9e7cf16": "Grátis primeiro",
+  "78241f94bf56f633": "Maior contexto",
+  "6eb1c2f028b8a588": "Fornecedor A-Z",
+  "0fef38b67489117b": ["Ordenação: ", ["mode"]],
+  "bbb58223d7f0eb44": "Ativar os ~15-20 modelos mais bem classificados entre Assinaturas, Grátis rápido, Grátis Frontier e API e ocultar o restante",
+  "18470d65a2e55083": "GRÁTIS",
+  "0339aa47ca232909": "ASSIN.",
+  "ede5982ba5006ebd": ["API ", ["pricing"]],
+  "77fe909448f5032b": ["Camada: ", ["tier"], " · Fornecedor: ", ["vendor"]],
+  "5b8e5e6b1d560ef8": ["Nota: ", ["grade"], " (", ["score"], "/100)"],
+  "817d822e0d67fe5a": ["Tamanho: ", ["size"]],
+  "20c6d1a683d6de04": ["Contexto: ", ["context"]],
+  "3d66fca07be6541b": ["Lançado em: ", ["released"]],
+  "a2552f3842dff511": "Velocidade: Ultrarrápida (500-1500 tok/s)",
+  "cc4cdcc4fe0dba2b": "Ordenar modelos",
+  "858f915fa944e6dd": "Selecionar melhores",
+  "e05d4455f0266767": "Rápido",
+  "6bf2bfe5ed19d909": "Redefinir agentes de reparo para o padrão",
+  "5aca19351ac342d1": "Sincronizar e compilar",
+  "f787fcf9ea9926e1": "Reiniciar e instalar",
+  "c67ce0769bad2e35": "Compila localmente os commits mais recentes deste fork no aplicativo.",
+  "b7314af74ec02714": "Faz merge da nightly mais recente do upstream neste fork e compila o aplicativo localmente.",
+  "115a7ce2c61730f2": "Este fork tem commits a partir dos quais o aplicativo instalado não foi compilado. Clique para compilá-los localmente.",
+  "ca04020da1525201": [
+    "Nightly do upstream ",
+    ["version"],
+    " disponível. Clique para fazer merge da nightly do upstream neste fork e compilar localmente."
+  ],
+  "b7ec09d536b36e3a": "Nightly do upstream disponível. Clique para fazer merge da nightly do upstream neste fork e compilar localmente.",
+  "c37be118d945c56d": ["Compilando atualização local (", ["percent"], "%)"],
+  "98f7207ee6224e17": "Compilando atualização local",
+  "5cf353336539ff08": [
+    "Build local ",
+    ["version"],
+    ". Clique para reiniciar e substituir o aplicativo instalado."
+  ],
+  "00ddd2a59d14f099": "Build local pronto. Clique para reiniciar e substituir o aplicativo instalado.",
+  "52b127dae1ef9242": [
+    "Falha ao fazer merge ou compilar ",
+    ["version"],
+    ". Clique para tentar novamente."
+  ],
+  "22de91e76d50b66d": [
+    "Falha na instalação local de ",
+    ["version"],
+    ". Clique para tentar novamente."
+  ],
+  "d834002c7dd89f97": [
+    "Instalar a atualização compilada localmente ",
+    ["version"],
+    " e reiniciar o ",
+    ["productName"],
+    "?\n\nTodas as tarefas em execução serão interrompidas. O aplicativo instalado será substituído pelo build local."
+  ],
+  "a5c797e43f76f7eb": [
+    "Instalar a atualização compilada localmente e reiniciar o ",
+    ["productName"],
+    "?\n\nTodas as tarefas em execução serão interrompidas. O aplicativo instalado será substituído pelo build local."
+  ],
+  "7dca6ebe151be7ea": "Mude a ordenação para Recomendado para reordenar",
+  "f1eec559df6ce9fa": ["Top ", ["kept"], " modelos selecionados (", ["hidden"], " ocultos)"]
 }

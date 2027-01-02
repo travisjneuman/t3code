@@ -2,8 +2,8 @@
 // Provides zero-latency billing tier classification, collapsible category grouping,
 // curated coding/agent benchmark rankings, release dates, model sizes, filter chips,
 // sort modes, and 1-click "Curate Best Models" preset selection.
-// oxlint-disable t3code/no-untranslated-copy -- Fork-owned Model Intelligence catalog & badges.
 import type { ServerProviderModel } from "@t3tools/contracts/server";
+import { msg } from "gt-i18n";
 
 export type ModelBillingTier = "sub" | "free" | "api";
 export type ModelCategoryId = "sub" | "free-fast" | "free-frontier" | "api" | "other";
@@ -25,7 +25,7 @@ export interface ModelIntel {
   readonly billingTier: ModelBillingTier;
   readonly category: ModelCategoryId;
   readonly vendorId: string;
-  readonly vendorLabel: string;
+  readonly vendorLabel: string | null;
   readonly grade: ModelRankGrade | null;
   readonly score: number;
   readonly released: string | null; // YYYY-MM
@@ -53,7 +53,7 @@ interface CatalogSeed {
 }
 
 const CATALOG_SEEDS: ReadonlyArray<CatalogSeed> = [
-  // OpenAI Frontier (ChatGPT Pro Sub & OpenAI API)
+  // OpenAI Frontier (OpenAI Subscription & OpenAI API)
   {
     match: /(?:^|\/)gpt-6\.3-astra$/i,
     grade: "S+",
@@ -428,7 +428,7 @@ const CATALOG_SEEDS: ReadonlyArray<CatalogSeed> = [
 
 const VENDOR_LABELS: Readonly<Record<string, string>> = {
   "google-ai-ultra": "Google AI Ultra",
-  openai: "ChatGPT Pro",
+  openai: "OpenAI",
   "openai-api": "OpenAI API",
   google: "Gemini API",
   xai: "xAI Grok",
@@ -442,11 +442,11 @@ const VENDOR_LABELS: Readonly<Record<string, string>> = {
 export const MODEL_CATEGORY_META: Readonly<
   Record<ModelCategoryId, { readonly label: string; readonly order: number }>
 > = {
-  sub: { label: "Subscriptions (Included)", order: 0 },
-  "free-fast": { label: "Free Ultra-Fast ($0 · Groq / Cerebras)", order: 1 },
-  "free-frontier": { label: "Free Frontier ($0 · NIM / Zen / OpenRouter)", order: 2 },
-  api: { label: "Metered API Credit (OpenAI / Gemini API)", order: 3 },
-  other: { label: "Other & Custom", order: 4 },
+  sub: { label: msg("Subscriptions (Included)"), order: 0 },
+  "free-fast": { label: msg("Free Ultra-Fast ($0 · Groq / Cerebras)"), order: 1 },
+  "free-frontier": { label: msg("Free Frontier ($0 · NIM / Zen / OpenRouter)"), order: 2 },
+  api: { label: msg("Metered API Credit (OpenAI / Gemini API)"), order: 3 },
+  other: { label: msg("Other & Custom"), order: 4 },
 };
 
 function extractVendorId(slug: string): string {
@@ -480,6 +480,12 @@ function classifyTierAndCategory(
     return { billingTier: "free", category: "free-frontier" };
   }
   if (vendorId === "") {
+    if (slug.endsWith(":free")) {
+      return { billingTier: "free", category: "free-frontier" };
+    }
+    if ((inputCost !== null && inputCost > 0) || (outputCost !== null && outputCost > 0)) {
+      return { billingTier: "api", category: "api" };
+    }
     return { billingTier: "sub", category: "sub" };
   }
   return { billingTier: "api", category: "other" };
@@ -517,7 +523,7 @@ export function resolveModelIntel(model: ServerProviderModel): ModelIntel {
     billingTier,
     category,
     vendorId,
-    vendorLabel: model.subProvider || VENDOR_LABELS[vendorId] || vendorId || "Built-in",
+    vendorLabel: model.subProvider || VENDOR_LABELS[vendorId] || vendorId || null,
     grade: seed?.grade ?? null,
     score: baseScore,
     released: seed?.released ?? null,
@@ -639,7 +645,7 @@ export function compareModelsBySortMode(
       return NATURAL_COLLATOR.compare(a.name, b.name);
     }
     case "vendor": {
-      const vc = NATURAL_COLLATOR.compare(intelA.vendorLabel, intelB.vendorLabel);
+      const vc = NATURAL_COLLATOR.compare(intelA.vendorLabel ?? "", intelB.vendorLabel ?? "");
       if (vc !== 0) return vc;
       if (intelA.score !== intelB.score) return intelB.score - intelA.score;
       return NATURAL_COLLATOR.compare(a.name, b.name);
@@ -649,48 +655,76 @@ export function compareModelsBySortMode(
 
 /**
  * 1-Click "Curate Best Models" preset: picks the top ~15-18 highest-ranked models balanced
- * across Subscriptions, Free Ultra-Fast, Free Frontier, and API fallbacks, hiding the rest.
+ * across Subscriptions, Free Ultra-Fast, Free Frontier, and API fallbacks (or top 6 for
+ * single-vendor providers), always preserving starred favorites and hiding the rest.
  */
-export function computeCuratedModelSelection(models: ReadonlyArray<ServerProviderModel>): {
+export function computeCuratedModelSelection(
+  models: ReadonlyArray<ServerProviderModel>,
+  options?: { readonly favoriteModels?: ReadonlyArray<string> | ReadonlySet<string> },
+): {
   readonly keepVisible: ReadonlyArray<string>;
   readonly hideSlugs: ReadonlyArray<string>;
 } {
   const builtIn = models.filter((m) => !m.isCustom);
+  const favorites =
+    options?.favoriteModels instanceof Set
+      ? options.favoriteModels
+      : new Set(options?.favoriteModels ?? []);
   const scored = builtIn
     .map((model) => ({ model, intel: resolveModelIntel(model) }))
     .sort((a, b) => compareModelsBySortMode(a.model, b.model, a.intel, b.intel, "recommended"));
 
   const picked = new Set<string>();
-  const vendorCaps: Record<string, number> = {
-    "google-ai-ultra": 2,
-    openai: 3,
-    xai: 2,
-    cerebras: 2,
-    groq: 1,
-    nvidia: 4,
-    opencode: 2,
-    openrouter: 2,
-    "openai-api": 2,
-    google: 2,
-  };
-  const vendorCounts: Record<string, number> = {};
-
-  for (const { model, intel } of scored) {
-    if (model.slug === "default") {
+  for (const { model } of scored) {
+    if (model.slug === "default" || favorites.has(model.slug)) {
       picked.add(model.slug);
-      continue;
-    }
-    const cap = vendorCaps[intel.vendorId] ?? 2;
-    const cur = vendorCounts[intel.vendorId] ?? 0;
-    if (cur >= cap) continue;
-    // Prefer curated flagship picks or S/A+ rated models.
-    if (intel.curatedPick || intel.score >= 88 || cur === 0) {
-      picked.add(model.slug);
-      vendorCounts[intel.vendorId] = cur + 1;
     }
   }
 
-  // Fallback if provider has no namespaced slugs (single-vendor): keep top 6.
+  const distinctVendors = new Set(
+    scored.filter(({ model }) => model.slug !== "default").map(({ intel }) => intel.vendorId),
+  );
+  const isSingleVendor = distinctVendors.size <= 1;
+
+  if (isSingleVendor) {
+    let curatedNonDefault = scored.filter(
+      ({ model }) => model.slug !== "default" && picked.has(model.slug),
+    ).length;
+    for (const { model } of scored) {
+      if (curatedNonDefault >= 6) break;
+      if (picked.has(model.slug)) continue;
+      picked.add(model.slug);
+      curatedNonDefault += 1;
+    }
+  } else {
+    const vendorCaps: Record<string, number> = {
+      "google-ai-ultra": 2,
+      openai: 3,
+      xai: 2,
+      cerebras: 2,
+      groq: 1,
+      nvidia: 4,
+      opencode: 2,
+      openrouter: 2,
+      "openai-api": 2,
+      google: 2,
+    };
+    const vendorCounts: Record<string, number> = {};
+
+    for (const { model, intel } of scored) {
+      if (picked.has(model.slug)) continue;
+      const cap = vendorCaps[intel.vendorId] ?? 2;
+      const cur = vendorCounts[intel.vendorId] ?? 0;
+      if (cur >= cap) continue;
+      // Prefer curated flagship picks or S/A+ rated models.
+      if (intel.curatedPick || intel.score >= 88 || cur === 0) {
+        picked.add(model.slug);
+        vendorCounts[intel.vendorId] = cur + 1;
+      }
+    }
+  }
+
+  // Safety fallback if nothing was picked.
   if (picked.size === 0) {
     for (const { model } of scored.slice(0, 6)) {
       picked.add(model.slug);

@@ -1,5 +1,5 @@
 /**
- * Fork add-on(serve-efficiency): read-only "Needs Eyes" aggregate projection.
+ * Fork add-on(agent-instructions): read-only "Needs Eyes" aggregate projection.
  * Emits only opaque IDs, sanitized single-line titles, deep links, and counts (zero transcripts/tokens).
  */
 import {
@@ -18,10 +18,12 @@ import { bareThreadLinkHref } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -199,15 +201,20 @@ export const NeedsEyesTool = Tool.make(NEEDS_EYES_TOOL_NAME, {
   success: NeedsEyesProjection,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
-  dependencies: [ProjectionStore.ProjectionStoreV2, ServerEnvironment.ServerEnvironment],
+  dependencies: [
+    ProjectionStore.ProjectionStoreV2,
+    ServerEnvironment.ServerEnvironment,
+    McpInvocationContext.McpInvocationContext,
+  ],
 })
   .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false);
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 export const NeedsEyesToolkit = Toolkit.make(NeedsEyesTool);
 
 export const needsEyesLayer = McpToolAccess.toLayer(NeedsEyesToolkit, {
-  [NEEDS_EYES_TOOL_NAME]: McpToolAccess.reads((params) =>
+  [NEEDS_EYES_TOOL_NAME]: McpToolAccess.readsAsCaller((params) =>
     readNeedsEyesProjection({ maxItems: params.maxItems }).pipe(
       Effect.mapError(
         (error) =>

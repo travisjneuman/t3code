@@ -1,5 +1,5 @@
 /**
- * Fork add-on(thread-retention): read-only `t3_cold_archive_read` slice/grep tool.
+ * Fork add-on(agent-instructions): read-only `t3_cold_archive_read` slice/grep tool.
  * Strictly validates content-addressed markers and bounds output size and regex complexity.
  */
 import { NonNegativeInt, PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
@@ -209,12 +209,12 @@ export function readColdArchiveSlice(
   });
 }
 
-/** Reads a cold-archive slice or grep query using the server's configured `baseDir`. */
+/** Reads a cold-archive slice or grep query using the server's configured `stateDir`. */
 export const t3ColdArchiveRead = Effect.fn("forkColdArchiveTool.t3ColdArchiveRead")(function* (
   input: ColdArchiveReadInput,
 ) {
-  const { baseDir } = yield* ServerConfig.ServerConfig;
-  return yield* readColdArchiveSlice(baseDir, input);
+  const { stateDir } = yield* ServerConfig.ServerConfig;
+  return yield* readColdArchiveSlice(stateDir, input);
 });
 
 export const ColdArchiveReadTool = Tool.make(COLD_ARCHIVE_READ_TOOL_NAME, {

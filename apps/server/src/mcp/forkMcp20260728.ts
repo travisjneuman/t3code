@@ -1,6 +1,6 @@
 /**
- * Fork add-on(serve-efficiency): stateless MCP `2026-07-28` extension helpers for
- * `tasks/*`, Rule-1 `elicitation/create` payloads, and strict Rule-16 `ui://` CSP descriptors.
+ * Fork add-on(agent-instructions): stateless MCP `2026-07-28` extension helpers for
+ * `tasks/*`, confirmation `elicitation/create` payloads, and strict self-hosted `ui://` CSP descriptors.
  */
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
@@ -342,8 +342,8 @@ export interface RuleOneElicitationPayload {
 
 /**
  * Builds a deterministic MCP `2026-07-28` `elicitation/create` form payload for
- * Rule-1 owner confirmation gates, binding the approval state to the exact
- * category, target, action, and options digest.
+ * operator confirmation gates, binding the approval state to the exact category,
+ * target, action, and options digest.
  */
 export function buildRuleOneElicitationPayload(
   input: RuleOneConfirmationInput,
@@ -417,7 +417,7 @@ export interface RuleOneElicitationVerdict {
   readonly reason?: string | undefined;
 }
 
-/** Validates an MCP `elicitation/create` response against the expected Rule-1 state digest. */
+/** Validates an MCP `elicitation/create` response against the expected confirmation state digest. */
 export function evaluateRuleOneElicitationResponse(
   response:
     | {
@@ -452,24 +452,57 @@ export function evaluateRuleOneElicitationResponse(
   };
 }
 
-/** Mandatory Rule-16 CSP baseline for every `ui://` MCP App descriptor. */
-export const STRICT_RULE16_MCP_APP_CSP =
+/** Mandatory self-hosted, zero-egress CSP baseline for every `ui://` MCP App descriptor. */
+export const STRICT_MCP_APP_CSP =
   "default-src 'self'; font-src 'self'; connect-src 'none'" as const;
+/** Alias kept for backwards compatibility with existing callers. */
+export const STRICT_RULE16_MCP_APP_CSP = STRICT_MCP_APP_CSP;
 
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app" as const;
 
 const UI_RESOURCE_URI_PATTERN = /^ui:\/\/[a-z0-9][a-z0-9.-]{0,62}(?:\/[A-Za-z0-9._~/-]*)?$/;
+const CSP_CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/u;
+const CSP_DIRECTIVE_NAME_PATTERN = /^[a-z][a-z0-9-]*$/;
+const CSP_HASH_TOKEN_PATTERN = /^'sha(?:256|384|512)-[A-Za-z0-9+/=]{16,128}'$/;
+const CSP_NONCE_TOKEN_PATTERN = /^'nonce-[A-Za-z0-9+/=_-]{8,128}'$/;
 
-const FORBIDDEN_CSP_PATTERNS: ReadonlyArray<RegExp> = [
-  /fonts\.googleapis\.com/i,
-  /fonts\.gstatic\.com/i,
-  /https?:\/\//i,
-  /\b(?:https?:|wss?:|data:|blob:)\b/i,
-  /(?:^|[\s;])\*(?:[\s;]|$)/,
-  /connect-src\s+(?!'none'(?:\s*;|\s*$))/i,
-  /font-src\s+(?!'self'(?:\s*;|\s*$))/i,
-  /default-src\s+(?!'self'(?:\s*;|\s*$))/i,
-];
+const LOCKED_CORE_CSP_DIRECTIVES: ReadonlySet<string> = new Set([
+  "default-src",
+  "font-src",
+  "connect-src",
+]);
+
+const ALLOWED_EXTRA_CSP_DIRECTIVES: ReadonlySet<string> = new Set([
+  "base-uri",
+  "child-src",
+  "form-action",
+  "frame-ancestors",
+  "frame-src",
+  "img-src",
+  "manifest-src",
+  "media-src",
+  "object-src",
+  "script-src",
+  "script-src-attr",
+  "script-src-elem",
+  "style-src",
+  "style-src-attr",
+  "style-src-elem",
+  "worker-src",
+]);
+
+const STYLE_DIRECTIVES: ReadonlySet<string> = new Set([
+  "style-src",
+  "style-src-attr",
+  "style-src-elem",
+]);
+
+function isAllowedZeroEgressCspToken(directiveName: string, token: string): boolean {
+  const lower = token.toLowerCase();
+  if (lower === "'none'" || lower === "'self'") return true;
+  if (lower === "'unsafe-inline'") return STYLE_DIRECTIVES.has(directiveName);
+  return CSP_HASH_TOKEN_PATTERN.test(token) || CSP_NONCE_TOKEN_PATTERN.test(token);
+}
 
 export class McpAppDescriptorPolicyError extends Schema.TaggedError<McpAppDescriptorPolicyError>()(
   "McpAppDescriptorPolicyError",
@@ -500,7 +533,7 @@ export interface CreateMcpAppDescriptorInput {
   readonly name: string;
   readonly title?: string | undefined;
   readonly description?: string | undefined;
-  /** Optional extra CSP directives (e.g. `style-src 'self' 'unsafe-inline'`); never loosens Rule-16 core directives. */
+  /** Optional extra CSP directives (e.g. `style-src 'self' 'unsafe-inline'`); never loosens core directives. */
   readonly extraCspDirectives?: ReadonlyArray<string> | undefined;
   readonly prefersBorder?: boolean | undefined;
   readonly maxHeightPx?: number | undefined;
@@ -514,51 +547,107 @@ export function isValidMcpAppUri(uri: string): boolean {
 }
 
 /**
- * Validates and builds a strict Rule-16 Content-Security-Policy string that
- * always enforces `default-src 'self'; font-src 'self'; connect-src 'none'`
- * and rejects external font/CDN origins or outbound network overrides.
+ * Validates and builds a strict self-hosted, zero-egress Content-Security-Policy string
+ * (`default-src 'self'; font-src 'self'; connect-src 'none'`) and rejects malformed
+ * directives, semicolon/header injection, external origins, wildcards, or script loosening.
  */
-export function enforceRule16Csp(
+export function enforceStrictMcpAppCsp(
   extraDirectives?: ReadonlyArray<string>,
 ): Effect.Effect<string, McpAppDescriptorPolicyError> {
   if (extraDirectives === undefined || extraDirectives.length === 0) {
-    return Effect.succeed(STRICT_RULE16_MCP_APP_CSP);
+    return Effect.succeed(STRICT_MCP_APP_CSP);
   }
+  const seenDirectives = new Set<string>();
   const normalizedExtras: Array<string> = [];
   for (const rawDirective of extraDirectives) {
-    const directive = rawDirective.trim().replace(/;+$/u, "");
-    if (directive.length === 0) continue;
-    const lower = directive.toLowerCase();
-    if (
-      lower.startsWith("default-src") ||
-      lower.startsWith("font-src") ||
-      lower.startsWith("connect-src")
-    ) {
+    if (typeof rawDirective !== "string" || CSP_CONTROL_CHAR_PATTERN.test(rawDirective)) {
       return Effect.fail(
         new McpAppDescriptorPolicyError({
           code: "csp_violation",
-          message: `Directive "${directive}" cannot override the locked Rule-16 baseline (${STRICT_RULE16_MCP_APP_CSP}).`,
+          message: "CSP directive must be a single-line string without control characters.",
         }),
       );
     }
-    if (FORBIDDEN_CSP_PATTERNS.some((pattern) => pattern.test(directive))) {
+    const directive = rawDirective.trim().replace(/;+$/u, "").trim();
+    if (directive.length === 0) {
       return Effect.fail(
         new McpAppDescriptorPolicyError({
           code: "csp_violation",
-          message: `Directive "${directive}" violates Rule-16 self-hosted/zero-egress CSP policy.`,
+          message: "Empty CSP directive is not allowed.",
         }),
       );
     }
-    normalizedExtras.push(directive);
+    if (directive.includes(";")) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Directive "${directive}" must not contain embedded semicolons.`,
+        }),
+      );
+    }
+    const tokens = directive.split(/\s+/u);
+    const name = tokens[0]?.toLowerCase() ?? "";
+    const values = tokens.slice(1);
+    if (!CSP_DIRECTIVE_NAME_PATTERN.test(name) || values.length === 0) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Malformed CSP directive "${directive}". Expected "<directive> <source...>".`,
+        }),
+      );
+    }
+    if (LOCKED_CORE_CSP_DIRECTIVES.has(name)) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Directive "${directive}" cannot override the locked baseline (${STRICT_MCP_APP_CSP}).`,
+        }),
+      );
+    }
+    if (!ALLOWED_EXTRA_CSP_DIRECTIVES.has(name)) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Unsupported CSP directive "${name}" in zero-egress MCP App policy.`,
+        }),
+      );
+    }
+    if (seenDirectives.has(name)) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Duplicate CSP directive "${name}" is not allowed.`,
+        }),
+      );
+    }
+    if (values.some((token) => token.toLowerCase() === "'none'") && values.length > 1) {
+      return Effect.fail(
+        new McpAppDescriptorPolicyError({
+          code: "csp_violation",
+          message: `Directive "${directive}" cannot combine 'none' with other source tokens.`,
+        }),
+      );
+    }
+    for (const token of values) {
+      if (!isAllowedZeroEgressCspToken(name, token)) {
+        return Effect.fail(
+          new McpAppDescriptorPolicyError({
+            code: "csp_violation",
+            message: `Directive "${directive}" contains disallowed source token "${token}" under self-hosted/zero-egress CSP policy.`,
+          }),
+        );
+      }
+    }
+    seenDirectives.add(name);
+    normalizedExtras.push(`${name} ${values.join(" ")}`);
   }
-  const combined =
-    normalizedExtras.length === 0
-      ? STRICT_RULE16_MCP_APP_CSP
-      : `${STRICT_RULE16_MCP_APP_CSP}; ${normalizedExtras.join("; ")}`;
-  return Effect.succeed(combined);
+  return Effect.succeed(`${STRICT_MCP_APP_CSP}; ${normalizedExtras.join("; ")}`);
 }
 
-/** Creates a validated MCP `2026-07-28` `ui://` resource descriptor with strict Rule-16 CSP. */
+/** Backwards-compatible alias for `enforceStrictMcpAppCsp`. */
+export const enforceRule16Csp = enforceStrictMcpAppCsp;
+
+/** Creates a validated MCP `2026-07-28` `ui://` resource descriptor with strict zero-egress CSP. */
 export const createMcpAppDescriptor = Effect.fn("forkMcp20260728.createMcpAppDescriptor")(
   function* (input: CreateMcpAppDescriptorInput) {
     if (!isValidMcpAppUri(input.uri)) {
@@ -567,7 +656,7 @@ export const createMcpAppDescriptor = Effect.fn("forkMcp20260728.createMcpAppDes
         message: `MCP App resource URI must use a safe ui:// address (received "${input.uri}").`,
       });
     }
-    const csp = yield* enforceRule16Csp(input.extraCspDirectives);
+    const csp = yield* enforceStrictMcpAppCsp(input.extraCspDirectives);
     return {
       uri: input.uri,
       name: input.name,

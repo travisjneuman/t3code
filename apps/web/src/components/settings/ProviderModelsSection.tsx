@@ -9,24 +9,13 @@ import {
   supportsCustomModels,
 } from "@t3tools/client-runtime/custom-model-editor";
 import {
-  bulkHideModels,
   describeModelCapabilities,
-  foldProviderModels,
   type ListedModel,
   listProviderModels,
   moveProviderModel,
   providerModelCounts,
 } from "@t3tools/client-runtime/provider-models";
-import {
-  compareModelsBySortMode,
-  computeCuratedModelSelection,
-  matchesModelFilterPreset,
-  type ModelCategoryId,
-  type ModelFilterPreset,
-  type ModelIntel,
-  type ModelSortMode,
-  resolveModelIntel,
-} from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
+import type { ModelIntel } from "@t3tools/client-runtime/fork-model-intel"; // Fork add-on(model-sorting)
 import type { CustomModelDefinition } from "@t3tools/shared/model";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -41,15 +30,17 @@ import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { CustomModelEditor } from "./CustomModelEditor";
 import {
-  ForkModelCategoryHeader,
+  FORK_NO_HELD,
+  ForkDisabledReorderButtons,
   ForkModelIntelBadges,
-  ForkModelIntelToolbar,
-} from "./ForkModelIntelControls"; // Fork add-on(model-sorting)
+  ForkProviderModelCategoryHeader,
+  ForkProviderModelIntelToolbar,
+  useForkProviderModels,
+} from "./forkProviderModelsSectionHooks"; // Fork add-on(model-sorting)
 import { SettingsSection } from "./settingsLayout";
 
 const UNDO_TOAST_MS = 10_000;
 const NO_SLUGS: ReadonlySet<string> = new Set();
-const NO_HELD: ReadonlyMap<string, boolean> = new Map(); // Fork add-on(model-sorting)
 
 interface ProviderModelsSectionProps {
   readonly instanceId: ProviderInstanceId;
@@ -107,95 +98,37 @@ export function ProviderModelsSection({
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const [isBulkSaving, setIsBulkSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  // Fork add-on(model-sorting): filter chips, sort selector, and collapsible category sections.
-  const [filterPreset, setFilterPreset] = useState<ModelFilterPreset>("all");
-  const [sortMode, setSortMode] = useState<ModelSortMode>("recommended");
-  const [collapsedCategories, setCollapsedCategories] = useState<ReadonlySet<string>>(NO_SLUGS);
   // A row that was just moved, toggled, or unstarred stays on screen even if it lands below the fold.
   const [keptSlugs, setKeptSlugs] = useState(NO_SLUGS);
   const listing = listProviderModels(
     { models, hiddenModels, favoriteModels, modelOrder },
-    NO_HELD, // Fork add-on(model-sorting): regroup immediately on enable/disable toggle
+    FORK_NO_HELD, // Fork add-on(model-sorting): regroup immediately on enable/disable toggle
     filter,
   );
   const {
     rows,
-    shown: rawShown,
     favoriteCount,
     hiddenCount,
     flagMissingReasoning,
     filterable: showFilter,
-    filtering: isTextFiltering,
   } = listing;
-  const intelBySlug = new Map<string, ModelIntel>(
-    rows.map(({ model }) => [model.slug, resolveModelIntel(model)]),
-  );
-  const hasMultipleCategories =
-    new Set(rows.map(({ model }) => intelBySlug.get(model.slug)?.category ?? "other")).size > 1;
-  const isFiltering = isTextFiltering || filterPreset !== "all";
-  const filteredRows =
-    filterPreset === "all"
-      ? rawShown
-      : rawShown.filter(({ model }) =>
-          matchesModelFilterPreset(model, intelBySlug.get(model.slug)!, filterPreset),
-        );
-  const shown =
-    sortMode === "recommended" && modelOrder.length > 0
-      ? filteredRows
-      : (["favorite", "visible", "hidden"] as const).flatMap((group) =>
-          filteredRows
-            .filter((row) => row.group === group)
-            .sort((a, b) =>
-              compareModelsBySortMode(
-                a.model,
-                b.model,
-                intelBySlug.get(a.model.slug)!,
-                intelBySlug.get(b.model.slug)!,
-                sortMode,
-              ),
-            ),
-        );
-  const bulk = bulkHideModels(listing);
-  const folded = foldProviderModels(shown, keptSlugs);
-  const canFold = !hasMultipleCategories && folded.length < shown.length;
-  const visibleRows = showAll || hasMultipleCategories ? shown : folded;
+  // Fork add-on(model-sorting): Model Intelligence state, filtering, sorting, grouping & curation.
+  const forkIntel = useForkProviderModels({
+    instanceId,
+    listing,
+    models,
+    hiddenModels,
+    favoriteModels,
+    modelOrder,
+    keptSlugs,
+    showAll,
+    canWritePreferences,
+    isBulkSaving,
+    setIsBulkSaving,
+    onHiddenModelsChange,
+  });
+  const { isFiltering, shown, bulk, canFold, visibleRows } = forkIntel;
   const positions = new Map(rows.map((row, index) => [row, index]));
-
-  const toggleCategoryCollapsed = (key: string) => {
-    setCollapsedCategories((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
-
-  const handleCurateBest = async () => {
-    if (!canWritePreferences || isBulkSaving) return;
-    const { keepVisible, hideSlugs } = computeCuratedModelSelection(models);
-    const previousHidden = hiddenModels;
-    const affected = [...new Set([...previousHidden, ...hideSlugs])];
-    setIsBulkSaving(true);
-    const saved = await onHiddenModelsChange(hideSlugs, affected);
-    setIsBulkSaving(false);
-    if (saved === false) return;
-    setFilterPreset("all");
-    const toastId = toastManager.add(
-      stackedThreadToast({
-        type: "success",
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- Fork-owned Curate Best Models toast.
-        title: `Curated top ${keepVisible.length} models (${hideSlugs.length} hidden)`,
-        timeout: UNDO_TOAST_MS,
-        actionProps: {
-          children: gt`Undo`,
-          onClick: () => {
-            toastManager.close(toastId);
-            void onHiddenModelsChange(previousHidden, affected);
-          },
-        },
-      }),
-    );
-  };
 
   // An added model lands in a later commit, so each commit looks for the pending row.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the pending model's DOM row into view once a later commit renders it
@@ -339,7 +272,7 @@ export function ProviderModelsSection({
   };
 
   const handleMove = (slug: string, direction: -1 | 1) => {
-    if (!canWritePreferences) return;
+    if (!canWritePreferences || forkIntel.reorderDisabledReason !== null) return;
     const next = moveProviderModel(rows, slug, direction === -1 ? "up" : "down");
     if (next === null) return;
     keepOnScreen(slug);
@@ -512,17 +445,7 @@ export function ProviderModelsSection({
           </div>
         ) : null}
 
-        {showFilter || hasMultipleCategories ? (
-          <ForkModelIntelToolbar
-            filterPreset={filterPreset}
-            onFilterPresetChange={setFilterPreset}
-            sortMode={sortMode}
-            onSortModeChange={setSortMode}
-            canCurate={canWritePreferences && builtInModels.length > 6}
-            isCurating={isBulkSaving}
-            onCurateBest={() => void handleCurateBest()}
-          />
-        ) : null}
+        <ForkProviderModelIntelToolbar forkIntel={forkIntel} showFilter={showFilter} />
 
         {isFiltering && shown.length === 0 ? (
           <div className="flex flex-wrap items-center gap-3">
@@ -534,7 +457,7 @@ export function ProviderModelsSection({
               variant="outline"
               onClick={() => {
                 setFilter("");
-                setFilterPreset("all");
+                forkIntel.clearFilterPreset(); // Fork add-on(model-sorting)
               }}
             >
               <T>Clear filter</T>
@@ -545,25 +468,10 @@ export function ProviderModelsSection({
         <div ref={listRef} className="-mx-2">
           {visibleRows.map((row, index) => {
             const { model, group } = row;
-            const intel = intelBySlug.get(model.slug)!;
+            const meta = forkIntel.rowMeta[index]!; // Fork add-on(model-sorting)
             const position = positions.get(row) ?? -1;
-            const prevRow = visibleRows[index - 1];
-            const label = index === 0 || prevRow?.group !== group ? groupLabel(group) : null;
-            const useCategoryHeaders =
-              hasMultipleCategories && group !== "favorite" && sortMode === "recommended";
-            const prevIntel = prevRow ? intelBySlug.get(prevRow.model.slug) : undefined;
-            const categoryKey = `${group}:${intel.category}`;
-            const showCategoryHeader =
-              useCategoryHeaders &&
-              (index === 0 || prevRow?.group !== group || prevIntel?.category !== intel.category);
-            const categoryCount = showCategoryHeader
-              ? visibleRows.filter(
-                  (candidate) =>
-                    candidate.group === group &&
-                    intelBySlug.get(candidate.model.slug)?.category === intel.category,
-                ).length
-              : 0;
-            const isCategoryCollapsed = useCategoryHeaders && collapsedCategories.has(categoryKey);
+            const label =
+              index === 0 || visibleRows[index - 1]?.group !== group ? groupLabel(group) : null;
             const editingEntry =
               canManageCustomModels && model.isCustom && editingSlug === model.slug
                 ? customModels.find((entry) => entry.slug === model.slug)
@@ -580,19 +488,16 @@ export function ProviderModelsSection({
                     {label}
                   </div>
                 )}
-                {showCategoryHeader ? (
-                  <ForkModelCategoryHeader
-                    category={intel.category as ModelCategoryId}
-                    count={categoryCount}
-                    collapsed={isCategoryCollapsed}
-                    onToggle={() => toggleCategoryCollapsed(categoryKey)}
-                  />
-                ) : null}
-                {isCategoryCollapsed ? null : (
+                <ForkProviderModelCategoryHeader
+                  meta={meta}
+                  onToggle={forkIntel.toggleCategoryCollapsed}
+                />
+                {meta.isCategoryCollapsed ? null : (
                   <>
                     <ProviderModelRow
                       model={model}
-                      intel={intel}
+                      intel={meta.intel}
+                      reorderDisabledReason={forkIntel.reorderDisabledReason}
                       isHidden={row.hidden}
                       isFavorite={group === "favorite"}
                       canMoveUp={rows[position - 1]?.group === group}
@@ -659,6 +564,7 @@ const REVEALED_ON_ROW =
 const ProviderModelRow = memo(function ProviderModelRow({
   model,
   intel,
+  reorderDisabledReason,
   isHidden,
   isFavorite,
   canMoveUp,
@@ -675,7 +581,8 @@ const ProviderModelRow = memo(function ProviderModelRow({
   onRemove,
 }: {
   readonly model: ServerProviderModel;
-  readonly intel: ModelIntel;
+  readonly intel: ModelIntel; // Fork add-on(model-sorting)
+  readonly reorderDisabledReason: string | null; // Fork add-on(model-sorting)
   readonly isHidden: boolean;
   readonly isFavorite: boolean;
   readonly canMoveUp: boolean;
@@ -748,36 +655,44 @@ const ProviderModelRow = memo(function ProviderModelRow({
       </SharedTooltipTrigger>
       <ForkModelIntelBadges model={model} intel={intel} />
       {canReorder ? (
-        <span className={cn("flex shrink-0", isHidden ? "invisible" : REVEALED_ON_ROW)}>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                disabled={!canMoveUp}
-                onClick={() => onMove(model.slug, -1)}
-                aria-label={gt`Move ${{ name: model.name }} up`}
-              />
-            }
-            label={gt`Move up`}
-          >
-            <ArrowUpIcon />
-          </SharedTooltipTrigger>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                size="icon-xs"
-                variant="ghost-muted"
-                disabled={!canMoveDown}
-                onClick={() => onMove(model.slug, 1)}
-                aria-label={gt`Move ${{ name: model.name }} down`}
-              />
-            }
-            label={gt`Move down`}
-          >
-            <ArrowDownIcon />
-          </SharedTooltipTrigger>
-        </span>
+        reorderDisabledReason !== null ? ( // Fork add-on(model-sorting)
+          <ForkDisabledReorderButtons
+            name={model.name}
+            isHidden={isHidden}
+            reason={reorderDisabledReason}
+          />
+        ) : (
+          <span className={cn("flex shrink-0", isHidden ? "invisible" : REVEALED_ON_ROW)}>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  disabled={!canMoveUp}
+                  onClick={() => onMove(model.slug, -1)}
+                  aria-label={gt`Move ${{ name: model.name }} up`}
+                />
+              }
+              label={gt`Move up`}
+            >
+              <ArrowUpIcon />
+            </SharedTooltipTrigger>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  disabled={!canMoveDown}
+                  onClick={() => onMove(model.slug, 1)}
+                  aria-label={gt`Move ${{ name: model.name }} down`}
+                />
+              }
+              label={gt`Move down`}
+            >
+              <ArrowDownIcon />
+            </SharedTooltipTrigger>
+          </span>
+        )
       ) : null}
       {model.isCustom && canManageCustomModels ? (
         <Menu>

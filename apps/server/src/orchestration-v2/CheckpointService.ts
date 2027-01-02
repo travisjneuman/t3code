@@ -38,7 +38,6 @@ import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Dif
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as CheckpointServiceHooks from "./CheckpointServiceHooks.ts"; // Fork add-on(serve-efficiency)
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import { GIT_INDEX_LOCKED_DETAIL } from "../vcs/VcsProcess.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -575,12 +574,6 @@ export const layer: Layer.Layer<
     const oversizedScopes = new Set<CheckpointScopeId>();
     // Each scope's last captured checkpoint, where the size limit left it or its start unsaved.
     const sizeLimitHits = new Map<CheckpointScopeId, CheckpointId>();
-    const forkHooks = yield* CheckpointServiceHooks.make({
-      checkpointStore,
-      checkpointRefFor,
-      refusedStartRefFor,
-      sizeLimitHits,
-    }); // Fork add-on(serve-efficiency)
     const markRefusedStart = Effect.fn("CheckpointService.markRefusedStart")(
       function* (input: {
         readonly scope: OrchestrationV2CheckpointScope;
@@ -658,8 +651,29 @@ export const layer: Layer.Layer<
             scopeId: input.scope.id,
             ordinalWithinScope: input.ordinalWithinScope,
           });
-          if (yield* forkHooks.hasOrCopyBaseline(input, checkpointRef, BASELINE_CAPTURE_BUDGET))
-            return; // Fork add-on(serve-efficiency)
+          const exists = yield* checkpointStore.hasCheckpointRef({
+            cwd: input.scope.cwd,
+            checkpointRef,
+          });
+          if (exists) {
+            return;
+          }
+          const copied =
+            input.sourceOrdinalWithinScope !== undefined &&
+            (yield* checkpointStore
+              .copyCheckpointRef({
+                cwd: input.scope.cwd,
+                fromCheckpointRef: yield* checkpointRefFor({
+                  scopeId: input.scope.id,
+                  ordinalWithinScope: input.sourceOrdinalWithinScope,
+                }),
+                toCheckpointRef: checkpointRef,
+              })
+              .pipe(
+                Effect.timeout(BASELINE_CAPTURE_BUDGET),
+                Effect.orElseSucceed(() => false),
+              ));
+          if (copied) return;
 
           if (yield* skipBaselineAfterRepeatedTimeouts(input)) return;
 
@@ -959,17 +973,14 @@ export const layer: Layer.Layer<
             Effect.ignore,
           );
 
-          const previousExists = yield* forkHooks.resolveCapturePrevious({
-            cwd: input.scope.cwd,
-            scopeId: input.scope.id,
-            ordinalWithinScope: input.ordinalWithinScope,
-            checkpointId,
-            previousCheckpointRef,
-            captured,
-            noteRefusedStart,
-          }); // Fork add-on(serve-efficiency)
-
           if (captured.status !== "ready") {
+            const startSaved = yield* checkpointStore
+              .hasCheckpointRef({
+                cwd: input.scope.cwd,
+                checkpointRef: previousCheckpointRef,
+              })
+              .pipe(Effect.orElseSucceed(() => true));
+            if (!startSaved) yield* noteRefusedStart;
             return {
               checkpoint: makeCheckpoint({
                 id: checkpointId,
@@ -989,6 +1000,24 @@ export const layer: Layer.Layer<
           }
 
           const { range } = captured;
+          const previousExists =
+            range !== undefined
+              ? range !== null
+              : yield* checkpointStore
+                  .hasCheckpointRef({
+                    cwd: input.scope.cwd,
+                    checkpointRef: previousCheckpointRef,
+                  })
+                  .pipe(
+                    Effect.catch((cause) =>
+                      Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
+                        scopeId: input.scope.id,
+                        checkpointRef: previousCheckpointRef,
+                        cause: String(cause),
+                      }).pipe(Effect.as(false)),
+                    ),
+                  );
+          if (!previousExists) yield* noteRefusedStart;
           const refs = {
             cwd: input.scope.cwd,
             fromCheckpointRef: previousCheckpointRef,
@@ -1460,18 +1489,38 @@ export const layer: Layer.Layer<
           ) {
             return unchanged;
           }
-          return yield* forkHooks.resolveRepositoryStart({
-            cwd,
-            scopeId: id,
-            ordinalWithinScope: input.ordinalWithinScope,
-            baselineRef,
-            baselineRecorded: input.baselineRecorded,
-            wasOversized,
-            cleanHead,
-            cleanAtStart,
-            known,
-            unchanged,
-          }); // Fork add-on(serve-efficiency)
+          const baselineExists = yield* checkpointStore
+            .hasCheckpointRef({ cwd, checkpointRef: baselineRef })
+            .pipe(Effect.orElseSucceed(() => false));
+          // The turn before this one was recorded without its snapshot, or this one started without
+          // one. Such a turn is always recorded: a rewind reads no record as no change, and would
+          // restore a later turn's files. The record outlives a restart and a retry; the set doesn't.
+          let unknownStart =
+            wasOversized || (input.baselineRecorded && !baselineExists && cleanAtStart === null);
+          if (!baselineExists) {
+            // The turn started on a clean folder; its snapshot was left until one was needed.
+            if (known !== undefined && cleanAtStart !== null) {
+              yield* checkpointStore
+                .captureHeadCheckpoint({
+                  cwd,
+                  checkpointRef: baselineRef,
+                  head: cleanAtStart,
+                  seenAt: known.seenAt,
+                })
+                .pipe(Effect.ignore);
+            } else if (cleanHead !== null && !unknownStart) {
+              // How the turn started is unknown and nothing is uncommitted: nothing to show,
+              // unless its start was refused before a restart or an earlier try at this capture.
+              unknownStart = yield* checkpointStore
+                .hasCheckpointRef({
+                  cwd,
+                  checkpointRef: yield* refusedStartRefFor(id, input.ordinalWithinScope),
+                })
+                .pipe(Effect.orElseSucceed(() => true));
+              if (!unknownStart) return unchanged;
+            }
+          }
+          return { changed: true as const, cleanHead, unknownStart };
         }),
       );
       const settled = { ordinal: input.ordinalWithinScope, cleanHead: start.cleanHead };

@@ -93,6 +93,8 @@ export const FORK_ADDONS = [
   "fleet-worker-routing",
   "other-agents-alerts",
   "command-center",
+  "model-sorting",
+  "utility-cascade",
 ] as const;
 
 export const FORK_SERVER_CAPABILITIES = {

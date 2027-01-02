@@ -185,19 +185,22 @@ export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const providers = yield* ProviderRegistry.ProviderRegistry;
     const serverSettings = yield* Settings.ServerSettingsService;
-    const repair = Effect.fn("ModelReferenceRepair.repair")(
+    // Fork add-on(serve-efficiency): untrace 0ms no-op snapshot checks; trace only actual repairs.
+    const repair = Effect.fnUntraced(
       function* (snapshot: ReadonlyArray<ServerProvider>) {
         const renames = collectModelRenames(snapshot);
         if (renames.size === 0) return;
         const patch = buildModelReferenceRepairPatch(yield* serverSettings.getSettings, renames);
         if (patch === null) return;
-        yield* serverSettings.updateSettings(patch);
-        yield* Effect.logInfo("Moved saved model references to their successors.", {
-          renames: Object.fromEntries(
-            [...renames].map(([instanceId, slugs]) => [instanceId, Object.fromEntries(slugs)]),
-          ),
-          keys: Object.keys(patch),
-        });
+        yield* Effect.gen(function* () {
+          yield* serverSettings.updateSettings(patch);
+          yield* Effect.logInfo("Moved saved model references to their successors.", {
+            renames: Object.fromEntries(
+              [...renames].map(([instanceId, slugs]) => [instanceId, Object.fromEntries(slugs)]),
+            ),
+            keys: Object.keys(patch),
+          });
+        }).pipe(Effect.withSpan("ModelReferenceRepair.repair"));
       },
       Effect.catchCause((cause) =>
         Effect.logWarning("Failed to repair saved model references.", cause),

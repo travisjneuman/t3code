@@ -12,7 +12,10 @@ import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
-import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
+import type {
+  BranchNameGenerationInput,
+  ProviderTextGeneration,
+} from "@t3tools/provider-core/server/textGeneration";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -83,6 +86,9 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    options?: {
+      readonly admissionTimeout?: BranchNameGenerationInput["responseTimeout"];
+    },
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
@@ -96,8 +102,11 @@ export const make = Effect.gen(function* () {
     const snapshots = yield* Effect.forEach(instances, (instance) => instance.snapshot.getSnapshot);
     const cascaded = yield* ForkUtilityCascade.tryUtilityCascade({
       operation,
+      projectId: projectId ?? null,
       snapshots,
-      resolvePiService: () => resolveInstance(registry, operation, "pi" as ProviderInstanceId),
+      getSettings: () =>
+        serverSettings.getSettings.pipe(Effect.catchCause(() => Effect.succeed(null))),
+      resolvePiService: (instanceId) => resolveInstance(registry, operation, instanceId),
       executeGated: (instanceId, effect) => installationGate.execute(instanceId, effect),
       invoke,
     }); // Fork add-on(utility-cascade)
@@ -177,6 +186,29 @@ export const make = Effect.gen(function* () {
           "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
+    // Fork add-on(utility-cascade): scope admissionTimeout to primary gate admission so cascade fallthrough never disarms it.
+    if (options?.admissionTimeout !== undefined) {
+      const admitted = yield* Deferred.make<void>();
+      const admissionTimeout = Deferred.await(admitted).pipe(
+        TextGenerationOperations.timeoutResponse({
+          operation,
+          responseTimeout: options.admissionTimeout,
+        }),
+        Effect.andThen(Effect.never),
+      );
+      return yield* installationGate
+        .execute(
+          selection.instanceId,
+          resolveInstance(registry, operation, selection.instanceId).pipe(
+            Effect.flatMap((service) =>
+              Deferred.succeed(admitted, undefined).pipe(
+                Effect.andThen(invoke(service, selection)),
+              ),
+            ),
+          ),
+        )
+        .pipe(Effect.raceFirst(admissionTimeout));
+    }
     return yield* installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
@@ -201,26 +233,16 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) => service.generatePrContent({ ...input, modelSelection }),
       );
     }),
-    generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function* (input) {
+    generateBranchName: Effect.fn("TextGeneration.generateBranchName")(function (input) {
       // The provider starts its own limit only once the installation gate lets the call in, so the
       // wait for a provider update needs one too.
-      const admitted = yield* Deferred.make<void>();
-      const admissionTimeout = Deferred.await(admitted).pipe(
-        TextGenerationOperations.timeoutResponse({
-          operation: "generateBranchName",
-          responseTimeout: input.responseTimeout,
-        }),
-        Effect.andThen(Effect.never),
-      );
-      return yield* generate(
+      return generate(
         "generateBranchName",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) =>
-          Deferred.succeed(admitted, undefined).pipe(
-            Effect.andThen(service.generateBranchName({ ...input, modelSelection })),
-          ),
-      ).pipe(Effect.raceFirst(admissionTimeout));
+        (service, modelSelection) => service.generateBranchName({ ...input, modelSelection }),
+        { admissionTimeout: input.responseTimeout }, // Fork add-on(utility-cascade)
+      );
     }),
     generateReviewGuide: Effect.fn("TextGeneration.generateReviewGuide")(function (input) {
       return generate(
@@ -241,26 +263,25 @@ export const make = Effect.gen(function* () {
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
     }),
-    generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
-      return generate(
+    generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function* (input) {
+      // Fork add-on(utility-cascade): resolve linked PR/issue context once before cascade rungs so network fetches do not burn rung budgets or repeat on failover.
+      const linkedContext =
+        input.linkedContext ??
+        (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
+          Effect.provideService(
+            SourceControlProviderRegistry.SourceControlProviderRegistry,
+            sourceControl,
+          ),
+        ));
+      const resolvedInput = { ...input, linkedContext };
+      return yield* generate(
         "generateThreadTitle",
         input.modelSelection,
         input.projectId,
         (textGeneration, modelSelection) =>
-          Effect.gen(function* () {
-            const linkedContext =
-              input.linkedContext ??
-              (yield* ThreadTitleLinks.resolveThreadTitleLinks(input).pipe(
-                Effect.provideService(
-                  SourceControlProviderRegistry.SourceControlProviderRegistry,
-                  sourceControl,
-                ),
-              ));
-            return yield* textGeneration.generateThreadTitle({
-              ...input,
-              linkedContext,
-              modelSelection,
-            });
+          textGeneration.generateThreadTitle({
+            ...resolvedInput,
+            modelSelection,
           }),
       );
     }),

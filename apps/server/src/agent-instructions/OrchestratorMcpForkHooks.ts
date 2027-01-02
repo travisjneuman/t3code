@@ -137,35 +137,44 @@ export const make = Effect.gen(function* () {
       });
       // Once a command receipt exists, dispatch can only replay it; re-resolving current provider
       // and mode settings could reject or appear to redirect an already accepted worker.
-      const target: ResolvedDelegationTarget = input.isRetry
-        ? {
-            modelSelection: input.parent.thread.modelSelection,
-            supportedRuntimeModes: undefined,
-          }
-        : yield* input.resolveTargetRechecking({
-            parent: input.parent,
-            projectId: input.projectId,
-            target: policy.target,
-            providers,
-            cwd: input.cwd ?? (yield* input.parentWorkspaceCwd(input.parent)),
-            skipProjectEnablementFilter: input.isRetry,
-            skipAgentModeRefusal: input.isRetry,
-            skipAdvertisedModelCheck: input.isRetry,
-          });
-      const runtimeMode = input.isRetry
-        ? input.parent.thread.runtimeMode
-        : yield* input.resolveRuntimeMode(
-            input.parent.thread.runtimeMode,
-            input.request.runtimeMode,
-            target,
-          );
-      const interactionMode = input.isRetry
-        ? input.parent.thread.interactionMode
-        : yield* input.resolveInteractionMode(
-            input.parent.thread.interactionMode,
-            input.request.interactionMode,
-          );
-      return { policy, target, runtimeMode, interactionMode };
+      const releaseReservations = () => {
+        DelegationPolicy.releasePendingSlotReservation(policy.slotReservation);
+        if (policy.reviewReservationKey !== undefined) {
+          forkReviewGovernor.markFailed(policy.reviewReservationKey);
+        }
+      };
+      const resolved = yield* Effect.gen(function* () {
+        const target: ResolvedDelegationTarget = input.isRetry
+          ? {
+              modelSelection: input.parent.thread.modelSelection,
+              supportedRuntimeModes: undefined,
+            }
+          : yield* input.resolveTargetRechecking({
+              parent: input.parent,
+              projectId: input.projectId,
+              target: policy.target,
+              providers,
+              cwd: input.cwd ?? (yield* input.parentWorkspaceCwd(input.parent)),
+              skipProjectEnablementFilter: input.isRetry,
+              skipAgentModeRefusal: input.isRetry,
+              skipAdvertisedModelCheck: input.isRetry,
+            });
+        const runtimeMode = input.isRetry
+          ? input.parent.thread.runtimeMode
+          : yield* input.resolveRuntimeMode(
+              input.parent.thread.runtimeMode,
+              input.request.runtimeMode,
+              target,
+            );
+        const interactionMode = input.isRetry
+          ? input.parent.thread.interactionMode
+          : yield* input.resolveInteractionMode(
+              input.parent.thread.interactionMode,
+              input.request.interactionMode,
+            );
+        return { target, runtimeMode, interactionMode };
+      }).pipe(Effect.onError(() => Effect.sync(releaseReservations)));
+      return { policy, ...resolved };
     },
   );
 
@@ -192,7 +201,7 @@ export const make = Effect.gen(function* () {
               result.status === "interrupted"
             ) {
               forkReviewGovernor.markFailed(policy.reviewReservationKey);
-            } else {
+            } else if (result.status === "completed") {
               const now = yield* Clock.currentTimeMillis;
               forkReviewGovernor.markCompleted(policy.reviewReservationKey, meta.taskId, now);
             }
@@ -202,8 +211,9 @@ export const make = Effect.gen(function* () {
           }
         }),
       ),
-      Effect.tapError(() =>
+      Effect.onError(() =>
         Effect.sync(() => {
+          DelegationPolicy.releasePendingSlotReservation(policy.slotReservation);
           if (policy.reviewReservationKey !== undefined) {
             forkReviewGovernor.markFailed(policy.reviewReservationKey);
           }

@@ -6,7 +6,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT, Var } from "gt-react";
+import { type Msg, mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowRightLeftIcon,
   CheckCircle2Icon,
@@ -33,6 +33,7 @@ import {
   DialogTitle,
 } from "../components/ui/dialog";
 import { toastManager } from "../components/ui/toast";
+import type { MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readThreadShell } from "../state/entities";
 import { cn } from "~/lib/utils";
@@ -44,7 +45,7 @@ export type TeleportHarnessId = (typeof TELEPORT_HARNESS_IDS)[number];
 
 export interface TeleportHarnessOption {
   readonly id: TeleportHarnessId;
-  readonly label: string;
+  readonly label: string | Msg;
 }
 
 export const TELEPORT_HARNESS_OPTIONS: ReadonlyArray<TeleportHarnessOption> = [
@@ -52,13 +53,13 @@ export const TELEPORT_HARNESS_OPTIONS: ReadonlyArray<TeleportHarnessOption> = [
   { id: "claude", label: "Claude" },
   { id: "agy", label: "AGY" },
   { id: "pi", label: "Pi" },
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- harness product name
-  { id: "hermes", label: "Hermes" },
+  { id: "hermes", label: msg("Hermes") },
   { id: "opencode", label: "OpenCode" },
 ];
 
 export type TeleportReconciliationState =
   | "idle"
+  | "copied"
   | "pending"
   | "dispatched_unconfirmed"
   | "dispatched"
@@ -96,10 +97,17 @@ export interface ForkTeleportBannerProps {
   readonly className?: string | undefined;
 }
 
-function formatHarnessLabel(harnessId: string): string {
+function resolveHarnessOptionLabel(
+  option: TeleportHarnessOption,
+  resolve: MessageResolver = mSource,
+): string {
+  return typeof option.label === "string" ? option.label : resolve(option.label);
+}
+
+function formatHarnessLabel(harnessId: string, resolve: MessageResolver = mSource): string {
   const normalized = harnessId.trim().toLowerCase();
   const matched = TELEPORT_HARNESS_OPTIONS.find((option) => option.id === normalized);
-  return matched?.label ?? harnessId;
+  return matched ? resolveHarnessOptionLabel(matched, resolve) : harnessId;
 }
 
 function formatPacketJson(raw: string): string {
@@ -129,6 +137,7 @@ export function ForkHarnessTeleportSelector({
   readonly className?: string | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const normalizedCurrent = currentHarness?.trim().toLowerCase() ?? null;
   const allowedSet = availableHarnesses ? new Set(availableHarnesses) : null;
 
@@ -136,14 +145,15 @@ export function ForkHarnessTeleportSelector({
     <div
       data-slot="fork-harness-teleport-selector"
       role="group"
-      aria-label={gt`Teleport thread to another harness`}
+      aria-label={gt`Copy handoff packet for another harness`}
       className={cn("flex flex-wrap items-center gap-1", className)}
     >
       <span className="inline-flex items-center gap-1 pe-1 text-xs text-muted-foreground">
         <ArrowRightLeftIcon aria-hidden="true" className="size-3" />
-        <T>Teleport</T>
+        <T>Handoff packet</T>
       </span>
       {TELEPORT_HARNESS_OPTIONS.map((option) => {
+        const optionLabel = resolveHarnessOptionLabel(option, m);
         const isCurrent = normalizedCurrent === option.id;
         const isAllowed = allowedSet === null || allowedSet.has(option.id);
         const isPending = pendingHarness === option.id;
@@ -163,8 +173,8 @@ export function ForkHarnessTeleportSelector({
             aria-current={isCurrent ? "true" : undefined}
             aria-label={
               isCurrent
-                ? gt`Current harness: ${{ harness: option.label }}`
-                : gt`Teleport thread to ${{ harness: option.label }}`
+                ? gt`Current harness: ${{ harness: optionLabel }}`
+                : gt`Copy handoff packet for ${{ harness: optionLabel }}`
             }
             onClick={() => {
               if (onTeleport !== undefined) {
@@ -172,7 +182,7 @@ export function ForkHarnessTeleportSelector({
               }
             }}
           >
-            {isPending ? <T>Sending…</T> : <span dir="ltr">{option.label}</span>}
+            {isPending ? <T>Copying…</T> : <span dir="ltr">{optionLabel}</span>}
           </Button>
         );
       })}
@@ -199,15 +209,18 @@ export function ForkTeleportBanner({
   className,
 }: ForkTeleportBannerProps) {
   const gt = useGT();
+  const m = useMessages();
   const [pendingHarness, setPendingHarness] = useState<TeleportHarnessId | null>(null);
   const [busyAction, setBusyAction] = useState<"confirm" | "retry" | "recall" | null>(null);
   const [packetOpen, setPacketOpen] = useState(false);
   const [copiedPacket, setCopiedPacket] = useState(false);
 
+  const isCopied = teleport !== null && teleport.status === "copied";
   const isUnconfirmed =
     teleport !== null &&
     (teleport.status === "dispatched_unconfirmed" || teleport.status === "dispatched");
-  const targetLabel = teleport !== null ? formatHarnessLabel(teleport.targetHarness) : "";
+  const showStatusBanner = isCopied || isUnconfirmed;
+  const targetLabel = teleport !== null ? formatHarnessLabel(teleport.targetHarness, m) : "";
 
   const handleTeleport = async (harness: TeleportHarnessId) => {
     if (disabled || onTeleport === undefined || pendingHarness !== null) return;
@@ -243,11 +256,11 @@ export function ForkTeleportBanner({
   };
 
   const showSelector = onTeleport !== undefined;
-  if (!showSelector && !isUnconfirmed) return null;
+  if (!showSelector && !showStatusBanner) return null;
 
   return (
     <div data-slot="fork-teleport-banner" className={cn("flex flex-col gap-1.5", className)}>
-      {isUnconfirmed && teleport !== null ? (
+      {showStatusBanner && teleport !== null ? (
         <ComposerBanner.Root variant="info" detached={detached} density="comfortable">
           <ComposerBanner.Row layout="wrap-actions">
             <ComposerBanner.Icon>
@@ -256,16 +269,26 @@ export function ForkTeleportBanner({
 
             <ComposerBanner.Content className="flex-wrap">
               <Badge size="sm" variant="info">
-                <T>Unconfirmed</T>
+                {isCopied ? <T>Packet ready</T> : <T>Unconfirmed</T>}
               </Badge>
               <span className="text-foreground">
-                <T>
-                  Teleport dispatched to{" "}
-                  <bdi>
-                    <Var>{targetLabel}</Var>
-                  </bdi>
-                  ; awaiting confirmation from the target harness.
-                </T>
+                {isCopied ? (
+                  <T>
+                    Handoff packet for{" "}
+                    <bdi>
+                      <Var>{targetLabel}</Var>
+                    </bdi>{" "}
+                    copied to clipboard. Paste it in the target harness to resume.
+                  </T>
+                ) : (
+                  <T>
+                    Teleport dispatched to{" "}
+                    <bdi>
+                      <Var>{targetLabel}</Var>
+                    </bdi>
+                    ; awaiting confirmation from the target harness.
+                  </T>
+                )}
               </span>
               {teleport.detail ? (
                 <span className="text-muted-foreground">
@@ -275,7 +298,7 @@ export function ForkTeleportBanner({
             </ComposerBanner.Content>
 
             <ComposerBanner.Actions>
-              {onCheckConfirm !== undefined ? (
+              {isUnconfirmed && onCheckConfirm !== undefined ? (
                 <Button
                   size="xs"
                   variant="outline"
@@ -298,8 +321,22 @@ export function ForkTeleportBanner({
                     void runReconciliationAction("retry", onRetry);
                   }}
                 >
-                  <RefreshCwIcon aria-hidden="true" />
-                  {busyAction === "retry" ? <T>Retrying…</T> : <T>Retry</T>}
+                  {isCopied ? (
+                    <CopyIcon aria-hidden="true" />
+                  ) : (
+                    <RefreshCwIcon aria-hidden="true" />
+                  )}
+                  {isCopied ? (
+                    busyAction === "retry" ? (
+                      <T>Copying…</T>
+                    ) : (
+                      <T>Copy again</T>
+                    )
+                  ) : busyAction === "retry" ? (
+                    <T>Retrying…</T>
+                  ) : (
+                    <T>Retry</T>
+                  )}
                 </Button>
               ) : null}
 
@@ -313,7 +350,13 @@ export function ForkTeleportBanner({
                   }}
                 >
                   <Undo2Icon aria-hidden="true" />
-                  {busyAction === "recall" ? <T>Recalling…</T> : <T>Recall</T>}
+                  {isCopied ? (
+                    <T>Dismiss</T>
+                  ) : busyAction === "recall" ? (
+                    <T>Recalling…</T>
+                  ) : (
+                    <T>Recall</T>
+                  )}
                 </Button>
               ) : null}
 
@@ -403,6 +446,15 @@ const teleportBannerStateAtom = Atom.make<ReadonlyMap<string, ForkTeleportBanner
   new Map(),
 ).pipe(Atom.keepAlive, Atom.withLabel("fork-chat:teleport-banner"));
 
+// Narrow per-thread derived selector so opening/updating a teleport banner in one thread
+// never re-renders unaffected threads or streaming composers.
+const teleportBannerEntryAtomFamily = Atom.family((key: string) =>
+  Atom.map(teleportBannerStateAtom, (entries) => entries.get(key) ?? null).pipe(
+    Atom.setIdleTTL(0),
+    Atom.withLabel(`fork-chat:teleport-banner-entry:${key}`),
+  ),
+);
+
 function teleportKey(environmentId: EnvironmentId, threadId: ThreadId): string {
   return `${environmentId}\u0000${threadId}`;
 }
@@ -463,9 +515,9 @@ export function useForkTeleportBanner(
   threadId: ThreadId,
 ): ReadonlyArray<ComposerBannerStackItem> {
   const gt = useGT();
-  const entries = useAtomValue(teleportBannerStateAtom);
-  const entry = entries.get(teleportKey(environmentId, threadId));
-  if (entry === undefined || (!entry.visible && entry.teleport === null)) {
+  const m = useMessages();
+  const entry = useAtomValue(teleportBannerEntryAtomFamily(teleportKey(environmentId, threadId)));
+  if (entry === null || (!entry.visible && entry.teleport === null)) {
     return items;
   }
 
@@ -487,7 +539,7 @@ export function useForkTeleportBanner(
       id: `teleport-${Date.now().toString(36)}`,
       threadId,
       targetHarness,
-      status: "dispatched_unconfirmed",
+      status: "copied",
       packetJson,
       createdAt: new Date().toISOString(),
     };
@@ -497,26 +549,12 @@ export function useForkTeleportBanner(
     }));
     toastManager.add({
       type: "info",
-      title: gt`Teleport packet copied for ${{ harness: formatHarnessLabel(targetHarness) }}`,
+      title: gt`Handoff packet copied for ${{ harness: formatHarnessLabel(targetHarness, m) }}`,
       timeout: 3000,
     });
   };
 
-  const handleCheckConfirm = () => {
-    updateTeleportEntry(environmentId, threadId, (current) =>
-      current?.teleport
-        ? { visible: false, teleport: { ...current.teleport, status: "resumed" } }
-        : undefined,
-    );
-    closeTeleportForThread(environmentId, threadId);
-    toastManager.add({
-      type: "success",
-      title: gt`Teleport confirmed`,
-      timeout: 2500,
-    });
-  };
-
-  const handleRetry = async () => {
+  const handleCopyAgain = async () => {
     const current = entry.teleport;
     if (current === null) return;
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -524,18 +562,13 @@ export function useForkTeleportBanner(
     }
     toastManager.add({
       type: "info",
-      title: gt`Teleport packet copied again`,
+      title: gt`Handoff packet copied again`,
       timeout: 2500,
     });
   };
 
-  const handleRecall = () => {
+  const handleDismiss = () => {
     closeTeleportForThread(environmentId, threadId);
-    toastManager.add({
-      type: "info",
-      title: gt`Teleport recalled`,
-      timeout: 2500,
-    });
   };
 
   return [
@@ -544,18 +577,17 @@ export function useForkTeleportBanner(
       id: `fork-teleport-banner:${threadId}`,
       variant: "default",
       icon: <ArrowRightLeftIcon />,
-      title: gt`Harness Teleport`,
-      dismissLabel: gt`Dismiss harness teleport`,
+      title: gt`Harness Handoff`,
+      dismissLabel: gt`Dismiss harness handoff`,
       closesOnEscape: true,
-      onDismiss: () => closeTeleportForThread(environmentId, threadId),
+      onDismiss: handleDismiss,
       children: (
         <ForkTeleportBanner
           currentHarness={currentHarness}
           teleport={entry.teleport}
           onTeleport={handleTeleport}
-          onCheckConfirm={handleCheckConfirm}
-          onRetry={handleRetry}
-          onRecall={handleRecall}
+          onRetry={handleCopyAgain}
+          onRecall={handleDismiss}
         />
       ),
     },

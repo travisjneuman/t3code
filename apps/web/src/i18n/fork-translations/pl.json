@@ -1484,5 +1484,319 @@
   "67a62b8cdd21baa6": "Google Gemini API",
   "e213e8edd7fb4880": "OpenAI API",
   "bd78479ba42e8376": [["pattern"], " API"],
-  "1ab682fc4932e90c": "własne dopasowanie"
+  "1ab682fc4932e90c": "własne dopasowanie",
+  "a400c4040bb2a105": "Zatwierdzenie",
+  "84f46bbfb6d142e3": "Odpowiedź",
+  "f1e1dc74eb233c16": "Plan",
+  "80eea8bf570080ab": "Przegląd",
+  "0ed9fb14d2fafc9b": "Subskrypcje (w cenie)",
+  "f5506a6c5db4cdf3": "Darmowe ultraszybkie ($0 · Groq / Cerebras)",
+  "716d60eb678476bf": "Darmowe Frontier ($0 · NIM / Zen / OpenRouter)",
+  "a2a97c041a6df984": "Rozliczane kredyty API (OpenAI / Gemini API)",
+  "62d0876a7e5c41da": "Inne i własne",
+  "cab5d69f0237ade5": "Żadne połączone środowisko nie obsługuje dostawców sekretów.",
+  "b3ae6acb3e79ad12": "Zaktualizuj T3 Code w połączonym środowisku, aby zarządzać dostawcami sekretów.",
+  "0698c856685be9af": "Zarchiwizowane w zimnym magazynie.",
+  "288b7245c6a21f35": "Wynik usunięty zgodnie z polityką retencji.",
+  "0816532306e47895": "Pliki ignorowane dopiero od tamtego czasu mogą zostać usunięte.",
+  "734630d208828987": [
+    "Rozpocznij świeże przełączenie kontekstu przy ",
+    ["threshold"],
+    " tokenach z zachowaniem bieżącego celu."
+  ],
+  "6b43b90d1e9e21bf": ["Zużycie kontekstu: ", ["summary"]],
+  "a8c58e11ba85833a": "HUD kontekstu",
+  "85a74eaab76a7d94": "Gotowy do przełączenia",
+  "3460ac2ad9be96b5": "W normie",
+  "03306d4eb7de80a7": "Aktywny kontekst",
+  "2d001aa4ef60ca27": "Trafienia cache",
+  "7139f6ac21210470": "Tempo tur",
+  "53dcd9819bf66964": "Próg przełączenia",
+  "c843cb3125de8dbb": "Przełączanie kontekstu…",
+  "5da36382bc1f9ddd": [
+    "Przełącz kontekst (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "7077b29a1e6e6432": [
+    "Przełącz ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a06944b3cd8eb05": "Zatrzymany",
+  "13de75e54231d1f7": "Na żywo",
+  "e8c891a4b24dc2ab": "Zatrzymaj workera",
+  "ab8fa397431bae0e": ["Zatrzymaj poddrzewo (", ["count"], ")"],
+  "f86a2d890880e6ce": "Inspektor drzewa roju",
+  "6c078bcfba94478e": "Rozwiń drzewo nadrzędne",
+  "43e207c655a648ba": "Zwiń drzewo nadrzędne",
+  "28a21d7dd16f5be9": "Rozwiń głównych workerów",
+  "a621139fde17b541": "Zwiń głównych workerów",
+  "aba7e8025f1ab49b": "Zatrzymywanie…",
+  "ac412f882fb14e29": "Kopiuj JSON",
+  "79af0353990b66a8": "Podczas Twojej nieobecności",
+  "3837d16d40d153ae": "Okno od",
+  "385273b4f0f6e0ff": "Wymaga Ciebie",
+  "bc6603ed3c93178a": "Nie udało się skopiować podsumowania do schowka.",
+  "0d5a50ccaae77ff7": "Nic nie czeka na Twoje zatwierdzenie, odpowiedź ani przegląd planu.",
+  "27da1a3097123a06": "Nie wykryto zablokowanych workerów.",
+  "cfac16b2f744dc6e": "Brak zakończonych wątków w tym oknie.",
+  "b0f0eb1ac68d5dc8": "API schowka jest niedostępne.",
+  "87f8ae6c04617739": "Otwórz podsumowanie po powrocie (Podczas Twojej nieobecności)",
+  "bc1dd705c9dd43be": "Kontekst przekazania gotowy dla nowej sesji",
+  "74b67c92bd542614": "Rozpocznij świeże przekazanie kontekstu",
+  "904e4a0ee0dcdc44": "Kontynuuj bieżące zadanie w nowym oknie kontekstu",
+  "3d127cb6dd70b0d2": "Świeże przekazanie kontekstu uzbrojone dla następnej wiadomości",
+  "adc2e950a85bf584": "Teleportuj wątek do innego harnessu",
+  "053631f070d44444": "Skrót: Mod+Shift+W",
+  "177635f08ca69c4c": "Podczas Twojej nieobecności",
+  "b4f4f5b23d067cb6": [
+    "Natychmiastowe podsumowanie floty bez LLM: ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wymaga Ciebie, ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " wstrzymanych, ",
+    {
+      "i": 3,
+      "v": "v"
+    },
+    " zakończonych."
+  ],
+  "ece1e093afe1e18c": "Wymaga Ciebie",
+  "c0aa533143611b58": "Wstrzymane",
+  "496f4b9a48eba645": "Zakończone",
+  "c392f9b4941c2186": [
+    "Wciąż działa: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "eba7d56276b69ee6": [
+    "Zaobserwowano tokenów: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f4c8337dad390bd1": "Podsumowanie skopiowane do schowka.",
+  "4af36b73405ea776": "Kopiowanie podsumowania…",
+  "6418421d6db6ad24": "Kopiuj podsumowanie jako Markdown",
+  "a9aa39b2a0122ac2": "Rozpocznij nowy wątek skupiony na kolejnym celu z wyodrębnionym kontekstem",
+  "3da4c2ef2efd38b0": "Kontynuuj aktywne zadanie w nowym oknie kontekstu",
+  "339c4a6dea2a100e": "Świeże przełączenie kontekstu uzbrojone dla następnej wiadomości",
+  "b9adfa8c4b1f8697": "Sprawdź/Potwierdź",
+  "0ce5d499894b533f": "Kopiuj ponownie",
+  "5aa79d9ec8c4e7a2": "Przywoływanie…",
+  "2be7f4db7e63d5c7": "Przywołaj",
+  "27cf83b376240b85": "Zobacz pakiet",
+  "b074889e5b3ecd2f": [
+    "Pakiet teleportacji · ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    }
+  ],
+  "b14b8cbadeeb477b": [
+    "ID odpornego na awarie pakietu przekazania ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (status: ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    ")."
+  ],
+  "7727e990756b261c": [
+    "Nie udało się zmienić ",
+    ["environments"],
+    ". Wybierz to środowisko powyżej, aby wprowadzić zmianę bezpośrednio w nim."
+  ],
+  "cc61c0e08d01bcfe": "Wszystkie",
+  "7b6fb7299011caff": "Darmowe ($0)",
+  "7b09352f3267f212": "Subskrypcje",
+  "feeb8c6611af90ce": "API",
+  "bbdf601d463cd195": "Najwyżej oceniane",
+  "3793533cdd35b9bc": "Kontekst 1M+",
+  "dc86f17813f56a72": "Ultraszybkie",
+  "b2bcf5b15130c9dc": "Zatrzymaj poddrzewo",
+  "e1cb5c8c6bcbf2ac": "Drzewo roju",
+  "67acafe07f4680ac": [
+    "Wstrzymane: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "c82049e3346235b8": "Zatrzymywanie wstrzymanych…",
+  "71f3b181db8fe406": "Zatrzymaj wstrzymane",
+  "babf2f5815d29ab8": "Brak aktywnych drzew roju w tym workspace.",
+  "e6c97ae5c7cc7928": "Hermes",
+  "708cef0305b15a98": "Kopiuj pakiet przekazania dla innego harnessu",
+  "f80f20648ef24bf2": ["Bieżący harness: ", ["harness"]],
+  "0646a3660c1b2430": ["Kopiuj pakiet przekazania dla ", ["harness"]],
+  "2cc17a5c7815110c": "Kopiuj JSON pakietu teleportacji",
+  "03cfb19b731a213b": "Kontynuuj wątek w docelowym harnessie",
+  "bf268191f14ee8b4": ["Skopiowano pakiet przekazania dla ", ["harness"]],
+  "374aa7d20c7e4de1": "Ponownie skopiowano pakiet przekazania",
+  "2d23d6089b35e4a6": "Przekazanie harnessu",
+  "75f0de62e5c414ce": "Zamknij przekazanie harnessu",
+  "b74b36c463a3c27e": "Pakiet przekazania",
+  "ce910d32a4131d4c": "Kopiowanie…",
+  "cd9619647ef28a87": "Pakiet gotowy",
+  "a1feae71c32a66af": "Niepotwierdzony",
+  "5e25a347da0bd8f1": [
+    "Pakiet przekazania dla ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    " skopiowano do schowka. Wklej go w docelowym harnessie, aby wznowić."
+  ],
+  "c99fef78cd65fd1e": [
+    "Teleport wysłany do ",
+    {
+      "t": "bdi",
+      "i": 1,
+      "c": {
+        "i": 2,
+        "v": "v"
+      }
+    },
+    "; oczekiwanie na potwierdzenie z docelowego harnessu."
+  ],
+  "402968a402e77839": [
+    "Nic nie odczytuje z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " w połączonych środowiskach. Same sekrety pozostają nienaruszone."
+  ],
+  "290f23edf593cd4d": [
+    "Te elementy odczytują z ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " i zostaną odpięte w połączonych środowiskach. Same sekrety pozostają nienaruszone."
+  ],
+  "f60a6f625d30354c": "Niektórych środowisk nie udało się zaktualizować.",
+  "c0139c47f5df49bb": [
+    "Tylko ",
+    ["leadLabel"],
+    " ma tego dostawcę, więc zmiany tutaj zostaną zastosowane tam."
+  ],
+  "7c6d73b9772be46b": [
+    "Rozpocząć logowanie na ",
+    ["labels"],
+    "? Każde środowisko pokaże link i pole na kod na tej stronie. Działające wątki idą dalej, a obecne logowanie pozostaje aktywne do zakończenia nowego."
+  ],
+  "5d2cdc4a082e9d76": "Logowanie nie uruchomiło się wszędzie",
+  "61d36b1966653d3b": [
+    "Nie udało się uruchomić logowania na ",
+    ["environments"],
+    ". Użyj przycisku Zaloguj się dla tego środowiska poniżej."
+  ],
+  "7079bba79d122dfc": [
+    "Zmiany tutaj obowiązują w każdym wskazanym środowisku. Ścieżki, argumenty uruchomienia, klucze i logowanie pozostają osobne dla każdej maszyny. Wyświetlane wartości pochodzą z ",
+    ["leadLabel"],
+    "."
+  ],
+  "76dd64645a2d88e6": "Zaloguj się ponownie wszędzie",
+  "17428f356f734640": "Zaloguj się ponownie tam, gdzie trzeba",
+  "8fd74c89c5f581f2": "Ukrywanie, pokazywanie, zmiana kolejności i oznaczanie modeli jako ulubionych działa we wszystkich połączonych środowiskach z tym dostawcą.",
+  "0024d61402bca4e5": "Preferencje modeli i własne modele są zapisywane w wybranym środowisku. Wybierz Wszystkie środowiska powyżej, aby zmienić je wszędzie.",
+  "d624483eedfe6abd": [
+    "Dopasuj do ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wszędzie"
+  ],
+  "bdf8086ffc47970a": "Zaktualizuj wszędzie",
+  "79ce587ad9e7cf16": "Najpierw darmowe",
+  "78241f94bf56f633": "Największy kontekst",
+  "6eb1c2f028b8a588": "Dostawca A–Z",
+  "0fef38b67489117b": ["Sortowanie: ", ["mode"]],
+  "bbb58223d7f0eb44": "Włącz ~15–20 najwyżej ocenianych modeli z kategorii Subskrypcje, Darmowe szybkie, Darmowe Frontier i API, a resztę ukryj",
+  "18470d65a2e55083": "FREE",
+  "0339aa47ca232909": "SUB",
+  "ede5982ba5006ebd": ["API ", ["pricing"]],
+  "77fe909448f5032b": ["Poziom: ", ["tier"], " · Dostawca: ", ["vendor"]],
+  "5b8e5e6b1d560ef8": ["Ocena: ", ["grade"], " (", ["score"], "/100)"],
+  "817d822e0d67fe5a": ["Rozmiar: ", ["size"]],
+  "20c6d1a683d6de04": ["Kontekst: ", ["context"]],
+  "3d66fca07be6541b": ["Wydano: ", ["released"]],
+  "a2552f3842dff511": "Prędkość: Ultraszybka (500–1500 tok/s)",
+  "cc4cdcc4fe0dba2b": "Sortuj modele",
+  "858f915fa944e6dd": "Wybierz najlepsze",
+  "e05d4455f0266767": "Szybki",
+  "6bf2bfe5ed19d909": "Przywróć domyślnych agentów naprawy",
+  "5aca19351ac342d1": "Synchronizuj i zbuduj",
+  "f787fcf9ea9926e1": "Uruchom ponownie i zainstaluj",
+  "c67ce0769bad2e35": "Buduje lokalnie nowsze commity tego forka do aplikacji.",
+  "b7314af74ec02714": "Scala najnowsze wydanie nightly z upstream do tego forka i buduje aplikację lokalnie.",
+  "115a7ce2c61730f2": "Ten fork ma commity, z których nie zbudowano zainstalowanej aplikacji. Kliknij, aby zbudować je lokalnie.",
+  "ca04020da1525201": [
+    "Dostępne wydanie nightly upstream ",
+    ["version"],
+    ". Kliknij, aby scalić nightly upstream do tego forka i zbudować lokalnie."
+  ],
+  "b7ec09d536b36e3a": "Dostępne wydanie nightly upstream. Kliknij, aby scalić nightly upstream do tego forka i zbudować lokalnie.",
+  "c37be118d945c56d": ["Budowanie lokalnej aktualizacji (", ["percent"], "%)"],
+  "98f7207ee6224e17": "Budowanie lokalnej aktualizacji",
+  "5cf353336539ff08": [
+    "Lokalny build ",
+    ["version"],
+    ". Kliknij, aby uruchomić ponownie i zastąpić zainstalowaną aplikację."
+  ],
+  "00ddd2a59d14f099": "Lokalny build gotowy. Kliknij, aby uruchomić ponownie i zastąpić zainstalowaną aplikację.",
+  "52b127dae1ef9242": [
+    "Scalanie lub budowanie ",
+    ["version"],
+    " nie powiodło się. Kliknij, aby spróbować ponownie."
+  ],
+  "22de91e76d50b66d": [
+    "Lokalna instalacja wersji ",
+    ["version"],
+    " nie powiodła się. Kliknij, aby spróbować ponownie."
+  ],
+  "d834002c7dd89f97": [
+    "Zainstalować lokalnie zbudowaną aktualizację źródłową ",
+    ["version"],
+    " i ponownie uruchomić ",
+    ["productName"],
+    "?\n\nWszystkie trwające zadania zostaną przerwane. Zainstalowana aplikacja zostanie zastąpiona lokalnym buildem."
+  ],
+  "a5c797e43f76f7eb": [
+    "Zainstalować lokalnie zbudowaną aktualizację źródłową i ponownie uruchomić ",
+    ["productName"],
+    "?\n\nWszystkie trwające zadania zostaną przerwane. Zainstalowana aplikacja zostanie zastąpiona lokalnym buildem."
+  ],
+  "7dca6ebe151be7ea": "Przełącz sortowanie na Zalecane, aby zmienić kolejność",
+  "f1eec559df6ce9fa": ["Wybrano top ", ["kept"], " modeli (ukryto: ", ["hidden"], ")"]
 }

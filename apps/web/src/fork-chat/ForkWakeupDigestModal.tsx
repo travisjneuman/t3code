@@ -247,7 +247,7 @@ export function ForkWakeupDigestModal({
   useEffect(() => {
     if (!enableShortcut) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
       if (event.key.toLowerCase() !== "w") return;
       if (isEditableTarget(event.target)) return;
@@ -299,7 +299,8 @@ export function ForkWakeupDigestModal({
       .then(() => ({ ok: true as const, message: null }))
       .catch((error: unknown) => ({
         ok: false as const,
-        message: error instanceof Error ? error.message : m(msg("Could not file brief to notes.")),
+        message:
+          error instanceof Error ? error.message : m(msg("Could not copy brief to clipboard.")),
       }));
     if (outcome.ok) {
       setFilingState("filed");
@@ -424,7 +425,7 @@ export function ForkWakeupDigestModal({
           <div className="min-w-0 flex-1 text-xs">
             {filingState === "filed" ? (
               <span className="font-medium text-success-foreground">
-                <T>Brief filed to notes.</T>
+                <T>Brief copied to clipboard.</T>
               </span>
             ) : filingState === "error" && filingError ? (
               <span className="text-destructive">{filingError}</span>
@@ -444,7 +445,7 @@ export function ForkWakeupDigestModal({
                 }}
               >
                 <FileTextIcon aria-hidden="true" />
-                {filingState === "filing" ? <T>Filing brief…</T> : <T>File Brief to Notes</T>}
+                {filingState === "filing" ? <T>Copying brief…</T> : <T>Copy Brief as Markdown</T>}
               </Button>
             ) : null}
             <DialogClose render={<Button size="sm" variant="outline" />}>
@@ -464,6 +465,7 @@ function ForkWakeupDigestHostBody({
   readonly sinceMs: number;
   readonly onClose: () => void;
 }) {
+  const m = useMessages();
   const navigate = useNavigate();
   const shells = useAtomValue(environmentThreadShells.quietThreadShellsAtom);
   const { environments } = useEnvironments();
@@ -475,7 +477,7 @@ function ForkWakeupDigestHostBody({
 
   const handleFileBriefToNotes = async (payload: ForkWakeupDigestFilePayload) => {
     if (typeof navigator === "undefined" || !navigator.clipboard) {
-      throw new Error("Clipboard API unavailable");
+      throw new Error(m(msg("Clipboard API unavailable.")));
     }
     await navigator.clipboard.writeText(payload.markdown);
   };
@@ -615,7 +617,7 @@ export function buildForkChatPaletteActions(
               id: `handoff-${Date.now().toString(36)}`,
               threadId: threadRef.threadId,
               targetHarness: parsed.command.targetHarness,
-              status: "dispatched_unconfirmed",
+              status: "copied",
               packetJson: JSON.stringify(payload, null, 2),
               createdAt: new Date().toISOString(),
             });

@@ -1,5 +1,6 @@
 /**
- * Fork add-on(serve-efficiency): bounded TTL favicon cache and top-level candidate pre-filtering.
+ * Fork add-on(serve-efficiency): bounded TTL favicon cache (30m positive, 10m negative/missing-root)
+ * and top-level candidate pre-filtering.
  * @module project/forkFaviconCacheHooks
  */
 import * as Cache from "effect/Cache";
@@ -9,42 +10,88 @@ import * as Fiber from "effect/Fiber";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
+
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
 export const FORK_FAVICON_CACHE_MAX_ENTRIES = 512;
-export const FORK_FAVICON_CACHE_TTL_MS = 5 * 60 * 1000;
+export const FORK_FAVICON_POSITIVE_CACHE_TTL_MS = 30 * 60 * 1000;
+export const FORK_FAVICON_NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000;
+export const FORK_FAVICON_CACHE_TTL_MS = FORK_FAVICON_POSITIVE_CACHE_TTL_MS;
 
-interface FaviconCacheEntry {
-  readonly cwd: string;
-  readonly value: string | null;
-  readonly expiresAtMs: number;
+const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
+
+function isMissingWorkspaceRootError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const candidate = error as { readonly operation?: unknown; readonly cause?: unknown };
+  return (
+    candidate.operation === "normalize-workspace" && isWorkspaceRootNotExistsError(candidate.cause)
+  );
 }
 
-export interface ForkFaviconCache {
+type FaviconCacheEntry<E> =
+  | {
+      readonly kind: "value";
+      readonly cwd: string;
+      readonly value: string | null;
+      readonly expiresAtMs: number;
+    }
+  | {
+      readonly kind: "error";
+      readonly cwd: string;
+      readonly error: E;
+      readonly expiresAtMs: number;
+    };
+
+export interface ForkFaviconCache<E = never> {
   readonly get: (key: string) => Effect.Effect<Option.Option<string | null>>;
+  readonly getError: (key: string) => Effect.Effect<Option.Option<E>>;
   readonly set: (key: string, cwd: string, value: string | null) => Effect.Effect<void>;
+  readonly setError: (key: string, cwd: string, error: E) => Effect.Effect<void>;
   readonly deleteKey: (key: string) => Effect.Effect<void>;
   readonly invalidateCwd: (cwd: string) => Effect.Effect<void>;
 }
 
-export function makeForkFaviconCache(
+export function makeForkFaviconCache<E = never>(
   maxEntries = FORK_FAVICON_CACHE_MAX_ENTRIES,
-  ttlMs = FORK_FAVICON_CACHE_TTL_MS,
-): ForkFaviconCache {
-  const entries = new Map<string, FaviconCacheEntry>();
+  positiveTtlMs = FORK_FAVICON_POSITIVE_CACHE_TTL_MS,
+  negativeTtlMs = FORK_FAVICON_NEGATIVE_CACHE_TTL_MS,
+): ForkFaviconCache<E> {
+  const entries = new Map<string, FaviconCacheEntry<E>>();
+
+  const evictIfNeeded = () => {
+    while (entries.size > maxEntries) {
+      const oldestKey = entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      entries.delete(oldestKey);
+    }
+  };
+
+  const getEntry = Effect.fnUntraced(function* (
+    key: string,
+  ): Effect.fn.Return<FaviconCacheEntry<E> | undefined> {
+    const entry = entries.get(key);
+    if (entry === undefined) return undefined;
+    const now = yield* Clock.currentTimeMillis;
+    if (now >= entry.expiresAtMs) {
+      entries.delete(key);
+      return undefined;
+    }
+    entries.delete(key);
+    entries.set(key, entry);
+    return entry;
+  });
 
   const get = Effect.fnUntraced(function* (
     key: string,
   ): Effect.fn.Return<Option.Option<string | null>> {
-    const entry = entries.get(key);
-    if (entry === undefined) return Option.none();
-    const now = yield* Clock.currentTimeMillis;
-    if (now >= entry.expiresAtMs) {
-      entries.delete(key);
-      return Option.none();
-    }
-    entries.delete(key);
-    entries.set(key, entry);
-    return Option.some(entry.value);
+    const entry = yield* getEntry(key);
+    return entry?.kind === "value" ? Option.some(entry.value) : Option.none();
+  });
+
+  const getError = Effect.fnUntraced(function* (key: string): Effect.fn.Return<Option.Option<E>> {
+    const entry = yield* getEntry(key);
+    return entry?.kind === "error" ? Option.some(entry.error) : Option.none();
   });
 
   const set = Effect.fnUntraced(function* (
@@ -52,14 +99,22 @@ export function makeForkFaviconCache(
     cwd: string,
     value: string | null,
   ): Effect.fn.Return<void> {
+    const ttlMs = value === null ? negativeTtlMs : positiveTtlMs;
     const expiresAtMs = (yield* Clock.currentTimeMillis) + ttlMs;
     entries.delete(key);
-    entries.set(key, { cwd, value, expiresAtMs });
-    while (entries.size > maxEntries) {
-      const oldestKey = entries.keys().next().value;
-      if (oldestKey === undefined) break;
-      entries.delete(oldestKey);
-    }
+    entries.set(key, { kind: "value", cwd, value, expiresAtMs });
+    evictIfNeeded();
+  });
+
+  const setError = Effect.fnUntraced(function* (
+    key: string,
+    cwd: string,
+    error: E,
+  ): Effect.fn.Return<void> {
+    const expiresAtMs = (yield* Clock.currentTimeMillis) + negativeTtlMs;
+    entries.delete(key);
+    entries.set(key, { kind: "error", cwd, error, expiresAtMs });
+    evictIfNeeded();
   });
 
   const deleteKey = (key: string): Effect.Effect<void> =>
@@ -74,7 +129,7 @@ export function makeForkFaviconCache(
       }
     });
 
-  return { get, set, deleteKey, invalidateCwd };
+  return { get, getError, set, setError, deleteKey, invalidateCwd };
 }
 
 export const readTopLevelEntryNames = Effect.fnUntraced(function* (
@@ -171,19 +226,29 @@ export function makeCachedResolver<E>(input: {
   ) => Effect.Effect<Option.Option<A>, PlatformError.PlatformError, R>;
   readonly makeStatError: (cwd: string, absolutePath: string, cause: unknown) => E;
 }) {
-  const forkFaviconCache = makeForkFaviconCache();
+  const forkFaviconCache = makeForkFaviconCache<E>();
+
+  const loadAndCache = (key: string, cwd: string) =>
+    Cache.get(input.faviconCache, key).pipe(
+      Effect.tap((resolved) => forkFaviconCache.set(key, cwd, resolved)),
+      Effect.tapError((error) =>
+        isMissingWorkspaceRootError(error)
+          ? forkFaviconCache.setError(key, cwd, error)
+          : Effect.void,
+      ),
+    );
 
   const resolvePath = Effect.fn("ProjectFaviconResolver.resolvePath")(function* (
     cwd: string,
     faviconPath?: string,
   ): Effect.fn.Return<string | null, E> {
     const key = input.faviconCacheKey(cwd, faviconPath);
+    const cachedError = yield* forkFaviconCache.getError(key);
+    if (Option.isSome(cachedError)) {
+      return yield* Effect.fail(cachedError.value);
+    }
     const fastCached = yield* forkFaviconCache.get(key);
-    const cached = Option.isSome(fastCached)
-      ? fastCached.value
-      : yield* Cache.get(input.faviconCache, key).pipe(
-          Effect.tap((resolved) => forkFaviconCache.set(key, cwd, resolved)),
-        );
+    const cached = Option.isSome(fastCached) ? fastCached.value : yield* loadAndCache(key, cwd);
     if (cached === null) {
       return null;
     }
@@ -197,9 +262,7 @@ export function makeCachedResolver<E>(input: {
 
     yield* forkFaviconCache.deleteKey(key);
     yield* Cache.invalidate(input.faviconCache, key);
-    return yield* Cache.get(input.faviconCache, key).pipe(
-      Effect.tap((resolved) => forkFaviconCache.set(key, cwd, resolved)),
-    );
+    return yield* loadAndCache(key, cwd);
   });
 
   const invalidate = (cwd: string): Effect.Effect<void> =>

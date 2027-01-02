@@ -305,7 +305,8 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     );
   });
 
-  const applySnapshotBase = Effect.fn("applySnapshot")(function* (
+  // Fork add-on(serve-efficiency): untrace no-op streamSettings/applySnapshot hits; trace only real probes/updates.
+  const applySnapshotBase = Effect.fnUntraced(function* (
     nextSettings: Settings,
     options?: {
       readonly forceRefresh?: boolean;
@@ -326,120 +327,123 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       return yield* Ref.get(snapshotStateRef).pipe(Effect.map((state) => state.snapshot));
     }
 
-    if (
-      !forceRefresh &&
-      input.checkProviderOnSettingsChange?.(previousSettings, nextSettings) === false
-    ) {
-      return yield* Effect.uninterruptibleMask((restore) =>
+    return yield* Effect.gen(function* () {
+      if (
+        !forceRefresh &&
+        input.checkProviderOnSettingsChange?.(previousSettings, nextSettings) === false
+      ) {
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const { snapshot, generation } = yield* Ref.modify(snapshotStateRef, (state) => {
+              const nextGeneration = state.enrichmentGeneration + 1;
+              return [
+                { snapshot: state.snapshot, generation: nextGeneration },
+                { ...state, enrichmentGeneration: nextGeneration },
+              ] as const;
+            });
+            yield* Ref.set(settingsRef, nextSettings);
+            yield* restore(restartSnapshotEnrichment(nextSettings, snapshot, generation)).pipe(
+              Effect.onInterrupt(() => publishPendingSnapshot(generation)),
+            );
+            return snapshot;
+          }),
+        );
+      }
+
+      // A probe without usage must not erase a report published while its I/O was in flight.
+      const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
+      const probedSnapshot = yield* input.checkProvider.pipe(
+        Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
+      );
+      // One failed periodic check over a ready provider is often transient; recheck before showing it.
+      if (
+        options?.deferFailure === true &&
+        probedSnapshot.status === "error" &&
+        probedSnapshot.auth.status !== "unauthenticated"
+      ) {
+        const { snapshot } = yield* Ref.get(snapshotStateRef);
+        if (snapshot.enabled && snapshot.status === "ready") {
+          yield* Ref.set(recheckPendingRef, true);
+          return snapshot;
+        }
+      }
+      const deferPublish =
+        options?.deferPublish === true &&
+        input.enrichSnapshot !== undefined &&
+        probedSnapshot.enabled;
+      const nextSnapshot = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const { snapshot, generation } = yield* Ref.modify(snapshotStateRef, (state) => {
-            const nextGeneration = state.enrichmentGeneration + 1;
+            const nextGeneration = input.enrichSnapshot
+              ? state.enrichmentGeneration + 1
+              : state.enrichmentGeneration;
+            // Failed reads retain limits only for the same account and original workspace.
+            const previous = state.snapshot.auth;
+            const differs = (a: string | undefined, b: string | undefined) =>
+              a !== undefined && b !== undefined && a !== b;
+            const switchedAccount =
+              usageCredentialKeys.get(probedSnapshot.auth) !== usageCredentialKeys.get(previous) ||
+              differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
+              differs(probedSnapshot.auth.workspaceId, previous.workspaceId);
+            const usageLimits = switchedAccount
+              ? probedSnapshot.usageLimits
+              : probedSnapshot.usageLimits === undefined &&
+                  state.snapshot.usageLimits !== usageBeforeProbe
+                ? state.snapshot.usageLimits
+                : resolveUsageLimitsAfterProbe({
+                    published: limitsForSignIn(state.snapshot, probedSnapshot.auth),
+                    probed: probedSnapshot.usageLimits,
+                    retainedWorkspace: probedSnapshot.auth.workspaceId ? undefined : state.snapshot,
+                  });
+            const workspaceId =
+              switchedAccount ||
+              !usageLimits ||
+              probedSnapshot.auth.status !== "authenticated" ||
+              probedSnapshot.auth.type !== previous.type
+                ? undefined
+                : state.snapshot.auth.workspaceId;
+            const usageAuthLabel =
+              !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
+                ? state.usageAuthLabel
+                : undefined;
+            let auth = probedSnapshot.auth;
+            if (usageAuthLabel !== undefined)
+              auth = { ...auth, label: usageAuthLabel ?? undefined };
+            if (workspaceId && !auth.workspaceId) auth = { ...auth, workspaceId };
+            const usageSnapshot = withUsageLimits(probedSnapshot, usageLimits, auth);
+            const next = input.enrichSnapshot
+              ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
+              : usageSnapshot;
             return [
-              { snapshot: state.snapshot, generation: nextGeneration },
-              { ...state, enrichmentGeneration: nextGeneration },
+              { snapshot: next, generation: nextGeneration },
+              {
+                snapshot: next,
+                enrichmentGeneration: nextGeneration,
+                usageAuthLabel,
+                checked: true,
+                published: !deferPublish,
+              },
             ] as const;
           });
           yield* Ref.set(settingsRef, nextSettings);
+          if (input.retryCheckSoon !== undefined) {
+            const retry = input.retryCheckSoon(snapshot);
+            // Wake the interval loop so its next sleep matches this check, wherever the check ran.
+            if ((yield* Ref.getAndSet(recheckPendingRef, retry)) !== retry) {
+              yield* Queue.offer(refreshIntervalChanges, undefined);
+            }
+          }
+          if (!deferPublish) {
+            yield* PubSub.publish(changesPubSub, snapshot);
+          }
           yield* restore(restartSnapshotEnrichment(nextSettings, snapshot, generation)).pipe(
             Effect.onInterrupt(() => publishPendingSnapshot(generation)),
           );
           return snapshot;
         }),
       );
-    }
-
-    // A probe without usage must not erase a report published while its I/O was in flight.
-    const usageBeforeProbe = (yield* Ref.get(snapshotStateRef)).snapshot.usageLimits;
-    const probedSnapshot = yield* input.checkProvider.pipe(
-      Effect.provideService(DeferringFailedCheck, options?.deferFailure === true),
-    );
-    // One failed periodic check over a ready provider is often transient; recheck before showing it.
-    if (
-      options?.deferFailure === true &&
-      probedSnapshot.status === "error" &&
-      probedSnapshot.auth.status !== "unauthenticated"
-    ) {
-      const { snapshot } = yield* Ref.get(snapshotStateRef);
-      if (snapshot.enabled && snapshot.status === "ready") {
-        yield* Ref.set(recheckPendingRef, true);
-        return snapshot;
-      }
-    }
-    const deferPublish =
-      options?.deferPublish === true &&
-      input.enrichSnapshot !== undefined &&
-      probedSnapshot.enabled;
-    const nextSnapshot = yield* Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const { snapshot, generation } = yield* Ref.modify(snapshotStateRef, (state) => {
-          const nextGeneration = input.enrichSnapshot
-            ? state.enrichmentGeneration + 1
-            : state.enrichmentGeneration;
-          // Failed reads retain limits only for the same account and original workspace.
-          const previous = state.snapshot.auth;
-          const differs = (a: string | undefined, b: string | undefined) =>
-            a !== undefined && b !== undefined && a !== b;
-          const switchedAccount =
-            usageCredentialKeys.get(probedSnapshot.auth) !== usageCredentialKeys.get(previous) ||
-            differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
-            differs(probedSnapshot.auth.workspaceId, previous.workspaceId);
-          const usageLimits = switchedAccount
-            ? probedSnapshot.usageLimits
-            : probedSnapshot.usageLimits === undefined &&
-                state.snapshot.usageLimits !== usageBeforeProbe
-              ? state.snapshot.usageLimits
-              : resolveUsageLimitsAfterProbe({
-                  published: limitsForSignIn(state.snapshot, probedSnapshot.auth),
-                  probed: probedSnapshot.usageLimits,
-                  retainedWorkspace: probedSnapshot.auth.workspaceId ? undefined : state.snapshot,
-                });
-          const workspaceId =
-            switchedAccount ||
-            !usageLimits ||
-            probedSnapshot.auth.status !== "authenticated" ||
-            probedSnapshot.auth.type !== previous.type
-              ? undefined
-              : state.snapshot.auth.workspaceId;
-          const usageAuthLabel =
-            !switchedAccount && usageLimits?.checkedAt === state.snapshot.usageLimits?.checkedAt
-              ? state.usageAuthLabel
-              : undefined;
-          let auth = probedSnapshot.auth;
-          if (usageAuthLabel !== undefined) auth = { ...auth, label: usageAuthLabel ?? undefined };
-          if (workspaceId && !auth.workspaceId) auth = { ...auth, workspaceId };
-          const usageSnapshot = withUsageLimits(probedSnapshot, usageLimits, auth);
-          const next = input.enrichSnapshot
-            ? keepKnownLatestVersion(state.snapshot, usageSnapshot)
-            : usageSnapshot;
-          return [
-            { snapshot: next, generation: nextGeneration },
-            {
-              snapshot: next,
-              enrichmentGeneration: nextGeneration,
-              usageAuthLabel,
-              checked: true,
-              published: !deferPublish,
-            },
-          ] as const;
-        });
-        yield* Ref.set(settingsRef, nextSettings);
-        if (input.retryCheckSoon !== undefined) {
-          const retry = input.retryCheckSoon(snapshot);
-          // Wake the interval loop so its next sleep matches this check, wherever the check ran.
-          if ((yield* Ref.getAndSet(recheckPendingRef, retry)) !== retry) {
-            yield* Queue.offer(refreshIntervalChanges, undefined);
-          }
-        }
-        if (!deferPublish) {
-          yield* PubSub.publish(changesPubSub, snapshot);
-        }
-        yield* restore(restartSnapshotEnrichment(nextSettings, snapshot, generation)).pipe(
-          Effect.onInterrupt(() => publishPendingSnapshot(generation)),
-        );
-        return snapshot;
-      }),
-    );
-    return nextSnapshot;
+      return nextSnapshot;
+    }).pipe(Effect.withSpan("applySnapshot")); // Fork add-on(serve-efficiency)
   });
   const applySnapshot = (
     nextSettings: Settings,
@@ -656,19 +660,23 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     input.refreshOnInterval !== false &&
     (typeof input.refreshOnInterval !== "function" || input.refreshOnInterval(snapshot));
 
-  const refreshOnInterval = Effect.fn("ManagedServerProvider.refreshOnInterval")(function* (
-    deferFailure: boolean,
-  ) {
+  // Fork add-on(serve-efficiency): untrace no-op interval ticks; trace only when a refresh/usage probe runs.
+  const refreshOnInterval = Effect.fnUntraced(function* (deferFailure: boolean) {
     const { snapshot } = yield* Ref.get(snapshotStateRef);
     if (!snapshot.enabled) return;
     const usageRead = intervalUsageRead(snapshot);
     if (!usageRead) {
       if (needsProviderRefresh(snapshot)) {
-        yield* applySnapshotBase(yield* input.getSettings, { forceRefresh: true, deferFailure });
+        yield* applySnapshotBase(yield* input.getSettings, {
+          forceRefresh: true,
+          deferFailure,
+        }).pipe(Effect.withSpan("ManagedServerProvider.refreshOnInterval"));
       }
       return;
     }
-    yield* usageRefreshSemaphore.withPermits(1)(applyUsageLimitsProbe(usageRead));
+    yield* usageRefreshSemaphore
+      .withPermits(1)(applyUsageLimitsProbe(usageRead))
+      .pipe(Effect.withSpan("ManagedServerProvider.refreshOnInterval"));
   });
 
   const shouldRefreshOnInterval = Effect.gen(function* () {
@@ -718,7 +726,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   // retries, like the periodic and initial checks below.
   yield* Stream.runForEach(input.streamSettings, (nextSettings) =>
     Effect.asVoid(applySnapshot(nextSettings)).pipe(Effect.ignoreCause({ log: true })),
-  ).pipe(Effect.forkScoped);
+  ).pipe(
+    Effect.updateContext(Context.omit(Tracer.ParentSpan)<never>), // Fork add-on(serve-efficiency)
+    Effect.forkScoped,
+  );
 
   yield* Effect.forever(
     Effect.all([getRefreshInterval, Ref.get(recheckPendingRef)]).pipe(

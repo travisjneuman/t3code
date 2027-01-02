@@ -1,34 +1,94 @@
 # Fork host builds and updates
 
-Fleet builds are optional and stay off when `~/.config/t3code-fork/hosts.json` is absent; desktop
-source updates still work without a fleet. With that private inventory present and local source
-updates enabled, **Sync & Build** starts the Mac app build and the configured Windows and Linux
-hosts' server staging in parallel for the same commit, before the new Mac app is installed. By
-default every configured host builds its own native server in its own checkout (optionally reusing
-the Mac's compiled `dist-bundle` delta so hosts skip redundant web/server builds); a Windows or
-Linux host may optionally opt in with `archiveFrom` to receive a verified build archive from
-another configured host of the same OS over host-to-host SFTP. Ordinary repository pushes, pulls,
-commits, startup and reconnects do not start a build. No hosted build, GitHub release, or tag is
-part of this workflow, and no host-to-host archive transfer occurs unless `archiveFrom` is explicitly
-configured. Every push goes to the fork's `origin`; nothing here pushes to or opens pull requests
-against upstream `pingdotgg/t3code`.
+Fleet builds are optional and stay off when your private host inventory (`~/.config/t3code-hosts.json`
+or legacy `~/.config/t3code-fork/hosts.json`) is absent; desktop source updates still work on a
+single machine without a fleet. With that private inventory present and local source updates
+enabled, **Sync & Build** starts the Mac app build and the configured Windows and Linux hosts'
+server staging in parallel for the same commit, before the new Mac app is installed. By default
+`build-local` prebuilds the shared `apps/web/dist` and `apps/server/dist` once on the Mac and
+ships only changed content-hashed assets so every configured host skips redundant JS compilation
+while building its own native server in its own checkout; a Windows or Linux host may optionally
+opt in with `archiveFrom` to receive a verified build archive from another configured host of the
+same OS over host-to-host SFTP. Ordinary repository pushes, pulls, commits, startup and reconnects
+do not start a build. No hosted build, GitHub release, or tag is part of this workflow, and no
+host-to-host archive transfer occurs unless `archiveFrom` is explicitly configured. Every push goes
+to the fork's `origin`; nothing here pushes to or opens pull requests against upstream
+`pingdotgg/t3code`.
 
 Two add-ons share this flow. `host-releases` (distribution) is the part in the app: the desktop
 publisher that starts and watches host builds, the web auto-update that activates them, the fork's
 release source and HTTPS mirror checks, server release facts and runtime retention. `tjn-fleet`
-(personal) is the owner's scripts it runs: `scripts/tjn-hosts.ts`, `scripts/lib/tjn-hosts/` and
-`scripts/tjn-build-host-archive.ts`. Without a host inventory the publisher stays off, and the
-scripts are of no use to anyone else.
+(personal) is the optional fleet orchestration scripts it runs: `scripts/tjn-hosts.ts`,
+`scripts/lib/tjn-hosts/` and `scripts/tjn-build-host-archive.ts`. Without a host inventory the
+publisher stays off and single-machine usage needs none of these scripts.
 
-## Private host configuration
+## Guided onboarding & private host configuration
 
-Keep the inventory outside the repository at `~/.config/t3code-hosts.json` (or the legacy path
-`~/.config/t3code-fork/hosts.json`). Run `node scripts/fork-setup.ts init-hosts` to initialize it
-from `scripts/tjn-hosts.example.json`. Never commit host identities, connection details,
-credentials, or local paths. Each entry under `hosts` needs its SSH alias, operating system,
-canonical checkout, T3 home, separate build cache, Node argv prefix, environment, login-shell
-setting, and service definition. Use absolute paths and keep each host cache separate from its
-checkout and T3 home.
+Start on any machine with the zero-dependency onboarding CLI (`scripts/fork-setup.ts`, using only
+Node built-ins so it works before `vp i`):
+
+```sh
+node scripts/fork-setup.ts status          # inspect Node, vp, git remotes, Playwright flag, fleet config, launchd
+node scripts/fork-setup.ts guard-upstream  # lock 'upstream' remote push URL to no_push
+node scripts/fork-setup.ts init-hosts      # create ~/.config/t3code-hosts.json from scripts/tjn-hosts.example.json
+```
+
+Keep the inventory outside the repository at `~/.config/t3code-hosts.json` (the legacy path
+`~/.config/t3code-fork/hosts.json` remains supported). Never commit host identities, SSH aliases,
+connection details, credentials, or local paths.
+
+### `hosts.json` schema
+
+Each entry under `hosts` needs its SSH alias, operating system, canonical checkout, T3 home,
+separate build cache, Node argv prefix, environment, login-shell setting, and service definition.
+Use absolute paths and keep each host cache separate from its checkout and T3 home (for example,
+orchestrating `linux-workstation`, `dev-server`, and `windows-workstation` from a primary
+`mac-studio`):
+
+```json
+{
+  "version": 1,
+  "repository": "your-owner/t3code",
+  "hosts": {
+    "linux-workstation": {
+      "ssh": "linux-workstation",
+      "os": "linux",
+      "checkout": "/home/you/t3code",
+      "t3Home": "/home/you/.t3",
+      "cacheDir": "/home/you/.cache/t3code-build",
+      "node": ["node"],
+      "env": { "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1" },
+      "loginShell": true,
+      "service": {
+        "kind": "systemd",
+        "unit": "t3code-server.service",
+        "file": "/home/you/.config/systemd/user/t3code-server.service"
+      }
+    },
+    "dev-server": {
+      "ssh": "dev-server",
+      "os": "linux",
+      "checkout": "/home/you/t3code",
+      "t3Home": "/home/you/.t3",
+      "cacheDir": "/home/you/.cache/t3code-build",
+      "node": ["node"],
+      "env": { "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1" },
+      "loginShell": true,
+      "archiveFrom": {
+        "host": "linux-workstation",
+        "sshFromSource": "dev-server",
+        "nativeManifests": ["<audited-64-hex-sha256>"]
+      },
+      "requireArchive": true,
+      "service": {
+        "kind": "systemd",
+        "unit": "t3code-server.service",
+        "file": "/home/you/.config/systemd/user/t3code-server.service"
+      }
+    }
+  }
+}
+```
 
 The version 1 inventory accepts an optional top-level `repository` string in GitHub `owner/name`
 form. If omitted, the coordinator resolves it once from the Mac checkout's `origin` fetch URL.
@@ -89,8 +149,10 @@ node scripts/tjn-hosts.ts build-local --expect-sha <full-sha> [--result-file <pa
 node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
 node scripts/tjn-hosts.ts status
 node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
-node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
-node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
+node scripts/tjn-hosts.ts auth-sync [<host>|--all] [--dry-run] [--skip-validate] [--sync-reusable-oauth] [--json]
+node scripts/tjn-hosts.ts activate-idle [<host>|--all] [--expect-sha <full-sha>] [--dry-run]
+node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--activate-idle] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
+node scripts/tjn-hosts.ts compact <host>|--all --confirm-idle [--if-bloated] [--dry-run]
 node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
 node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
 node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
@@ -101,16 +163,23 @@ node scripts/tjn-hosts.ts nvidia-status [--local]
 ```
 
 - `full-monty`: orchestrates an end-to-end fleet rollout and post-rollout verification (supports
-  `--dry-run`, `--resume`, `--skip-services`, `--soak-seconds <n>`, `--write-receipt`, and
-  `--summary`).
+  `--dry-run`, `--resume`, `--skip-services`, `--skip-auth-sync`, `--activate-idle`,
+  `--soak-seconds <n>`, `--write-receipt`, and `--summary`).
 - `doctor`: inspects host health across selected hosts (plus the local Mac when `--all` or no host
   is given); `--resources` reports CPU cores, load/CPU%, T3 RSS, host RAM, `statev2.sqlite` + WAL
-  size, Linux btrfs extents, cold-archive size, and active agent processes; `--db-breakdown`
-  inspects table sizes; `--post-monty` (with optional `--soak-seconds <n>` and `--json`) runs
-  post-rollout health, parity, and soak checks.
-- `compact <host> --confirm-idle [--dry-run]`: checks free disk >= 2x DB size, stops the host's T3
-  service cleanly, runs offline SQLite `VACUUM` + WAL truncate + `PRAGMA optimize`, restarts the
-  service, and prints exact Before → After DB sizes and extent counts.
+  size, Linux btrfs extents, cold-archive size, and active agent processes (highlighting DB > 4 GB,
+  extents > 200k, or free RAM < 2 GB); `--db-breakdown` inspects table sizes; `--post-monty` (with
+  optional `--soak-seconds <n>` and `--json`) runs post-rollout health, version/auth/CLI parity,
+  migration ledger, crash-bundle, and soak checks.
+- `auth-sync [<host>|--all] [--dry-run] [--skip-validate] [--sync-reusable-oauth] [--json]`:
+  runs a 3-tier ToS-safe fleet authentication sync and health audit (detailed below).
+- `activate-idle [<host>|--all] [--expect-sha <full-sha>] [--dry-run]`: activates staged server
+  builds only on idle hosts with fail-closed busy-host detection (detailed below).
+- `compact <host>|--all --confirm-idle [--if-bloated] [--dry-run]`: checks free disk >= 2x DB size,
+  stops the host's T3 service cleanly, runs offline SQLite `VACUUM` + WAL truncate + `PRAGMA
+  optimize`, restarts the service, and prints exact Before → After DB sizes and extent counts. Pass
+  `--if-bloated` with `--all` (or a single host) to skip healthy hosts automatically and compact
+  only hosts with DB >= 2 GB or >= 200k Linux btrfs extents.
 - `services-update` / `cli-update`: updates configured `hosts.json` services (such as Hermes)
   concurrently with PATH-installed coding-agent CLIs (`agy`, `codex`, `pi`, `claude`) across every
   configured host and the local Mac; pass `--full-aiup` to also converge `agent-browser`,
@@ -121,18 +190,51 @@ node scripts/tjn-hosts.ts nvidia-status [--local]
   Tier 1/2 rankings.
 - `receipt [--summary "<text>"] [--write]`: generates or writes a fleet rollout receipt.
 
-The old `release` command fails closed with instructions to update the desktop and retry the host
-build. During the one-time bootstrap, an older desktop's explicit **Update** installs the new desktop,
-while its legacy host-build fallback fails closed. After that update, use **Retry** on the failed host
-build to build the same already-pushed commit. The old startup fallback must never build the fleet.
-`stage` and `--build-host` are retired. Do not run `build-local` as a response to an ordinary
-repository sync or push.
+### 3-tier fleet `auth-sync`
 
-### Mac-compiled `dist-bundle` delta shipping & direct zero-unzip staging
+`node scripts/tjn-hosts.ts auth-sync` (also integrated into `full-monty` and verified by
+`doctor --post-monty`) keeps provider credentials and non-secret configs aligned across hosts
+without risking token revocation or secret exposure:
+
+- **Tier 1 (auto-sync, safe fail-closed remote writes):** validates each local Pi API key via
+  `$0` read-only metadata endpoints (skipping invalid/401/403 keys; bypass preflight with
+  `--skip-validate`), compares hosts using ephemeral HMAC-SHA256 digests so only drifted or missing
+  keys are sent over stdin (never placed in argv, logs, or receipts), writes remote files
+  atomically (`0600` temp file + rename, failing closed on parse/write errors), and syncs
+  non-secret configs (`~/.pi/agent/models.json`, `~/.pi/agent/settings.json` enabled models &
+  telemetry-off, and `~/.config/opencode/opencode.json`). Configurable provider lanes let you
+  exclude restricted providers from auto-sync.
+- **Tier 2 (zero-clone per-host OAuth health radar):** audits OAuth lanes across all configured
+  hosts without ever cloning single-use rotating refresh tokens (preventing RFC 6819 token-family
+  revocation), emitting exact per-host native re-auth commands when a lane is missing or expiring.
+  Pass `--sync-reusable-oauth` only to opt into syncing explicitly reusable non-rotating OAuth
+  lanes.
+- **Tier 3 (verify-only machine-bound CLIs):** checks auth presence for machine-bound CLIs (such as
+  Cloudflare `cf` / `wrangler`) without copying OS-keyring encrypted blobs.
+
+### Idle-safe staged activation (`activate-idle`)
+
+`node scripts/tjn-hosts.ts activate-idle` (or `full-monty --activate-idle`) activates a staged
+server build across idle hosts without interrupting active runs:
+
+- Inspects each host's `runtime/service-state.json`, staged `runtime/versions/*+<sha12>`, and
+  read-only SQLite `orchestration_v2_projection_runs` table for `running`, `queued`, `pending`, or
+  `waiting` runs.
+- **Fail-closed busy-host detection:** any host with active runs—or where run state cannot be
+  verified cleanly—is deferred (`DEFERRED-BUSY`) rather than restarted.
+- On confirmed-idle hosts, stages the pending update atomically, restarts the systemd user service
+  or Windows Scheduled Task, and polls HTTP `:3773` + `service-state.json` until `status ===
+  "committed"`.
+
+### Mac-compiled `dist-bundle` prebuild, delta shipping & Dock icon fidelity
 
 To avoid compiling the same platform-independent web and server JavaScript bundles separately on
-every host (4x → 1x), `build-local` reuses the Mac's compiled `apps/web/dist` and `apps/server/dist`
-whenever both exist and `.t3-dist-sha` matches `--expect-sha` (disable with `T3CODE_SHIP_DIST=0`):
+every host (4x → 1x), `build-local` checks for Mac-compiled `apps/web/dist` and `apps/server/dist`
+matching `--expect-sha` and **automatically prebuilds them once on the Mac** when the checkout is
+clean at `--expect-sha` and dist is absent (disable with `T3CODE_SHIP_DIST=0`). On macOS desktop
+packaging (`scripts/lib/fork-desktop-artifact.ts`), builds also omit upstream's `Assets.car` (and
+`CFBundleIconName`) unless a custom `assets/ndev/Assets.car` is provided, ensuring macOS displays
+the custom `ndev` Dock icon cleanly across both full builds and APFS copy-on-write overlays:
 
 1. **Content-addressed delta manifest (`dist-manifest`).** The coordinator queries each primary
    build host with the `dist-manifest` remote action to collect the content-hashed files already in

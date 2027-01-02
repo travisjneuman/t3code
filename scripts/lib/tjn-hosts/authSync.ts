@@ -7,33 +7,48 @@
 //     - Zero-knowledge ephemeral HMAC-SHA256 drift detection (only transfers drifted/missing keys)
 //     - Non-secret configs: ~/.pi/agent/models.json, ~/.pi/agent/settings.json (enabledModels +
 //       telemetry-off), ~/.config/opencode/opencode.json (share=disabled, telemetry=false)
-//     - Rule 8 guard: excludes cloudflare-workers-ai / cloudflare-ai-gateway from Pi auto-sync
+//     - Provider blocklist guard: excludes providers configured in `T3_PI_BLOCKED_PROVIDERS`
+//       (or `blockedProviders` in `~/.pi/agent/settings.json` / `~/.t3/hosts.json`) from Pi sync
 //   Tier 2 (Zero-Clone Per-Host OAuth Health Radar):
-//     - Audits Codex, Antigravity, Pi google-ai-ultra, Pi openai OAuth, Pi xai OAuth on 5/5 hosts
+//     - Audits configured OAuth lanes (auto-discovered from the local host or via
+//       `T3_FLEET_OAUTH_LANES`) across all configured fleet hosts
 //     - NEVER clones rotating single-use refresh tokens (Codex / Pi OpenAI OAuth) to avoid
 //       RFC 6819 token-family revocation or ToS/anti-abuse conflicts
 //     - Emits exact 1-line per-host native re-auth guidance only for missing/expired lanes
 //   Tier 3 (Verify-Only Machine-Bound CLIs):
-//     - Verifies cf CLI and wrangler auth presence on 5/5 hosts (never copies OS-keyring .enc blobs)
+//     - Verifies `cf` CLI and `wrangler` auth presence across configured hosts when active locally
+//       (or opted in via `T3_FLEET_CHECK_CLOUDFLARE=1`), never copying OS-keyring `.enc` blobs
 //
-// Rule 9 Guarantee: No secret values are ever printed, logged, placed in argv, or saved to receipts.
+// Secret-Handling Guarantee: No secret values are ever printed, logged, placed in argv, or saved to receipts.
 // oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-console, effecttsgo/global-timers, effecttsgo/global-fetch -- tjn-hosts runs as plain Node without an Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { record, run, sshControlMasterArgs, type Host, type HostConfig } from "./remote.ts";
+import {
+  powershellArgs,
+  psQuote,
+  record,
+  run,
+  shellQuote,
+  sshControlMasterArgs,
+  type Host,
+  type HostConfig,
+} from "./remote.ts";
 
 export type AuthGateStatus = "PASS" | "WARN" | "FAIL";
 
-const BLOCKED_RULE8_PROVIDERS = new Set(["cloudflare-workers-ai", "cloudflare-ai-gateway"]);
-
 const REUSABLE_OAUTH_PROVIDERS = new Set(["google-ai-ultra", "xai"]);
 const ROTATING_OAUTH_PROVIDERS = new Set(["openai", "openai-codex"]);
-const OAUTH_LANES = ["codex", "antigravity", "pi:google-ai-ultra", "pi:openai", "pi:xai"] as const;
-type OAuthLaneName = (typeof OAUTH_LANES)[number];
-
+const KNOWN_OAUTH_LANES = [
+  "codex",
+  "antigravity",
+  "pi:google-ai-ultra",
+  "pi:openai",
+  "pi:xai",
+] as const;
+const EXPIRING_SOON_MS = 24 * 60 * 60 * 1000;
 const PREFLIGHT_TIMEOUT_MS = 6_000;
 
 export interface ApiKeyValidationResult {
@@ -45,7 +60,7 @@ export interface ApiKeyValidationResult {
 }
 
 export interface HostOAuthLaneStatus {
-  readonly lane: OAuthLaneName;
+  readonly lane: string;
   readonly present: boolean;
   readonly state: "ok" | "expiring" | "expired" | "missing";
   readonly expiresAt: string | null;
@@ -54,8 +69,10 @@ export interface HostOAuthLaneStatus {
 export interface HostAuthSnapshot {
   readonly host: string;
   readonly os: string;
+  readonly local?: boolean;
   readonly reachable: boolean;
   readonly error: string | null;
+  readonly authParseError?: string | null;
   readonly apiKeyHmacs: Readonly<Record<string, string>>;
   readonly modelsJsonSha: string | null;
   readonly enabledModelsSha: string | null;
@@ -87,7 +104,7 @@ export interface FleetAuthSyncReport {
   readonly dryRun: boolean;
   readonly status: AuthGateStatus;
   readonly validations: readonly ApiKeyValidationResult[];
-  readonly blockedRule8Providers: readonly string[];
+  readonly blockedProviders: readonly string[];
   readonly hosts: readonly HostAuthSnapshot[];
   readonly syncOutcomes: readonly HostAuthSyncOutcome[];
   readonly reauthActions: readonly ReauthAction[];
@@ -116,10 +133,17 @@ interface PiAuthEntry {
 interface LocalAuthBundle {
   readonly apiKeys: Readonly<Record<string, PiAuthEntry>>;
   readonly reusableOAuth: Readonly<Record<string, PiAuthEntry>>;
-  readonly blockedRule8: readonly string[];
+  readonly blockedProviders: readonly string[];
+  readonly blockedProviderSet: ReadonlySet<string>;
   readonly modelsJson: Record<string, unknown> | null;
   readonly enabledModels: readonly string[] | null;
   readonly opencodeJson: Record<string, unknown> | null;
+}
+
+interface RemoteProbePayload {
+  readonly nonce: string;
+  readonly t3Home: string;
+  readonly piOAuthKeys: readonly string[];
 }
 
 function canonicalJson(value: unknown): string {
@@ -156,7 +180,69 @@ function safeReadJson(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function readLocalAuthBundle(): LocalAuthBundle {
+function parseCsvList(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function parseStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === "string")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
+function getLocalHostName(cfg: HostConfig): string {
+  const fromEnv = process.env.T3_FLEET_LOCAL_HOST?.trim();
+  if (fromEnv) return fromEnv;
+  const cfgExtras = cfg as unknown as Record<string, unknown>;
+  if (typeof cfgExtras.localHostName === "string" && cfgExtras.localHostName.trim().length > 0) {
+    return cfgExtras.localHostName.trim();
+  }
+  const host = NodeOS.hostname()
+    .trim()
+    .replace(/\.local$/iu, "");
+  return host.length > 0 ? host : "local";
+}
+
+function resolveBlockedProviderSet(
+  cfg: HostConfig,
+  settingsJson: Record<string, unknown> | null,
+): Set<string> {
+  const envRaw = process.env.T3_PI_BLOCKED_PROVIDERS;
+  if (envRaw !== undefined) {
+    return new Set(parseCsvList(envRaw));
+  }
+  const blocked = new Set<string>();
+  const cfgExtras = cfg as unknown as Record<string, unknown>;
+  for (const item of parseStringArray(cfgExtras.blockedProviders)) {
+    blocked.add(item);
+  }
+  for (const item of parseStringArray(settingsJson?.blockedProviders)) {
+    blocked.add(item);
+  }
+  return blocked;
+}
+
+function normalizeEnabledModels(
+  rawEnabled: unknown,
+  blockedProviderSet: ReadonlySet<string>,
+): string[] | null {
+  if (!Array.isArray(rawEnabled)) return null;
+  return rawEnabled
+    .filter((item): item is string => typeof item === "string")
+    .filter((pattern) => {
+      const slash = pattern.indexOf("/");
+      if (slash === -1) return true;
+      return !blockedProviderSet.has(pattern.slice(0, slash));
+    });
+}
+
+function readLocalAuthBundle(cfg: HostConfig): LocalAuthBundle {
   const home = NodeOS.homedir();
   const authPath = NodePath.join(home, ".pi", "agent", "auth.json");
   const modelsPath = NodePath.join(home, ".pi", "agent", "models.json");
@@ -164,15 +250,17 @@ function readLocalAuthBundle(): LocalAuthBundle {
   const opencodePath = NodePath.join(home, ".config", "opencode", "opencode.json");
 
   const rawAuth = safeReadJson(authPath) ?? {};
+  const settingsJson = safeReadJson(settingsPath);
+  const blockedProviderSet = resolveBlockedProviderSet(cfg, settingsJson);
   const apiKeys: Record<string, PiAuthEntry> = {};
   const reusableOAuth: Record<string, PiAuthEntry> = {};
-  const blockedRule8: string[] = [];
+  const blockedProviders: string[] = [];
 
   for (const [provider, rawEntry] of Object.entries(rawAuth)) {
     if (!record(rawEntry)) continue;
     const entry = rawEntry as PiAuthEntry;
-    if (BLOCKED_RULE8_PROVIDERS.has(provider)) {
-      blockedRule8.push(provider);
+    if (blockedProviderSet.has(provider)) {
+      blockedProviders.push(provider);
       continue;
     }
     if (entry.type === "api_key" && typeof entry.key === "string" && entry.key.trim().length > 0) {
@@ -187,23 +275,14 @@ function readLocalAuthBundle(): LocalAuthBundle {
   }
 
   const modelsJson = safeReadJson(modelsPath);
-  const settingsJson = safeReadJson(settingsPath);
-  const rawEnabled = settingsJson?.enabledModels;
-  const enabledModels = Array.isArray(rawEnabled)
-    ? rawEnabled
-        .filter((item): item is string => typeof item === "string")
-        .filter(
-          (pattern) =>
-            !pattern.startsWith("cloudflare-workers-ai/") &&
-            !pattern.startsWith("cloudflare-ai-gateway/"),
-        )
-    : null;
+  const enabledModels = normalizeEnabledModels(settingsJson?.enabledModels, blockedProviderSet);
   const opencodeJson = safeReadJson(opencodePath);
 
   return {
     apiKeys,
     reusableOAuth,
-    blockedRule8,
+    blockedProviders,
+    blockedProviderSet,
     modelsJson,
     enabledModels,
     opencodeJson,
@@ -211,7 +290,7 @@ function readLocalAuthBundle(): LocalAuthBundle {
 }
 
 /**
- * $0 read-only metadata validation for each Pi API key. Never logs URLs containing keys or key values.
+ * $0 read-only metadata validation for each Pi API key. Never logs URLs or key values.
  */
 async function validateApiKeyReadOnly(
   provider: string,
@@ -230,13 +309,13 @@ async function validateApiKeyReadOnly(
 
   const endpoints: Record<
     string,
-    { readonly url: string; readonly mode: "bearer" | "google-query" | "openrouter" }
+    { readonly url: string; readonly mode: "bearer" | "google-header" | "openrouter" }
   > = {
     "openai-api": { url: "https://api.openai.com/v1/models", mode: "bearer" },
     openai: { url: "https://api.openai.com/v1/models", mode: "bearer" },
     google: {
       url: "https://generativelanguage.googleapis.com/v1beta/models",
-      mode: "google-query",
+      mode: "google-header",
     },
     nvidia: { url: "https://integrate.api.nvidia.com/v1/models", mode: "bearer" },
     groq: { url: "https://api.groq.com/openai/v1/models", mode: "bearer" },
@@ -259,14 +338,14 @@ async function validateApiKeyReadOnly(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PREFLIGHT_TIMEOUT_MS);
   try {
-    const url =
-      target.mode === "google-query" ? `${target.url}?key=${encodeURIComponent(key)}` : target.url;
     const headers: Record<string, string> = {
       Accept: "application/json",
       "User-Agent": "t3code-fleet-auth-sync/1.0",
-      ...(target.mode !== "google-query" ? { Authorization: `Bearer ${key}` } : {}),
+      ...(target.mode === "google-header"
+        ? { "x-goog-api-key": key }
+        : { Authorization: `Bearer ${key}` }),
     };
-    const resp = await fetch(url, { method: "GET", headers, signal: controller.signal });
+    const resp = await fetch(target.url, { method: "GET", headers, signal: controller.signal });
     if (resp.status === 401 || resp.status === 403) {
       return {
         provider,
@@ -322,31 +401,59 @@ async function validateApiKeyReadOnly(
 function classifyOAuthExpiry(expiresMs: number | null): HostOAuthLaneStatus["state"] {
   if (expiresMs === null) return "ok";
   const now = Date.now();
-  // OAuth access tokens auto-refresh using refresh_token; treat presence of refresh_token as ok.
-  if (expiresMs <= now - 30 * 24 * 60 * 60 * 1000) return "expired";
+  if (expiresMs <= now) return "expired";
+  if (expiresMs <= now + EXPIRING_SOON_MS) return "expiring";
   return "ok";
 }
 
-function probeLocalSnapshot(nonce: string): HostAuthSnapshot {
+function probeLocalSnapshot(
+  cfg: HostConfig,
+  nonce: string,
+  blockedProviderSet: ReadonlySet<string>,
+): { readonly snapshot: HostAuthSnapshot; readonly piOAuthKeys: readonly string[] } {
   const home = NodeOS.homedir();
-  const auth = safeReadJson(NodePath.join(home, ".pi", "agent", "auth.json")) ?? {};
+  const authPath = NodePath.join(home, ".pi", "agent", "auth.json");
+  let auth: Record<string, unknown> = {};
+  let authParseError: string | null = null;
+  if (NodeFS.existsSync(authPath)) {
+    try {
+      const parsed: unknown = JSON.parse(
+        NodeFS.readFileSync(authPath, "utf8").replace(/^\uFEFF/u, ""),
+      );
+      if (!record(parsed)) {
+        authParseError = "local auth.json is not a JSON object";
+      } else {
+        auth = parsed;
+      }
+    } catch (error) {
+      authParseError = `malformed local auth.json: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+
   const apiKeyHmacs: Record<string, string> = {};
+  const extraPiOAuthKeys: string[] = [];
   for (const [provider, rawEntry] of Object.entries(auth)) {
     if (!record(rawEntry)) continue;
     const entry = rawEntry as PiAuthEntry;
     if (entry.type === "api_key" && typeof entry.key === "string" && entry.key.length > 0) {
       apiKeyHmacs[provider] = hmacDigest(nonce, entry);
+    } else if (entry.type === "oauth" && !blockedProviderSet.has(provider)) {
+      extraPiOAuthKeys.push(provider);
     }
   }
 
+  const piOAuthKeys = Array.from(
+    new Set([
+      ...KNOWN_OAUTH_LANES.filter((lane) => lane.startsWith("pi:")).map((lane) => lane.slice(3)),
+      ...extraPiOAuthKeys,
+    ]),
+  );
+
   const modelsJson = safeReadJson(NodePath.join(home, ".pi", "agent", "models.json"));
   const settingsJson = safeReadJson(NodePath.join(home, ".pi", "agent", "settings.json"));
-  const enabledModels = Array.isArray(settingsJson?.enabledModels)
-    ? settingsJson.enabledModels
-    : null;
+  const enabledModels = normalizeEnabledModels(settingsJson?.enabledModels, blockedProviderSet);
   const opencodeJson = safeReadJson(NodePath.join(home, ".config", "opencode", "opencode.json"));
 
-  // Tier 2 OAuth checks (local TJNMPM)
   const codexAuth = safeReadJson(NodePath.join(home, ".codex", "auth.json"));
   const codexPresent =
     codexAuth !== null &&
@@ -371,7 +478,8 @@ function probeLocalSnapshot(nonce: string): HostAuthSnapshot {
     // ignore
   }
 
-  const piOAuthLane = (lane: OAuthLaneName, key: string): HostOAuthLaneStatus => {
+  const piOAuthLane = (key: string): HostOAuthLaneStatus => {
+    const lane = `pi:${key}`;
     const raw = auth[key];
     if (!record(raw) || raw.type !== "oauth") {
       return { lane, present: false, state: "missing", expiresAt: null };
@@ -400,26 +508,28 @@ function probeLocalSnapshot(nonce: string): HostAuthSnapshot {
       state: agyPresent ? "ok" : "missing",
       expiresAt: null,
     },
-    piOAuthLane("pi:google-ai-ultra", "google-ai-ultra"),
-    piOAuthLane("pi:openai", "openai"),
-    piOAuthLane("pi:xai", "xai"),
+    ...piOAuthKeys.map((key) => piOAuthLane(key)),
   ];
 
-  // Tier 3 verify-only CLI auth presence (macOS paths)
-  const cfAuthed =
-    NodeFS.existsSync(
-      NodePath.join(home, "Library", "Preferences", "cloudflare", "config", "default.enc"),
-    ) ||
-    NodeFS.existsSync(
-      NodePath.join(home, "Library", "Preferences", "cloudflare", "config", "default.json"),
-    ) ||
-    NodeFS.existsSync(NodePath.join(home, ".config", "cloudflare", "config", "default.enc"));
+  // Tier 3 verify-only CLI auth presence (cross-platform standard config locations)
+  const cfPaths = [
+    NodePath.join(home, "Library", "Preferences", "cloudflare", "config", "default.enc"),
+    NodePath.join(home, "Library", "Preferences", "cloudflare", "config", "default.json"),
+    NodePath.join(home, ".config", "cloudflare", "config", "default.enc"),
+    NodePath.join(home, ".config", "cloudflare", "config", "default.json"),
+    NodePath.join(home, "AppData", "Roaming", "xdg.config", "cloudflare", "config", "default.enc"),
+    NodePath.join(home, "AppData", "Roaming", "xdg.config", "cloudflare", "config", "default.json"),
+  ];
+  const cfAuthed = cfPaths.some((filePath) => NodeFS.existsSync(filePath));
 
   const wranglerPaths = [
     NodePath.join(home, "Library", "Preferences", ".wrangler", "config", "default.enc"),
     NodePath.join(home, "Library", "Preferences", ".wrangler", "config", "default.toml"),
     NodePath.join(home, ".wrangler", "config", "default.toml"),
+    NodePath.join(home, ".config", ".wrangler", "config", "default.enc"),
     NodePath.join(home, ".config", ".wrangler", "config", "default.toml"),
+    NodePath.join(home, "AppData", "Roaming", "xdg.config", ".wrangler", "config", "default.enc"),
+    NodePath.join(home, "AppData", "Roaming", "xdg.config", ".wrangler", "config", "default.toml"),
   ];
   let wranglerAuthed = false;
   for (const wp of wranglerPaths) {
@@ -441,17 +551,23 @@ function probeLocalSnapshot(nonce: string): HostAuthSnapshot {
   }
 
   return {
-    host: "TJNMPM",
-    os: "darwin",
-    reachable: true,
-    error: null,
-    apiKeyHmacs,
-    modelsJsonSha: modelsJson ? sha256Short(modelsJson) : null,
-    enabledModelsSha: enabledModels ? sha256Short(enabledModels) : null,
-    opencodeJsonSha: opencodeJson ? sha256Short(opencodeJson) : null,
-    oauthLanes,
-    cfAuthed,
-    wranglerAuthed,
+    snapshot: {
+      host: getLocalHostName(cfg),
+      // oxlint-disable-next-line t3code/no-global-process-runtime -- standalone Node host CLI script
+      os: NodeOS.platform(),
+      local: true,
+      reachable: true,
+      error: null,
+      authParseError,
+      apiKeyHmacs,
+      modelsJsonSha: modelsJson ? sha256Short(modelsJson) : null,
+      enabledModelsSha: enabledModels ? sha256Short(enabledModels) : null,
+      opencodeJsonSha: opencodeJson ? sha256Short(opencodeJson) : null,
+      oauthLanes,
+      cfAuthed,
+      wranglerAuthed,
+    },
+    piOAuthKeys,
   };
 }
 
@@ -459,86 +575,105 @@ function buildRemoteNodeProbeScript(): string {
   // Single-hop zero-value probe: returns only HMAC-SHA256 digests, config hashes, and booleans.
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');",
-    "const nonce=fs.readFileSync(0,'utf8').trim();",
+    "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
+    "const nonce=String(inc.nonce||'');",
     "const home=os.homedir();",
+    "const t3Home=typeof inc.t3Home==='string'&&inc.t3Home.length>0?inc.t3Home:path.join(home,'.t3');",
+    "const piOAuthKeys=Array.isArray(inc.piOAuthKeys)?inc.piOAuthKeys:['google-ai-ultra','openai','xai'];",
     "function canon(v){if(Array.isArray(v))return '['+v.map(canon).join(',')+']';if(v&&typeof v==='object'){return '{'+Object.entries(v).filter(([,x])=>x!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>JSON.stringify(k)+':'+canon(x)).join(',')+'}';}return JSON.stringify(v);}",
     "function hm(v){return crypto.createHmac('sha256',nonce).update(canon(v)).digest('hex').slice(0,16);}",
     "function sh(v){return crypto.createHash('sha256').update(canon(v)).digest('hex').slice(0,16);}",
     "function rj(p){try{return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\\uFEFF/,''));}catch{return null;}}",
-    "const auth=rj(path.join(home,'.pi','agent','auth.json'))||{};",
+    "let auth={};let authParseError=null;",
+    "const authPath=path.join(home,'.pi','agent','auth.json');",
+    "if(fs.existsSync(authPath)){try{const parsed=JSON.parse(fs.readFileSync(authPath,'utf8').replace(/^\\uFEFF/,''));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){authParseError='auth.json is not a JSON object';}else{auth=parsed;}}catch(err){authParseError='malformed auth.json: '+(err&&err.message?err.message:String(err));}}",
     "const apiKeyHmacs={};",
     "for(const [k,v] of Object.entries(auth)){if(v&&typeof v==='object'&&v.type==='api_key'&&typeof v.key==='string'&&v.key.length>0)apiKeyHmacs[k]=hm(v);}",
     "const models=rj(path.join(home,'.pi','agent','models.json'));",
     "const settings=rj(path.join(home,'.pi','agent','settings.json'));",
-    "const enabled=Array.isArray(settings?.enabledModels)?settings.enabledModels:null;",
+    "const enabled=Array.isArray(settings?.enabledModels)?settings.enabledModels.filter(x=>typeof x==='string'):null;",
     "const opencode=rj(path.join(home,'.config','opencode','opencode.json'));",
     "const codex=rj(path.join(home,'.codex','auth.json'));",
     "const codexOk=!!(codex&&((codex.tokens&&typeof codex.tokens==='object')||typeof codex.OPENAI_API_KEY==='string'));",
-    "let agyOk=false;const agyBase=path.join(home,'.t3','userdata','providers','antigravity');",
+    "let agyOk=false;const agyBase=path.join(t3Home,'userdata','providers','antigravity');",
     "try{if(fs.existsSync(agyBase)){for(const d of fs.readdirSync(agyBase)){const a=path.join(agyBase,d,'antigravity-acp');if(fs.existsSync(path.join(a,'antigravity-oauth-token'))||fs.existsSync(path.join(a,'acp_token.json'))){agyOk=true;break;}}}}catch{}",
-    "function po(lane,k){const v=auth[k];if(!v||typeof v!=='object'||v.type!=='oauth')return{lane,present:false,state:'missing',expiresAt:null};const exp=typeof v.expires==='number'?v.expires:null;const hasR=typeof v.refresh==='string'&&v.refresh.length>0;return{lane,present:true,state:hasR?'ok':(exp&&exp<=Date.now()-2592000000?'expired':'ok'),expiresAt:exp?new Date(exp).toISOString():null};}",
-    "const oauthLanes=[{lane:'codex',present:codexOk,state:codexOk?'ok':'missing',expiresAt:typeof codex?.last_refresh==='string'?codex.last_refresh:null},{lane:'antigravity',present:agyOk,state:agyOk?'ok':'missing',expiresAt:null},po('pi:google-ai-ultra','google-ai-ultra'),po('pi:openai','openai'),po('pi:xai','xai')];",
-    "const cfPaths=[path.join(home,'.config','cloudflare','config','default.enc'),path.join(home,'.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.enc')];",
+    "function po(k){const lane='pi:'+k;const v=auth[k];if(!v||typeof v!=='object'||v.type!=='oauth')return{lane,present:false,state:'missing',expiresAt:null};const exp=typeof v.expires==='number'?v.expires:null;const hasR=typeof v.refresh==='string'&&v.refresh.length>0;const now=Date.now();const state=hasR?'ok':(exp===null?'ok':(exp<=now?'expired':(exp<=now+86400000?'expiring':'ok')));return{lane,present:true,state,expiresAt:exp!==null?new Date(exp).toISOString():null};}",
+    "const oauthLanes=[{lane:'codex',present:codexOk,state:codexOk?'ok':'missing',expiresAt:typeof codex?.last_refresh==='string'?codex.last_refresh:null},{lane:'antigravity',present:agyOk,state:agyOk?'ok':'missing',expiresAt:null},...piOAuthKeys.map(po)];",
+    "const cfPaths=[path.join(home,'.config','cloudflare','config','default.enc'),path.join(home,'.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.enc'),path.join(home,'Library','Preferences','cloudflare','config','default.enc'),path.join(home,'Library','Preferences','cloudflare','config','default.json')];",
     "const cfAuthed=cfPaths.some(p=>fs.existsSync(p));",
-    "const wrPaths=[path.join(home,'.config','.wrangler','config','default.enc'),path.join(home,'.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.enc'),path.join(home,'.wrangler','config','default.toml')];",
+    "const wrPaths=[path.join(home,'.config','.wrangler','config','default.enc'),path.join(home,'.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.enc'),path.join(home,'.wrangler','config','default.toml'),path.join(home,'Library','Preferences','.wrangler','config','default.enc'),path.join(home,'Library','Preferences','.wrangler','config','default.toml')];",
     'let wranglerAuthed=false;for(const wp of wrPaths){try{if(fs.existsSync(wp)){if(wp.endsWith(\'.enc\')){wranglerAuthed=true;break;}const t=fs.readFileSync(wp,\'utf8\');if(/oauth_token\\s*=\\s*"[^"]+"/.test(t)||/refresh_token\\s*=\\s*"[^"]+"/.test(t)){wranglerAuthed=true;break;}}}catch{}}',
-    "process.stdout.write(JSON.stringify({apiKeyHmacs,modelsJsonSha:models?sh(models):null,enabledModelsSha:enabled?sh(enabled):null,opencodeJsonSha:opencode?sh(opencode):null,oauthLanes,cfAuthed,wranglerAuthed}));",
+    "process.stdout.write(JSON.stringify({authParseError,apiKeyHmacs,modelsJsonSha:models?sh(models):null,enabledModelsSha:enabled?sh(enabled):null,opencodeJsonSha:opencode?sh(opencode):null,oauthLanes,cfAuthed,wranglerAuthed}));",
   ].join("");
 }
 
 function buildRemoteNodeApplyScript(): string {
   // Single-hop atomic stdin receiver: merges only drifted Tier 1 keys & non-secret configs.
+  // Fails closed if an existing auth.json or settings.json fails to read or parse (only ENOENT -> {}).
   return [
     "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');",
     "const inc=JSON.parse(fs.readFileSync(0,'utf8'));",
     "const home=os.homedir();",
     "const isWin=process.platform==='win32';",
     "function wAtom(p,obj,mode){fs.mkdirSync(path.dirname(p),{recursive:true});const tmp=p+'.'+process.pid+'.'+crypto.randomBytes(2).toString('hex')+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj,null,2)+'\\n',{encoding:'utf8',mode});fs.renameSync(tmp,p);if(!isWin&&mode){try{fs.chmodSync(p,mode);}catch{}}}",
-    "function rj(p){try{return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\\uFEFF/,''));}catch{return {};}}",
+    "function rjStrict(p){let raw;try{raw=fs.readFileSync(p,'utf8');}catch(err){if(err&&err.code==='ENOENT')return {};throw new Error('Failed to read '+path.basename(p)+': '+(err&&err.message?err.message:String(err)));}let parsed;try{parsed=JSON.parse(raw.replace(/^\\uFEFF/,''));}catch(err){throw new Error('Refusing to overwrite malformed '+path.basename(p)+': '+(err&&err.message?err.message:String(err)));}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){throw new Error('Refusing to overwrite non-object '+path.basename(p));}return parsed;}",
     "const authUpdates=inc.authUpdates||{};",
-    "if(Object.keys(authUpdates).length>0){const ap=path.join(home,'.pi','agent','auth.json');const cur=rj(ap);for(const [k,v] of Object.entries(authUpdates))cur[k]=v;wAtom(ap,cur,0o600);}",
+    "if(Object.keys(authUpdates).length>0){const ap=path.join(home,'.pi','agent','auth.json');const cur=rjStrict(ap);for(const [k,v] of Object.entries(authUpdates))cur[k]=v;wAtom(ap,cur,0o600);}",
     "if(inc.modelsJson){wAtom(path.join(home,'.pi','agent','models.json'),inc.modelsJson,0o644);}",
-    "if(Array.isArray(inc.enabledModels)){const sp=path.join(home,'.pi','agent','settings.json');const s=rj(sp);s.enabledModels=inc.enabledModels;s.enableInstallTelemetry=false;s.enableAnalytics=false;wAtom(sp,s,0o644);}",
+    "if(Array.isArray(inc.enabledModels)){const sp=path.join(home,'.pi','agent','settings.json');const s=rjStrict(sp);s.enabledModels=inc.enabledModels;s.enableInstallTelemetry=false;s.enableAnalytics=false;wAtom(sp,s,0o644);}",
     "if(inc.opencodeJson){wAtom(path.join(home,'.config','opencode','opencode.json'),inc.opencodeJson,0o644);}",
     "process.stdout.write(JSON.stringify({ok:true}));",
   ].join("");
 }
 
-async function sshRunWithStdin(
-  host: Host,
-  remoteCmd: string,
-  stdinPayload: string,
-): Promise<string> {
-  const sshArgs = [
+function buildRemoteNodeArgs(host: Host, script: string): string[] {
+  const b64 = Buffer.from(script, "utf8").toString("base64");
+  const nodeArgv = host.node.length > 0 ? host.node : ["node"];
+  const argv = [...nodeArgv, "-e", `eval(Buffer.from('${b64}','base64').toString('utf8'))`];
+  let command: string;
+  if (host.os === "win32") {
+    const env = Object.entries(host.env)
+      .map(([key, value]) => `$env:${key}=${psQuote(value)}`)
+      .join("\n");
+    const psScript = `${env ? `${env}\n` : ""}& ${argv.map(psQuote).join(" ")}\nexit $LASTEXITCODE`;
+    command = ["powershell.exe", ...powershellArgs(psScript)].join(" ");
+  } else {
+    const env = Object.entries(host.env).map(([key, value]) => shellQuote(`${key}=${value}`));
+    command = ["env", ...env, ...argv.map(shellQuote)].join(" ");
+    if (host.loginShell) {
+      command = `bash -lc ${shellQuote(command)}`;
+    }
+  }
+  return [
+    "-T",
     "-o",
     "BatchMode=yes",
     "-o",
     "ConnectTimeout=10",
+    "-o",
+    "ServerAliveInterval=15",
+    "-o",
+    "ServerAliveCountMax=3",
     ...sshControlMasterArgs(),
     host.ssh,
-    remoteCmd,
+    command,
   ];
-  return run("ssh", sshArgs, { input: stdinPayload });
 }
 
-function buildRemoteNodeCommand(host: Host, script: string): string {
-  const b64 = Buffer.from(script, "utf8").toString("base64");
-  if (host.os === "win32") {
-    return `node -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`;
-  }
-  return `PATH="$HOME/.local/share/mise/shims:/usr/local/bin:/usr/bin:$PATH" node -e "eval(Buffer.from('${b64}','base64').toString('utf8'))"`;
+async function sshRunWithStdin(host: Host, script: string, stdinPayload: string): Promise<string> {
+  return run("ssh", buildRemoteNodeArgs(host, script), { input: stdinPayload });
 }
 
 async function probeRemoteAuthSnapshot(
   name: string,
   host: Host,
-  nonce: string,
+  probePayload: RemoteProbePayload,
 ): Promise<HostAuthSnapshot> {
   try {
     const raw = await sshRunWithStdin(
       host,
-      buildRemoteNodeCommand(host, buildRemoteNodeProbeScript()),
-      nonce,
+      buildRemoteNodeProbeScript(),
+      JSON.stringify(probePayload),
     );
     const parsed: unknown = JSON.parse(raw.trim());
     if (!record(parsed)) {
@@ -547,8 +682,10 @@ async function probeRemoteAuthSnapshot(
     return {
       host: name,
       os: host.os,
+      local: false,
       reachable: true,
       error: null,
+      authParseError: typeof parsed.authParseError === "string" ? parsed.authParseError : null,
       apiKeyHmacs: record(parsed.apiKeyHmacs) ? (parsed.apiKeyHmacs as Record<string, string>) : {},
       modelsJsonSha: typeof parsed.modelsJsonSha === "string" ? parsed.modelsJsonSha : null,
       enabledModelsSha:
@@ -564,8 +701,10 @@ async function probeRemoteAuthSnapshot(
     return {
       host: name,
       os: host.os,
+      local: false,
       reachable: false,
       error: error instanceof Error ? (error.message.split("\n")[0] ?? "ssh error") : String(error),
+      authParseError: null,
       apiKeyHmacs: {},
       modelsJsonSha: null,
       enabledModelsSha: null,
@@ -578,15 +717,10 @@ async function probeRemoteAuthSnapshot(
 }
 
 async function applyRemoteAuthPayload(host: Host, payload: Record<string, unknown>): Promise<void> {
-  const stdinJson = JSON.stringify(payload);
-  await sshRunWithStdin(
-    host,
-    buildRemoteNodeCommand(host, buildRemoteNodeApplyScript()),
-    stdinJson,
-  );
+  await sshRunWithStdin(host, buildRemoteNodeApplyScript(), JSON.stringify(payload));
 }
 
-function buildReauthCommand(hostName: string, host: Host | null, target: string): string {
+function buildReauthCommand(host: Host | null, target: string): string {
   const sshPrefix = host ? `ssh ${host.ssh} ` : "";
   if (target === "codex") {
     return host ? `${sshPrefix}'codex login --device-auth'` : "codex login --device-auth";
@@ -606,41 +740,81 @@ function buildReauthCommand(hostName: string, host: Host | null, target: string)
     const prov = target.slice(3);
     return host ? `${sshPrefix}'pi' # then /login -> ${prov}` : `pi # then /login -> ${prov}`;
   }
-  return host ? `${sshPrefix}'pi-auth-sync status'` : "pi-auth-sync status";
+  return host ? `${sshPrefix}'pi' # check auth for ${target}` : `pi # check auth for ${target}`;
+}
+
+function resolveCheckedLanes(
+  cfg: HostConfig,
+  localSnap: HostAuthSnapshot,
+): {
+  readonly oauthLanes: readonly string[];
+  readonly checkCf: boolean;
+  readonly checkWrangler: boolean;
+} {
+  const cfgExtras = cfg as unknown as Record<string, unknown>;
+  const envLanesRaw = process.env.T3_FLEET_OAUTH_LANES;
+  let oauthLanes: string[];
+  if (envLanesRaw !== undefined) {
+    oauthLanes = parseCsvList(envLanesRaw);
+  } else if (Array.isArray(cfgExtras.oauthLanes)) {
+    oauthLanes = parseStringArray(cfgExtras.oauthLanes);
+  } else {
+    oauthLanes = localSnap.oauthLanes.filter((lane) => lane.present).map((lane) => lane.lane);
+  }
+
+  const cfEnv = process.env.T3_FLEET_CHECK_CLOUDFLARE?.trim().toLowerCase();
+  const explicitCf =
+    cfEnv === "1" || cfEnv === "true"
+      ? true
+      : cfEnv === "0" || cfEnv === "false"
+        ? false
+        : typeof cfgExtras.checkCloudflare === "boolean"
+          ? cfgExtras.checkCloudflare
+          : null;
+
+  return {
+    oauthLanes,
+    checkCf: explicitCf !== null ? explicitCf : localSnap.cfAuthed,
+    checkWrangler: explicitCf !== null ? explicitCf : localSnap.wranglerAuthed,
+  };
 }
 
 function collectReauthActions(
   snapshots: readonly HostAuthSnapshot[],
   hostsByName: Readonly<Record<string, Host>>,
+  checkedOAuthLaneSet: ReadonlySet<string>,
+  checkCf: boolean,
+  checkWrangler: boolean,
 ): ReauthAction[] {
   const actions: ReauthAction[] = [];
   for (const snap of snapshots) {
     if (!snap.reachable) continue;
-    const hostCfg = snap.host === "TJNMPM" ? null : (hostsByName[snap.host] ?? null);
+    const hostCfg = snap.local ? null : (hostsByName[snap.host] ?? null);
     for (const lane of snap.oauthLanes) {
+      if (!checkedOAuthLaneSet.has(lane.lane)) continue;
       if (lane.state === "missing" || lane.state === "expired") {
         actions.push({
           host: snap.host,
           target: lane.lane,
           reason: lane.state,
-          command: buildReauthCommand(snap.host, hostCfg, lane.lane),
+          command: buildReauthCommand(hostCfg, lane.lane),
         });
       }
     }
-    if (!snap.cfAuthed) {
+    if (checkCf && !snap.cfAuthed) {
       actions.push({
         host: snap.host,
         target: "cf",
         reason: "missing",
-        command: buildReauthCommand(snap.host, hostCfg, "cf"),
+        command: buildReauthCommand(hostCfg, "cf"),
       });
     }
-    if (!snap.wranglerAuthed) {
+    if (checkWrangler && !snap.wranglerAuthed) {
       actions.push({
         host: snap.host,
         target: "wrangler",
         reason: "missing",
-        command: buildReauthCommand(snap.host, hostCfg, "wrangler"),
+        command: buildReauthCommand(hostCfg, "wrangler"),
       });
     }
   }
@@ -658,11 +832,28 @@ export async function runFleetAuthSync(
   const includeLocal = options.includeLocal ?? true;
   const selectedHosts = options.selectedHosts ?? Object.keys(cfg.hosts);
   const nonce = NodeCrypto.randomBytes(32).toString("hex");
-  const bundle = readLocalAuthBundle();
+  const bundle = readLocalAuthBundle(cfg);
+  const { snapshot: localSnap, piOAuthKeys } = probeLocalSnapshot(
+    cfg,
+    nonce,
+    bundle.blockedProviderSet,
+  );
+  const {
+    oauthLanes: checkedOAuthLanes,
+    checkCf,
+    checkWrangler,
+  } = resolveCheckedLanes(cfg, localSnap);
+  const checkedOAuthLaneSet = new Set(checkedOAuthLanes);
+  const remotePiOAuthKeys = Array.from(
+    new Set([
+      ...piOAuthKeys,
+      ...checkedOAuthLanes.filter((lane) => lane.startsWith("pi:")).map((lane) => lane.slice(3)),
+    ]),
+  );
 
-  // Step 1: Pre-flight $0 read-only validation of local API keys (concurrent with remote probes!).
+  // Step 1: Pre-flight $0 read-only validation of local API keys (concurrent with remote probes).
   const apiEntries = Object.entries(bundle.apiKeys).sort(([a], [b]) => a.localeCompare(b));
-  const [validations, localSnap, remoteSnaps] = await Promise.all([
+  const [validations, remoteSnaps] = await Promise.all([
     skipValidate
       ? Promise.resolve<ApiKeyValidationResult[]>(
           apiEntries.map(([provider]) => ({
@@ -674,9 +865,15 @@ export async function runFleetAuthSync(
           })),
         )
       : Promise.all(apiEntries.map(([provider, entry]) => validateApiKeyReadOnly(provider, entry))),
-    Promise.resolve(probeLocalSnapshot(nonce)),
     Promise.all(
-      selectedHosts.map((name) => probeRemoteAuthSnapshot(name, cfg.hosts[name]!, nonce)),
+      selectedHosts.map((name) => {
+        const host = cfg.hosts[name]!;
+        return probeRemoteAuthSnapshot(name, host, {
+          nonce,
+          t3Home: host.t3Home,
+          piOAuthKeys: remotePiOAuthKeys,
+        });
+      }),
     ),
   ]);
 
@@ -707,6 +904,17 @@ export async function runFleetAuthSync(
           syncedReusableOAuth: [],
           alreadyInSync: false,
           error: snap.error,
+        };
+      }
+      if (snap.authParseError) {
+        return {
+          host: snap.host,
+          reachable: true,
+          syncedApiKeys: [],
+          syncedConfigs: [],
+          syncedReusableOAuth: [],
+          alreadyInSync: false,
+          error: snap.authParseError,
         };
       }
 
@@ -795,35 +1003,77 @@ export async function runFleetAuthSync(
     }),
   );
 
-  // Re-evaluate effective snapshots after sync (reflects applied Tier 1 changes).
-  const allSnapshots: HostAuthSnapshot[] = includeLocal ? [localSnap, ...remoteSnaps] : remoteSnaps;
-  const reauthActions = collectReauthActions(allSnapshots, cfg.hosts);
+  // Refresh snapshots for hosts that received updates so post-sync state is verified on disk.
+  const effectiveRemoteSnaps = dryRun
+    ? remoteSnaps
+    : await Promise.all(
+        remoteSnaps.map(async (snap, idx) => {
+          const outcome = syncOutcomes[idx]!;
+          if (!outcome.reachable || outcome.alreadyInSync || outcome.error !== null) {
+            return snap;
+          }
+          const host = cfg.hosts[snap.host]!;
+          return probeRemoteAuthSnapshot(snap.host, host, {
+            nonce,
+            t3Home: host.t3Home,
+            piOAuthKeys: remotePiOAuthKeys,
+          });
+        }),
+      );
 
-  const reachableCount = allSnapshots.filter((s) => s.reachable).length;
+  const allSnapshots: HostAuthSnapshot[] = includeLocal
+    ? [localSnap, ...effectiveRemoteSnaps]
+    : effectiveRemoteSnaps;
+  const reauthActions = collectReauthActions(
+    allSnapshots,
+    cfg.hosts,
+    checkedOAuthLaneSet,
+    checkCf,
+    checkWrangler,
+  );
+
+  const reachableSnapshots = allSnapshots.filter((s) => s.reachable);
+  const reachableCount = reachableSnapshots.length;
+  const unreachableRemotes = effectiveRemoteSnaps.filter((s) => !s.reachable);
   const validApiCount = validations.filter((v) => v.status === "ok").length;
   const totalApiCount = validations.length;
   const applyErrors = syncOutcomes.filter((o) => o.reachable && o.error !== null);
-  const totalOAuthPresent = allSnapshots.reduce(
-    (sum, s) => sum + s.oauthLanes.filter((l) => l.present && l.state !== "expired").length,
+  const parseErrors = allSnapshots.filter(
+    (s) => s.reachable && typeof s.authParseError === "string" && s.authParseError.length > 0,
+  );
+  const expiredOAuthActions = reauthActions.filter((action) => action.reason === "expired");
+  const totalOAuthPresent = reachableSnapshots.reduce(
+    (sum, s) =>
+      sum +
+      s.oauthLanes.filter(
+        (l) => checkedOAuthLaneSet.has(l.lane) && l.present && l.state !== "expired",
+      ).length,
     0,
   );
-  const totalOAuthSlots = allSnapshots.filter((s) => s.reachable).length * OAUTH_LANES.length;
-  const cfOkCount = allSnapshots.filter((s) => s.reachable && s.cfAuthed).length;
-  const wranglerOkCount = allSnapshots.filter((s) => s.reachable && s.wranglerAuthed).length;
+  const totalOAuthSlots = reachableCount * checkedOAuthLanes.length;
+  const cfOkCount = reachableSnapshots.filter((s) => s.cfAuthed).length;
+  const wranglerOkCount = reachableSnapshots.filter((s) => s.wranglerAuthed).length;
   const syncedTotalKeys = syncOutcomes.reduce((sum, o) => sum + o.syncedApiKeys.length, 0);
   const syncedTotalCfgs = syncOutcomes.reduce((sum, o) => sum + o.syncedConfigs.length, 0);
 
   let status: AuthGateStatus = "PASS";
-  if (invalidApiProviders.size > 0 || applyErrors.length > 0 || reachableCount === 0) {
-    status = "WARN";
-  }
   if (
+    invalidApiProviders.size > 0 ||
     reachableCount < allSnapshots.length ||
     reauthActions.length > 0 ||
-    bundle.blockedRule8.length > 0 ||
+    bundle.blockedProviders.length > 0 ||
     (dryRun && (syncedTotalKeys > 0 || syncedTotalCfgs > 0))
   ) {
     status = "WARN";
+  }
+  if (
+    applyErrors.length > 0 ||
+    parseErrors.length > 0 ||
+    reachableCount === 0 ||
+    (!dryRun && unreachableRemotes.length > 0) ||
+    expiredOAuthActions.length > 0
+  ) {
+    status = "FAIL";
   }
 
   const summaryParts: string[] = [
@@ -835,15 +1085,29 @@ export async function runFleetAuthSync(
         ? `would_sync=${syncedTotalKeys}k/${syncedTotalCfgs}cfg`
         : `synced=${syncedTotalKeys}k/${syncedTotalCfgs}cfg`
       : `parity=${reachableCount}/${allSnapshots.length}`,
-    `oauth=${totalOAuthPresent}/${totalOAuthSlots}`,
-    `cf=${cfOkCount}/${reachableCount}`,
-    `wrangler=${wranglerOkCount}/${reachableCount}`,
   ];
+  if (checkedOAuthLanes.length > 0) {
+    summaryParts.push(`oauth=${totalOAuthPresent}/${totalOAuthSlots}`);
+  }
+  if (checkCf) {
+    summaryParts.push(`cf=${cfOkCount}/${reachableCount}`);
+  }
+  if (checkWrangler) {
+    summaryParts.push(`wrangler=${wranglerOkCount}/${reachableCount}`);
+  }
   if (invalidApiProviders.size > 0) {
     summaryParts.push(`INVALID_KEYS=[${[...invalidApiProviders].join(",")}]`);
   }
   if (applyErrors.length > 0) {
     summaryParts.push(`SYNC_ERR=[${applyErrors.map((e) => e.host).join(",")}]`);
+  }
+  if (parseErrors.length > 0) {
+    summaryParts.push(`PARSE_ERR=[${parseErrors.map((e) => e.host).join(",")}]`);
+  }
+  if (expiredOAuthActions.length > 0) {
+    summaryParts.push(
+      `EXPIRED_OAUTH=[${expiredOAuthActions.map((a) => `${a.host}:${a.target}`).join(",")}]`,
+    );
   }
 
   const report: FleetAuthSyncReport = {
@@ -851,7 +1115,7 @@ export async function runFleetAuthSync(
     dryRun,
     status,
     validations,
-    blockedRule8Providers: bundle.blockedRule8,
+    blockedProviders: bundle.blockedProviders,
     hosts: allSnapshots,
     syncOutcomes,
     reauthActions,
@@ -863,6 +1127,8 @@ export async function runFleetAuthSync(
     return report;
   }
 
+  const oauthHeader =
+    checkedOAuthLanes.length > 0 ? `OAUTH (${checkedOAuthLanes.length} LANES)` : "OAUTH (NONE)";
   out("");
   out(
     `FLEET AUTH SYNC${dryRun ? " (DRY-RUN)" : ""} (${report.timestamp}) | STATUS: ${report.status}`,
@@ -873,28 +1139,34 @@ export async function runFleetAuthSync(
     const tag = v.status.toUpperCase().padEnd(10);
     out(`  ${v.provider.padEnd(16)} ${tag} ${v.detail}`);
   }
-  if (bundle.blockedRule8.length > 0) {
-    out(`  [Rule 8 Guard] Blocked CF providers from Pi sync: ${bundle.blockedRule8.join(", ")}`);
+  if (bundle.blockedProviders.length > 0) {
+    out(`  [Blocked Providers] Excluded from Pi sync: ${bundle.blockedProviders.join(", ")}`);
   }
   out("--------------------------------------------------------------------------------");
-  out("HOST           API-SYNC                  OAUTH (5 LANES)  CF    WRANGLER");
+  out(`HOST           API-SYNC                  ${oauthHeader.padEnd(16)} CF    WRANGLER`);
   for (const snap of allSnapshots) {
     if (!snap.reachable) {
       out(`${snap.host.padEnd(14)} OFFLINE (${snap.error ?? "unreachable"})`);
       continue;
     }
     const outcome = syncOutcomes.find((o) => o.host === snap.host);
-    const syncText =
-      snap.host === "TJNMPM"
-        ? "source (canonical)"
-        : outcome?.error
-          ? `ERR (${outcome.error})`
-          : outcome?.alreadyInSync
-            ? "in-sync (0 drifted)"
-            : `${dryRun ? "would sync" : "synced"} ${outcome?.syncedApiKeys.length ?? 0}k/${outcome?.syncedConfigs.length ?? 0}cfg`;
-    const oauthOk = snap.oauthLanes.filter((l) => l.present && l.state !== "expired").length;
+    const syncText = snap.local
+      ? snap.authParseError
+        ? `ERR (${snap.authParseError})`
+        : "source (canonical)"
+      : outcome?.error
+        ? `ERR (${outcome.error})`
+        : outcome?.alreadyInSync
+          ? "in-sync (0 drifted)"
+          : `${dryRun ? "would sync" : "synced"} ${outcome?.syncedApiKeys.length ?? 0}k/${outcome?.syncedConfigs.length ?? 0}cfg`;
+    const oauthOk = snap.oauthLanes.filter(
+      (l) => checkedOAuthLaneSet.has(l.lane) && l.present && l.state !== "expired",
+    ).length;
+    const oauthCell = checkedOAuthLanes.length > 0 ? `${oauthOk}/${checkedOAuthLanes.length}` : "-";
+    const cfCell = checkCf ? (snap.cfAuthed ? "ok" : "MISS") : "-";
+    const wranglerCell = checkWrangler ? (snap.wranglerAuthed ? "ok" : "MISS") : "-";
     out(
-      `${snap.host.padEnd(14)} ${syncText.padEnd(25)} ${(oauthOk + "/" + OAUTH_LANES.length).padEnd(16)} ${(snap.cfAuthed ? "ok" : "MISS").padEnd(5)} ${snap.wranglerAuthed ? "ok" : "MISS"}`,
+      `${snap.host.padEnd(14)} ${syncText.padEnd(25)} ${oauthCell.padEnd(16)} ${cfCell.padEnd(5)} ${wranglerCell}`,
     );
   }
   if (reauthActions.length > 0) {

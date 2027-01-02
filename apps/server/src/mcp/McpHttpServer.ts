@@ -599,6 +599,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     if (HttpServerResponse.isHttpServerResponse(admitted)) return admitted;
     if (yield* isUndefinedNotification(request)) return HttpServerResponse.empty({ status: 202 });
     const linkExpiresAt = admitted.client?.linkExpiresAt;
+    const requestMethod = request.headers["mcp-method"]?.trim();
+    const mayBeToolsList =
+      request.method === "POST" &&
+      (requestMethod === undefined || requestMethod.length === 0 || requestMethod === "tools/list"); // Fork add-on(serve-efficiency)
     const requestScope = yield* Effect.scope;
     const pending = new Set<McpSchema.RequestId>();
     return yield* httpEffect.pipe(
@@ -631,11 +635,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       Effect.map((response) => trackToolReplies(response, pending)),
       Effect.map(normalizeMcpHttpResponse),
       Effect.map((response) =>
-        ForkHooks.stabilizeToolsListHttpResponse(
-          response,
-          admitted.thread?.providerSessionId,
-          admitted.toolExposure,
-        ),
+        mayBeToolsList
+          ? ForkHooks.stabilizeToolsListHttpResponse(
+              response,
+              admitted.thread?.providerSessionId,
+              admitted.toolExposure,
+            )
+          : response,
       ), // Fork add-on(serve-efficiency)
       Effect.map((response) => endWithSession(response, request, admitted.client)),
       Effect.map((response) =>
@@ -1765,6 +1771,28 @@ const provideRegistrationServices = <Services>() =>
     ),
   );
 
+// Fork add-on(serve-efficiency): suppress startup tools/list_changed notification spans
+// emitted by McpServer.addTool without putting TracerEnabled=false into tool handler services.
+const withoutRegistrationSpans = <A, E, R>(
+  registration: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R | McpServer.McpServer> =>
+  Effect.flatMap(McpServer.McpServer, (server) =>
+    registration.pipe(
+      Effect.provideService(
+        McpServer.McpServer,
+        McpServer.McpServer.of({
+          ...server,
+          addTool: Effect.fnUntraced(function* (options) {
+            return yield* server.addTool(options).pipe(Effect.withTracerEnabled(false));
+          }),
+          addToolSource: Effect.fnUntraced(function* (options) {
+            return yield* server.addToolSource(options).pipe(Effect.withTracerEnabled(false));
+          }),
+        }),
+      ),
+    ),
+  );
+
 /**
  * Tools declare their handler services as request-level dependencies. Those
  * built with the server are provided here; `McpInvocationContext` is left to
@@ -1775,15 +1803,20 @@ export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, 
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
 ) =>
   Layer.effectDiscard(
-    withToolAnalytics(
-      withToolResultCapture(
-        withToolSpans(
-          withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+    withoutRegistrationSpans(
+      withToolAnalytics(
+        withToolResultCapture(
+          withToolSpans(
+            withClientInput(
+              withAdvertisedSchemas(
+                toolkit,
+                McpServer.registerToolkit(decodeAsAdvertised(toolkit)),
+              ),
+            ),
           ),
         ),
       ),
-    ),
+    ), // Fork add-on(serve-efficiency)
   ).pipe(
     Layer.provide(
       provideRegistrationServices<
@@ -1809,9 +1842,9 @@ const imageToolRegistration = <Tools extends Record<string, Tool.Any>, A, E, R, 
   register: Effect.Effect<A, E, R>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX> & RequirePresentation<Tools>,
 ) =>
-  Layer.effectDiscard(withToolAnalytics(withToolResultCapture(withToolSpans(register)))).pipe(
-    Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)),
-  );
+  Layer.effectDiscard(
+    withoutRegistrationSpans(withToolAnalytics(withToolResultCapture(withToolSpans(register)))), // Fork add-on(serve-efficiency)
+  ).pipe(Layer.provide(McpToolAccess.HandlersLayer.layer(handlers)));
 
 export const layerHtmlToolkit = Layer.mergeAll(
   servedToolkitRegistration(HtmlRenderToolkit, HtmlHandlers.layerRender),
@@ -2227,7 +2260,7 @@ const layerDeferredListing = McpServer.visibility(
 /** Outside layerTools: the clients its budget measures never list `tool_search` or `tool_call`. */
 export const layerToolSearch = Layer.mergeAll(
   servedToolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
-  Layer.effectDiscard(registerToolCall()),
+  Layer.effectDiscard(withoutRegistrationSpans(registerToolCall())), // Fork add-on(serve-efficiency)
   layerDeferredListing,
 ).pipe(Layer.provide(layerToolExposure));
 

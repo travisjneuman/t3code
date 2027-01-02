@@ -68,11 +68,12 @@ so in-app **Sync & Build** updates can build directly from it.
 
 The fork uses its own desktop app identity, so it installs alongside official T3 Code while sharing
 the `~/.t3` data directory (threads, settings, and provider auth carry over—run one desktop app at
-a time).
+a time). On macOS, desktop builds automatically omit upstream's `Assets.car` (and `CFBundleIconName`)
+unless you supply a custom `assets/ndev/Assets.car`, preserving the custom `ndev` Dock icon cleanly.
 
 ---
 
-## 2. Providers & Local Customization
+## 2. Providers, Model Intelligence & Utility Cascade
 
 Every upstream provider stays enabled and available by default—nothing is stripped or blocked in
 fork code:
@@ -90,9 +91,72 @@ You can tailor the provider list per machine without touching code:
 3. Existing session history and usage records on disk remain untouched.
 4. Re-add a hidden provider at any time under **Settings → Providers → Add provider**.
 
+### Model Intelligence, Smart Sorting & Curate Best
+
+For multi-vendor providers (such as Pi, OpenCode, and Hermes), **Settings → Providers → Models**
+adds zero-latency organization and curation:
+
+- **Smart default sorting:** automatically orders models by tier (`Subscriptions` →
+  `Free Ultra-Fast` → `Free Frontier` → `Metered API`), benchmark rank, and newest major version
+  first within each vendor family, with alternate sort modes (`Recommended`, `Newest`, `Free First`,
+  `Largest Context`, `Vendor A-Z`) and collapsible category headers.
+- **Search & filter chips:** filter instantly by text or preset chips (`All`, `Curated`, `Sub`,
+  `Free`, `API`, plus capability filters like `Top Rated`, `1M+ Context`, and `Ultra-Fast`).
+- **One-click Curate Best:** click **Curate best** to enable the highest-ranked models across
+  subscriptions, free tiers, and APIs while hiding catalog clutter and preserving your starred
+  favorites.
+- **Optional Pi catalog filtering & metadata refresh:** paid OpenRouter/OpenCode aggregator models
+  are trimmed server-side by default (override with `T3_PI_SHOW_PAID_OPENROUTER=1` or
+  `T3_PI_SHOW_PAID_OPENCODE=1`), and you can exclude specific Pi sub-providers with a
+  comma-separated `T3_PI_BLOCKED_PROVIDERS` environment variable. Run
+  `node scripts/refresh-model-intel.ts` anytime to refresh release dates, context windows, and
+  pricing from public model metadata at zero API cost.
+
+### Fast Utility Cascade (`ForkUtilityCascade`)
+
+When Pi is installed and signed in, lightweight utility turns — thread titles, branch names, commit
+messages, PR descriptions, and transcription post-processing — automatically try a fast 3.5-second
+fail-fast cascade before falling back to your configured text generator:
+
+- **Default rung order:** `cerebras/inkling-2-small` → `groq/openai/gpt-oss-120b` →
+  `google-ai-ultra/gemini-helium` (unavailable or cooling-down rungs are skipped automatically).
+- **Per-rung circuit breaker:** any rung that times out or errors cools down for 5 minutes so slow
+  endpoints never stall thread creation.
+- **Environment variables:**
+  - `T3_UTILITY_CASCADE=0` — disable the utility cascade completely.
+  - `T3_UTILITY_CASCADE_RUNGS` — comma-separated list of `provider/model` rungs to override the
+    default order.
+  - `T3_UTILITY_CASCADE_TIMEOUT_MS` — per-rung fail-fast timeout in milliseconds (default `3500`).
+  - `T3_UTILITY_CASCADE_COOLDOWN_MS` — circuit-breaker cooldown after a failure in milliseconds
+    (default `300000` / 5 minutes).
+
 ---
 
-## 3. Optional Multi-Host Fleet Mode (Bring Your Own Machines)
+## 3. Everyday Agent Superpowers
+
+Once running, several fork shortcuts and built-in MCP extensions are ready immediately:
+
+- **Active Now Command Center (`Mod+Shift+A`):** live cross-host activity, **Needs Eyes** items,
+  quota headroom, API Credit Budgets, and 1-click safe SQLite compaction (`Mod+Shift+J` jumps to
+  the next active or recently finished thread).
+- **Wakeup Digest (`Mod+Shift+W`):** deterministic zero-LLM summary of away-time completions and
+  items needing approval or review, with 1-click **File Brief to Notes**.
+- **Context HUD Pill, `/handoff` & Harness Teleport:** see live token count, cache hit rate, and
+  velocity/turn right in the composer with 1-click 150K rollover; type `/handoff <next goal>` (or
+  call `t3_amp_handoff_prepare`) to spawn a clean byte-0 KV-cache child thread; or teleport a
+  session across `Codex`, `Claude`, `AGY`, `Pi`, `Hermes`, and `OpenCode`.
+- **Sandboxed `mcp_exec` Code Mode & `t3_cold_archive_read`:** agents can compose read-only MCP
+  calls inside an isolated Node `--permission` sandbox using `mcp.call(server, tool, args)` or
+  `mcp[server][tool](args)`, and slice or regex-grep deep zstd-archived tool outputs on demand.
+- **Quota-paced Worker Balance & Review Governor:** configure worker balancing in **Settings →
+  Threads → Agents**; the server enforces a 2-round review cap, `< 15`-line doc/copy
+  short-circuit, singleflight coalescing, and duplicate-brief deduplication automatically.
+
+See [Where ndev.t3code differs from T3 Code](./fork-behavior.md) for full details.
+
+---
+
+## 4. Optional Multi-Host Fleet Mode (Bring Your Own Machines)
 
 Multi-host orchestration is completely optional and stays dormant when no host inventory exists.
 
@@ -108,7 +172,32 @@ node scripts/fork-setup.ts init-hosts
 This initializes `~/.config/t3code-hosts.json` from `scripts/tjn-hosts.example.json` (existing
 inventories at `~/.config/t3code-fork/hosts.json` remain supported as well). Fill in each machine's
 SSH alias, OS (`linux` or `win32`), checkout path, T3 home directory, separate build cache, Node
-prefix, and service definition.
+prefix, and service definition—for example, orchestrating `linux-workstation` and `dev-server` from
+a primary `mac-studio`:
+
+```json
+{
+  "version": 1,
+  "repository": "your-owner/t3code",
+  "hosts": {
+    "linux-workstation": {
+      "ssh": "linux-workstation",
+      "os": "linux",
+      "checkout": "/home/you/t3code",
+      "t3Home": "/home/you/.t3",
+      "cacheDir": "/home/you/.cache/t3code-build",
+      "node": ["node"],
+      "env": { "PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD": "1" },
+      "loginShell": true,
+      "service": {
+        "kind": "systemd",
+        "unit": "t3code-server.service",
+        "file": "/home/you/.config/systemd/user/t3code-server.service"
+      }
+    }
+  }
+}
+```
 
 ### Core fleet commands
 
@@ -121,27 +210,43 @@ node scripts/tjn-hosts.ts doctor
 # Inspect CPU, RAM, T3 server RSS, SQLite + WAL size, Linux btrfs extents, and active agents
 node scripts/tjn-hosts.ts doctor --resources
 
-# Build and stage the exact pushed commit on every configured host
+# Sync validated Pi API keys & non-secret configs (Tier 1) and audit per-host OAuth / CLI auth (Tiers 2–3)
+node scripts/tjn-hosts.ts auth-sync --all --dry-run
+node scripts/tjn-hosts.ts auth-sync --all
+
+# Build and stage the exact pushed commit on every configured host (auto-prebuilds shared Mac dist once)
 node scripts/tjn-hosts.ts build-local --expect-sha <full-sha>
+
+# Activate staged builds only on idle hosts (defers busy hosts cleanly, fails closed on unreadable state)
+node scripts/tjn-hosts.ts activate-idle --all --dry-run
+node scripts/tjn-hosts.ts activate-idle --all
+
+# Compact bloated SQLite databases across your fleet (skips healthy hosts automatically)
+node scripts/tjn-hosts.ts compact --all --if-bloated --dry-run
+node scripts/tjn-hosts.ts compact --all --if-bloated --confirm-idle
+
+# Update configured fleet services and coding-agent CLIs (--full-aiup adds agent-browser/opencode/aiup)
+node scripts/tjn-hosts.ts services-update --full-aiup
 
 # Upgrade host service launchers when SERVICE_LAUNCHER_PROTOCOL changes (preview with --dry-run first)
 node scripts/tjn-hosts.ts service-install --all --dry-run
 node scripts/tjn-hosts.ts service-install --all --confirm-idle
 
-# Run post-rollout health, parity, and soak verification
+# Run post-rollout health, auth/CLI parity, and soak verification
 node scripts/tjn-hosts.ts doctor --post-monty --soak-seconds 15
 
 # Run an end-to-end fleet rollout and verification pass
 node scripts/tjn-hosts.ts full-monty --dry-run
-node scripts/tjn-hosts.ts full-monty --soak-seconds 15
+node scripts/tjn-hosts.ts full-monty --activate-idle --soak-seconds 15
 ```
 
-### Build once per OS with `archiveFrom` sibling delivery
+### Build once per OS with Mac dist prebuild & `archiveFrom` sibling delivery
 
-By default, every configured host compiles its own native server (reusing compiled web/server
-`dist` deltas and sidecar `fork-build.json` SEA caches to avoid redundant work). If you have
-lighter Linux or Windows machines of the same OS and CPU architecture, configure `archiveFrom` on
-the receiving host entry:
+By default, `build-local` prebuilds the shared platform-independent `apps/web/dist` and
+`apps/server/dist` once on the Mac (when missing for the pushed commit) and ships only changed
+content-hashed assets to each build host, while each host compiles its own native binary (reusing
+sidecar `fork-build.json` SEA caches). If you have lighter Linux or Windows machines of the same OS
+and CPU architecture, configure `archiveFrom` on the receiving host entry:
 
 - The source host builds once, checks compiler/Cargo flags for CPU portability, and transfers the
   archive over host-to-host SFTP.
@@ -155,7 +260,7 @@ reference.
 
 ---
 
-## 4. Optional Detached macOS `launchd` Server
+## 5. Optional Detached macOS `launchd` Server
 
 By default, the macOS desktop app runs an embedded local server, so UI restarts wait for active
 local agent runs to finish. Running the local server as a detached `launchd` LaunchAgent decouples
@@ -192,7 +297,7 @@ via environment variables:
 
 ---
 
-## 5. Rebranding & Extending Your Own Fork
+## 6. Rebranding & Extending Your Own Fork
 
 The fork is structured as a plug-in layer on top of upstream T3 Code so rebranding, selecting
 features, and pulling upstream updates stay low-friction.
@@ -252,7 +357,7 @@ Every major AI coding agent and harness reads the same repository standards auto
 
 ---
 
-## 6. Quick Troubleshooting FAQ
+## 7. Quick Troubleshooting FAQ
 
 ### Port `3773` is busy or the server exits with a home lock error
 
@@ -268,16 +373,24 @@ Only one T3 server process may own a given data directory (`~/.t3`, guarded by
 ### SQLite database (`statev2.sqlite`) is growing large
 
 Live servers use `auto_vacuum = INCREMENTAL`, passive WAL checkpoints, and lossless `zstd`
-cold-archive compaction automatically. To inspect sizes or run a safe offline compaction on a
-configured host (which verifies free disk ≥ 2× DB size, stops the service cleanly, runs `VACUUM` +
-WAL truncate + `PRAGMA optimize`, and restarts):
+cold-archive compaction automatically. To inspect sizes or run a safe offline compaction across
+your fleet (checking free disk ≥ 2× DB size, skipping healthy hosts under `--if-bloated`, stopping
+the service cleanly, running `VACUUM` + WAL truncate + `PRAGMA optimize`, and restarting):
 
 ```bash
 node scripts/tjn-hosts.ts doctor --resources
 node scripts/tjn-hosts.ts doctor --db-breakdown
-node scripts/tjn-hosts.ts compact <host> --dry-run
-node scripts/tjn-hosts.ts compact <host> --confirm-idle
+node scripts/tjn-hosts.ts compact --all --if-bloated --dry-run
+node scripts/tjn-hosts.ts compact --all --if-bloated --confirm-idle
 ```
+
+### Tuning or disabling the Utility Cascade
+
+If you prefer thread titles, branch names, and commit messages to always use your primary
+configured text-generation provider instead of Pi's fast cascade, set `T3_UTILITY_CASCADE=0` in the
+server environment. You can also customize the model order (`T3_UTILITY_CASCADE_RUNGS`), per-rung
+timeout (`T3_UTILITY_CASCADE_TIMEOUT_MS`), or circuit-breaker cooldown
+(`T3_UTILITY_CASCADE_COOLDOWN_MS`).
 
 ### Upstream merge conflicts
 

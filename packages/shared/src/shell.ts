@@ -843,8 +843,9 @@ function resolveCommandCandidates(
   return Array.from(new Set(candidates));
 }
 
-// Explicit paths bypass the cache for new installs; cached misses can otherwise hide binaries for 30 seconds.
-const COMMAND_RESOLUTION_CACHE_TTL_NANOS = 30_000_000_000n;
+// Fork add-on(serve-efficiency): 5m positive TTL (30s negative TTL) so repeated CLI probes avoid re-walking PATH.
+const COMMAND_RESOLUTION_CACHE_TTL_NANOS = 300_000_000_000n;
+const COMMAND_RESOLUTION_NEGATIVE_CACHE_TTL_NANOS = 30_000_000_000n;
 const COMMAND_RESOLUTION_CACHE_MAX_ENTRIES = 512;
 const COMMAND_RESOLUTION_CACHE_KEY_SEPARATOR = String.fromCharCode(0);
 
@@ -1138,7 +1139,11 @@ function cacheCommandResolution(
   }
   cache.set(cacheKey, {
     resolvedPath,
-    expiresAtNanos: nowNanos + COMMAND_RESOLUTION_CACHE_TTL_NANOS,
+    expiresAtNanos:
+      nowNanos +
+      (resolvedPath === null
+        ? COMMAND_RESOLUTION_NEGATIVE_CACHE_TTL_NANOS
+        : COMMAND_RESOLUTION_CACHE_TTL_NANOS), // Fork add-on(serve-efficiency)
   });
 }
 
@@ -1311,9 +1316,20 @@ const findOnPath = Effect.fnUntraced(function* (
   return matches;
 });
 
-const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlatform", {
-  attributes: routineSpan,
-})(function* (
+// Fork add-on(serve-efficiency): relative explicit paths depend on cwd for cache key correctness.
+function explicitPathCwd(command: string, platform: NodeJS.Platform): string | null | undefined {
+  const isAbsolute =
+    platform === "win32" ? NodePath.win32.isAbsolute(command) : NodePath.posix.isAbsolute(command);
+  if (isAbsolute) return undefined;
+  try {
+    return process.cwd();
+  } catch {
+    return null;
+  }
+}
+
+// Fork add-on(serve-efficiency): untrace inner resolver (resolveCommandPath keeps the outer span) and cache explicit paths.
+const resolveCommandPathForPlatform = Effect.fnUntraced(function* (
   command: string,
   options: CommandAvailabilityOptions & { readonly platform: NodeJS.Platform },
 ): Effect.fn.Return<string | null, never, FileSystem.FileSystem | Path.Path> {
@@ -1329,12 +1345,28 @@ const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlat
   );
 
   if (isExplicitCommandPath(command, platform)) {
+    const cwd = explicitPathCwd(command, platform);
+    const cacheKey = [
+      "explicit",
+      platform,
+      windowsPathExtensions.join(";"),
+      command,
+      ...(cwd === undefined ? [] : [cwd]),
+    ].join(COMMAND_RESOLUTION_CACHE_KEY_SEPARATOR);
+    const cache = yield* CommandResolutionCache;
+    const nowNanos = yield* Clock.monotonicTimeNanos;
+    const cached = cwd === null ? undefined : cache.get(cacheKey);
+    if (cached !== undefined && cached.expiresAtNanos > nowNanos) {
+      return cached.resolvedPath;
+    }
     const prefix = platform === "win32" ? explicitPathPrefix(command) : undefined;
     let listedByLower: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
     let listed = false;
+    let resolvedExplicitPath: string | null = null;
     for (const [index, candidate] of commandCandidates.entries()) {
       if (yield* isExecutableFile(candidate, platform, windowsPathExtensions)) {
-        return candidate;
+        resolvedExplicitPath = candidate;
+        break;
       }
       if (prefix === undefined || !endsSpellingGroup(commandCandidates, index)) continue;
       if (!listed) {
@@ -1349,10 +1381,15 @@ const resolveCommandPathForPlatform = Effect.fn("shell.resolveCommandPathForPlat
         index,
         listedByLower,
       )) {
-        if (yield* isExecutableFile(spelling, platform, windowsPathExtensions)) return spelling;
+        if (yield* isExecutableFile(spelling, platform, windowsPathExtensions)) {
+          resolvedExplicitPath = spelling;
+          break;
+        }
       }
+      if (resolvedExplicitPath !== null) break;
     }
-    return null;
+    if (cwd !== null) cacheCommandResolution(cache, cacheKey, resolvedExplicitPath, nowNanos);
+    return resolvedExplicitPath;
   }
 
   const pathValue = resolvePathEnvironmentVariable(env);
