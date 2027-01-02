@@ -132,7 +132,6 @@ function ProviderModels(props: {
   const { environment, instanceId, notice } = props;
   const provider = useProviderModels(environment, instanceId, props.readOnly);
   const [query, setQuery] = useState("");
-  const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // The custom model form is a route of its own, and saves through this page.
   const pageKey = `${environment.environmentId}:${instanceId}`;
   useLayoutEffect(() => {
@@ -173,7 +172,7 @@ function ProviderModels(props: {
     );
   }
   const { description, lists, locks, providers, settings, write } = provider;
-  const listing = listProviderModels(lists, held, query);
+  const listing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
   const { filtering, builtIn, allBuiltInHidden } = listing;
   const customModels = supportsCustomModels(description.row.driver);
   const openForm = (mode: Parameters<typeof startCustomModel>[0]) =>
@@ -238,7 +237,6 @@ function ProviderModels(props: {
                       ) {
                         return;
                       }
-                      setHeld(new Map());
                       hide(slugs, !allBuiltInHidden);
                     }}
                   />
@@ -265,10 +263,6 @@ function ProviderModels(props: {
           if (entry) openForm({ kind: "edit", entry });
         }}
         onHide={({ model, hidden }) => {
-          // The row stays where it is until all are switched or the page opens again.
-          setHeld((current) =>
-            current.has(model.slug) ? current : new Map(current).set(model.slug, hidden),
-          );
           hide([model.slug], !hidden);
         }}
         onStar={({ model, group }) =>

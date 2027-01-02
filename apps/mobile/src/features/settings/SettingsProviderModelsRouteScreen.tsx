@@ -138,7 +138,6 @@ function ProviderModels(props: {
   const provider = useProviderModels(environment, instanceId, props.readOnly);
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<CustomModelMode | null>(null);
-  const [held, setHeld] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   if (provider === null) {
     return (
       <ModelsNotice
@@ -149,7 +148,7 @@ function ProviderModels(props: {
   }
   const { description, lists, locks, providers, settings, saveInstance, write } = provider;
   const { driver } = description.row;
-  const listing = listProviderModels(lists, held, query);
+  const listing = listProviderModels(lists, new Map(), query); // Fork add-on(model-sorting)
   const saveCustomModels = (next: typeof lists.customModels) =>
     saveInstance(withCustomModels(description.instance, next));
   const hide = (slugs: ReadonlyArray<string>, hidden: boolean) =>
@@ -181,7 +180,6 @@ function ProviderModels(props: {
           onHideAll={(hidden) => {
             const slugs = listing.builtIn.map(({ slug }) => slug);
             const apply = () => {
-              setHeld(new Map());
               hide(slugs, hidden);
             };
             if (!hidden) {
@@ -195,10 +193,6 @@ function ProviderModels(props: {
             });
           }}
           onHide={({ model, hidden }) => {
-            // The row stays where it is until all are switched or the page opens again.
-            setHeld((current) =>
-              current.has(model.slug) ? current : new Map(current).set(model.slug, hidden),
-            );
             hide([model.slug], !hidden);
           }}
           onStar={({ model, group }) =>

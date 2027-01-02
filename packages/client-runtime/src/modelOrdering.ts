@@ -2,6 +2,8 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 
+import { buildForkModelFallbackOrder } from "./forkModelOrdering.ts"; // Fork add-on(model-sorting)
+
 export interface ModelSlugItem {
   readonly slug: string;
 }
@@ -43,7 +45,8 @@ export function sortModelsForProviderInstance<T extends ModelSlugItem>(
   const modelOrder = options?.modelOrder ?? [];
   const favoriteModels = toSet(options?.favoriteModels);
   const orderBySlug = rankByValue(modelOrder);
-  const originalOrder = rankByValue(Arr.map(models, (model) => model.slug));
+  const originalOrder =
+    buildForkModelFallbackOrder(models) ?? rankByValue(Arr.map(models, (model) => model.slug)); // Fork add-on(model-sorting)
   const orders: Array<Order.Order<T>> = [
     ...(options?.groupFavorites === true
       ? [byTrueFirst<T>((model) => favoriteModels.has(model.slug))]

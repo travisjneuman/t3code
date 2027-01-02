@@ -2371,6 +2371,23 @@
         "apps/web/src/fork-ux/FullMontyTelemetryStrip.tsx"
       ],
       "hooks": []
+    },
+    {
+      "id": "model-sorting",
+      "tier": "feature",
+      "title": "Dynamic provider model sorting and live toggle regrouping",
+      "summary": "Immediately regroups models on enable/disable toggle (Favorites -> Enabled -> Hidden) without closing or refreshing Settings, and sorts multi-vendor model lists cleanly by vendor and newest version first.",
+      "upstream": "Upstream holds individually toggled rows in their old group until remount/bulk toggle and leaves multi-vendor lists in raw backend order.",
+      "docs": ["docs/user/fork-behavior.md"],
+      "dependsOn": ["core"],
+      "surfaces": ["web", "desktop", "mobile", "mobile-nitro"],
+      "files": ["packages/client-runtime/src/forkModelOrdering.ts"],
+      "hooks": [
+        "packages/client-runtime/src/modelOrdering.ts",
+        "apps/web/src/components/settings/ProviderModelsSection.tsx",
+        "apps/mobile/src/features/settings/SettingsProviderModelsRouteScreen.tsx",
+        "apps/mobile-nitro/src/features/settings/ProviderModelsScreen.tsx"
+      ]
     }
   ]
 }

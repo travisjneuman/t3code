@@ -34,6 +34,7 @@ import { SettingsSection } from "./settingsLayout";
 
 const UNDO_TOAST_MS = 10_000;
 const NO_SLUGS: ReadonlySet<string> = new Set();
+const NO_HELD: ReadonlyMap<string, boolean> = new Map(); // Fork add-on(model-sorting)
 
 interface ProviderModelsSectionProps {
   readonly instanceId: ProviderInstanceId;
@@ -91,21 +92,18 @@ export function ProviderModelsSection({
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const [isBulkSaving, setIsBulkSaving] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  // A row that was just moved or unstarred stays on screen even if it lands below the fold.
+  // A row that was just moved, toggled, or unstarred stays on screen even if it lands below the fold.
   const [keptSlugs, setKeptSlugs] = useState(NO_SLUGS);
-  // A row toggled on its own keeps its placement until a bulk toggle or remount regroups the list.
-  const [heldPlacements, setHeldPlacements] = useState<ReadonlyMap<string, boolean>>(
-    () => new Map(),
-  );
   const listing = listProviderModels(
     { models, hiddenModels, favoriteModels, modelOrder },
-    heldPlacements,
+    NO_HELD, // Fork add-on(model-sorting): regroup immediately on enable/disable toggle
     filter,
   );
   const {
     rows,
     shown,
     favoriteCount,
+    hiddenCount,
     flagMissingReasoning,
     filterable: showFilter,
     filtering: isFiltering,
@@ -207,7 +205,6 @@ export function ProviderModelsSection({
     const { hidden, slugs } = bulk;
     const changed = new Set(slugs);
     const count = slugs.length;
-    setHeldPlacements(new Map());
     setIsBulkSaving(true);
     const saved = await onHiddenModelsChange(
       hidden ? [...hiddenModels, ...slugs] : hiddenModels.filter((model) => !changed.has(model)),
@@ -245,9 +242,7 @@ export function ProviderModelsSection({
   const setHidden = (slug: string, hidden: boolean) => {
     const wasHidden = hiddenModels.includes(slug);
     if (!canWritePreferences || hidden === wasHidden) return;
-    setHeldPlacements((current) =>
-      current.has(slug) ? current : new Map(current).set(slug, wasHidden),
-    );
+    keepOnScreen(slug); // Fork add-on(model-sorting): keep newly toggled model visible after live regroup
     onHiddenModelsChange(
       hidden ? [...hiddenModels, slug] : hiddenModels.filter((model) => model !== slug),
       [slug],
@@ -293,7 +288,7 @@ export function ProviderModelsSection({
   const groupLabel = (group: ListedModel["group"] | undefined) =>
     group === "hidden"
       ? gt`Hidden from picker`
-      : favoriteCount === 0
+      : favoriteCount === 0 && hiddenCount === 0
         ? null
         : group === "favorite"
           ? gt`Favorites`
