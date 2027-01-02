@@ -433,13 +433,14 @@ async function resolveSftpAliasCandidates(alias: string): Promise<string[]> {
   }
   const lanAlias = `${alias}-lan`;
   try {
-    const resolved = await run("ssh", ["-G", lanAlias]);
-    const match = /^hostname\s+(\S+)$/im.exec(resolved);
-    if (match && match[1]!.toLowerCase() !== lanAlias.toLowerCase()) {
+    const sshConfig = await fs.readFile(path.join(NodeOS.homedir(), ".ssh", "config"), "utf8");
+    const escaped = lanAlias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hostLineRe = new RegExp(`^\\s*Host\\s+[^#\\r\\n]*(?:^|\\s)${escaped}(?:\\s|$)`, "im");
+    if (hostLineRe.test(sshConfig)) {
       return [lanAlias, alias];
     }
   } catch {
-    // ssh -G unavailable or alias not configured; keep primary alias.
+    // ~/.ssh/config absent or unreadable; keep primary alias.
   }
   return [alias];
 }
