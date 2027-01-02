@@ -8,6 +8,7 @@
 // oxlint-disable effecttsgo/global-fetch -- standalone CLI probes local HTTP health without Effect runtime.
 // oxlint-disable t3code/no-global-process-runtime -- standalone CLI runs outside Effect runtime.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -45,7 +46,8 @@ const USAGE = `Usage: node scripts/tjn-mac-server-launchd.ts <command> [options]
 Commands:
   status                    Inspect LaunchAgent, APFS snapshot, HTTP 200 on :${String(SERVER_PORT)}, and localEnvironmentEnabled
   install [--dry-run]       Stage APFS snapshot, write ${PLIST_FILENAME}, and bootstrap with launchctl
-  upgrade-if-idle [--force] Refresh APFS snapshot from ${APP_BUNDLE_PATH} and kickstart launchd when idle
+  upgrade-if-idle [--force] [--expect-sha <sha>]
+                            Refresh APFS snapshot from ${APP_BUNDLE_PATH} and reload launchd when idle (auto-rolls back on health failure)
   pair [--open]             Mint a 1-click pairing URL for the detached local server (--open launches fork app)
   uninstall [--dry-run]     Bootout the LaunchAgent and remove ${PLIST_FILENAME}
 `;
@@ -115,7 +117,7 @@ function escapeXmlText(value: string): string {
 }
 
 const EPHEMERAL_AGENT_SHIM_PATH_PATTERN =
-  /\/(?:\.gemini\/antigravity\/plugin_(?:cli_shims|bin)|plugin_cli_shims)\b|agy-plugin-cli-/u;
+  /\/(?:\.gemini\/antigravity\/plugin_(?:cli_shims|bin)|plugin_cli_shims)\b|agy-plugin-cli-|\/var\/run\/com\.apple\.security\.cryptexd\/|\/pkg\/env\/global\/bin\b/u;
 
 function buildLaunchdPath(homeDir: string): string {
   const candidates = [
@@ -244,11 +246,150 @@ function appBundlePaths(
   };
 }
 
+interface BundleIdentity {
+  readonly version: string | null;
+  readonly commitHash: string | null;
+  readonly asarPath: string;
+  readonly asarSize: number | null;
+  readonly label: string;
+}
+
+function readAsarPackageMeta(asarPath: string): {
+  readonly version: string | null;
+  readonly commitHash: string | null;
+} | null {
+  if (!isFile(asarPath)) return null;
+  let fd: number | null = null;
+  try {
+    fd = NodeFS.openSync(asarPath, "r");
+    const pre = Buffer.alloc(16);
+    if (NodeFS.readSync(fd, pre, 0, 16, 0) < 16) return null;
+    const headerBufSize = pre.readUInt32LE(4);
+    const jsonSize = pre.readUInt32LE(12);
+    if (jsonSize <= 0 || jsonSize > 32 * 1024 * 1024 || headerBufSize < jsonSize + 8) {
+      return null;
+    }
+    const headerBuf = Buffer.alloc(jsonSize);
+    if (NodeFS.readSync(fd, headerBuf, 0, jsonSize, 16) < jsonSize) return null;
+    const header: unknown = JSON.parse(headerBuf.toString("utf8"));
+    if (typeof header !== "object" || header === null || Array.isArray(header)) return null;
+    const files = (header as Record<string, unknown>).files;
+    if (typeof files !== "object" || files === null || Array.isArray(files)) return null;
+    const pkgEntry = (files as Record<string, unknown>)["package.json"];
+    if (typeof pkgEntry !== "object" || pkgEntry === null || Array.isArray(pkgEntry)) return null;
+    const entryRec = pkgEntry as Record<string, unknown>;
+    let pkgRaw: string;
+    if (entryRec.unpacked === true) {
+      pkgRaw = NodeFS.readFileSync(NodePath.join(`${asarPath}.unpacked`, "package.json"), "utf8");
+    } else {
+      const size = typeof entryRec.size === "number" ? entryRec.size : -1;
+      const offset =
+        typeof entryRec.offset === "string"
+          ? Number.parseInt(entryRec.offset, 10)
+          : typeof entryRec.offset === "number"
+            ? entryRec.offset
+            : -1;
+      if (size <= 0 || size > 4 * 1024 * 1024 || !Number.isSafeInteger(offset) || offset < 0) {
+        return null;
+      }
+      const dataOffset = 8 + headerBufSize + offset;
+      const pkgBuf = Buffer.alloc(size);
+      if (NodeFS.readSync(fd, pkgBuf, 0, size, dataOffset) < size) return null;
+      pkgRaw = pkgBuf.toString("utf8");
+    }
+    const pkg: unknown = JSON.parse(pkgRaw);
+    if (typeof pkg !== "object" || pkg === null || Array.isArray(pkg)) return null;
+    const pkgRec = pkg as Record<string, unknown>;
+    const rawVer = typeof pkgRec.version === "string" ? pkgRec.version.trim() : "";
+    const rawHash =
+      typeof pkgRec.t3codeCommitHash === "string" ? pkgRec.t3codeCommitHash.trim() : "";
+    const commitHash = /^[a-f0-9]{7,40}$/i.test(rawHash)
+      ? rawHash.slice(0, 12).toLowerCase()
+      : null;
+    return {
+      version: rawVer.length > 0 ? rawVer : null,
+      commitHash,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+}
+
+function sha256File(filePath: string): string | null {
+  try {
+    const hash = NodeCrypto.createHash("sha256");
+    const fd = NodeFS.openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(1024 * 1024);
+      let bytesRead = 0;
+      while ((bytesRead = NodeFS.readSync(fd, buf, 0, buf.length, null)) > 0) {
+        hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+      }
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+    return hash.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
 function readBundleVersion(bundlePath: string): string | null {
   return readInfoPlistKey(NodePath.join(bundlePath, "Contents", "Info.plist"), "CFBundleVersion");
 }
 
-function syncAppSnapshot(paths: Paths): void {
+function readBundleIdentity(bundlePath: string): BundleIdentity {
+  const asarPath = NodePath.join(bundlePath, "Contents", "Resources", "app.asar");
+  const plistVersion = readBundleVersion(bundlePath);
+  const meta = readAsarPackageMeta(asarPath);
+  const version = meta?.version ?? plistVersion;
+  const commitHash = meta?.commitHash ?? null;
+  let asarSize: number | null = null;
+  try {
+    const stat = NodeFS.statSync(asarPath);
+    if (stat.isFile()) asarSize = stat.size;
+  } catch {
+    // missing
+  }
+  const label =
+    version === null ? "missing" : commitHash !== null ? `${version}+${commitHash}` : version;
+  return { version, commitHash, asarPath, asarSize, label };
+}
+
+function bundleIdentitiesMatch(appId: BundleIdentity, snapId: BundleIdentity): boolean {
+  if (appId.version === null || appId.version !== snapId.version) {
+    return false;
+  }
+  if (appId.commitHash !== null && snapId.commitHash !== null) {
+    if (appId.commitHash !== snapId.commitHash) {
+      return false;
+    }
+    if (appId.asarSize !== null && snapId.asarSize !== null && appId.asarSize === snapId.asarSize) {
+      return true;
+    }
+    // Same version + commitHash but differing ASAR byte size (e.g. local rebuild): verify content hash.
+    const appHash = sha256File(appId.asarPath);
+    const snapHash = sha256File(snapId.asarPath);
+    return appHash !== null && appHash === snapHash;
+  }
+  // Missing t3codeCommitHash on either bundle: require exact ASAR size + SHA-256 match.
+  if (appId.asarSize === null || appId.asarSize !== snapId.asarSize) {
+    return false;
+  }
+  const appHash = sha256File(appId.asarPath);
+  const snapHash = sha256File(snapId.asarPath);
+  return appHash !== null && appHash === snapHash;
+}
+
+function syncAppSnapshot(paths: Paths): { readonly previousPath: string | null } {
   const source = appBundlePaths(APP_BUNDLE_PATH);
   if (!isFile(source.executable) || !isFile(source.asar)) {
     throw new Error(`Installed app bundle not found at ${APP_BUNDLE_PATH}.`);
@@ -287,9 +428,33 @@ function syncAppSnapshot(paths: Paths): void {
     NodeFS.rmSync(stagePath, { recursive: true, force: true });
     throw error;
   }
-  if (movedPrevious) {
+  return { previousPath: movedPrevious ? previousPath : null };
+}
+
+function cleanupSnapshotBackup(previousPath: string | null): void {
+  if (previousPath !== null) {
     NodeFS.rmSync(previousPath, { recursive: true, force: true });
   }
+}
+
+function rollbackAppSnapshot(paths: Paths, previousPath: string | null): boolean {
+  if (previousPath === null || !NodeFS.existsSync(previousPath)) {
+    return false;
+  }
+  const failedPath = NodePath.join(
+    paths.snapshotRoot,
+    `.failed-${SNAPSHOT_APP_NAME}-${String(process.pid)}`,
+  );
+  NodeFS.rmSync(failedPath, { recursive: true, force: true });
+  if (NodeFS.existsSync(paths.snapshotAppPath)) {
+    NodeFS.renameSync(paths.snapshotAppPath, failedPath);
+  }
+  try {
+    NodeFS.renameSync(previousPath, paths.snapshotAppPath);
+  } finally {
+    NodeFS.rmSync(failedPath, { recursive: true, force: true });
+  }
+  return true;
 }
 
 function countActiveLocalRuns(dbPath: string): number {
@@ -533,7 +698,7 @@ async function waitForServerReadiness(
   serviceTarget: string,
   port: number,
   stderrLogPath: string,
-): Promise<void> {
+): Promise<boolean> {
   const deadline = Date.now() + HEALTH_PROBE_TIMEOUT_MS;
   let lastProbe: { readonly ok: boolean; readonly httpStatus?: number; readonly error?: string } = {
     ok: false,
@@ -546,7 +711,7 @@ async function waitForServerReadiness(
       console.log(
         `  Health:     HTTP ${String(lastProbe.httpStatus ?? 200)} OK on http://127.0.0.1:${String(port)}/health (pid=${launchd.pid !== undefined ? String(launchd.pid) : "unknown"})`,
       );
-      return;
+      return true;
     }
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -558,6 +723,7 @@ async function waitForServerReadiness(
   console.warn(
     `  Warning:    http://127.0.0.1:${String(port)}/health did not return HTTP 200 within ${String(Math.round(HEALTH_PROBE_TIMEOUT_MS / 1000))}s (pid=${launchd.pid !== undefined ? String(launchd.pid) : "none"}, ${lastProbe.httpStatus !== undefined ? `HTTP ${String(lastProbe.httpStatus)}` : (lastProbe.error ?? "unreachable")}). Check ${stderrLogPath}.`,
   );
+  return false;
 }
 
 function readLocalEnvironmentEnabled(filePath: string): {
@@ -655,11 +821,10 @@ async function runStatus(): Promise<void> {
     }`,
   );
   console.log(`Detected runtime:   ${runtime.description}`);
-  const appVersion = readBundleVersion(APP_BUNDLE_PATH);
-  const snapVersion = readBundleVersion(paths.snapshotAppPath);
-  console.log(
-    `App vs snapshot:    app=${appVersion ?? "missing"} | snapshot=${snapVersion ?? "missing"}`,
-  );
+  const appId = readBundleIdentity(APP_BUNDLE_PATH);
+  const snapId = readBundleIdentity(paths.snapshotAppPath);
+  const staleTag = !bundleIdentitiesMatch(appId, snapId) ? " [STALE SNAPSHOT]" : "";
+  console.log(`App vs snapshot:    app=${appId.label} | snapshot=${snapId.label}${staleTag}`);
   console.log(formatLocalEnvSetting("settings.json", paths.settingsJsonPath, settingsJson));
   console.log(
     formatLocalEnvSetting(
@@ -718,8 +883,9 @@ async function runInstall(dryRun: boolean): Promise<void> {
     bootoutAndWait(serviceTarget);
   }
 
+  let previousPath: string | null = null;
   if (runtime.kind === "app-snapshot") {
-    syncAppSnapshot(paths);
+    previousPath = syncAppSnapshot(paths).previousPath;
   }
   const updatedRuntime = resolveServerRuntime(paths);
   const updatedPlistXml = renderLaunchAgentPlist(paths, updatedRuntime);
@@ -731,6 +897,10 @@ async function runInstall(dryRun: boolean): Promise<void> {
   const bootstrap = runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
   if (bootstrap.status !== 0) {
     const detail = `${bootstrap.stderr}\n${bootstrap.stdout}`.trim();
+    if (previousPath !== null) {
+      bootoutAndWait(serviceTarget);
+      rollbackAppSnapshot(paths, previousPath);
+    }
     throw new Error(
       `launchctl bootstrap ${domainTarget} ${paths.plistPath} failed (exit ${String(bootstrap.status)}): ${detail}`,
     );
@@ -740,7 +910,32 @@ async function runInstall(dryRun: boolean): Promise<void> {
   console.log(`  Plist:      ${paths.plistPath}`);
   console.log(`  Stdout log: ${paths.stdoutLogPath}`);
   console.log(`  Stderr log: ${paths.stderrLogPath}`);
-  await waitForServerReadiness(serviceTarget, SERVER_PORT, paths.stderrLogPath);
+  const healthy = await waitForServerReadiness(
+    serviceTarget,
+    readRuntimeServerPort(paths),
+    paths.stderrLogPath,
+  );
+  if (!healthy) {
+    if (previousPath !== null) {
+      console.warn("Rolling back launchd snapshot after readiness check failure...");
+      bootoutAndWait(serviceTarget);
+      rollbackAppSnapshot(paths, previousPath);
+      const rollbackRuntime = resolveServerRuntime(paths);
+      NodeFS.writeFileSync(paths.plistPath, renderLaunchAgentPlist(paths, rollbackRuntime), {
+        encoding: "utf8",
+        mode: 0o644,
+      });
+      runLaunchctl(["enable", serviceTarget]);
+      runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
+      await waitForServerReadiness(
+        serviceTarget,
+        readRuntimeServerPort(paths),
+        paths.stderrLogPath,
+      );
+    }
+    throw new Error(`LaunchAgent ${serviceTarget} did not pass /health readiness check.`);
+  }
+  cleanupSnapshotBackup(previousPath);
   printDesktopSettingsInstructions(paths);
 }
 
@@ -789,7 +984,7 @@ function runUninstall(dryRun: boolean): void {
   );
 }
 
-async function runUpgradeIfIdle(force: boolean): Promise<void> {
+async function runUpgradeIfIdle(force: boolean, expectSha?: string): Promise<void> {
   requireMacOS();
   const paths = resolvePaths();
   const { domainTarget, serviceTarget } = resolveGuiDomain();
@@ -798,23 +993,63 @@ async function runUpgradeIfIdle(force: boolean): Promise<void> {
     console.log(`LaunchAgent ${serviceTarget} is not loaded; nothing to upgrade.`);
     return;
   }
-  const appVersion = readBundleVersion(APP_BUNDLE_PATH);
-  const snapVersion = readBundleVersion(paths.snapshotAppPath);
-  if (!force && appVersion !== null && appVersion === snapVersion) {
-    console.log(`Detached launchd snapshot already matches ${appVersion}; no restart needed.`);
+  const appId = readBundleIdentity(APP_BUNDLE_PATH);
+  const snapId = readBundleIdentity(paths.snapshotAppPath);
+  const expectedSha12 =
+    expectSha && /^[a-f0-9]{7,40}$/i.test(expectSha.trim())
+      ? expectSha.trim().slice(0, 12).toLowerCase()
+      : null;
+  if (expectedSha12 !== null && appId.commitHash !== expectedSha12) {
+    console.warn(
+      `Warning: ${APP_BUNDLE_PATH} is at ${appId.label}, behind expected ${expectedSha12} (mac-app-behind).`,
+    );
+  }
+  if (!force && bundleIdentitiesMatch(appId, snapId)) {
+    console.log(`Detached launchd snapshot already matches ${appId.label}; no restart needed.`);
     return;
   }
   if (!force) {
     const activeRuns = countActiveLocalRuns(paths.dbPath);
     if (activeRuns > 0) {
       console.log(
-        `Deferred launchd upgrade (${snapVersion ?? "unknown"} -> ${appVersion ?? "unknown"}): ${String(activeRuns)} active run(s) in progress.`,
+        `Deferred launchd upgrade (${snapId.label} -> ${appId.label}): ${String(activeRuns)} active run(s) in progress.`,
       );
       return;
     }
   }
   bootoutAndWait(serviceTarget);
-  syncAppSnapshot(paths);
+  const { previousPath } = syncAppSnapshot(paths);
+  const rollbackAndFail = async (reason: string): Promise<never> => {
+    console.error(
+      `Upgrade failed (${reason}); attempting automatic rollback to ${snapId.label}...`,
+    );
+    bootoutAndWait(serviceTarget);
+    const restored = rollbackAppSnapshot(paths, previousPath);
+    if (restored) {
+      const rollbackRuntime = resolveServerRuntime(paths);
+      NodeFS.writeFileSync(paths.plistPath, renderLaunchAgentPlist(paths, rollbackRuntime), {
+        encoding: "utf8",
+        mode: 0o644,
+      });
+      runLaunchctl(["enable", serviceTarget]);
+      const rbBoot = runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
+      const rbHealthy =
+        rbBoot.status === 0
+          ? await waitForServerReadiness(
+              serviceTarget,
+              readRuntimeServerPort(paths),
+              paths.stderrLogPath,
+            )
+          : false;
+      throw new Error(
+        `Upgrade to ${appId.label} failed (${reason}); rolled back to ${snapId.label} (restored health=${rbHealthy ? "OK" : "FAILED"}).`,
+      );
+    }
+    throw new Error(
+      `Upgrade to ${appId.label} failed (${reason}); no previous snapshot to restore.`,
+    );
+  };
+
   const runtime = resolveServerRuntime(paths);
   const plistXml = renderLaunchAgentPlist(paths, runtime);
   NodeFS.mkdirSync(paths.launchAgentsDir, { recursive: true });
@@ -824,14 +1059,24 @@ async function runUpgradeIfIdle(force: boolean): Promise<void> {
   const bootstrap = runLaunchctl(["bootstrap", domainTarget, paths.plistPath]);
   if (bootstrap.status !== 0) {
     const detail = `${bootstrap.stderr}\n${bootstrap.stdout}`.trim();
-    throw new Error(
+    await rollbackAndFail(
       `launchctl bootstrap ${domainTarget} ${paths.plistPath} failed (exit ${String(bootstrap.status)}): ${detail}`,
     );
   }
-  console.log(
-    `Upgraded detached launchd snapshot (${snapVersion ?? "none"} -> ${appVersion ?? "unknown"}) and reloaded ${serviceTarget} (bootout -> swap -> bootstrap).`,
+  const healthy = await waitForServerReadiness(
+    serviceTarget,
+    readRuntimeServerPort(paths),
+    paths.stderrLogPath,
   );
-  await waitForServerReadiness(serviceTarget, SERVER_PORT, paths.stderrLogPath);
+  if (!healthy) {
+    await rollbackAndFail(
+      `HTTP 200 /health readiness check timed out on port ${String(readRuntimeServerPort(paths))}`,
+    );
+  }
+  cleanupSnapshotBackup(previousPath);
+  console.log(
+    `Upgraded detached launchd snapshot (${snapId.label} -> ${appId.label}) and reloaded ${serviceTarget} (bootout -> swap -> bootstrap -> /health 200).`,
+  );
 }
 
 function runPair(openInApp: boolean): void {
@@ -885,11 +1130,20 @@ async function main(): Promise<void> {
   let dryRun = false;
   let force = false;
   let openInApp = false;
-  for (const arg of rest) {
+  let expectSha: string | undefined;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i]!;
     if (arg === "--dry-run" && (command === "install" || command === "uninstall")) {
       dryRun = true;
     } else if (arg === "--force" && command === "upgrade-if-idle") {
       force = true;
+    } else if (arg === "--expect-sha" && command === "upgrade-if-idle") {
+      const value = rest[i + 1];
+      if (!value || !/^[a-f0-9]{7,40}$/i.test(value)) {
+        throw new Error(`--expect-sha requires a commit SHA.\n\n${USAGE.trimEnd()}`);
+      }
+      expectSha = value;
+      i += 1;
     } else if (arg === "--open" && command === "pair") {
       openInApp = true;
     } else if (arg === "--help" || arg === "-h") {
@@ -905,7 +1159,7 @@ async function main(): Promise<void> {
   } else if (command === "install") {
     await runInstall(dryRun);
   } else if (command === "upgrade-if-idle") {
-    await runUpgradeIfIdle(force);
+    await runUpgradeIfIdle(force, expectSha);
   } else if (command === "pair") {
     runPair(openInApp);
   } else if (command === "uninstall") {

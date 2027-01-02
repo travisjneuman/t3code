@@ -8,9 +8,19 @@ import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { record, Refusal, run, sshNodeModule, type Host, type HostConfig } from "./remote.ts";
+import {
+  compareVersions,
+  record,
+  Refusal,
+  run,
+  sshNodeModule,
+  version,
+  type Host,
+  type HostConfig,
+} from "./remote.ts";
 import { runActivateIdleFleet } from "./activateIdle.ts";
 import { checkFleetAuthParity, runFleetAuthSync, type FleetAuthSyncReport } from "./authSync.ts";
+import { probeHostResources, type HostResourceReport } from "./resources.ts";
 import { withFullAiupDefault } from "./services.ts";
 
 export type GateStatus = "PASS" | "WARN" | "FAIL";
@@ -174,6 +184,7 @@ export interface PostMontyReport {
   readonly addonsAndAuth: AddonsAndAuthReport;
   readonly peerLinkMesh: PeerLinkMeshReport;
   readonly fleetAuthParity: FleetAuthSyncReport;
+  readonly hostResources?: Readonly<Record<string, HostResourceReport | null>>;
   readonly matrix: readonly PostMontyGateRow[];
 }
 
@@ -184,6 +195,10 @@ export interface PostMontyOptions {
   readonly json?: boolean | undefined;
   readonly selectedHosts?: readonly string[] | undefined;
   readonly includeLocal?: boolean | undefined;
+  readonly expectedSha?: string | undefined;
+  readonly strictShaMatch?: boolean | undefined;
+  readonly deferredHosts?: readonly string[] | undefined;
+  readonly collectResources?: boolean | undefined;
   readonly writeOut?: ((line: string) => void) | undefined;
   readonly precomputedAuthReport?: FleetAuthSyncReport | undefined;
 }
@@ -216,6 +231,7 @@ export interface FullMontyState {
     skipServices: boolean;
     skipAuthSync?: boolean;
     activateIdle?: boolean;
+    swapMacApp?: boolean;
     soakSeconds: number;
     writeReceipt: boolean;
     summary: string | null;
@@ -232,13 +248,18 @@ export interface FullMontyCliOptions {
   readonly skipServices: boolean;
   readonly skipAuthSync?: boolean | undefined;
   readonly activateIdle?: boolean | undefined;
+  readonly swapMacApp?: boolean | undefined;
   readonly soakSeconds: number;
   readonly writeReceipt: boolean;
   readonly summary?: string | undefined;
   readonly writeOut?: ((line: string) => void) | undefined;
   readonly runBuildLocal: (headSha: string) => Promise<void>;
   readonly runServicesUpdate: (options?: { readonly fullAiup?: boolean }) => Promise<number>;
-  readonly runReceipt: (options: { summary?: string | undefined; write: boolean }) => Promise<void>;
+  readonly runReceipt: (options: {
+    summary?: string | undefined;
+    write: boolean;
+    postMontyReport?: PostMontyReport | undefined;
+  }) => Promise<void>;
 }
 
 export const FULL_MONTY_STATE_FILE = NodePath.join(
@@ -269,20 +290,12 @@ const INITIAL_PROBE_RETRY_DELAY_MS = 2500;
 const DAY_MS = 86_400_000;
 const DARWIN_APP_BUNDLE_PATH =
   process.env.T3CODE_APP_BUNDLE_PATH?.trim() || "/Applications/ndev.t3code.app";
-const DARWIN_APP_INFO_PLIST_PATH = NodePath.join(DARWIN_APP_BUNDLE_PATH, "Contents", "Info.plist");
 const MAC_LAUNCHD_LABEL = process.env.T3CODE_LAUNCHD_LABEL?.trim() || "dev.neuman.t3code.server";
 const MAC_LAUNCHD_PLIST_PATH = NodePath.join(
   NodeOS.homedir(),
   "Library",
   "LaunchAgents",
   `${MAC_LAUNCHD_LABEL}.plist`,
-);
-const HOST_FLEET_BUILD_RESULT_PATH = NodePath.join(
-  NodeOS.homedir(),
-  "Library",
-  "Application Support",
-  "t3code-fork",
-  "host-fleet-build-result.json",
 );
 
 // Read-only probe executed over SSH on each remote host. Never reads tokens or secret files.
@@ -573,22 +586,102 @@ function extractSha12(value: unknown): string | null {
   return /^[a-f0-9]{7,40}$/i.test(trimmed) ? trimmed.slice(0, 12).toLowerCase() : null;
 }
 
+function readAsarPackageMeta(asarPath: string): {
+  readonly version: string | null;
+  readonly commitHash: string | null;
+} | null {
+  let fd: number | null = null;
+  try {
+    if (!NodeFS.statSync(asarPath).isFile()) return null;
+    fd = NodeFS.openSync(asarPath, "r");
+    const pre = Buffer.alloc(16);
+    if (NodeFS.readSync(fd, pre, 0, 16, 0) < 16) return null;
+    const headerBufSize = pre.readUInt32LE(4);
+    const jsonSize = pre.readUInt32LE(12);
+    if (jsonSize <= 0 || jsonSize > 32 * 1024 * 1024 || headerBufSize < jsonSize + 8) {
+      return null;
+    }
+    const headerBuf = Buffer.alloc(jsonSize);
+    if (NodeFS.readSync(fd, headerBuf, 0, jsonSize, 16) < jsonSize) return null;
+    const header: unknown = JSON.parse(headerBuf.toString("utf8"));
+    if (!record(header) || !record(header.files)) return null;
+    const pkgEntry = header.files["package.json"];
+    if (!record(pkgEntry)) return null;
+    let pkgRaw: string;
+    if (pkgEntry.unpacked === true) {
+      pkgRaw = NodeFS.readFileSync(NodePath.join(`${asarPath}.unpacked`, "package.json"), "utf8");
+    } else {
+      const size = typeof pkgEntry.size === "number" ? pkgEntry.size : -1;
+      const offset =
+        typeof pkgEntry.offset === "string"
+          ? Number.parseInt(pkgEntry.offset, 10)
+          : typeof pkgEntry.offset === "number"
+            ? pkgEntry.offset
+            : -1;
+      if (size <= 0 || size > 4 * 1024 * 1024 || !Number.isSafeInteger(offset) || offset < 0) {
+        return null;
+      }
+      const pkgBuf = Buffer.alloc(size);
+      if (NodeFS.readSync(fd, pkgBuf, 0, size, 8 + headerBufSize + offset) < size) return null;
+      pkgRaw = pkgBuf.toString("utf8");
+    }
+    const pkg: unknown = JSON.parse(pkgRaw);
+    if (!record(pkg)) return null;
+    const rawVer = typeof pkg.version === "string" ? pkg.version.trim() : "";
+    const commitHash = extractSha12(pkg.t3codeCommitHash);
+    return {
+      version: rawVer.length > 0 ? rawVer : null,
+      commitHash,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        NodeFS.closeSync(fd);
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
 function readLocalDarwinAppBuildInfo(
   t3Home: string,
   fallbackCommit: string | null,
+  useLaunchdSnapshot = false,
 ): { readonly activeVersion: string; readonly forkCommit: string | null } | null {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node local host probe has no Effect runtime.
   if (process.platform !== "darwin") return null;
-  let appVersion: string | null = null;
-  try {
-    const plistXml = NodeFS.readFileSync(DARWIN_APP_INFO_PLIST_PATH, "utf8");
-    const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i.exec(
-      plistXml,
-    );
-    const extracted = match?.[1]?.trim() ?? "";
-    if (extracted.length > 0) appVersion = extracted;
-  } catch {
-    return null;
+  const snapshotBundlePath = NodePath.join(
+    t3Home,
+    "runtime",
+    "mac-server-snapshot",
+    NodePath.basename(DARWIN_APP_BUNDLE_PATH),
+  );
+  const snapshotAsarPath = NodePath.join(snapshotBundlePath, "Contents", "Resources", "app.asar");
+  const bundlePath =
+    useLaunchdSnapshot && NodeFS.existsSync(snapshotAsarPath)
+      ? snapshotBundlePath
+      : DARWIN_APP_BUNDLE_PATH;
+  const asarPath = NodePath.join(bundlePath, "Contents", "Resources", "app.asar");
+  const infoPlistPath = NodePath.join(bundlePath, "Contents", "Info.plist");
+
+  // Read authoritative version + t3codeCommitHash directly from the running app.asar package.json
+  // instead of trusting host-release.json / host-fleet-build-result.json.
+  const asarMeta = readAsarPackageMeta(asarPath);
+  let appVersion: string | null = asarMeta?.version ?? null;
+  if (appVersion === null) {
+    try {
+      const plistXml = NodeFS.readFileSync(infoPlistPath, "utf8");
+      const match = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/i.exec(
+        plistXml,
+      );
+      const extracted = match?.[1]?.trim() ?? "";
+      if (extracted.length > 0) appVersion = extracted;
+    } catch {
+      return null;
+    }
   }
   if (appVersion === null) return null;
 
@@ -597,54 +690,21 @@ function readLocalDarwinAppBuildInfo(
     const embeddedCommit = extractSha12(appVersion.slice(plusIdx + 1));
     return {
       activeVersion: appVersion,
-      forkCommit: embeddedCommit ?? fallbackCommit,
+      forkCommit: asarMeta?.commitHash ?? embeddedCommit ?? fallbackCommit,
     };
   }
 
-  let commit: string | null = null;
-  try {
-    const raw = NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "host-release.json"), "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (record(parsed) && typeof parsed.build === "string") {
-      const prefix = `${appVersion}@`;
-      if (parsed.build.startsWith(prefix)) {
-        commit = extractSha12(parsed.commit) ?? extractSha12(parsed.build.slice(prefix.length));
-      }
-    }
-  } catch {
-    // Optional host-release.json absent or unreadable.
-  }
-
-  if (commit === null) {
-    try {
-      const raw = NodeFS.readFileSync(HOST_FLEET_BUILD_RESULT_PATH, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (record(parsed) && typeof parsed.targetVersion === "string") {
-        const prefix = `${appVersion}+`;
-        if (parsed.targetVersion === appVersion || parsed.targetVersion.startsWith(prefix)) {
-          commit =
-            extractSha12(parsed.commit) ??
-            (parsed.targetVersion.startsWith(prefix)
-              ? extractSha12(parsed.targetVersion.slice(prefix.length))
-              : null);
-        }
-      }
-    } catch {
-      // Optional host-fleet-build-result.json absent or unreadable.
-    }
-  }
-
-  if (commit === null) {
-    commit = fallbackCommit;
-  }
-
+  const commit = asarMeta?.commitHash ?? fallbackCommit;
   return {
     activeVersion: commit !== null ? `${appVersion}+${commit}` : appVersion,
     forkCommit: commit,
   };
 }
 
-function readLocalRuntimeSnapshot(t3Home: string): {
+function readLocalRuntimeSnapshot(
+  t3Home: string,
+  useLaunchdSnapshot = false,
+): {
   activeVersion: string | null;
   forkCommit: string | null;
   pid: number | null;
@@ -696,7 +756,7 @@ function readLocalRuntimeSnapshot(t3Home: string): {
     if (plus !== -1) forkCommit = activeVersion.slice(plus + 1, plus + 13);
   }
 
-  const darwinApp = readLocalDarwinAppBuildInfo(t3Home, forkCommit);
+  const darwinApp = readLocalDarwinAppBuildInfo(t3Home, forkCommit, useLaunchdSnapshot);
   if (darwinApp !== null) {
     activeVersion = darwinApp.activeVersion;
     forkCommit = darwinApp.forkCommit;
@@ -746,11 +806,11 @@ async function inspectLocalMacLaunchd(): Promise<NonNullable<HostLiveProbe["laun
 
 async function probeLocalHost(t3Home: string): Promise<HostLiveProbe> {
   const localName = `${NodeOS.hostname().replace(/\.local$/i, "")} (local)`;
-  const info = readLocalRuntimeSnapshot(t3Home);
-  const [httpHealth, database, launchd] = await Promise.all([
+  const launchd = await inspectLocalMacLaunchd();
+  const info = readLocalRuntimeSnapshot(t3Home, launchd?.loaded === true);
+  const [httpHealth, database] = await Promise.all([
     checkLocalHttpHealth(info.port),
     readLocalDatabaseMigrations(t3Home),
-    inspectLocalMacLaunchd(),
   ]);
   return {
     name: localName,
@@ -1952,18 +2012,38 @@ export async function runPostMontyCheck(
     ...remoteProbes,
   ];
 
-  // Boot soak: sleep once across all reachable hosts concurrently, then re-verify PIDs.
+  // Boot soak: sleep once across all reachable hosts concurrently, overlapping probeHostResources
+  // during the soak window when requested so `receipt` reuses all probe data with 0 extra SSH calls.
+  const collectHostResources = async (): Promise<Record<string, HostResourceReport | null>> => {
+    const entries = await Promise.all(
+      selectedHosts.map(async (name): Promise<readonly [string, HostResourceReport | null]> => {
+        const host = cfg.hosts[name]!;
+        try {
+          return [name, await probeHostResources(host)];
+        } catch {
+          return [name, null];
+        }
+      }),
+    );
+    return Object.fromEntries(entries);
+  };
+
+  let hostResources: Record<string, HostResourceReport | null> | undefined;
   let finalHosts: HostLiveProbe[] = initialHosts;
   if (soakSeconds > 0) {
     if (!options.json) {
       out(`[post-monty] Boot soak: waiting ${soakSeconds}s to verify zero crash-loop restarts...`);
     }
-    await new Promise((resolve) => setTimeout(resolve, soakSeconds * 1000));
+    const [, collectedResources] = await Promise.all([
+      new Promise((resolve) => setTimeout(resolve, soakSeconds * 1000)),
+      options.collectResources ? collectHostResources() : Promise.resolve(undefined),
+    ]);
+    hostResources = collectedResources;
     finalHosts = await Promise.all(
       initialHosts.map(async (host): Promise<HostLiveProbe> => {
         if (!host.reachable) return host;
         if (host.local) {
-          const after = readLocalRuntimeSnapshot(t3Home);
+          const after = readLocalRuntimeSnapshot(t3Home, host.launchd?.loaded === true);
           const stable =
             host.pid !== null && after.pid !== null && host.pid === after.pid && after.pidAlive;
           return {
@@ -1993,11 +2073,15 @@ export async function runPostMontyCheck(
         };
       }),
     );
+  } else if (options.collectResources) {
+    hostResources = await collectHostResources();
   }
 
   const serveMaintenance = await checkServeMaintenance(cfg, finalHosts, now);
 
-  // Evaluate Fleet Live & Boot Soak gate status.
+  // Evaluate Fleet Live & Boot Soak gate status (including expected forkCommit SHA parity across hosts).
+  const expectedSha12 = extractSha12(options.expectedSha);
+  const deferredHostSet = new Set(options.deferredHosts ?? []);
   const unreachableHosts = finalHosts.filter((h) => !h.reachable).map((h) => h.name);
   const crashedHosts = finalHosts
     .filter((h) => h.reachable && (h.soakStatus === "fail" || (h.pid !== null && !h.pidAlive)))
@@ -2011,14 +2095,35 @@ export async function runPostMontyCheck(
   const bundleHosts = finalHosts
     .filter((h) => h.crashBundleCount > 0)
     .map((h) => `${h.name}=${h.crashBundleCount}`);
+  const driftedShaHosts =
+    expectedSha12 !== null
+      ? finalHosts
+          .filter(
+            (h) =>
+              h.reachable &&
+              !deferredHostSet.has(h.name) &&
+              h.forkCommit?.toLowerCase() !== expectedSha12,
+          )
+          .map((h) => `${h.name}=${h.forkCommit ?? "unknown"}`)
+      : [];
+  const matchedShaCount =
+    expectedSha12 !== null
+      ? finalHosts.filter((h) => h.reachable && h.forkCommit?.toLowerCase() === expectedSha12)
+          .length
+      : 0;
 
   let fleetStatus: GateStatus = "PASS";
-  if (crashedHosts.length > 0 || dbErrorHosts.length > 0) {
+  if (
+    crashedHosts.length > 0 ||
+    dbErrorHosts.length > 0 ||
+    (options.strictShaMatch === true && driftedShaHosts.length > 0)
+  ) {
     fleetStatus = "FAIL";
   } else if (
     unreachableHosts.length > 0 ||
     unhealthyHttpHosts.length > 0 ||
-    bundleHosts.length > 0
+    bundleHosts.length > 0 ||
+    driftedShaHosts.length > 0
   ) {
     // If all remote hosts are unreachable or local is unhealthy, fail; partial offline warns unless soak failed.
     const reachableCount = finalHosts.filter((h) => h.reachable).length;
@@ -2029,11 +2134,17 @@ export async function runPostMontyCheck(
     `${finalHosts.filter((h) => h.reachable).length}/${finalHosts.length} reachable`,
     soakSeconds > 0 ? `soak ${soakSeconds}s` : "soak skipped",
   ];
+  if (expectedSha12 !== null) {
+    fleetDetailParts.push(`sha=${matchedShaCount}/${finalHosts.length}(${expectedSha12})`);
+  }
   const localHost = finalHosts.find((h) => h.local);
   if (localHost?.launchd?.loaded) {
     const launchdState = localHost.launchd.state ?? "loaded";
     const launchdPid = localHost.launchd.pid !== null ? `,pid=${localHost.launchd.pid}` : "";
     fleetDetailParts.push(`mac=launchd(${launchdState}${launchdPid})`);
+  }
+  if (driftedShaHosts.length > 0) {
+    fleetDetailParts.push(`sha_drift=[${driftedShaHosts.join(",")}]`);
   }
   if (crashedHosts.length > 0) fleetDetailParts.push(`RESTARTED=[${crashedHosts.join(",")}]`);
   if (unreachableHosts.length > 0) fleetDetailParts.push(`offline=[${unreachableHosts.join(",")}]`);
@@ -2068,6 +2179,7 @@ export async function runPostMontyCheck(
     addonsAndAuth,
     peerLinkMesh,
     fleetAuthParity: fleetAuthCheck.report,
+    ...(hostResources !== undefined ? { hostResources } : {}),
     matrix,
   };
 
@@ -2152,6 +2264,7 @@ function freshFullMontyState(
       skipServices: options.skipServices,
       skipAuthSync: options.skipAuthSync ?? false,
       activateIdle: options.activateIdle ?? false,
+      swapMacApp: options.swapMacApp ?? false,
       soakSeconds: options.soakSeconds,
       writeReceipt: options.writeReceipt,
       summary: options.summary?.trim() || null,
@@ -2228,17 +2341,230 @@ function printFullMontyTimingTable(
   );
 }
 
+async function resolveMacBuildVersion(repoRoot: string): Promise<string> {
+  const tagsRaw = await run("git", ["tag", "--merged", "HEAD", "--list", "v*-nightly.*"], {
+    cwd: repoRoot,
+  }).catch(() => "");
+  const latestNightly = tagsRaw
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith("v"))
+    .map((tag) => version(tag.slice(1)))
+    .sort(compareVersions)
+    .at(-1);
+  if (latestNightly !== undefined) return latestNightly;
+  const pkgRaw = await NodeFSP.readFile(
+    NodePath.join(repoRoot, "apps", "desktop", "package.json"),
+    "utf8",
+  );
+  const parsed: unknown = JSON.parse(pkgRaw);
+  if (record(parsed) && typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+    return parsed.version.trim();
+  }
+  throw new Refusal("Could not determine macOS desktop build version.", 1);
+}
+
+/**
+ * Packages and atomically swaps `/Applications/ndev.t3code.app` for `headSha` using the APFS
+ * overlay fast-path, preserving the custom `ndev` Dock icon with zero `Assets.car` / `CFBundleIconName`.
+ */
+async function swapMacAppIfNeeded(
+  repoRoot: string,
+  headSha: string,
+  out: (line: string) => void,
+): Promise<string> {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
+  if (process.platform !== "darwin") {
+    return "mac-app skipped (non-darwin)";
+  }
+  const sha12 = headSha.slice(0, 12).toLowerCase();
+  const currentAsarPath = NodePath.join(
+    DARWIN_APP_BUNDLE_PATH,
+    "Contents",
+    "Resources",
+    "app.asar",
+  );
+  const currentMeta = readAsarPackageMeta(currentAsarPath);
+  if (currentMeta?.commitHash === sha12) {
+    out(`[full-monty] mac app already at ${sha12}; skipping rebuild/swap.`);
+    return "mac-app current";
+  }
+
+  // Guard embedded-server mode: refuse swapping an open Desktop bundle if localEnvironmentEnabled !== false.
+  const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
+  let localEnvironmentEnabled = true;
+  try {
+    const settings: unknown = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(t3Home, "userdata", "desktop-settings.json"), "utf8"),
+    );
+    if (record(settings) && settings.localEnvironmentEnabled === false) {
+      localEnvironmentEnabled = false;
+    }
+  } catch {
+    // default true
+  }
+  if (localEnvironmentEnabled) {
+    const appRunning = await run("pgrep", ["-f", `${DARWIN_APP_BUNDLE_PATH}/Contents/MacOS/`]).then(
+      (stdout) => stdout.trim().length > 0,
+      () => false,
+    );
+    if (appRunning) {
+      throw new Refusal(
+        "Refusing --swap-mac-app while Desktop is running with localEnvironmentEnabled !== false; quit Desktop or enable detached launchd mode first.",
+        3,
+      );
+    }
+  }
+
+  const buildVersion = await resolveMacBuildVersion(repoRoot);
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
+  const arch = NodeOS.arch() === "x64" ? "x64" : "arm64";
+  const supportDir = NodePath.join(
+    NodeOS.homedir(),
+    "Library",
+    "Application Support",
+    "t3code-fork",
+  );
+  await NodeFSP.mkdir(supportDir, { recursive: true, mode: 0o700 });
+  const stageOutDir = NodePath.join(supportDir, `mac-swap-stage-${sha12}-${String(process.pid)}`);
+  await NodeFSP.rm(stageOutDir, { recursive: true, force: true });
+
+  try {
+    out(
+      `[full-monty] --swap-mac-app: building @t3tools/desktop and packaging ${buildVersion}+${sha12}...`,
+    );
+    await run("vp", ["run", "--filter", "@t3tools/desktop", "build"], {
+      cwd: repoRoot,
+      env: { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1" },
+    });
+    await run(
+      "vp",
+      [
+        "exec",
+        "tsx",
+        "scripts/build-desktop-artifact.ts",
+        "--platform",
+        "mac",
+        "--target",
+        "dir",
+        "--arch",
+        arch,
+        "--build-version",
+        buildVersion,
+        "--output-dir",
+        stageOutDir,
+      ],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          T3CODE_FAST_LOCAL_PACKAGE: "1",
+          T3CODE_DESKTOP_SKIP_BUILD: "true",
+          T3CODE_STAMP_MIGRATIONS: "1",
+          T3CODE_FORK_BUILD: sha12,
+          T3CODE_WEB_SOURCEMAP: "0",
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+        },
+      },
+    );
+
+    const builtAppPath = NodePath.join(
+      stageOutDir,
+      `mac-${arch}`,
+      NodePath.basename(DARWIN_APP_BUNDLE_PATH),
+    );
+    const builtAsarPath = NodePath.join(builtAppPath, "Contents", "Resources", "app.asar");
+    const builtMeta = readAsarPackageMeta(builtAsarPath);
+    if (!NodeFS.existsSync(builtAppPath) || builtMeta?.commitHash !== sha12) {
+      throw new Refusal(
+        `Built macOS app at ${builtAppPath} did not stamp commit ${sha12} (found ${builtMeta?.commitHash ?? "missing"}).`,
+        1,
+      );
+    }
+
+    // Preserve custom ndev Dock icon with ZERO Assets.car and ZERO CFBundleIconName.
+    const resourcesDir = NodePath.join(builtAppPath, "Contents", "Resources");
+    const assetsCarPath = NodePath.join(resourcesDir, "Assets.car");
+    const infoPlistPath = NodePath.join(builtAppPath, "Contents", "Info.plist");
+    const iconIcnsPath = NodePath.join(resourcesDir, "icon.icns");
+    let modifiedBundle = false;
+    if (NodeFS.existsSync(assetsCarPath)) {
+      await NodeFSP.rm(assetsCarPath, { force: true });
+      modifiedBundle = true;
+    }
+    const iconNameCheck = await run("/usr/libexec/PlistBuddy", [
+      "-c",
+      "Print :CFBundleIconName",
+      infoPlistPath,
+    ]).then(
+      () => true,
+      () => false,
+    );
+    if (iconNameCheck) {
+      await run("/usr/libexec/PlistBuddy", ["-c", "Delete :CFBundleIconName", infoPlistPath]);
+      modifiedBundle = true;
+    }
+    const repoNdevIcns = NodePath.join(repoRoot, "assets", "ndev", "app-icon.icns");
+    if (!NodeFS.existsSync(iconIcnsPath) && NodeFS.existsSync(repoNdevIcns)) {
+      await NodeFSP.copyFile(repoNdevIcns, iconIcnsPath);
+      modifiedBundle = true;
+    }
+    if (modifiedBundle) {
+      await run("codesign", [
+        "--force",
+        "--sign",
+        "-",
+        "--requirements",
+        '=designated => identifier "dev.neuman.t3code"',
+        builtAppPath,
+      ]);
+    }
+
+    // Atomic swap into /Applications/ndev.t3code.app with rollback backup.
+    const previousAppBackup = NodePath.join(supportDir, "previous-app.bundle");
+    const previousSwapTmp = NodePath.join(
+      supportDir,
+      `.previous-app-${String(process.pid)}.bundle`,
+    );
+    await NodeFSP.rm(previousSwapTmp, { recursive: true, force: true });
+    const hadExisting = NodeFS.existsSync(DARWIN_APP_BUNDLE_PATH);
+    if (hadExisting) {
+      await NodeFSP.rename(DARWIN_APP_BUNDLE_PATH, previousSwapTmp);
+    }
+    try {
+      await NodeFSP.rename(builtAppPath, DARWIN_APP_BUNDLE_PATH);
+    } catch (error) {
+      if (hadExisting && NodeFS.existsSync(previousSwapTmp)) {
+        await NodeFSP.rename(previousSwapTmp, DARWIN_APP_BUNDLE_PATH).catch(() => undefined);
+      }
+      throw error;
+    }
+    if (hadExisting && NodeFS.existsSync(previousSwapTmp)) {
+      await NodeFSP.rm(previousAppBackup, { recursive: true, force: true }).catch(() => undefined);
+      await NodeFSP.rename(previousSwapTmp, previousAppBackup).catch(() => undefined);
+    }
+    out(
+      `[full-monty] mac app swapped -> ${DARWIN_APP_BUNDLE_PATH} (${buildVersion}+${sha12}, ndev icon verified).`,
+    );
+    return `mac-app swapped (${sha12})`;
+  } finally {
+    await NodeFSP.rm(stageOutDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 async function tryUpgradeMacLaunchdIfPresent(
   repoRoot: string,
   out: (line: string) => void,
+  expectSha?: string,
 ): Promise<string | null> {
   // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
   if (process.platform !== "darwin" || !NodeFS.existsSync(MAC_LAUNCHD_PLIST_PATH)) {
     return null;
   }
   const scriptPath = NodePath.join(repoRoot, "scripts", "tjn-mac-server-launchd.ts");
+  const args = [scriptPath, "upgrade-if-idle", ...(expectSha ? ["--expect-sha", expectSha] : [])];
   try {
-    const output = await run(process.execPath, [scriptPath, "upgrade-if-idle"], { cwd: repoRoot });
+    const output = await run(process.execPath, args, { cwd: repoRoot });
     const lines = output
       .split(/\r?\n/u)
       .map((line) => line.trim())
@@ -2246,6 +2572,7 @@ async function tryUpgradeMacLaunchdIfPresent(
     for (const line of lines) {
       out(`[full-monty] mac launchd: ${line}`);
     }
+    if (/mac-app-behind/i.test(output)) return "launchd warn (mac-app-behind)";
     if (/^Upgraded\b/im.test(output)) return "launchd upgraded";
     if (/^Deferred\b/im.test(output)) return "launchd deferred (active runs)";
     if (/already matches/i.test(output)) return "launchd current";
@@ -2271,6 +2598,8 @@ export async function runFullMontyCli(
     options.skipAuthSync === true || (canResume && existing.options.skipAuthSync === true);
   const effectiveActivateIdle =
     options.activateIdle === true || (canResume && existing.options.activateIdle === true);
+  const effectiveSwapMacApp =
+    options.swapMacApp === true || (canResume && existing.options.swapMacApp === true);
 
   if (options.dryRun) {
     const serveWindow = isInServeWeeklyMaintenanceWindow();
@@ -2291,7 +2620,10 @@ export async function runFullMontyCli(
     const hasMacLaunchdPlist =
       // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node Full Monty CLI has no Effect runtime.
       process.platform === "darwin" && NodeFS.existsSync(MAC_LAUNCHD_PLIST_PATH);
-    const launchdPlanSuffix = hasMacLaunchdPlist ? " + mac launchd upgrade-if-idle" : "";
+    const macAppPlanSuffix = effectiveSwapMacApp ? " + swap /Applications/ndev.t3code.app" : "";
+    const launchdPlanSuffix = hasMacLaunchdPlist
+      ? `${macAppPlanSuffix} + mac launchd upgrade-if-idle`
+      : macAppPlanSuffix;
     const planDetails: Record<FullMontyStageName, string> = {
       preflight:
         "verify clean git tree on main, upstream/main behind count, SERVE maintenance check",
@@ -2338,6 +2670,7 @@ export async function runFullMontyCli(
           skipServices: options.skipServices,
           skipAuthSync: effectiveSkipAuthSync,
           activateIdle: effectiveActivateIdle,
+          swapMacApp: effectiveSwapMacApp,
           soakSeconds: options.soakSeconds,
           writeReceipt: options.writeReceipt,
           summary: options.summary?.trim() || null,
@@ -2431,16 +2764,20 @@ export async function runFullMontyCli(
     });
 
     await runStage("build-fleet", async () => {
-      // Trigger macOS launchd upgrade-if-idle as soon as build-local completes instead of waiting
-      // for services-update to finish.
-      const buildAndLaunchdPromise = options
-        .runBuildLocal(headSha)
-        .then(() => tryUpgradeMacLaunchdIfPresent(options.repoRoot, out));
+      // Trigger optional Mac app swap + launchd upgrade-if-idle as soon as build-local completes
+      // instead of waiting for services-update to finish.
+      const buildAndMacPromise = options.runBuildLocal(headSha).then(async () => {
+        const macAppNote = effectiveSwapMacApp
+          ? await swapMacAppIfNeeded(options.repoRoot, headSha, out)
+          : null;
+        const launchdNote = await tryUpgradeMacLaunchdIfPresent(options.repoRoot, out, headSha);
+        return { macAppNote, launchdNote };
+      });
       const servicesPromise = options.skipServices
         ? Promise.resolve<number | null>(null)
         : withFullAiupDefault(true, () => options.runServicesUpdate({ fullAiup: true }));
       const [buildResult, servicesResult] = await Promise.allSettled([
-        buildAndLaunchdPromise,
+        buildAndMacPromise,
         servicesPromise,
       ]);
 
@@ -2460,7 +2797,7 @@ export async function runFullMontyCli(
           buildResult.reason instanceof Refusal ? buildResult.reason.exitCode : 4,
         );
       }
-      const launchdNote = buildResult.value;
+      const { macAppNote, launchdNote } = buildResult.value;
       if (
         !options.skipServices &&
         (servicesResult.status === "rejected" ||
@@ -2474,6 +2811,7 @@ export async function runFullMontyCli(
         detail: [
           "build-local ok",
           servicesNote,
+          ...(macAppNote !== null ? [macAppNote] : []),
           ...(launchdNote !== null ? [launchdNote] : []),
         ].join("; "),
       };
@@ -2482,6 +2820,7 @@ export async function runFullMontyCli(
     // activate-idle touches only T3 service-state/service restart while auth-sync touches Pi/OpenCode
     // configs and read-only OAuth/CLI probes, so both stages can overlap safely.
     let freshAuthReport: FleetAuthSyncReport | undefined;
+    let deferredHosts: string[] = [];
     const activateIdleWork = runStage("activate-idle", async () => {
       if (!effectiveActivateIdle) {
         return { status: "skipped", detail: "--activate-idle not set" };
@@ -2491,9 +2830,10 @@ export async function runFullMontyCli(
         dryRun: false,
         writeOut: out,
       });
+      deferredHosts = results.filter((r) => r.status === "deferred-busy").map((r) => r.host);
       const activated = results.filter((r) => r.status === "activated").length;
       const already = results.filter((r) => r.status === "already-active").length;
-      const deferred = results.filter((r) => r.status === "deferred-busy").length;
+      const deferred = deferredHosts.length;
       const notStaged = results.filter((r) => r.status === "not-staged").length;
       const errored = results.filter((r) => r.status === "error");
       const errors = errored.length;
@@ -2537,15 +2877,21 @@ export async function runFullMontyCli(
       throw authSettled.reason;
     }
 
+    let postMontyReport: PostMontyReport | undefined;
     await runStage("verify-post-monty", async () => {
       const report = await runPostMontyCheck(cfg, {
         repoRoot: options.repoRoot,
         servicesResultFile: options.servicesResultFile,
         soakSeconds: options.soakSeconds,
+        expectedSha: headSha,
+        strictShaMatch: effectiveActivateIdle && effectiveSwapMacApp,
+        deferredHosts,
+        collectResources: options.writeReceipt,
         json: false,
         writeOut: out,
         ...(freshAuthReport !== undefined ? { precomputedAuthReport: freshAuthReport } : {}),
       });
+      postMontyReport = report;
       const failedGates = report.matrix
         .filter((row) => row.status === "FAIL")
         .map((row) => row.gate);
@@ -2568,9 +2914,11 @@ export async function runFullMontyCli(
           detail: "--write-receipt not set",
         };
       }
-      await options.runReceipt(
-        options.summary === undefined ? { write: true } : { summary: options.summary, write: true },
-      );
+      await options.runReceipt({
+        ...(options.summary === undefined ? {} : { summary: options.summary }),
+        write: true,
+        ...(postMontyReport !== undefined ? { postMontyReport } : {}),
+      });
       return { detail: "vault receipt written" };
     });
 

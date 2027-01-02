@@ -141,10 +141,15 @@ export interface CompactPreflight {
   readonly requiredDiskBytes: number;
   readonly extents: number | null;
   readonly sqliteVersion: string;
+  readonly activeRuns: number;
 }
 
 export interface CompactResult {
   readonly dbPath: string;
+  readonly skippedBusy?: boolean;
+  readonly activeRuns?: number;
+  readonly preSnapshotPath?: string | null;
+  readonly preSnapshotBytes?: number | null;
   readonly before: {
     readonly dbBytes: number;
     readonly walBytes: number;
@@ -1405,6 +1410,175 @@ function buildCompactStatements(schema) {
   return statements;
 }
 
+function countActiveRuns(backend, dbPath) {
+  const sql =
+    "SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_runs WHERE status IN ('preparing','queued','starting','running','waiting','pending')";
+  const timeout = 15_000;
+  // Prefer built-in node:sqlite read-only with 5s busy timeout; fall back to backend.
+  const encoded = Buffer.from(JSON.stringify({ dbPath, sql }), "utf8").toString("base64");
+  const nodeScript = [
+    'import { DatabaseSync } from "node:sqlite";',
+    \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
+    "const db = new DatabaseSync(cfg.dbPath, { readOnly: true, timeout: 5000 });",
+    "try {",
+    "  const row = db.prepare(cfg.sql).get();",
+    '  if (!row || typeof row.cnt !== "number" || !Number.isFinite(row.cnt)) { throw new Error("invalid active-run count"); }',
+    "  console.log(String(row.cnt));",
+    "} finally {",
+    "  db.close();",
+    "}",
+  ].join("\\n");
+  const nodeRes = NodeChildProcess.spawnSync(process.execPath, ["--input-type=module", "-"], {
+    input: nodeScript,
+    encoding: "utf8",
+    timeout,
+  });
+  if (!nodeRes.error && nodeRes.status === 0 && /^\\d+$/.test((nodeRes.stdout || "").trim())) {
+    return Number.parseInt((nodeRes.stdout || "").trim(), 10);
+  }
+  if (backend.kind === "sqlite3") {
+    const out = runSync(
+      backend.bin,
+      ["-batch", "-noheader", "-cmd", ".timeout 5000", dbPath, sql],
+      timeout,
+    );
+    if (/^\\d+$/.test(out)) return Number.parseInt(out, 10);
+  } else if (backend.kind === "python") {
+    const pyScript = [
+      "import base64, json, sqlite3",
+      \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
+      'conn = sqlite3.connect(cfg["dbPath"], timeout=5.0)',
+      "try:",
+      '    row = conn.execute(cfg["sql"]).fetchone()',
+      "    print(int(row[0]))",
+      "finally:",
+      "    conn.close()",
+    ].join("\\n");
+    const out = runSync(backend.bin, ["-"], timeout, pyScript);
+    if (/^\\d+$/.test(out)) return Number.parseInt(out, 10);
+  }
+  const detail = (nodeRes.stderr || nodeRes.stdout || "unknown error").trim();
+  throw new Refusal(\`Active-run busy check failed (fail-closed, service not stopped): \${detail}\`, 3);
+}
+
+function verifyBackupQuickCheck(backend, backupPath) {
+  const stat = NodeFS.statSync(backupPath);
+  requireState(stat.isFile() && stat.size > 0, "Pre-compact SQLite backup is empty.");
+  const timeout = 5 * 60 * 1000;
+  let result = "";
+  if (backend.kind === "sqlite3") {
+    result = runSync(backend.bin, ["-batch", "-noheader", backupPath, "PRAGMA quick_check(1);"], timeout);
+  } else if (backend.kind === "python") {
+    const encoded = Buffer.from(JSON.stringify({ backupPath }), "utf8").toString("base64");
+    const pyScript = [
+      "import base64, json, sqlite3",
+      \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
+      'conn = sqlite3.connect(cfg["backupPath"], timeout=10.0)',
+      "try:",
+      '    row = conn.execute("PRAGMA quick_check(1)").fetchone()',
+      '    print(str(row[0]) if row else "")',
+      "finally:",
+      "    conn.close()",
+    ].join("\\n");
+    result = runSync(backend.bin, ["-"], timeout, pyScript);
+  } else {
+    const encoded = Buffer.from(JSON.stringify({ backupPath }), "utf8").toString("base64");
+    const nodeScript = [
+      'import { DatabaseSync } from "node:sqlite";',
+      \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
+      "const db = new DatabaseSync(cfg.backupPath, { readOnly: true, timeout: 10000 });",
+      "try {",
+      '  const row = db.prepare("PRAGMA quick_check(1)").get();',
+      '  const val = row ? Object.values(row)[0] : "";',
+      '  console.log(String(val || ""));',
+      "} finally {",
+      "  db.close();",
+      "}",
+    ].join("\\n");
+    result = runSync(backend.bin, ["--input-type=module", "-"], timeout, nodeScript);
+  }
+  requireState(result.trim().toLowerCase() === "ok", \`Pre-compact backup quick_check failed: \${result}\`);
+}
+
+function pruneOldCompactSnapshots(snapshotDir, keepCount = 3) {
+  try {
+    const entries = NodeFS.readdirSync(snapshotDir)
+      .filter((name) => name.startsWith("statev2-pre-compact-") && !name.endsWith(".tmp"))
+      .sort();
+    for (const stale of entries.slice(0, Math.max(0, entries.length - keepCount))) {
+      try {
+        NodeFS.rmSync(NodePath.join(snapshotDir, stale), { force: true });
+      } catch {}
+    }
+  } catch {}
+}
+
+function takeVerifiedOnlinePreSnapshot(backend, host, dbPath) {
+  const snapshotDir = NodePath.join(host.t3Home, "backups", "compact-snapshots");
+  NodeFS.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+  const stamp = new Date().toISOString().replace(/[-:.]/g, "").replace(/Z$/, "Z");
+  const rawBackupPath = NodePath.join(snapshotDir, \`statev2-pre-compact-\${stamp}.sqlite\`);
+  const timeout = 30 * 60 * 1000;
+  try {
+    if (backend.kind === "sqlite3") {
+      const escaped = rawBackupPath.replaceAll("'", "''");
+      runSync(backend.bin, [dbPath, ".timeout 10000", \`.backup '\${escaped}'\`], timeout);
+    } else if (backend.kind === "python") {
+      const encoded = Buffer.from(JSON.stringify({ dbPath, rawBackupPath }), "utf8").toString("base64");
+      const pyScript = [
+        "import base64, json, sqlite3",
+        \`cfg = json.loads(base64.b64decode(\${JSON.stringify(encoded)}).decode("utf-8"))\`,
+        'src = sqlite3.connect(cfg["dbPath"], timeout=10.0)',
+        'dst = sqlite3.connect(cfg["rawBackupPath"])',
+        "try:",
+        "    src.backup(dst)",
+        "finally:",
+        "    dst.close()",
+        "    src.close()",
+      ].join("\\n");
+      runSync(backend.bin, ["-"], timeout, pyScript);
+    } else {
+      const encoded = Buffer.from(JSON.stringify({ dbPath, rawBackupPath }), "utf8").toString("base64");
+      const nodeScript = [
+        'import { DatabaseSync, backup } from "node:sqlite";',
+        \`const cfg = JSON.parse(Buffer.from(\${JSON.stringify(encoded)}, "base64").toString("utf8"));\`,
+        "const src = new DatabaseSync(cfg.dbPath, { readOnly: true, timeout: 10000 });",
+        "try {",
+        "  await backup(src, cfg.rawBackupPath);",
+        "} finally {",
+        "  src.close();",
+        "}",
+      ].join("\\n");
+      runSync(backend.bin, ["--input-type=module", "-"], timeout, nodeScript);
+    }
+    verifyBackupQuickCheck(backend, rawBackupPath);
+
+    // Compress verified backup with zstd -3 when zstd is available; verify archive before removing raw file.
+    const zstdProbe = NodeChildProcess.spawnSync("zstd", ["--version"], {
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    if (!zstdProbe.error && zstdProbe.status === 0) {
+      const zstPath = \`\${rawBackupPath}.zst\`;
+      runSync("zstd", ["-3", "-T0", "-f", "-o", zstPath, rawBackupPath], timeout);
+      runSync("zstd", ["-t", zstPath], timeout);
+      NodeFS.rmSync(rawBackupPath, { force: true });
+      pruneOldCompactSnapshots(snapshotDir, 3);
+      return { path: zstPath, bytes: NodeFS.statSync(zstPath).size };
+    }
+    pruneOldCompactSnapshots(snapshotDir, 3);
+    return { path: rawBackupPath, bytes: NodeFS.statSync(rawBackupPath).size };
+  } catch (error) {
+    try {
+      NodeFS.rmSync(rawBackupPath, { force: true });
+    } catch {}
+    try {
+      NodeFS.rmSync(\`\${rawBackupPath}.zst\`, { force: true });
+    } catch {}
+    throw error;
+  }
+}
+
 function runCompactSql(backend, dbPath) {
   const timeout = 30 * 60 * 1000;
   const schema = probeSearchSchema(backend, dbPath);
@@ -1613,7 +1787,7 @@ async function waitForRestart(host, before, expectedServerVersion) {
 
 try {
   const payload = JSON.parse(Buffer.from(process.argv[2], "base64").toString("utf8"));
-  const { mode, host, before, expectedServerVersion } = payload;
+  const { mode, host, before, expectedServerVersion, skipBusy } = payload;
   const dbPath = NodePath.join(host.t3Home, "userdata", "statev2.sqlite");
   requireState(NodeFS.existsSync(dbPath), \`Database not found at \${dbPath}.\`);
 
@@ -1631,6 +1805,7 @@ try {
 
   const compactBackend = detectCompactBackend();
   const sqliteVersion = compactBackend.version;
+  const activeRuns = countActiveRuns(compactBackend, dbPath);
   const beforeSizes = readDbSizes(dbPath);
   const freeDiskBytes = readFreeDiskBytes(NodePath.dirname(dbPath));
   const requiredDiskBytes = beforeSizes.totalDbBytes * 2;
@@ -1651,12 +1826,86 @@ try {
         requiredDiskBytes,
         extents: beforeExtents,
         sqliteVersion,
+        activeRuns,
       }),
     );
     process.exit(0);
   }
 
+  if (activeRuns > 0) {
+    if (skipBusy === true) {
+      console.log(
+        JSON.stringify({
+          dbPath,
+          skippedBusy: true,
+          activeRuns,
+          preSnapshotPath: null,
+          preSnapshotBytes: null,
+          before: {
+            dbBytes: beforeSizes.dbBytes,
+            walBytes: beforeSizes.walBytes,
+            totalDbBytes: beforeSizes.totalDbBytes,
+            extents: beforeExtents,
+          },
+          after: {
+            dbBytes: beforeSizes.dbBytes,
+            walBytes: beforeSizes.walBytes,
+            totalDbBytes: beforeSizes.totalDbBytes,
+            extents: beforeExtents,
+          },
+          oldPid: before.runtime.pid,
+          newPid: before.runtime.pid,
+          durationMs: 0,
+        }),
+      );
+      process.exit(0);
+    }
+    throw new Refusal(
+      \`\${activeRuns} active run(s) in progress; refusing to stop service for compact (pass --skip-busy to skip busy hosts).\`,
+      3,
+    );
+  }
+
   const startedAt = Date.now();
+  // Take a verified online SQLite .backup -> zstd -3 pre-snapshot before stopping the service or running VACUUM.
+  const preSnapshot = takeVerifiedOnlinePreSnapshot(compactBackend, host, dbPath);
+
+  // Re-check active runs right after online backup in case a run started during the backup window.
+  const postBackupActiveRuns = countActiveRuns(compactBackend, dbPath);
+  if (postBackupActiveRuns > 0) {
+    if (skipBusy === true) {
+      console.log(
+        JSON.stringify({
+          dbPath,
+          skippedBusy: true,
+          activeRuns: postBackupActiveRuns,
+          preSnapshotPath: preSnapshot.path,
+          preSnapshotBytes: preSnapshot.bytes,
+          before: {
+            dbBytes: beforeSizes.dbBytes,
+            walBytes: beforeSizes.walBytes,
+            totalDbBytes: beforeSizes.totalDbBytes,
+            extents: beforeExtents,
+          },
+          after: {
+            dbBytes: beforeSizes.dbBytes,
+            walBytes: beforeSizes.walBytes,
+            totalDbBytes: beforeSizes.totalDbBytes,
+            extents: beforeExtents,
+          },
+          oldPid: before.runtime.pid,
+          newPid: before.runtime.pid,
+          durationMs: Date.now() - startedAt,
+        }),
+      );
+      process.exit(0);
+    }
+    throw new Refusal(
+      \`\${postBackupActiveRuns} active run(s) started during pre-snapshot; refusing to stop service for compact.\`,
+      3,
+    );
+  }
+
   await stopService(host, before);
 
   // Recheck sizes and free disk after a clean stop before mutating the database.
@@ -1704,6 +1953,10 @@ try {
   console.log(
     JSON.stringify({
       dbPath,
+      skippedBusy: false,
+      activeRuns: 0,
+      preSnapshotPath: preSnapshot.path,
+      preSnapshotBytes: preSnapshot.bytes,
       before: {
         dbBytes: stoppedSizes.dbBytes,
         walBytes: stoppedSizes.walBytes,
@@ -1741,19 +1994,25 @@ export async function compactPreflight(host: Host, before: Snapshot): Promise<Co
       typeof parsed.dbPath === "string" &&
       typeof parsed.totalDbBytes === "number" &&
       typeof parsed.freeDiskBytes === "number" &&
-      typeof parsed.sqliteVersion === "string",
+      typeof parsed.sqliteVersion === "string" &&
+      typeof parsed.activeRuns === "number",
     "Invalid host compact preflight response.",
   );
   return parsed as unknown as CompactPreflight;
 }
 
-export async function compactHost(host: Host, before: Snapshot): Promise<CompactResult> {
+export async function compactHost(
+  host: Host,
+  before: Snapshot,
+  options: { readonly skipBusy?: boolean } = {},
+): Promise<CompactResult> {
   requireState(before.runtime !== null, "Host has no active server runtime; refusing compact.");
   const output = await sshNodeModule(host, COMPACT_HOST_SOURCE, {
     mode: "compact",
     host,
     before,
     expectedServerVersion: releaseVersion(before.state.activeVersion),
+    skipBusy: options.skipBusy === true,
   });
   const parsed: unknown = JSON.parse(output);
   requireState(
@@ -1775,10 +2034,20 @@ function formatDelta(before: number, after: number, formatter: (value: number) =
 }
 
 export function formatCompactReport(hostName: string, result: CompactResult): string {
+  if (result.skippedBusy) {
+    return `[${hostName}] skipped compact (${String(result.activeRuns ?? 1)} active run(s) in progress; --skip-busy)`;
+  }
   const lines = [
     `[${hostName}] compact complete (service restarted, pid ${result.oldPid} -> ${result.newPid})`,
     `  DB size:  ${formatBytes(result.before.totalDbBytes)} (${formatBytes(result.before.dbBytes)} + ${formatBytes(result.before.walBytes)} WAL) -> ${formatBytes(result.after.totalDbBytes)} (${formatBytes(result.after.dbBytes)} + ${formatBytes(result.after.walBytes)} WAL)  [${formatDelta(result.before.totalDbBytes, result.after.totalDbBytes, formatBytes)}]`,
   ];
+  if (result.preSnapshotPath) {
+    const snapSize =
+      typeof result.preSnapshotBytes === "number"
+        ? ` (${formatBytes(result.preSnapshotBytes)})`
+        : "";
+    lines.push(`  Snapshot: ${result.preSnapshotPath}${snapSize}`);
+  }
   if (result.before.extents !== null || result.after.extents !== null) {
     const beforeExt = result.before.extents;
     const afterExt = result.after.extents;

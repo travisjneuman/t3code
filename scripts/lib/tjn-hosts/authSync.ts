@@ -40,6 +40,7 @@ const KNOWN_OAUTH_LANES = [
   "pi:xai",
 ] as const;
 const EXPIRING_SOON_MS = 24 * 60 * 60 * 1000;
+const STALE_REFRESH_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 const PREFLIGHT_TIMEOUT_MS = 6_000;
 
 export interface ApiKeyValidationResult {
@@ -53,8 +54,15 @@ export interface ApiKeyValidationResult {
 export interface HostOAuthLaneStatus {
   readonly lane: string;
   readonly present: boolean;
-  readonly state: "ok" | "expiring" | "expired" | "missing";
+  readonly state: "ok" | "expiring" | "stale" | "expired" | "missing";
   readonly expiresAt: string | null;
+  readonly refreshHmac?: string | null;
+}
+
+export interface OAuthCollision {
+  readonly lane: string;
+  readonly hosts: readonly string[];
+  readonly rotating: boolean;
 }
 
 export interface HostAuthSnapshot {
@@ -65,6 +73,7 @@ export interface HostAuthSnapshot {
   readonly error: string | null;
   readonly authParseError?: string | null;
   readonly apiKeyHmacs: Readonly<Record<string, string>>;
+  readonly presentBlockedKeys?: readonly string[];
   readonly modelsJsonSha: string | null;
   readonly enabledModelsSha: string | null;
   readonly opencodeJsonSha: string | null;
@@ -77,6 +86,7 @@ export interface HostAuthSyncOutcome {
   readonly host: string;
   readonly reachable: boolean;
   readonly syncedApiKeys: readonly string[];
+  readonly prunedBlockedKeys?: readonly string[];
   readonly syncedConfigs: readonly string[];
   readonly syncedReusableOAuth: readonly string[];
   readonly alreadyInSync: boolean;
@@ -96,6 +106,7 @@ export interface FleetAuthSyncReport {
   readonly status: AuthGateStatus;
   readonly validations: readonly ApiKeyValidationResult[];
   readonly blockedProviders: readonly string[];
+  readonly oauthCollisions?: readonly OAuthCollision[];
   readonly hosts: readonly HostAuthSnapshot[];
   readonly syncOutcomes: readonly HostAuthSyncOutcome[];
   readonly reauthActions: readonly ReauthAction[];
@@ -135,6 +146,31 @@ interface RemoteProbePayload {
   readonly nonce: string;
   readonly t3Home: string;
   readonly piOAuthKeys: readonly string[];
+  readonly blockedProviders: readonly string[];
+  readonly opencodeKeyTree: Record<string, unknown> | null;
+}
+
+/** Extracts a values-free key shape tree for projecting deep-merged opencode.json drift checks. */
+function extractKeyTree(value: unknown): Record<string, unknown> | null {
+  if (!record(value)) return null;
+  const tree: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (entry === undefined) continue;
+    tree[key] = record(entry) ? extractKeyTree(entry) : true;
+  }
+  return tree;
+}
+
+function projectByKeyTree(value: unknown, tree: Record<string, unknown> | null): unknown {
+  if (tree === null) return value;
+  if (!record(value)) return null;
+  const projected: Record<string, unknown> = {};
+  for (const [key, shape] of Object.entries(tree)) {
+    if (!Object.hasOwn(value, key)) continue;
+    const entry = value[key];
+    projected[key] = record(shape) && record(entry) ? projectByKeyTree(entry, shape) : entry;
+  }
+  return projected;
 }
 
 function canonicalJson(value: unknown): string {
@@ -423,7 +459,11 @@ function probeLocalSnapshot(
 
   const apiKeyHmacs: Record<string, string> = {};
   const extraPiOAuthKeys: string[] = [];
+  const presentBlockedKeys: string[] = [];
   for (const [provider, rawEntry] of Object.entries(auth)) {
+    if (blockedProviderSet.has(provider)) {
+      presentBlockedKeys.push(provider);
+    }
     if (!record(rawEntry)) continue;
     const entry = rawEntry as PiAuthEntry;
     if (entry.type === "api_key" && typeof entry.key === "string" && entry.key.length > 0) {
@@ -446,12 +486,19 @@ function probeLocalSnapshot(
   const opencodeJson = safeReadJson(NodePath.join(home, ".config", "opencode", "opencode.json"));
 
   const codexAuth = safeReadJson(NodePath.join(home, ".codex", "auth.json"));
+  const codexTokens = codexAuth && record(codexAuth.tokens) ? codexAuth.tokens : null;
   const codexPresent =
-    codexAuth !== null &&
-    (record(codexAuth.tokens) || typeof codexAuth.OPENAI_API_KEY === "string");
+    codexAuth !== null && (codexTokens !== null || typeof codexAuth.OPENAI_API_KEY === "string");
+  const codexRefreshToken =
+    codexTokens &&
+    typeof codexTokens.refresh_token === "string" &&
+    codexTokens.refresh_token.length > 0
+      ? codexTokens.refresh_token
+      : null;
 
   let agyPresent = false;
-  const agyBase = NodePath.join(home, ".t3", "userdata", "providers", "antigravity");
+  const localT3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(home, ".t3");
+  const agyBase = NodePath.join(localT3Home, "userdata", "providers", "antigravity");
   try {
     if (NodeFS.existsSync(agyBase)) {
       for (const dir of NodeFS.readdirSync(agyBase)) {
@@ -473,16 +520,24 @@ function probeLocalSnapshot(
     const lane = `pi:${key}`;
     const raw = auth[key];
     if (!record(raw) || raw.type !== "oauth") {
-      return { lane, present: false, state: "missing", expiresAt: null };
+      return { lane, present: false, state: "missing", expiresAt: null, refreshHmac: null };
     }
     const exp = typeof raw.expires === "number" ? raw.expires : null;
-    const hasRefresh = typeof raw.refresh === "string" && raw.refresh.length > 0;
-    const state = hasRefresh ? "ok" : classifyOAuthExpiry(exp);
+    const refreshToken =
+      typeof raw.refresh === "string" && raw.refresh.length > 0 ? raw.refresh : null;
+    const hasRefresh = refreshToken !== null;
+    const now = Date.now();
+    const state: HostOAuthLaneStatus["state"] = hasRefresh
+      ? exp !== null && exp < now - STALE_REFRESH_GRACE_MS
+        ? "stale"
+        : "ok"
+      : classifyOAuthExpiry(exp);
     return {
       lane,
       present: true,
       state,
       expiresAt: exp !== null ? new Date(exp).toISOString() : null,
+      refreshHmac: hasRefresh ? hmacDigest(nonce, refreshToken) : null,
     };
   };
 
@@ -492,12 +547,14 @@ function probeLocalSnapshot(
       present: codexPresent,
       state: codexPresent ? "ok" : "missing",
       expiresAt: typeof codexAuth?.last_refresh === "string" ? codexAuth.last_refresh : null,
+      refreshHmac: codexRefreshToken !== null ? hmacDigest(nonce, codexRefreshToken) : null,
     },
     {
       lane: "antigravity",
       present: agyPresent,
       state: agyPresent ? "ok" : "missing",
       expiresAt: null,
+      refreshHmac: null,
     },
     ...piOAuthKeys.map((key) => piOAuthLane(key)),
   ];
@@ -551,6 +608,7 @@ function probeLocalSnapshot(
       error: null,
       authParseError,
       apiKeyHmacs,
+      presentBlockedKeys,
       modelsJsonSha: modelsJson ? sha256Short(modelsJson) : null,
       enabledModelsSha: enabledModels ? sha256Short(enabledModels) : null,
       opencodeJsonSha: opencodeJson ? sha256Short(opencodeJson) : null,
@@ -571,48 +629,57 @@ function buildRemoteNodeProbeScript(): string {
     "const home=os.homedir();",
     "const t3Home=typeof inc.t3Home==='string'&&inc.t3Home.length>0?inc.t3Home:path.join(home,'.t3');",
     "const piOAuthKeys=Array.isArray(inc.piOAuthKeys)?inc.piOAuthKeys:['google-ai-ultra','openai','xai'];",
+    "const blockedSet=new Set(Array.isArray(inc.blockedProviders)?inc.blockedProviders:[]);",
+    "const ocTree=inc.opencodeKeyTree&&typeof inc.opencodeKeyTree==='object'&&!Array.isArray(inc.opencodeKeyTree)?inc.opencodeKeyTree:null;",
     "function canon(v){if(Array.isArray(v))return '['+v.map(canon).join(',')+']';if(v&&typeof v==='object'){return '{'+Object.entries(v).filter(([,x])=>x!==undefined).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,x])=>JSON.stringify(k)+':'+canon(x)).join(',')+'}';}return JSON.stringify(v);}",
+    "function proj(v,t){if(!t)return v;if(!v||typeof v!=='object'||Array.isArray(v))return null;const o={};for(const [k,s] of Object.entries(t)){if(!Object.prototype.hasOwnProperty.call(v,k))continue;const e=v[k];o[k]=s&&typeof s==='object'&&!Array.isArray(s)&&e&&typeof e==='object'&&!Array.isArray(e)?proj(e,s):e;}return o;}",
     "function hm(v){return crypto.createHmac('sha256',nonce).update(canon(v)).digest('hex').slice(0,16);}",
     "function sh(v){return crypto.createHash('sha256').update(canon(v)).digest('hex').slice(0,16);}",
     "function rj(p){try{return JSON.parse(fs.readFileSync(p,'utf8').replace(/^\\uFEFF/,''));}catch{return null;}}",
     "let auth={};let authParseError=null;",
     "const authPath=path.join(home,'.pi','agent','auth.json');",
     "if(fs.existsSync(authPath)){try{const parsed=JSON.parse(fs.readFileSync(authPath,'utf8').replace(/^\\uFEFF/,''));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){authParseError='auth.json is not a JSON object';}else{auth=parsed;}}catch(err){authParseError='malformed auth.json: '+(err&&err.message?err.message:String(err));}}",
-    "const apiKeyHmacs={};",
-    "for(const [k,v] of Object.entries(auth)){if(v&&typeof v==='object'&&v.type==='api_key'&&typeof v.key==='string'&&v.key.length>0)apiKeyHmacs[k]=hm(v);}",
+    "const apiKeyHmacs={};const presentBlockedKeys=[];",
+    "for(const [k,v] of Object.entries(auth)){if(blockedSet.has(k))presentBlockedKeys.push(k);if(v&&typeof v==='object'&&v.type==='api_key'&&typeof v.key==='string'&&v.key.length>0)apiKeyHmacs[k]=hm(v);}",
     "const models=rj(path.join(home,'.pi','agent','models.json'));",
     "const settings=rj(path.join(home,'.pi','agent','settings.json'));",
     "const enabled=Array.isArray(settings?.enabledModels)?settings.enabledModels.filter(x=>typeof x==='string'):null;",
     "const opencode=rj(path.join(home,'.config','opencode','opencode.json'));",
     "const codex=rj(path.join(home,'.codex','auth.json'));",
     "const codexOk=!!(codex&&((codex.tokens&&typeof codex.tokens==='object')||typeof codex.OPENAI_API_KEY==='string'));",
+    "const codexRefresh=codex&&codex.tokens&&typeof codex.tokens.refresh_token==='string'&&codex.tokens.refresh_token.length>0?codex.tokens.refresh_token:null;",
     "let agyOk=false;const agyBase=path.join(t3Home,'userdata','providers','antigravity');",
     "try{if(fs.existsSync(agyBase)){for(const d of fs.readdirSync(agyBase)){const a=path.join(agyBase,d,'antigravity-acp');if(fs.existsSync(path.join(a,'antigravity-oauth-token'))||fs.existsSync(path.join(a,'acp_token.json'))){agyOk=true;break;}}}}catch{}",
-    "function po(k){const lane='pi:'+k;const v=auth[k];if(!v||typeof v!=='object'||v.type!=='oauth')return{lane,present:false,state:'missing',expiresAt:null};const exp=typeof v.expires==='number'?v.expires:null;const hasR=typeof v.refresh==='string'&&v.refresh.length>0;const now=Date.now();const state=hasR?'ok':(exp===null?'ok':(exp<=now?'expired':(exp<=now+86400000?'expiring':'ok')));return{lane,present:true,state,expiresAt:exp!==null?new Date(exp).toISOString():null};}",
-    "const oauthLanes=[{lane:'codex',present:codexOk,state:codexOk?'ok':'missing',expiresAt:typeof codex?.last_refresh==='string'?codex.last_refresh:null},{lane:'antigravity',present:agyOk,state:agyOk?'ok':'missing',expiresAt:null},...piOAuthKeys.map(po)];",
+    "function po(k){const lane='pi:'+k;const v=auth[k];if(!v||typeof v!=='object'||v.type!=='oauth')return{lane,present:false,state:'missing',expiresAt:null,refreshHmac:null};const exp=typeof v.expires==='number'?v.expires:null;const rTok=typeof v.refresh==='string'&&v.refresh.length>0?v.refresh:null;const hasR=rTok!==null;const now=Date.now();const state=hasR?(exp!==null&&exp<now-604800000?'stale':'ok'):(exp===null?'ok':(exp<=now?'expired':(exp<=now+86400000?'expiring':'ok')));return{lane,present:true,state,expiresAt:exp!==null?new Date(exp).toISOString():null,refreshHmac:hasR?hm(rTok):null};}",
+    "const oauthLanes=[{lane:'codex',present:codexOk,state:codexOk?'ok':'missing',expiresAt:typeof codex?.last_refresh==='string'?codex.last_refresh:null,refreshHmac:codexRefresh!==null?hm(codexRefresh):null},{lane:'antigravity',present:agyOk,state:agyOk?'ok':'missing',expiresAt:null,refreshHmac:null},...piOAuthKeys.map(po)];",
     "const cfPaths=[path.join(home,'.config','cloudflare','config','default.enc'),path.join(home,'.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.json'),path.join(home,'AppData','Roaming','xdg.config','cloudflare','config','default.enc'),path.join(home,'Library','Preferences','cloudflare','config','default.enc'),path.join(home,'Library','Preferences','cloudflare','config','default.json')];",
     "const cfAuthed=cfPaths.some(p=>fs.existsSync(p));",
     "const wrPaths=[path.join(home,'.config','.wrangler','config','default.enc'),path.join(home,'.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.toml'),path.join(home,'AppData','Roaming','xdg.config','.wrangler','config','default.enc'),path.join(home,'.wrangler','config','default.toml'),path.join(home,'Library','Preferences','.wrangler','config','default.enc'),path.join(home,'Library','Preferences','.wrangler','config','default.toml')];",
     'let wranglerAuthed=false;for(const wp of wrPaths){try{if(fs.existsSync(wp)){if(wp.endsWith(\'.enc\')){wranglerAuthed=true;break;}const t=fs.readFileSync(wp,\'utf8\');if(/oauth_token\\s*=\\s*"[^"]+"/.test(t)||/refresh_token\\s*=\\s*"[^"]+"/.test(t)){wranglerAuthed=true;break;}}}catch{}}',
-    "process.stdout.write(JSON.stringify({authParseError,apiKeyHmacs,modelsJsonSha:models?sh(models):null,enabledModelsSha:enabled?sh(enabled):null,opencodeJsonSha:opencode?sh(opencode):null,oauthLanes,cfAuthed,wranglerAuthed}));",
+    "process.stdout.write(JSON.stringify({authParseError,apiKeyHmacs,presentBlockedKeys,modelsJsonSha:models?sh(models):null,enabledModelsSha:enabled?sh(enabled):null,opencodeJsonSha:opencode?sh(proj(opencode,ocTree)):null,oauthLanes,cfAuthed,wranglerAuthed}));",
   ].join("");
 }
 
 function buildRemoteNodeApplyScript(): string {
-  // Single-hop atomic stdin receiver: merges only drifted Tier 1 keys & non-secret configs.
-  // Fails closed if an existing auth.json or settings.json fails to read or parse (only ENOENT -> {}).
+  // Single-hop atomic stdin receiver: merges only drifted Tier 1 keys, prunes blocked keys,
+  // deep-merges opencode.json, retries Windows EPERM/EBUSY renames, and applies Windows icacls
+  // owner-only lockdown on auth.json. Fails closed on malformed JSON (only ENOENT -> {}).
   return [
-    "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto');",
+    "const fs=require('fs'),path=require('path'),os=require('os'),crypto=require('crypto'),cp=require('child_process');",
     "const inc=JSON.parse(__STDIN__);",
     "const home=os.homedir();",
     "const isWin=process.platform==='win32';",
-    "function wAtom(p,obj,mode){fs.mkdirSync(path.dirname(p),{recursive:true});const tmp=p+'.'+process.pid+'.'+crypto.randomBytes(2).toString('hex')+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj,null,2)+'\\n',{encoding:'utf8',mode});fs.renameSync(tmp,p);if(!isWin&&mode){try{fs.chmodSync(p,mode);}catch{}}}",
+    "const sab=new Int32Array(new SharedArrayBuffer(4));",
+    "function lockWinFile(p){if(!isWin)return;try{const u=os.userInfo().username;if(u&&!/[\\r\\n\\0]/.test(u)){cp.spawnSync('icacls',[p,'/inheritance:r','/grant:r',u+':(F)','SYSTEM:(F)'],{stdio:'ignore',timeout:10000});}}catch{}}",
+    "function wAtom(p,obj,mode){fs.mkdirSync(path.dirname(p),{recursive:true});const tmp=p+'.'+process.pid+'.'+crypto.randomBytes(2).toString('hex')+'.tmp';fs.writeFileSync(tmp,JSON.stringify(obj,null,2)+'\\n',{encoding:'utf8',mode,flush:true});let renamed=false;for(let i=0;i<5;i++){try{fs.renameSync(tmp,p);renamed=true;break;}catch(err){const c=err&&err.code;if(!isWin||(c!=='EPERM'&&c!=='EBUSY'&&c!=='EACCES')||i===4){try{fs.unlinkSync(tmp);}catch{}throw err;}Atomics.wait(sab,0,0,50*(i+1));}}if(!renamed){try{fs.unlinkSync(tmp);}catch{}throw new Error('atomic rename failed');}if(!isWin&&mode){try{fs.chmodSync(p,mode);}catch{}}else if(isWin&&mode===0o600){lockWinFile(p);}}",
+    "function deepMerge(base,patch){if(!patch||typeof patch!=='object'||Array.isArray(patch))return patch;const out=(base&&typeof base==='object'&&!Array.isArray(base))?{...base}:{};for(const [k,v] of Object.entries(patch)){if(v===undefined)continue;out[k]=(v&&typeof v==='object'&&!Array.isArray(v)&&out[k]&&typeof out[k]==='object'&&!Array.isArray(out[k]))?deepMerge(out[k],v):v;}return out;}",
     "function rjStrict(p){let raw;try{raw=fs.readFileSync(p,'utf8');}catch(err){if(err&&err.code==='ENOENT')return {};throw new Error('Failed to read '+path.basename(p)+': '+(err&&err.message?err.message:String(err)));}let parsed;try{parsed=JSON.parse(raw.replace(/^\\uFEFF/,''));}catch(err){throw new Error('Refusing to overwrite malformed '+path.basename(p)+': '+(err&&err.message?err.message:String(err)));}if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){throw new Error('Refusing to overwrite non-object '+path.basename(p));}return parsed;}",
     "const authUpdates=inc.authUpdates||{};",
-    "if(Object.keys(authUpdates).length>0){const ap=path.join(home,'.pi','agent','auth.json');const cur=rjStrict(ap);for(const [k,v] of Object.entries(authUpdates))cur[k]=v;wAtom(ap,cur,0o600);}",
+    "const blockedDeletes=Array.isArray(inc.blockedProvidersToDelete)?inc.blockedProvidersToDelete:[];",
+    "if(Object.keys(authUpdates).length>0||blockedDeletes.length>0){const ap=path.join(home,'.pi','agent','auth.json');const cur=rjStrict(ap);for(const [k,v] of Object.entries(authUpdates))cur[k]=v;for(const k of blockedDeletes){if(typeof k==='string')delete cur[k];}wAtom(ap,cur,0o600);}",
     "if(inc.modelsJson){wAtom(path.join(home,'.pi','agent','models.json'),inc.modelsJson,0o644);}",
     "if(Array.isArray(inc.enabledModels)){const sp=path.join(home,'.pi','agent','settings.json');const s=rjStrict(sp);s.enabledModels=inc.enabledModels;s.enableInstallTelemetry=false;s.enableAnalytics=false;wAtom(sp,s,0o644);}",
-    "if(inc.opencodeJson){wAtom(path.join(home,'.config','opencode','opencode.json'),inc.opencodeJson,0o644);}",
+    "if(inc.opencodeJson){const op=path.join(home,'.config','opencode','opencode.json');const curOp=rjStrict(op);wAtom(op,deepMerge(curOp,inc.opencodeJson),0o644);}",
     "process.stdout.write(JSON.stringify({ok:true}));",
   ].join("");
 }
@@ -636,6 +703,9 @@ async function probeRemoteAuthSnapshot(
       error: null,
       authParseError: typeof parsed.authParseError === "string" ? parsed.authParseError : null,
       apiKeyHmacs: record(parsed.apiKeyHmacs) ? (parsed.apiKeyHmacs as Record<string, string>) : {},
+      presentBlockedKeys: Array.isArray(parsed.presentBlockedKeys)
+        ? parsed.presentBlockedKeys.filter((k): k is string => typeof k === "string")
+        : [],
       modelsJsonSha: typeof parsed.modelsJsonSha === "string" ? parsed.modelsJsonSha : null,
       enabledModelsSha:
         typeof parsed.enabledModelsSha === "string" ? parsed.enabledModelsSha : null,
@@ -670,26 +740,30 @@ async function applyRemoteAuthPayload(host: Host, payload: Record<string, unknow
 }
 
 function buildReauthCommand(host: Host | null, target: string): string {
-  const sshPrefix = host ? `ssh ${host.ssh} ` : "";
+  const wrap = (cmd: string) => {
+    if (!host) return cmd;
+    return host.os === "win32" ? `ssh ${host.ssh} "${cmd}"` : `ssh ${host.ssh} '${cmd}'`;
+  };
   if (target === "codex") {
-    return host ? `${sshPrefix}'codex login --device-auth'` : "codex login --device-auth";
+    return wrap("codex login --device-auth");
   }
   if (target === "antigravity") {
-    return host ? `${sshPrefix}'agy auth login'` : "agy auth login";
+    return wrap("agy auth login");
   }
   if (target === "cf") {
-    return host ? `${sshPrefix}'cf auth login --no-browser'` : "cf auth login";
+    return host ? wrap("cf auth login --no-browser") : "cf auth login";
   }
   if (target === "wrangler") {
-    return host
-      ? `ssh -S none -L 8976:localhost:8976 ${host.ssh} 'wrangler login --browser=false'`
-      : "wrangler login";
+    if (!host) return "wrangler login";
+    return host.os === "win32"
+      ? `ssh -S none -L 8976:localhost:8976 ${host.ssh} "wrangler login --browser=false"`
+      : `ssh -S none -L 8976:localhost:8976 ${host.ssh} 'wrangler login --browser=false'`;
   }
   if (target.startsWith("pi:")) {
     const prov = target.slice(3);
-    return host ? `${sshPrefix}'pi' # then /login -> ${prov}` : `pi # then /login -> ${prov}`;
+    return `${wrap("pi")} # then /login -> ${prov}`;
   }
-  return host ? `${sshPrefix}'pi' # check auth for ${target}` : `pi # check auth for ${target}`;
+  return `${wrap("pi")} # check auth for ${target}`;
 }
 
 function resolveCheckedLanes(
@@ -741,7 +815,7 @@ function collectReauthActions(
     const hostCfg = snap.local ? null : (hostsByName[snap.host] ?? null);
     for (const lane of snap.oauthLanes) {
       if (!checkedOAuthLaneSet.has(lane.lane)) continue;
-      if (lane.state === "missing" || lane.state === "expired") {
+      if (lane.state === "missing" || lane.state === "expired" || lane.state === "stale") {
         actions.push({
           host: snap.host,
           target: lane.lane,
@@ -800,6 +874,9 @@ export async function runFleetAuthSync(
     ]),
   );
 
+  const blockedProvidersList = Array.from(bundle.blockedProviderSet);
+  const opencodeKeyTree = extractKeyTree(bundle.opencodeJson);
+
   // Step 1: Pre-flight $0 read-only validation of local API keys (concurrent with remote probes).
   const apiEntries = Object.entries(bundle.apiKeys).sort(([a], [b]) => a.localeCompare(b));
   const [validations, remoteSnaps] = await Promise.all([
@@ -821,6 +898,8 @@ export async function runFleetAuthSync(
           nonce,
           t3Home: host.t3Home,
           piOAuthKeys: remotePiOAuthKeys,
+          blockedProviders: blockedProvidersList,
+          opencodeKeyTree,
         });
       }),
     ),
@@ -839,9 +918,11 @@ export async function runFleetAuthSync(
 
   const expectedModelsSha = bundle.modelsJson ? sha256Short(bundle.modelsJson) : null;
   const expectedEnabledSha = bundle.enabledModels ? sha256Short(bundle.enabledModels) : null;
-  const expectedOpencodeSha = bundle.opencodeJson ? sha256Short(bundle.opencodeJson) : null;
+  const expectedOpencodeSha = bundle.opencodeJson
+    ? sha256Short(projectByKeyTree(bundle.opencodeJson, opencodeKeyTree))
+    : null;
 
-  // Step 2: Push ONLY drifted/missing Tier 1 items to each reachable peer concurrently.
+  // Step 2: Push ONLY drifted/missing Tier 1 items (and prune blocked keys) to each reachable peer concurrently.
   const syncOutcomes = await Promise.all(
     remoteSnaps.map(async (snap): Promise<HostAuthSyncOutcome> => {
       if (!snap.reachable) {
@@ -849,6 +930,7 @@ export async function runFleetAuthSync(
           host: snap.host,
           reachable: false,
           syncedApiKeys: [],
+          prunedBlockedKeys: [],
           syncedConfigs: [],
           syncedReusableOAuth: [],
           alreadyInSync: false,
@@ -860,6 +942,7 @@ export async function runFleetAuthSync(
           host: snap.host,
           reachable: true,
           syncedApiKeys: [],
+          prunedBlockedKeys: [],
           syncedConfigs: [],
           syncedReusableOAuth: [],
           alreadyInSync: false,
@@ -869,6 +952,9 @@ export async function runFleetAuthSync(
 
       const authUpdates: Record<string, PiAuthEntry> = {};
       const syncedApiKeys: string[] = [];
+      const prunedBlockedKeys: string[] = (snap.presentBlockedKeys ?? []).filter((k) =>
+        bundle.blockedProviderSet.has(k),
+      );
       const syncedConfigs: string[] = [];
       const syncedReusableOAuth: string[] = [];
 
@@ -894,6 +980,9 @@ export async function runFleetAuthSync(
       if (Object.keys(authUpdates).length > 0) {
         payload.authUpdates = authUpdates;
       }
+      if (prunedBlockedKeys.length > 0) {
+        payload.blockedProvidersToDelete = prunedBlockedKeys;
+      }
       if (expectedModelsSha !== null && snap.modelsJsonSha !== expectedModelsSha) {
         payload.modelsJson = bundle.modelsJson;
         syncedConfigs.push("pi/models.json");
@@ -909,6 +998,7 @@ export async function runFleetAuthSync(
 
       const alreadyInSync =
         syncedApiKeys.length === 0 &&
+        prunedBlockedKeys.length === 0 &&
         syncedConfigs.length === 0 &&
         syncedReusableOAuth.length === 0;
 
@@ -917,6 +1007,7 @@ export async function runFleetAuthSync(
           host: snap.host,
           reachable: true,
           syncedApiKeys,
+          prunedBlockedKeys,
           syncedConfigs,
           syncedReusableOAuth,
           alreadyInSync,
@@ -930,6 +1021,7 @@ export async function runFleetAuthSync(
           host: snap.host,
           reachable: true,
           syncedApiKeys,
+          prunedBlockedKeys,
           syncedConfigs,
           syncedReusableOAuth,
           alreadyInSync: false,
@@ -940,6 +1032,7 @@ export async function runFleetAuthSync(
           host: snap.host,
           reachable: true,
           syncedApiKeys,
+          prunedBlockedKeys,
           syncedConfigs,
           syncedReusableOAuth,
           alreadyInSync: false,
@@ -966,6 +1059,8 @@ export async function runFleetAuthSync(
             nonce,
             t3Home: host.t3Home,
             piOAuthKeys: remotePiOAuthKeys,
+            blockedProviders: blockedProvidersList,
+            opencodeKeyTree,
           });
         }),
       );
@@ -982,6 +1077,34 @@ export async function runFleetAuthSync(
   );
 
   const reachableSnapshots = allSnapshots.filter((s) => s.reachable);
+
+  // Cross-host refresh_hmac OAuth collision detection (zero secret exposure).
+  const oauthCollisions: OAuthCollision[] = [];
+  const laneRefreshMap = new Map<string, Map<string, string[]>>();
+  for (const snap of reachableSnapshots) {
+    for (const lane of snap.oauthLanes) {
+      if (!lane.present || !lane.refreshHmac) continue;
+      let byHmac = laneRefreshMap.get(lane.lane);
+      if (!byHmac) {
+        byHmac = new Map<string, string[]>();
+        laneRefreshMap.set(lane.lane, byHmac);
+      }
+      const list = byHmac.get(lane.refreshHmac) ?? [];
+      list.push(snap.host);
+      byHmac.set(lane.refreshHmac, list);
+    }
+  }
+  for (const [lane, byHmac] of laneRefreshMap.entries()) {
+    const prov = lane.startsWith("pi:") ? lane.slice(3) : lane;
+    const rotating = lane === "codex" || ROTATING_OAUTH_PROVIDERS.has(prov);
+    for (const hosts of byHmac.values()) {
+      if (hosts.length > 1) {
+        oauthCollisions.push({ lane, hosts, rotating });
+      }
+    }
+  }
+  const rotatingCollisions = oauthCollisions.filter((c) => c.rotating);
+
   const reachableCount = reachableSnapshots.length;
   const unreachableRemotes = effectiveRemoteSnaps.filter((s) => !s.reachable);
   const validApiCount = validations.filter((v) => v.status === "ok").length;
@@ -995,7 +1118,11 @@ export async function runFleetAuthSync(
     (sum, s) =>
       sum +
       s.oauthLanes.filter(
-        (l) => checkedOAuthLaneSet.has(l.lane) && l.present && l.state !== "expired",
+        (l) =>
+          checkedOAuthLaneSet.has(l.lane) &&
+          l.present &&
+          l.state !== "expired" &&
+          l.state !== "stale",
       ).length,
     0,
   );
@@ -1003,6 +1130,10 @@ export async function runFleetAuthSync(
   const cfOkCount = reachableSnapshots.filter((s) => s.cfAuthed).length;
   const wranglerOkCount = reachableSnapshots.filter((s) => s.wranglerAuthed).length;
   const syncedTotalKeys = syncOutcomes.reduce((sum, o) => sum + o.syncedApiKeys.length, 0);
+  const prunedTotalKeys = syncOutcomes.reduce(
+    (sum, o) => sum + (o.prunedBlockedKeys?.length ?? 0),
+    0,
+  );
   const syncedTotalCfgs = syncOutcomes.reduce((sum, o) => sum + o.syncedConfigs.length, 0);
 
   let status: AuthGateStatus = "PASS";
@@ -1010,8 +1141,9 @@ export async function runFleetAuthSync(
     invalidApiProviders.size > 0 ||
     reachableCount < allSnapshots.length ||
     reauthActions.length > 0 ||
+    oauthCollisions.length > 0 ||
     bundle.blockedProviders.length > 0 ||
-    (dryRun && (syncedTotalKeys > 0 || syncedTotalCfgs > 0))
+    (dryRun && (syncedTotalKeys > 0 || prunedTotalKeys > 0 || syncedTotalCfgs > 0))
   ) {
     status = "WARN";
   }
@@ -1020,7 +1152,8 @@ export async function runFleetAuthSync(
     parseErrors.length > 0 ||
     reachableCount === 0 ||
     (!dryRun && unreachableRemotes.length > 0) ||
-    expiredOAuthActions.length > 0
+    expiredOAuthActions.length > 0 ||
+    rotatingCollisions.length > 0
   ) {
     status = "FAIL";
   }
@@ -1029,10 +1162,10 @@ export async function runFleetAuthSync(
     skipValidate
       ? `api_keys=${totalApiCount} (${reachableCount}/${allSnapshots.length} hosts)`
       : `api_keys=${validApiCount}/${totalApiCount} valid`,
-    syncedTotalKeys > 0 || syncedTotalCfgs > 0
+    syncedTotalKeys > 0 || prunedTotalKeys > 0 || syncedTotalCfgs > 0
       ? dryRun
-        ? `would_sync=${syncedTotalKeys}k/${syncedTotalCfgs}cfg`
-        : `synced=${syncedTotalKeys}k/${syncedTotalCfgs}cfg`
+        ? `would_sync=${syncedTotalKeys}k/${prunedTotalKeys}pruned/${syncedTotalCfgs}cfg`
+        : `synced=${syncedTotalKeys}k/${prunedTotalKeys}pruned/${syncedTotalCfgs}cfg`
       : `parity=${reachableCount}/${allSnapshots.length}`,
   ];
   if (checkedOAuthLanes.length > 0) {
@@ -1043,6 +1176,15 @@ export async function runFleetAuthSync(
   }
   if (checkWrangler) {
     summaryParts.push(`wrangler=${wranglerOkCount}/${reachableCount}`);
+  }
+  if (rotatingCollisions.length > 0) {
+    summaryParts.push(
+      `ROTATING_OAUTH_CLONED=[${rotatingCollisions.map((c) => `${c.lane}@${c.hosts.join("+")}`).join(",")}]`,
+    );
+  } else if (oauthCollisions.length > 0) {
+    summaryParts.push(
+      `OAUTH_CLONED=[${oauthCollisions.map((c) => `${c.lane}@${c.hosts.join("+")}`).join(",")}]`,
+    );
   }
   if (invalidApiProviders.size > 0) {
     summaryParts.push(`INVALID_KEYS=[${[...invalidApiProviders].join(",")}]`);
@@ -1065,6 +1207,7 @@ export async function runFleetAuthSync(
     status,
     validations,
     blockedProviders: bundle.blockedProviders,
+    oauthCollisions,
     hosts: allSnapshots,
     syncOutcomes,
     reauthActions,
@@ -1117,6 +1260,16 @@ export async function runFleetAuthSync(
     out(
       `${snap.host.padEnd(14)} ${syncText.padEnd(25)} ${oauthCell.padEnd(16)} ${cfCell.padEnd(5)} ${wranglerCell}`,
     );
+  }
+  if (oauthCollisions.length > 0) {
+    out("--------------------------------------------------------------------------------");
+    out("OAUTH COLLISION ALERT (IDENTICAL REFRESH TOKEN DETECTED ACROSS HOSTS):");
+    for (const collision of oauthCollisions) {
+      const severity = collision.rotating ? "FAIL (ROTATING)" : "WARN (REUSABLE)";
+      out(
+        `  [${severity}] ${collision.lane} shared across: ${collision.hosts.join(", ")} — re-authenticate natively per peer host!`,
+      );
+    }
   }
   if (reauthActions.length > 0) {
     out("--------------------------------------------------------------------------------");

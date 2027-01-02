@@ -257,6 +257,7 @@ async function evictOldCliExternalsCaches(
 }
 
 const FastArchiveConfig = Config.String("T3CODE_FAST_ARCHIVE").pipe(Config.option);
+const FastArchiveStoreConfig = Config.String("T3CODE_FAST_ARCHIVE_STORE").pipe(Config.option);
 const ForkBuildConfig = Config.String("T3CODE_FORK_BUILD").pipe(Config.option);
 const FORK_BUILD_HEX_PATTERN = /^[0-9a-f]{12}$/i;
 const encodeForkBuildSidecar = Schema.encodeEffect(
@@ -487,8 +488,13 @@ export const writeFastWindowsZipArchive = Effect.fn("writeFastWindowsZipArchive"
   const fs = yield* FileSystem.FileSystem;
   let fastOk = false;
   if (input.fastCompression) {
-    // LAN host builds request store-mode zip first to skip 30-45s of deflate work on Windows.
-    const preferStore = (yield* isFastArchiveExplicit()) === "1";
+    // Fast level-1 deflate shrinks Windows archives from ~479 MB (store) to ~145 MB (~3.2x smaller)
+    // in ~8s while cutting DESK -> SERVE SFTP transfer time dramatically. Allow explicit store opt-in
+    // only via T3CODE_FAST_ARCHIVE_STORE=1.
+    const preferStore =
+      Option.getOrUndefined(
+        yield* FastArchiveStoreConfig.pipe(Effect.orElseSucceed(() => Option.none<string>())),
+      )?.trim() === "1";
     const strategies: ReadonlyArray<string> = preferStore
       ? ["zip:compression=store", "zip:compression-level=1"]
       : ["zip:compression-level=1"];

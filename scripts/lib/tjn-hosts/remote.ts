@@ -373,18 +373,30 @@ export async function sshNodeModule(
  * Its output goes to a log in `workDir`: Windows sftp with stdout and stderr on Node pipes stops
  * after the first batch command and then waits forever.
  */
-export async function sftp(ssh: string, commands: Array<[string, ...string[]]>, workDir: string) {
+export async function sftp(
+  ssh: string,
+  commands: Array<[string, ...string[]]>,
+  workDir: string,
+  options: { connectTimeoutSec?: number } = {},
+) {
   const log = path.join(workDir, `sftp-${randomUUID()}.log`);
+  const connectTimeout = options.connectTimeoutSec ?? 10;
   try {
     await run(
       "sftp",
       [
         "-b",
         "-",
+        "-B",
+        "262144",
+        "-R",
+        "256",
+        "-o",
+        "Ciphers=aes128-gcm@openssh.com,chacha20-poly1305@openssh.com",
         "-o",
         "BatchMode=yes",
         "-o",
-        "ConnectTimeout=10",
+        `ConnectTimeout=${connectTimeout}`,
         "-o",
         "ServerAliveInterval=15",
         "-o",
@@ -408,6 +420,54 @@ export async function sftp(ssh: string, commands: Array<[string, ...string[]]>, 
   } finally {
     await fs.rm(log, { force: true });
   }
+}
+/**
+ * Resolves preferred LAN SSH alias candidates for SFTP archive delivery:
+ * - If alias ends with `-lan` (e.g. `tjn-serve-lan`), tries it first and falls back to `tjn-serve`.
+ * - Otherwise, if `<alias>-lan` is configured in `~/.ssh/config` (resolved via `ssh -G`), prefers
+ *   `<alias>-lan` and falls back to `<alias>`.
+ */
+async function resolveSftpAliasCandidates(alias: string): Promise<string[]> {
+  if (alias.endsWith("-lan") && alias.length > 4) {
+    return [alias, alias.slice(0, -4)];
+  }
+  const lanAlias = `${alias}-lan`;
+  try {
+    const resolved = await run("ssh", ["-G", lanAlias]);
+    const match = /^hostname\s+(\S+)$/im.exec(resolved);
+    if (match && match[1]!.toLowerCase() !== lanAlias.toLowerCase()) {
+      return [lanAlias, alias];
+    }
+  } catch {
+    // ssh -G unavailable or alias not configured; keep primary alias.
+  }
+  return [alias];
+}
+function isSftpDirectoryAlreadyExistsError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error);
+  return /couldn't create directory|file exists|already exists/i.test(msg);
+}
+let cachedLinuxPigz: boolean | undefined;
+function hasLinuxPigz(): boolean {
+  if (cachedLinuxPigz !== undefined) return cachedLinuxPigz;
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- plain Node host helper.
+  if (process.platform !== "linux") {
+    cachedLinuxPigz = false;
+    return false;
+  }
+  const res = NodeChildProcess.spawnSync("pigz", ["--version"], {
+    encoding: "utf8",
+    timeout: 3_000,
+    stdio: "ignore",
+  });
+  cachedLinuxPigz = !res.error && res.status === 0;
+  return cachedLinuxPigz;
+}
+function linuxTarGzipArgs(archivePath: string): string[] {
+  if (archivePath.endsWith(".tar.gz") && hasLinuxPigz()) {
+    return ["--use-compress-program=pigz"];
+  }
+  return [];
 }
 export async function hashFile(file: string): Promise<string> {
   const hash = createHash("sha256");
@@ -693,6 +753,104 @@ async function unchangedAfterStop(host: Host, before: Snapshot) {
     "Service is no longer stopped; service-file/state writes were refused.",
   );
 }
+/**
+ * Builds the ancestry-verified Windows PowerShell conhost.exe process-tree stop script.
+ * Shared by `remote.ts` maintenance/rollback and `activateIdle.ts` so `t3.exe` children
+ * are always terminated cleanly before task restart.
+ */
+export function buildWindowsConhostStopScript(params: {
+  readonly pid: number;
+  readonly startedAt?: string | null | undefined;
+  readonly expectedExecutables?: readonly string[] | undefined;
+  readonly serviceFile: string;
+  readonly taskName: string;
+}): string {
+  const execCheck =
+    params.expectedExecutables && params.expectedExecutables.length > 0
+      ? `if (!$server -or (${params.expectedExecutables.map((exe) => `$server.ExecutablePath -ine ${psQuote(exe)}`).join(" -and ")})) {\n  throw 'Runtime PID does not own the expected executable'\n}`
+      : `if (!$server) {\n  throw 'Runtime PID not found'\n}`;
+  const creationCheck = params.startedAt
+    ? `if ($server.CreationDate -gt [datetime]${psQuote(params.startedAt)}) {\n  throw 'Runtime PID was reused after its record was written'\n}`
+    : "";
+  return `
+$server = Get-CimInstance Win32_Process -Filter "ProcessId = ${params.pid}"
+${execCheck}
+${creationCheck}
+$p = $server
+$seen = @{}
+$console = $null
+for ($i=0; $i -lt 32; $i++) {
+  if (!$p -or $seen.ContainsKey([string]$p.ProcessId)) {
+    throw 'Broken process ancestry'
+  }
+  $seen[[string]$p.ProcessId] = $true
+  if ($p.Name -ieq 'conhost.exe') {
+    $console = $p
+    break
+  }
+  $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)"
+  if ($parent -and $parent.CreationDate -gt $p.CreationDate) {
+    throw 'Reused parent PID'
+  }
+  $p = $parent
+}
+if (!$console -or !$console.CommandLine -or !$console.CommandLine.Contains(${psQuote(params.serviceFile)})) {
+  throw 'No task-owned conhost ancestor'
+}
+$task = Get-ScheduledTask -TaskName ${psQuote(params.taskName)}
+if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments -or !$task.Actions[0].Arguments.Contains(${psQuote(params.serviceFile)})) {
+  throw 'Task action does not name the configured service file'
+}
+$descendants = @($seen.Keys | ForEach-Object { [int]$_ })
+$prevErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+& taskkill.exe /PID $console.ProcessId /T /F 2>&1 | Out-Null
+& schtasks.exe /end /tn ${psQuote(params.taskName)} 2>&1 | Out-Null
+$schtasksExit = $LASTEXITCODE
+$ErrorActionPreference = $prevErrorAction
+if ($schtasksExit -ne 0) {
+  $taskState = (Get-ScheduledTask -TaskName ${psQuote(params.taskName)}).State.ToString()
+  if ($taskState -ine 'Ready') {
+    $endDeadline = [DateTime]::UtcNow.AddSeconds(3)
+    while ($taskState -ine 'Ready' -and [DateTime]::UtcNow -lt $endDeadline) {
+      Start-Sleep -Milliseconds 200
+      $taskState = (Get-ScheduledTask -TaskName ${psQuote(params.taskName)}).State.ToString()
+    }
+    if ($taskState -ine 'Ready') {
+      throw 'schtasks end failed'
+    }
+  }
+}
+$forceAfter = [DateTime]::UtcNow.AddSeconds(1)
+$drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
+while ($true) {
+  $surviving = @()
+  foreach ($processId in $descendants) {
+    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+      $surviving += $processId
+    }
+  }
+  if ($surviving.Count -eq 0) {
+    break
+  }
+  if ([DateTime]::UtcNow -ge $drainDeadline) {
+    throw 'Service process remains alive'
+  }
+  if ([DateTime]::UtcNow -ge $forceAfter) {
+    $prevErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    foreach ($processId in $surviving) {
+      Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
+      if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+        & taskkill.exe /PID $processId /F 2>&1 | Out-Null
+      }
+    }
+    $ErrorActionPreference = $prevErrorAction
+  }
+  Start-Sleep -Milliseconds 200
+}
+`;
+}
 async function stop(host: Host, before: Snapshot & { runtime: Runtime }) {
   if (host.service.kind === "systemd") {
     const shown = await run("systemctl", [
@@ -737,88 +895,16 @@ async function stop(host: Host, before: Snapshot & { runtime: Runtime }) {
     await run("systemctl", ["--user", "stop", host.service.unit]);
   } else {
     // Never search for processes by name: the only root is the persisted server PID.
-    const script = `
-$server = Get-CimInstance Win32_Process -Filter "ProcessId = ${before.runtime.pid}"
-if (!$server -or ($server.ExecutablePath -ine ${psQuote(executable(host, before.state.activeVersion))} -and $server.ExecutablePath -ine ${psQuote(currentRuntime(host).entryPath)})) {
-  throw 'Runtime PID does not own the expected executable'
-}
-if ($server.CreationDate -gt [datetime]${psQuote(before.runtime.startedAt)}) {
-  throw 'Runtime PID was reused after its record was written'
-}
-$p = $server
-$seen = @{}
-$console = $null
-for ($i=0; $i -lt 32; $i++) {
-  if (!$p -or $seen.ContainsKey([string]$p.ProcessId)) {
-    throw 'Broken process ancestry'
-  }
-  $seen[[string]$p.ProcessId] = $true
-  if ($p.Name -ieq 'conhost.exe') {
-    $console = $p
-    break
-  }
-  $parent = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.ParentProcessId)"
-  if ($parent -and $parent.CreationDate -gt $p.CreationDate) {
-    throw 'Reused parent PID'
-  }
-  $p = $parent
-}
-if (!$console -or !$console.CommandLine -or !$console.CommandLine.Contains(${psQuote(host.service.file)})) {
-  throw 'No task-owned conhost ancestor'
-}
-$task = Get-ScheduledTask -TaskName ${psQuote(host.service.name)}
-if ($task.Actions.Count -ne 1 -or !$task.Actions[0].Arguments -or !$task.Actions[0].Arguments.Contains(${psQuote(host.service.file)})) {
-  throw 'Task action does not name the configured service file'
-}
-$descendants = @($seen.Keys | ForEach-Object { [int]$_ })
-$prevErrorAction = $ErrorActionPreference
-$ErrorActionPreference = 'Continue'
-& taskkill.exe /PID $console.ProcessId /T /F 2>&1 | Out-Null
-& schtasks.exe /end /tn ${psQuote(host.service.name)} 2>&1 | Out-Null
-$schtasksExit = $LASTEXITCODE
-$ErrorActionPreference = $prevErrorAction
-if ($schtasksExit -ne 0) {
-  $taskState = (Get-ScheduledTask -TaskName ${psQuote(host.service.name)}).State.ToString()
-  if ($taskState -ine 'Ready') {
-    $endDeadline = [DateTime]::UtcNow.AddSeconds(3)
-    while ($taskState -ine 'Ready' -and [DateTime]::UtcNow -lt $endDeadline) {
-      Start-Sleep -Milliseconds 200
-      $taskState = (Get-ScheduledTask -TaskName ${psQuote(host.service.name)}).State.ToString()
-    }
-    if ($taskState -ine 'Ready') {
-      throw 'schtasks end failed'
-    }
-  }
-}
-$forceAfter = [DateTime]::UtcNow.AddSeconds(1)
-$drainDeadline = [DateTime]::UtcNow.AddSeconds(15)
-while ($true) {
-  $surviving = @()
-  foreach ($processId in $descendants) {
-    if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-      $surviving += $processId
-    }
-  }
-  if ($surviving.Count -eq 0) {
-    break
-  }
-  if ([DateTime]::UtcNow -ge $drainDeadline) {
-    throw 'Service process remains alive'
-  }
-  if ([DateTime]::UtcNow -ge $forceAfter) {
-    $prevErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    foreach ($processId in $surviving) {
-      Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
-      if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
-        & taskkill.exe /PID $processId /F 2>&1 | Out-Null
-      }
-    }
-    $ErrorActionPreference = $prevErrorAction
-  }
-  Start-Sleep -Milliseconds 200
-}
-`;
+    const script = buildWindowsConhostStopScript({
+      pid: before.runtime.pid,
+      startedAt: before.runtime.startedAt,
+      expectedExecutables: [
+        executable(host, before.state.activeVersion),
+        currentRuntime(host).entryPath,
+      ],
+      serviceFile: host.service.file,
+      taskName: host.service.name,
+    });
     await run("powershell.exe", powershellArgs(script));
   }
   const expectedStopped = host.os === "win32" ? "ready" : "inactive";
@@ -1298,8 +1384,9 @@ async function installArchive(
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   requireState(host.os !== "win32" || systemRoot, "Windows system tar location is unavailable.");
   const tar = host.os === "win32" ? path.join(systemRoot!, "System32", "tar.exe") : "tar";
+  const pigzArgs = linuxTarGzipArgs(archive);
   // Single verbose listing pass validates both entry types (no symlinks/special files) and paths.
-  const listing = (await run(tar, ["-tvf", archive])).split(/\r?\n/);
+  const listing = (await run(tar, [...pigzArgs, "-tvf", archive])).split(/\r?\n/);
   requireState(
     listing.length > 0 && listing.every((entry) => /^[d-]/.test(entry)),
     "Archive contains links or special files; refusing extraction.",
@@ -1342,7 +1429,7 @@ async function installArchive(
   // Extract in the named cache first; no incomplete runtime is made active.
   const extracted = path.join(cache, "extracted");
   await fs.mkdir(extracted);
-  await run(tar, ["-xf", archive, "-C", extracted, "--strip-components=1"]);
+  await run(tar, [...pigzArgs, "-xf", archive, "-C", extracted, "--strip-components=1"]);
   await publishRuntimeDir(host, target, extracted, sameFilesystem, sourceSha, verify);
 }
 async function downloadUpstream(host: Host, target: string) {
@@ -1509,11 +1596,16 @@ async function maintain(request: Request) {
       "Rollback migration compatibility is not confirmed; service was not stopped. Manual restore needs owner's go. After prune, fix forward.",
     );
     requireState(
-      compareVersions(target, before.state.activeVersion) < 0,
-      "Rollback target must be older than activeVersion.",
+      isUpdateTarget(before.state.activeVersion, target),
+      "Rollback target must be older than or a different build of activeVersion.",
     );
   }
-  const serviceContents = await rewrittenService(host, target, !pruning, request.repository);
+  const serviceContents = await rewrittenService(
+    host,
+    target,
+    !pruning && releaseVersion(target) === target,
+    request.repository,
+  );
   requireState(
     !(await exists(path.join(host.t3Home, "runtime", ".service-state.host-maintenance"))),
     "An unfinished maintenance state file exists; resolve it before maintenance.",
@@ -1727,9 +1819,10 @@ async function extractDist(request: Request) {
   const systemRoot = process.env.SystemRoot ?? process.env.windir;
   requireState(host.os !== "win32" || systemRoot, "Windows system tar location is unavailable.");
   const tar = host.os === "win32" ? path.join(systemRoot!, "System32", "tar.exe") : "tar";
+  const pigzArgs = linuxTarGzipArgs(tarball);
   try {
     await plainFile(tarball);
-    const entries = (await run(tar, ["-tzf", tarball]))
+    const entries = (await run(tar, [...pigzArgs, "-tf", tarball]))
       .split(/\r?\n/)
       .map((entry) => entry.trim().replace(/^\.\//, ""))
       .filter((entry) => entry.length > 0);
@@ -1756,7 +1849,7 @@ async function extractDist(request: Request) {
     }
     await fs.mkdir(dest, { mode: 0o700 });
     await realDirectory(dest);
-    await run(tar, ["-xzf", tarball, "-C", dest]);
+    await run(tar, [...pigzArgs, "-xf", tarball, "-C", dest]);
     await plainFile(path.join(dest, ".t3-dist-sha"));
     const deltaManifest = path.join(dest, ".t3-delta-assets.json");
     if (await exists(deltaManifest)) {
@@ -2019,30 +2112,49 @@ async function deliverArchive(
       const remoteArchive = path.join(remoteCache, name);
       // Create deliver-<target> alone first: a preexisting folder fails `mkdir` untouched, while a
       // failed `put` after our own `mkdir` removes only the file and empty folder we created.
-      try {
-        await sftp(
-          to.ssh,
-          [
-            ["-mkdir", sftpPath(to.os, to.cacheDir)],
-            ["mkdir", sftpPath(to.os, remoteCache)],
-          ],
-          cache,
-        );
-      } catch (error) {
+      // Prefer `<alias>-lan` (e.g. `tjn-serve-lan`) when available, falling back automatically to
+      // the primary alias (`tjn-serve`) if the LAN route is unreachable.
+      const sftpCandidates = await resolveSftpAliasCandidates(to.ssh);
+      let activeSsh = to.ssh;
+      let mkdirError: unknown;
+      for (let i = 0; i < sftpCandidates.length; i += 1) {
+        const candidate = sftpCandidates[i]!;
+        const hasFallback = i + 1 < sftpCandidates.length;
+        try {
+          await sftp(
+            candidate,
+            [
+              ["-mkdir", sftpPath(to.os, to.cacheDir)],
+              ["mkdir", sftpPath(to.os, remoteCache)],
+            ],
+            cache,
+            hasFallback ? { connectTimeoutSec: 3 } : {},
+          );
+          activeSsh = candidate;
+          mkdirError = undefined;
+          break;
+        } catch (error) {
+          mkdirError = error;
+          if (!hasFallback || isSftpDirectoryAlreadyExistsError(error)) {
+            break;
+          }
+        }
+      }
+      if (mkdirError !== undefined) {
         deliveryCacheState = "preexisting-or-unreachable";
-        throw error;
+        throw mkdirError;
       }
       createdRemoteCache = true;
       try {
         await sftp(
-          to.ssh,
+          activeSsh,
           [["put", built.archive.replaceAll("\\", "/"), sftpPath(to.os, remoteArchive)]],
           cache,
         );
       } catch (error) {
         try {
           await sftp(
-            to.ssh,
+            activeSsh,
             [
               ["-rm", sftpPath(to.os, remoteArchive)],
               ["rmdir", sftpPath(to.os, remoteCache)],

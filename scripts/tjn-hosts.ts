@@ -49,7 +49,11 @@ import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/
 import { runActivateIdleFleet } from "./lib/tjn-hosts/activateIdle.ts";
 import { runFleetAuthSync } from "./lib/tjn-hosts/authSync.ts";
 import { nvidiaStatus } from "./lib/tjn-hosts/nvidia.ts";
-import { runFullMontyCli, runPostMontyCheck } from "./lib/tjn-hosts/postMonty.ts";
+import {
+  runFullMontyCli,
+  runPostMontyCheck,
+  type PostMontyReport,
+} from "./lib/tjn-hosts/postMonty.ts";
 import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
 
 const ROOT = NodeURL.fileURLToPath(new URL("..", import.meta.url));
@@ -71,8 +75,8 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
        node scripts/tjn-hosts.ts auth-sync [<host>|--all] [--dry-run] [--skip-validate] [--sync-reusable-oauth] [--json]
        node scripts/tjn-hosts.ts activate-idle [<host>|--all] [--expect-sha <full-sha>] [--dry-run]
-       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--activate-idle] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
-       node scripts/tjn-hosts.ts compact <host>|--all --confirm-idle [--if-bloated] [--dry-run]
+       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--activate-idle] [--swap-mac-app] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
+       node scripts/tjn-hosts.ts compact <host>|--all --confirm-idle [--if-bloated] [--skip-busy] [--dry-run]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts service-install <host>|--all --confirm-idle [--dry-run]
@@ -2072,20 +2076,74 @@ interface Maintenance {
   target: string;
 }
 
-// Read-only host inspection. Rollback additionally needs a verified legacy release receipt.
+const ROLLBACK_MIGRATION_PATHS = [
+  "apps/server/src/persistence/Migrations.ts",
+  "apps/server/src/persistence/Migrations",
+  "apps/server/src/persistence/ForkMigrations.ts",
+  "apps/server/src/persistence/ForkMigrations",
+  "apps/server/src/persistence/reconcileV2PreviewMigration.ts",
+  "apps/server/src/persistence/initializeV2Database.ts",
+] as const;
+
+async function resolveVersionCommit(v: string): Promise<string | null> {
+  const plusIdx = v.indexOf("+");
+  const ref = plusIdx !== -1 ? v.slice(plusIdx + 1) : `v${v}`;
+  try {
+    const resolved = (await git("rev-parse", "--verify", `${ref}^{commit}`)).trim();
+    return /^[a-f0-9]{40}$/i.test(resolved) ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies migration compatibility between `active` and rollback target `to` using local git history.
+ * Returns `true` if provably unchanged, `false` if migrations changed, or `null` if git cannot
+ * resolve one of the commits (in which case callers may fall back to legacy release receipts).
+ */
+async function checkLocalGitMigrationsUnchanged(
+  active: string,
+  to: string,
+): Promise<boolean | null> {
+  const [activeCommit, targetCommit] = await Promise.all([
+    resolveVersionCommit(active),
+    resolveVersionCommit(to),
+  ]);
+  if (activeCommit === null || targetCommit === null) {
+    return null;
+  }
+  if (activeCommit === targetCommit) {
+    return true;
+  }
+  const diff = (
+    await git("diff", "--name-only", targetCommit, activeCommit, "--", ...ROLLBACK_MIGRATION_PATHS)
+  ).trim();
+  return diff.length === 0;
+}
+
+// Read-only host inspection. Rollback verifies migration compatibility via local git history for
+// `build-local` hosts (and falls back to legacy GitHub release receipts only when commits are absent).
 async function maintenancePreflight(
   command: MaintenanceCommand,
   cfg: ResolvedHostConfig,
   selected: string[],
   target: string | undefined,
 ): Promise<Maintenance[]> {
-  const [releaseInfo, snapshots] = await Promise.all([
-    command === "rollback"
-      ? releases(cfg.repository).then(currentRelease)
-      : Promise.resolve(undefined),
-    Promise.all(selected.map((name) => snapshot(cfg.hosts[name]!, cfg.repository))),
-  ]);
-  const current = releaseInfo === undefined ? undefined : releaseId(releaseInfo);
+  const snapshots = await Promise.all(
+    selected.map((name) => snapshot(cfg.hosts[name]!, cfg.repository)),
+  );
+  let legacyReleaseInfo: Release | undefined;
+  let legacyReleaseChecked = false;
+  const loadLegacyRelease = async (): Promise<Release | undefined> => {
+    if (!legacyReleaseChecked) {
+      legacyReleaseChecked = true;
+      legacyReleaseInfo = await releases(cfg.repository)
+        .then(currentRelease)
+        .catch(() => undefined);
+    }
+    return legacyReleaseInfo;
+  };
+
   const work: Maintenance[] = [];
   for (let index = 0; index < selected.length; index += 1) {
     const name = selected[index]!;
@@ -2095,44 +2153,49 @@ async function maintenancePreflight(
       work.push({ name, host, before, target: before.state.activeVersion });
       continue;
     }
+    const active = before.state.activeVersion;
+    const previous =
+      target ??
+      (before.state.update?.status === "committed" ? before.state.update.fromVersion : undefined);
     requireState(
-      before.state.activeVersion === current,
-      "Host is not on the published fork release.",
+      previous !== undefined,
+      "No previous committed version is recorded; specify --to explicitly or fix forward.",
     );
-    let to = current;
-    if (command === "rollback") {
-      const previous =
-        target ??
-        (before.state.update?.status === "committed" ? before.state.update.fromVersion : undefined);
+    const to = version(previous);
+    requireState(
+      isUpdateTarget(active, to),
+      "Rollback target must be older than or a different build of the active version.",
+    );
+    // Only upstream's plain nightlies can be downloaded again.
+    requireState(
+      releaseVersion(to) === to || before.versions.includes(to),
+      "That fork build is no longer installed; fix forward.",
+    );
+    if (!target) {
       requireState(
-        previous !== undefined,
-        "No previous committed version is recorded; specify --to explicitly or fix forward.",
+        before.versions.includes(to),
+        "Previous version is no longer installed; specify --to explicitly or fix forward.",
       );
-      to = version(previous);
-      requireState(
-        isUpdateTarget(current, to),
-        "Rollback target must be older than the active release.",
-      );
-      // Only upstream's plain nightlies can be downloaded again.
-      requireState(
-        releaseVersion(to) === to || before.versions.includes(to),
-        "That fork build is no longer installed; fix forward.",
-      );
+    }
+
+    const gitMigrationsUnchanged = await checkLocalGitMigrationsUnchanged(active, to);
+    if (gitMigrationsUnchanged === false) {
+      refuseRestore(host, before, to);
+    } else if (gitMigrationsUnchanged === null) {
+      const releaseInfo = await loadLegacyRelease();
+      const current = releaseInfo === undefined ? undefined : releaseId(releaseInfo);
+      if (releaseInfo === undefined || active !== current) {
+        refuseRestore(host, before, to);
+      }
       let receipt: ReleaseReceipt;
       try {
-        receipt = releaseReceipt(releaseInfo!);
+        receipt = releaseReceipt(releaseInfo);
       } catch (error) {
         writeErr(error instanceof Error ? error.message : String(error));
         refuseRestore(host, before, to);
       }
       if (receipt.migrations[to] !== false) {
         refuseRestore(host, before, to);
-      }
-      if (!target) {
-        requireState(
-          before.versions.includes(to),
-          "Previous version is no longer installed; specify --to explicitly or fix forward.",
-        );
       }
     }
     work.push({ name, host, before, target: to });
@@ -2976,7 +3039,7 @@ async function resolveReceiptDir(): Promise<{
 
 async function generateReceipt(
   cfg: ResolvedHostConfig,
-  options: { summary?: string; write: boolean },
+  options: { summary?: string; write: boolean; postMontyReport?: PostMontyReport },
 ) {
   const { dir: vaultDir, wikiPrefix } = await resolveReceiptDir();
   // oxlint-disable-next-line effecttsgo/global-date -- deterministic CLI timestamp for receipt generation.
@@ -2988,6 +3051,8 @@ async function generateReceipt(
     cfg.hosts,
   );
   const hostNames = Object.keys(cfg.hosts);
+  const precomputedHosts = options.postMontyReport?.hosts ?? [];
+  const precomputedResources = options.postMontyReport?.hostResources;
 
   const [
     headSha,
@@ -3013,15 +3078,63 @@ async function generateReceipt(
     Promise.all(
       hostNames.map(async (name) => {
         const host = cfg.hosts[name]!;
+        const liveProbe = precomputedHosts.find((h) => !h.local && h.name === name);
+        const cachedResource =
+          precomputedResources !== undefined && Object.hasOwn(precomputedResources, name)
+            ? precomputedResources[name]
+            : undefined;
+        // Reuse post-monty soak + resource probes when available (eliminates 12 duplicate SSH calls).
+        if (liveProbe !== undefined && cachedResource !== undefined) {
+          return {
+            name,
+            host,
+            activeVersion: liveProbe.reachable ? liveProbe.activeVersion : null,
+            pid: liveProbe.reachable ? (liveProbe.postSoakPid ?? liveProbe.pid) : null,
+            database: liveProbe.reachable ? liveProbe.database : null,
+            resource: cachedResource,
+            error: liveProbe.reachable ? null : (liveProbe.error ?? "unreachable"),
+          };
+        }
         const hostServices = configuredServices
           .filter((service) => service.host === name)
           .map((service) => service.name);
         const [snapResult, probeResult, resourceResult] = await Promise.allSettled([
-          snapshot(host, cfg.repository),
-          doctorProbe(host, hostServices, false),
-          probeHostResources(host),
+          liveProbe !== undefined ? Promise.resolve(null) : snapshot(host, cfg.repository),
+          liveProbe !== undefined ? Promise.resolve(null) : doctorProbe(host, hostServices, false),
+          cachedResource !== undefined ? Promise.resolve(cachedResource) : probeHostResources(host),
         ]);
-        return { name, host, snapResult, probeResult, resourceResult };
+        const snap = snapResult.status === "fulfilled" ? snapResult.value : null;
+        const probe = probeResult.status === "fulfilled" ? probeResult.value : null;
+        const res = resourceResult.status === "fulfilled" ? resourceResult.value : null;
+        const activeVersion =
+          liveProbe !== undefined
+            ? liveProbe.reachable
+              ? liveProbe.activeVersion
+              : null
+            : (snap?.state.activeVersion ?? null);
+        const pid =
+          liveProbe !== undefined
+            ? liveProbe.reachable
+              ? (liveProbe.postSoakPid ?? liveProbe.pid)
+              : null
+            : (snap?.runtime?.pid ?? null);
+        const database =
+          liveProbe !== undefined
+            ? liveProbe.reachable
+              ? liveProbe.database
+              : null
+            : (probe?.database ?? null);
+        const error =
+          liveProbe !== undefined && !liveProbe.reachable
+            ? (liveProbe.error ?? "unreachable")
+            : snap === null && liveProbe === undefined && snapResult.status === "rejected"
+              ? hostFailureReason(
+                  snapResult.reason instanceof Error
+                    ? snapResult.reason.message
+                    : String(snapResult.reason),
+                )
+              : null;
+        return { name, host, activeVersion, pid, database, resource: res, error };
       }),
     ),
   ]);
@@ -3094,34 +3207,25 @@ async function generateReceipt(
     `  - \`${localReport.hostname}\` (darwin, ${localReport.cpuCores}c): local Mac${localRss}, RAM \`${(localReport.freeRamBytes / 1024 ** 3).toFixed(1)} / ${(localReport.totalRamBytes / 1024 ** 3).toFixed(1)} GB\`, DB \`${localReport.dbExists ? formatBytes(localTotalDb) : "absent"}\` (\`${localHealth}\`)${localArchive}.`,
   );
 
-  for (const { name, host, snapResult, probeResult, resourceResult } of hostProbes) {
-    const snap = snapResult.status === "fulfilled" ? snapResult.value : null;
-    const probe = probeResult.status === "fulfilled" ? probeResult.value : null;
-    const res = resourceResult.status === "fulfilled" ? resourceResult.value : null;
+  for (const { name, host, activeVersion, pid, database, resource: res, error } of hostProbes) {
     if (
       dbMigrationLine === null &&
-      probe !== null &&
-      probe.database.exists &&
-      probe.database.error === null
+      database !== null &&
+      database.exists &&
+      database.error === null
     ) {
-      dbMigrationLine = `upstream \`${formatMigration(probe.database.upstream)}\`, fork \`${formatMigration(probe.database.fork)}\``;
+      dbMigrationLine = `upstream \`${formatMigration(database.upstream)}\`, fork \`${formatMigration(database.fork)}\``;
     }
-    if (snap === null && res === null) {
-      const reason =
-        snapResult.status === "rejected"
-          ? hostFailureReason(
-              snapResult.reason instanceof Error
-                ? snapResult.reason.message
-                : String(snapResult.reason),
-            )
-          : "probe failed";
-      hostLines.push(`  - \`${name}\` (${host.os}): unreachable / error (\`${reason}\`).`);
+    if (activeVersion === null && res === null) {
+      hostLines.push(
+        `  - \`${name}\` (${host.os}): unreachable / error (\`${error ?? "probe failed"}\`).`,
+      );
       continue;
     }
     const parts: string[] = [];
-    if (snap !== null) {
-      const pidPart = snap.runtime !== null ? ` (pid \`${snap.runtime.pid}\`)` : "";
-      parts.push(`\`${snap.state.activeVersion}\`${pidPart}`);
+    if (activeVersion !== null) {
+      const pidPart = pid !== null ? ` (pid \`${pid}\`)` : "";
+      parts.push(`\`${activeVersion}\`${pidPart}`);
     } else {
       parts.push("snapshot error");
     }
@@ -3418,7 +3522,8 @@ function compactSteps(
       phase: "compact",
       mutates: true,
       does: [
-        `on host: verify free disk (${formatBytes(preflight.freeDiskBytes)}) >= 2x DB + WAL (${formatBytes(preflight.requiredDiskBytes)}) and sqlite3 ${preflight.sqliteVersion} is present`,
+        `on host: verify free disk (${formatBytes(preflight.freeDiskBytes)}) >= 2x DB + WAL (${formatBytes(preflight.requiredDiskBytes)}), 0 active runs (currently ${preflight.activeRuns}), and sqlite3 ${preflight.sqliteVersion} is present`,
+        `on host: take verified online SQLite .backup -> zstd -3 pre-snapshot under backups/compact-snapshots/ (keeping newest 3)`,
         service.kind === "systemd"
           ? `on host: systemctl --user stop ${service.unit}`
           : `on host: taskkill /PID <task conhost above server pid ${before.runtime?.pid ?? "?"}> /T /F; schtasks /end /tn ${JSON.stringify(service.name)}`,
@@ -3464,7 +3569,9 @@ async function main() {
   let skipServices = false;
   let skipAuthSync = false;
   let activateIdle = false;
+  let swapMacApp = false;
   let ifBloated = false;
+  let skipBusy = false;
   let skipValidate = false;
   let syncReusableOAuth = false;
   let writeReceipt = false;
@@ -3500,6 +3607,8 @@ async function main() {
       idle = true;
     } else if (arg === "--if-bloated" && command === "compact" && !ifBloated) {
       ifBloated = true;
+    } else if (arg === "--skip-busy" && command === "compact" && !skipBusy) {
+      skipBusy = true;
     } else if (
       arg === "--dry-run" &&
       (changingCommand ||
@@ -3560,6 +3669,8 @@ async function main() {
       skipAuthSync = true;
     } else if (arg === "--activate-idle" && command === "full-monty" && !activateIdle) {
       activateIdle = true;
+    } else if (arg === "--swap-mac-app" && command === "full-monty" && !swapMacApp) {
+      swapMacApp = true;
     } else if (arg === "--write-receipt" && command === "full-monty" && !writeReceipt) {
       writeReceipt = true;
     } else if (arg === "--local" && command === "nvidia-status" && !localOnly) {
@@ -3751,6 +3862,7 @@ async function main() {
       skipServices,
       skipAuthSync,
       activateIdle,
+      swapMacApp,
       soakSeconds: soakSeconds ?? 15,
       writeReceipt,
       ...(receiptSummary === undefined ? {} : { summary: receiptSummary }),
@@ -3762,12 +3874,11 @@ async function main() {
           idleGate: true,
         }),
       runReceipt: (opts) =>
-        generateReceipt(
-          cfg,
-          opts.summary === undefined
-            ? { write: opts.write }
-            : { summary: opts.summary, write: opts.write },
-        ),
+        generateReceipt(cfg, {
+          ...(opts.summary === undefined ? {} : { summary: opts.summary }),
+          write: opts.write,
+          ...(opts.postMontyReport === undefined ? {} : { postMontyReport: opts.postMontyReport }),
+        }),
     });
     return;
   }
@@ -3884,43 +3995,79 @@ async function main() {
     const isBloated = (preflight: { totalDbBytes: number; extents: number | null }) =>
       preflight.totalDbBytes >= BLOAT_DB_BYTES ||
       (preflight.extents !== null && preflight.extents >= BLOAT_EXTENTS);
+    const failedHosts: Array<{ name: string; reason: string }> = [];
     for (const name of selected) {
       const host = cfg.hosts[name]!;
-      if (dryRun) {
-        const before = await snapshot(host, cfg.repository);
-        const preflight = await compactPreflight(host, before);
-        if (ifBloated && !isBloated(preflight)) {
-          writeOut(
-            `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+      try {
+        if (dryRun) {
+          const before = await snapshot(host, cfg.repository);
+          const preflight = await compactPreflight(host, before);
+          if (ifBloated && !isBloated(preflight)) {
+            writeOut(
+              `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+            );
+            continue;
+          }
+          if (skipBusy && preflight.activeRuns > 0) {
+            writeOut(
+              `${name}: busy (${preflight.activeRuns} active run(s)) — skipped (--skip-busy).`,
+            );
+            continue;
+          }
+          await printDryRun(
+            [
+              `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
+              `${name}: DB ${formatBytes(preflight.totalDbBytes)} (${formatBytes(preflight.dbBytes)} + ${formatBytes(preflight.walBytes)} WAL), free disk ${formatBytes(preflight.freeDiskBytes)} (need >= ${formatBytes(preflight.requiredDiskBytes)})${preflight.extents !== null ? `, extents ${preflight.extents.toLocaleString("en-US")}` : ""}, active runs ${preflight.activeRuns}`,
+            ],
+            [name],
+            compactSteps(name, host, before, preflight),
           );
           continue;
         }
-        await printDryRun(
-          [
-            `compact ${name}${idle ? "" : " (a real run also needs --confirm-idle)"}`,
-            `${name}: DB ${formatBytes(preflight.totalDbBytes)} (${formatBytes(preflight.dbBytes)} + ${formatBytes(preflight.walBytes)} WAL), free disk ${formatBytes(preflight.freeDiskBytes)} (need >= ${formatBytes(preflight.requiredDiskBytes)})${preflight.extents !== null ? `, extents ${preflight.extents.toLocaleString("en-US")}` : ""}`,
-          ],
-          [name],
-          compactSteps(name, host, before, preflight),
-        );
-        continue;
-      }
-      await changing("compact", [name], "per-host", async (journal) => {
-        const { before, preflight } = await journal.step(null, "preflight", async () => {
-          const snap = await snapshot(host, cfg.repository);
-          const pf = await compactPreflight(host, snap);
-          return { before: snap, preflight: pf };
-        });
-        if (ifBloated && !isBloated(preflight)) {
-          writeOut(
-            `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+        await changing("compact", [name], "per-host", async (journal) => {
+          const { before, preflight } = await journal.step(null, "preflight", async () => {
+            const snap = await snapshot(host, cfg.repository);
+            const pf = await compactPreflight(host, snap);
+            return { before: snap, preflight: pf };
+          });
+          if (ifBloated && !isBloated(preflight)) {
+            writeOut(
+              `${name}: healthy (${formatBytes(preflight.totalDbBytes)}${preflight.extents !== null ? `, ${preflight.extents.toLocaleString("en-US")} extents` : ""}) — skipped (--if-bloated).`,
+            );
+            return;
+          }
+          if (preflight.activeRuns > 0) {
+            if (skipBusy) {
+              writeOut(
+                `${name}: busy (${preflight.activeRuns} active run(s)) — skipped (--skip-busy).`,
+              );
+              return;
+            }
+            throw new Refusal(
+              `${name}: ${preflight.activeRuns} active run(s) in progress; refusing to stop service for compact (pass --skip-busy to skip busy hosts).`,
+              3,
+            );
+          }
+          journal.plan(compactSteps(name, host, before, preflight));
+          const result = await journal.step(name, "compact", () =>
+            compactHost(host, before, { skipBusy }),
           );
-          return;
+          writeOut(formatCompactReport(name, result));
+        });
+      } catch (error) {
+        if (selected.length === 1) {
+          throw error;
         }
-        journal.plan(compactSteps(name, host, before, preflight));
-        const result = await journal.step(name, "compact", () => compactHost(host, before));
-        writeOut(formatCompactReport(name, result));
-      });
+        const reason = error instanceof Error ? error.message : String(error);
+        failedHosts.push({ name, reason });
+        writeErr(`[${name}] compact failed (continuing remaining hosts): ${reason}`);
+      }
+    }
+    if (failedHosts.length > 0) {
+      throw new Refusal(
+        `compact failed on ${failedHosts.length}/${selected.length} host(s): ${failedHosts.map((f) => `${f.name} (${hostFailureReason(f.reason)})`).join("; ")}`,
+        1,
+      );
     }
     return;
   }
