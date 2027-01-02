@@ -2266,6 +2266,7 @@
       "dependsOn": ["host-releases"],
       "surfaces": ["build", "desktop", "server", "web"],
       "files": [
+        "scripts/lib/tjn-hosts/authSync.ts",
         "scripts/lib/tjn-hosts/nvidia.ts",
         "scripts/lib/tjn-hosts/postMonty.ts",
         "scripts/lib/tjn-hosts/remote.ts",

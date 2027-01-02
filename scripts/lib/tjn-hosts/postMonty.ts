@@ -19,6 +19,7 @@ import {
   type Host,
   type HostConfig,
 } from "./remote.ts";
+import { checkFleetAuthParity, runFleetAuthSync, type FleetAuthSyncReport } from "./authSync.ts";
 import { withFullAiupDefault } from "./services.ts";
 
 export type GateStatus = "PASS" | "WARN" | "FAIL";
@@ -181,6 +182,7 @@ export interface PostMontyReport {
   readonly serveMaintenance: ServeMaintenanceReport;
   readonly addonsAndAuth: AddonsAndAuthReport;
   readonly peerLinkMesh: PeerLinkMeshReport;
+  readonly fleetAuthParity: FleetAuthSyncReport;
   readonly matrix: readonly PostMontyGateRow[];
 }
 
@@ -194,7 +196,12 @@ export interface PostMontyOptions {
   readonly writeOut?: ((line: string) => void) | undefined;
 }
 
-export type FullMontyStageName = "preflight" | "build-fleet" | "verify-post-monty" | "receipt";
+export type FullMontyStageName =
+  | "preflight"
+  | "build-fleet"
+  | "auth-sync"
+  | "verify-post-monty"
+  | "receipt";
 export type FullMontyStageStatus = "pending" | "running" | "done" | "skipped" | "failed";
 
 export interface FullMontyStageState {
@@ -214,6 +221,7 @@ export interface FullMontyState {
   status: "running" | "succeeded" | "failed";
   options: {
     skipServices: boolean;
+    skipAuthSync?: boolean;
     soakSeconds: number;
     writeReceipt: boolean;
     summary: string | null;
@@ -228,6 +236,7 @@ export interface FullMontyCliOptions {
   readonly dryRun: boolean;
   readonly resume: boolean;
   readonly skipServices: boolean;
+  readonly skipAuthSync?: boolean | undefined;
   readonly soakSeconds: number;
   readonly writeReceipt: boolean;
   readonly summary?: string | undefined;
@@ -248,6 +257,7 @@ export const FULL_MONTY_STATE_FILE = NodePath.join(
 const FULL_MONTY_STAGES: readonly FullMontyStageName[] = [
   "preflight",
   "build-fleet",
+  "auth-sync",
   "verify-post-monty",
   "receipt",
 ];
@@ -1929,19 +1939,27 @@ export async function runPostMontyCheck(
   const t3Home = process.env.T3CODE_HOME?.trim() || NodePath.join(NodeOS.homedir(), ".t3");
   const now = new Date();
 
-  const [localProbe, remoteProbes, servicesParity, ownerCoreParity, addonsAndAuth, peerLinkMesh] =
-    await Promise.all([
-      includeLocal ? probeHostWithGrace(() => probeLocalHost(t3Home)) : Promise.resolve(null),
-      Promise.all(
-        selectedHosts.map((name) =>
-          probeHostWithGrace(() => probeRemoteHost(name, cfg.hosts[name]!)),
-        ),
+  const [
+    localProbe,
+    remoteProbes,
+    servicesParity,
+    ownerCoreParity,
+    addonsAndAuth,
+    peerLinkMesh,
+    fleetAuthCheck,
+  ] = await Promise.all([
+    includeLocal ? probeHostWithGrace(() => probeLocalHost(t3Home)) : Promise.resolve(null),
+    Promise.all(
+      selectedHosts.map((name) =>
+        probeHostWithGrace(() => probeRemoteHost(name, cfg.hosts[name]!)),
       ),
-      checkServicesAndCliParity(options.servicesResultFile, now),
-      checkOwnerCoreParity(options.repoRoot),
-      checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
-      checkPeerLinkMesh(t3Home, now),
-    ]);
+    ),
+    checkServicesAndCliParity(options.servicesResultFile, now),
+    checkOwnerCoreParity(options.repoRoot),
+    checkAddonsAndProviderAuth(options.repoRoot, t3Home, now),
+    checkPeerLinkMesh(t3Home, now),
+    checkFleetAuthParity(cfg, selectedHosts, includeLocal),
+  ]);
 
   const initialHosts: HostLiveProbe[] = [
     ...(localProbe !== null ? [localProbe] : []),
@@ -2048,6 +2066,7 @@ export async function runPostMontyCheck(
       detail: serveMaintenance.summary,
     },
     { gate: "addons-provider-auth", status: addonsAndAuth.status, detail: addonsAndAuth.summary },
+    { gate: "fleet-auth-parity", status: fleetAuthCheck.status, detail: fleetAuthCheck.summary },
     { gate: "peer-link-mesh", status: peerLinkMesh.status, detail: peerLinkMesh.summary },
   ];
 
@@ -2062,6 +2081,7 @@ export async function runPostMontyCheck(
     serveMaintenance,
     addonsAndAuth,
     peerLinkMesh,
+    fleetAuthParity: fleetAuthCheck.report,
     matrix,
   };
 
@@ -2144,6 +2164,7 @@ function freshFullMontyState(
     status: "running",
     options: {
       skipServices: options.skipServices,
+      skipAuthSync: options.skipAuthSync ?? false,
       soakSeconds: options.soakSeconds,
       writeReceipt: options.writeReceipt,
       summary: options.summary?.trim() || null,
@@ -2151,6 +2172,7 @@ function freshFullMontyState(
     stages: {
       preflight: emptyStage(),
       "build-fleet": emptyStage(),
+      "auth-sync": emptyStage(),
       "verify-post-monty": emptyStage(),
       receipt: emptyStage(),
     },
@@ -2284,6 +2306,9 @@ export async function runFullMontyCli(
       "build-fleet": options.skipServices
         ? `build-local --expect-sha ${headSha} (services-update skipped via --skip-services)${launchdPlanSuffix}`
         : `build-local --expect-sha ${headSha} overlapped with services-update --full-aiup${launchdPlanSuffix}`,
+      "auth-sync": options.skipAuthSync
+        ? "skip (--skip-auth-sync set)"
+        : "ToS-safe Tier 1 API key + non-secret config HMAC sync & Tier 2/3 OAuth/CF health radar",
       "verify-post-monty": `doctor --post-monty --soak-seconds ${options.soakSeconds}`,
       receipt: options.writeReceipt
         ? `receipt --write${options.summary ? ` --summary ${JSON.stringify(options.summary)}` : ""}`
@@ -2293,7 +2318,8 @@ export async function runFullMontyCli(
       const alreadyDone = canResume && existing.stages[stage].status === "done";
       const action = alreadyDone
         ? "SKIP"
-        : stage === "receipt" && !options.writeReceipt
+        : (stage === "receipt" && !options.writeReceipt) ||
+            (stage === "auth-sync" && options.skipAuthSync === true)
           ? "SKIP"
           : "RUN";
       out(
@@ -2443,6 +2469,21 @@ export async function runFullMontyCli(
           servicesNote,
           ...(launchdNote !== null ? [launchdNote] : []),
         ].join("; "),
+      };
+    });
+
+    await runStage("auth-sync", async () => {
+      if (options.skipAuthSync) {
+        return { status: "skipped", detail: "--skip-auth-sync set" };
+      }
+      const authReport = await runFleetAuthSync(cfg, {
+        dryRun: false,
+        skipValidate: false,
+        syncReusableOAuth: false, // Never clone OAuth tokens during Full Monty (ToS-safe)
+        writeOut: out,
+      });
+      return {
+        detail: `${authReport.status} (${authReport.summary})`,
       };
     });
 

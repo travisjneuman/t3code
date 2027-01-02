@@ -48,6 +48,7 @@ import {
   type ResourceRow,
 } from "./lib/tjn-hosts/resources.ts";
 import { beginRun, heldLocks, runSummary, type Journal, type Step } from "./lib/tjn-hosts/runs.ts";
+import { runFleetAuthSync } from "./lib/tjn-hosts/authSync.ts";
 import { nvidiaStatus } from "./lib/tjn-hosts/nvidia.ts";
 import { runFullMontyCli, runPostMontyCheck } from "./lib/tjn-hosts/postMonty.ts";
 import { cliUpdate, services, servicesUpdate } from "./lib/tjn-hosts/services.ts";
@@ -70,7 +71,8 @@ const USAGE = `Usage: node scripts/tjn-hosts.ts build-local --expect-sha <full-s
        node scripts/tjn-hosts.ts stage-host <host> --expect-sha <full-sha>
        node scripts/tjn-hosts.ts status
        node scripts/tjn-hosts.ts doctor [<host>|--all] [--sessions] [--resources] [--db-breakdown] [--post-monty [--soak-seconds <n>] [--json]]
-       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
+       node scripts/tjn-hosts.ts auth-sync [<host>|--all] [--dry-run] [--skip-validate] [--sync-reusable-oauth] [--json]
+       node scripts/tjn-hosts.ts full-monty [--dry-run] [--resume] [--skip-services] [--skip-auth-sync] [--soak-seconds <n>] [--write-receipt] [--summary "<text>"]
        node scripts/tjn-hosts.ts compact <host> --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts prune <host>|--all --confirm-idle [--dry-run]
        node scripts/tjn-hosts.ts rollback <host> [--to version] --confirm-idle [--dry-run]
@@ -3369,6 +3371,9 @@ async function main() {
   let jsonOutput = false;
   let resume = false;
   let skipServices = false;
+  let skipAuthSync = false;
+  let skipValidate = false;
+  let syncReusableOAuth = false;
   let writeReceipt = false;
   let withClis = false;
   let noClis = false;
@@ -3390,7 +3395,8 @@ async function main() {
       (command === "prune" ||
         command === "service-install" ||
         command === "doctor" ||
-        command === "cli-update") &&
+        command === "cli-update" ||
+        command === "auth-sync") &&
       !all
     ) {
       all = true;
@@ -3398,7 +3404,10 @@ async function main() {
       idle = true;
     } else if (
       arg === "--dry-run" &&
-      (changingCommand || command === "cli-update" || command === "full-monty") &&
+      (changingCommand ||
+        command === "cli-update" ||
+        command === "full-monty" ||
+        command === "auth-sync") &&
       !dryRun
     ) {
       dryRun = true;
@@ -3420,8 +3429,16 @@ async function main() {
       includeDbBreakdown = true;
     } else if (arg === "--post-monty" && command === "doctor" && !postMonty) {
       postMonty = true;
-    } else if (arg === "--json" && command === "doctor" && !jsonOutput) {
+    } else if (
+      arg === "--json" &&
+      (command === "doctor" || command === "auth-sync") &&
+      !jsonOutput
+    ) {
       jsonOutput = true;
+    } else if (arg === "--skip-validate" && command === "auth-sync" && !skipValidate) {
+      skipValidate = true;
+    } else if (arg === "--sync-reusable-oauth" && command === "auth-sync" && !syncReusableOAuth) {
+      syncReusableOAuth = true;
     } else if (
       arg === "--soak-seconds" &&
       (command === "doctor" || command === "full-monty") &&
@@ -3440,6 +3457,8 @@ async function main() {
       resume = true;
     } else if (arg === "--skip-services" && command === "full-monty" && !skipServices) {
       skipServices = true;
+    } else if (arg === "--skip-auth-sync" && command === "full-monty" && !skipAuthSync) {
+      skipAuthSync = true;
     } else if (arg === "--write-receipt" && command === "full-monty" && !writeReceipt) {
       writeReceipt = true;
     } else if (arg === "--local" && command === "nvidia-status" && !localOnly) {
@@ -3472,7 +3491,10 @@ async function main() {
       }
     } else if (
       !arg.startsWith("-") &&
-      (expectsHost || command === "doctor" || command === "cli-update") &&
+      (expectsHost ||
+        command === "doctor" ||
+        command === "cli-update" ||
+        command === "auth-sync") &&
       !hostName
     ) {
       hostName = arg;
@@ -3492,6 +3514,7 @@ async function main() {
       "stage-host",
       "status",
       "doctor",
+      "auth-sync",
       "full-monty",
       "compact",
       "prune",
@@ -3503,7 +3526,9 @@ async function main() {
       "nvidia-status",
     ].includes(command) ||
     (hostCommand && all === Boolean(hostName)) ||
-    ((command === "doctor" || command === "cli-update") && all && Boolean(hostName)) ||
+    ((command === "doctor" || command === "cli-update" || command === "auth-sync") &&
+      all &&
+      Boolean(hostName)) ||
     (command === "doctor" && !postMonty && (jsonOutput || soakSeconds !== undefined)) ||
     (command === "services-update" && noClis && fullAiup) ||
     (command === "build-local" && !expectSha) ||
@@ -3572,6 +3597,26 @@ async function main() {
     });
     return;
   }
+  if (command === "auth-sync") {
+    const selectedHosts = hostName ? [hostName] : Object.keys(cfg.hosts);
+    requireState(
+      selectedHosts.every((name) => Object.hasOwn(cfg.hosts, name)),
+      "Unknown configured host.",
+    );
+    const report = await runFleetAuthSync(cfg, {
+      dryRun,
+      skipValidate,
+      syncReusableOAuth,
+      selectedHosts,
+      includeLocal: true,
+      json: jsonOutput,
+      writeOut,
+    });
+    if (report.status === "FAIL") {
+      process.exitCode = 1;
+    }
+    return;
+  }
   if (command === "full-monty") {
     const list = services((cfg as unknown as Record<string, unknown>).services, cfg.hosts);
     await runFullMontyCli(cfg, {
@@ -3580,6 +3625,7 @@ async function main() {
       dryRun,
       resume,
       skipServices,
+      skipAuthSync,
       soakSeconds: soakSeconds ?? 15,
       writeReceipt,
       ...(receiptSummary === undefined ? {} : { summary: receiptSummary }),
